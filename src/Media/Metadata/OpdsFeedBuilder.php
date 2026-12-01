@@ -160,10 +160,8 @@ class OpdsFeedBuilder
         foreach ($libraries as $library) {
             /** @var string $libraryId */
             $libraryId = is_string($library['id'] ?? null) ? $library['id'] : '';
-            /** @var string $libraryName */
-            $libraryName = is_string($library['name'] ?? null)
-                ? htmlspecialchars($library['name'], ENT_XML1, 'UTF-8')
-                : 'Unknown';
+            /** @var string $libraryName Raw value — the DOM owns entity escaping. */
+            $libraryName = is_string($library['name'] ?? null) ? $library['name'] : 'Unknown';
             /** @var string $libraryType */
             $libraryType = is_string($library['type'] ?? null) ? $library['type'] : '';
 
@@ -320,9 +318,6 @@ class OpdsFeedBuilder
         $titleValue = is_string($metadata['title'] ?? null) ? $metadata['title'] : $bookName;
         $authorValue = is_string($metadata['author'] ?? null) ? $metadata['author'] : 'Unknown Author';
 
-        $title = htmlspecialchars($titleValue, ENT_XML1, 'UTF-8');
-        $author = htmlspecialchars($authorValue, ENT_XML1, 'UTF-8');
-
         // Title (dc:title)
         $titleEl = $doc->createElementNS(self::DC_NS, 'dc:title');
         $titleEl->appendChild($doc->createTextNode($titleValue));
@@ -370,12 +365,12 @@ class OpdsFeedBuilder
             $entry->appendChild($descEl);
         }
 
-        // Summary/Content
+        // Summary/Content — raw values throughout; createTextNode owns escaping.
         $content = $doc->createElement('content');
         $content->setAttribute('type', 'text');
-        $summary = $title;
+        $summary = $titleValue;
         if (!empty($metadata['author']) && is_string($metadata['author'])) {
-            $summary .= ' by ' . htmlspecialchars($metadata['author'], ENT_XML1, 'UTF-8');
+            $summary .= ' by ' . $authorValue;
         }
         $content->appendChild($doc->createTextNode($summary));
         $entry->appendChild($content);

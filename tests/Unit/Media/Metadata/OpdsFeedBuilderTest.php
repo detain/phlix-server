@@ -65,6 +65,69 @@ class OpdsFeedBuilderTest extends TestCase
     }
 
     #[Test]
+    public function testNavigationFeedEscapesLibraryNameExactlyOnce(): void
+    {
+        $libraries = [
+            ['id' => 'lib-amp', 'name' => 'Tom & Jerry', 'type' => 'book'],
+        ];
+
+        $xml = $this->builder->buildNavigationFeed($libraries);
+
+        // Serialized feed carries the ampersand escaped ONCE by the DOM, never double.
+        $this->assertStringContainsString('Tom &amp; Jerry', $xml);
+        $this->assertStringNotContainsString('&amp;amp;', $xml);
+
+        // DOM reparse round-trips to the exact input value.
+        $reparse = new \DOMDocument();
+        $this->assertNotFalse($reparse->loadXML($xml));
+        $titles = $reparse->getElementsByTagName('title');
+        // [0] is the feed title ("Phlix Libraries"); [1] is the library entry title.
+        $this->assertSame('Tom & Jerry', $titles->item(1)?->textContent);
+
+        $contents = $reparse->getElementsByTagName('content');
+        $this->assertSame('Book library: Tom & Jerry', $contents->item(0)?->textContent);
+    }
+
+    #[Test]
+    public function testEntryTitleAndSummaryEscapeSpecialCharactersOnce(): void
+    {
+        $book = [
+            'id' => 'book-amp',
+            'name' => 'Tom & Jerry',
+            'type' => 'book',
+            'path' => '/books/tom-and-jerry.epub',
+            'metadata' => [
+                'title' => 'Tom & Jerry',
+                'author' => "Ana O'Brien & Sons",
+            ],
+        ];
+
+        $dom = new \DOMDocument();
+        $entry = $this->builder->buildEntry($book);
+        $dom->appendChild($dom->importNode($entry, true));
+        $xml = $dom->saveXML();
+        $this->assertNotFalse($xml);
+
+        // The DOM owns escaping: each special character is encoded once.
+        $this->assertStringContainsString('Tom &amp; Jerry', $xml);
+        $this->assertStringNotContainsString('&amp;amp;', $xml);
+
+        // Reparse equals input for every text leg that previously double-escaped.
+        // (libxml getElementsByTagName matches LOCAL names: dc:title -> 'title'.)
+        $reparse = new \DOMDocument();
+        $this->assertNotFalse($reparse->loadXML($xml));
+
+        $dcTitles = $reparse->getElementsByTagName('title');
+        $this->assertSame('Tom & Jerry', $dcTitles->item(0)?->textContent);
+
+        $dcCreators = $reparse->getElementsByTagName('creator');
+        $this->assertSame("Ana O'Brien & Sons", $dcCreators->item(0)?->textContent);
+
+        $contents = $reparse->getElementsByTagName('content');
+        $this->assertSame("Tom & Jerry by Ana O'Brien & Sons", $contents->item(0)?->textContent);
+    }
+
+    #[Test]
     public function testBuildAcquisitionFeedContainsEntries(): void
     {
         $libraryId = 'test-lib-123';

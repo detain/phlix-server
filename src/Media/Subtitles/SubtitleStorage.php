@@ -65,8 +65,13 @@ final class SubtitleStorage
      *
      * The content is converted to WebVTT and written to
      * `<base>/<itemId>/<lang>[.hi].vtt`. Re-storing the same (item, language,
-     * hearing-impaired) triple overwrites in place — a later download for the
-     * same track replaces rather than duplicates.
+     * hearing-impaired) triple atomically replaces the previous file — a later
+     * download for the same track replaces rather than duplicates. The write
+     * lands through the house temp-file + rename idiom (shared with
+     * {@see EmbeddedSubtitleCache::write()}) so a concurrent reader (an ffmpeg
+     * burn-in pass, a client `<track>` fetch) can only ever observe the
+     * previous complete file or the new complete one — never a partially
+     * written truncation of the destination.
      *
      * @param string       $itemId Media item UUID (a path component — sanitised).
      * @param SubtitleFile  $file   The downloaded subtitle.
@@ -91,9 +96,23 @@ final class SubtitleStorage
             . $this->fileName($file->language, $file->hearingImpaired);
 
         $vtt = WebVttConverter::toWebVtt($file->content, $file->format);
-        if (@file_put_contents($path, $vtt) === false) {
+
+        // ATOMIC write in the house idiom (mirrors EmbeddedSubtitleCache::write):
+        // a pid-scoped temp file inside the destination directory + rename, never
+        // a direct write to `$path` — the rename is what makes the new content
+        // visible, so the destination is always a complete file or the complete
+        // previous one. A failed temp write leaves the live file untouched.
+        $tmp = $dir . DIRECTORY_SEPARATOR . basename($path) . '.tmp.' . getmypid();
+        if (@file_put_contents($tmp, $vtt) === false) {
+            @unlink($tmp);
             throw new RuntimeException(
                 sprintf('Failed to write subtitle file: %s', $path),
+            );
+        }
+        if (!@rename($tmp, $path)) {
+            @unlink($tmp);
+            throw new RuntimeException(
+                sprintf('Failed to replace subtitle file: %s', $path),
             );
         }
 

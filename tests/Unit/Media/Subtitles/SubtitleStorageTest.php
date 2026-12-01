@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Media\Subtitles;
 use Phlix\Media\Subtitles\SubtitleStorage;
 use Phlix\Shared\Subtitle\SubtitleFile;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class SubtitleStorageTest extends TestCase
 {
@@ -109,5 +110,58 @@ final class SubtitleStorageTest extends TestCase
     {
         $storage = new SubtitleStorage($this->baseDir);
         $this->assertNull($storage->read($this->baseDir . '/item-1/none.vtt'));
+    }
+
+    /**
+     * Concurrent-readers pin (finding phlix-server-stream-030): store() must land
+     * through the house tmp+rename idiom — a successful write leaves NO scratch
+     * file behind, and re-storing the same triple replaces the content WHOLE, so
+     * a reader after the replace sees the entire new track, never a truncated or
+     * mixed state a direct destination write could expose mid-flight.
+     */
+    public function testStoreIsAtomicAndLeavesNoScratchFiles(): void
+    {
+        $storage = new SubtitleStorage($this->baseDir);
+
+        $path = $storage->store('item-9', $this->file('en', "WEBVTT\n\nfirst-generation\n", 'vtt'));
+        $this->assertSame([], glob(dirname($path) . '/*.tmp.*'), 'the atomic write must clean up its temp file');
+
+        $again = $storage->store('item-9', $this->file('en', "WEBVTT\n\nsecond-generation\n", 'vtt'));
+        $this->assertSame($path, $again);
+
+        $content = $storage->read($path);
+        $this->assertNotNull($content);
+        $this->assertStringContainsString('second-generation', (string) $content);
+        $this->assertStringNotContainsString('first-generation', (string) $content);
+        $this->assertSame([], glob(dirname($path) . '/*.tmp.*'));
+    }
+
+    /**
+     * All-or-nothing pin: when the temp write itself fails, the destination file
+     * MUST survive byte-identical. Blocking the pid-scoped scratch path (the same
+     * name the EmbeddedSubtitleCache::write idiom builds) with a DIRECTORY makes
+     * the temp file_put_contents fail regardless of the caller's euid; the old
+     * direct write would instead have truncated the live subtitle to nothing here.
+     */
+    public function testFailedAtomicWriteLeavesExistingFileByteIdentical(): void
+    {
+        $storage = new SubtitleStorage($this->baseDir);
+        $path = $storage->store('item-9', $this->file('en', "WEBVTT\n\nprecious\n", 'vtt'));
+        $before = $storage->read($path);
+        $this->assertNotNull($before);
+
+        $tmp = $path . '.tmp.' . getmypid();
+        mkdir($tmp);
+        try {
+            try {
+                $storage->store('item-9', $this->file('en', "WEBVTT\n\nshould-never-land\n", 'vtt'));
+                $this->fail('store() must throw when the atomic temp write fails');
+            } catch (RuntimeException) {
+                // expected: the rename never ran, so the live file is untouched.
+            }
+            $this->assertSame($before, $storage->read($path), 'a failed atomic replace must never touch the live file');
+        } finally {
+            @rmdir($tmp);
+        }
     }
 }

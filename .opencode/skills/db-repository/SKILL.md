@@ -79,18 +79,11 @@ Adds a repository / data-access class under `src/{Module}/` that wraps `Workerma
    }
    ```
 
-8. **Add private helpers at the bottom of the class.** Copy verbatim from `src/Auth/UserRepository.php:475-485`:
+8. **Add private helpers at the bottom of the class.** Mint ids by delegating to `\Phlix\Common\Uuid::v4()` — the old `sprintf` + `mt_rand` recipe is retired (S443 entropy law: ids come from a CSPRNG that `mt_srand()` cannot steer; see the Database section in AGENTS.md). Add the thin forwarder, per `src/Auth/UserRepository.php:1692-1695` (which imports `use Phlix\Common\Uuid;`), or call `Uuid::v4()` directly in new code:
    ```php
    private function generateUuid(): string
    {
-       return sprintf(
-           '%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
-           mt_rand(0, 0xffff), mt_rand(0, 0xffff),
-           mt_rand(0, 0xffff),
-           mt_rand(0, 0x0fff) | 0x4000,
-           mt_rand(0, 0x3fff) | 0x8000,
-           mt_rand(0, 0xffff), mt_rand(0, 0xffff), mt_rand(0, 0xffff)
-       );
+       return Uuid::v4();
    }
    ```
    If the table stores `metadata_json`, also copy `hydrateItem()` from `ItemRepository.php:510-519`.

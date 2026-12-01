@@ -41,9 +41,16 @@ return [
     /**
      * Sender email address for newsletters.
      *
-     * @var string
+     * No shipped default (platform-051): a placeholder like the old
+     * phlix@example.com is an address nobody controls, so enabled-but-
+     * unconfigured boxes sent campaigns that bounced silently while the
+     * queue reported them delivered. The send path now REFUSES to run while
+     * this stays unset — an operator must set a real sender address before
+     * enabling the newsletter.
+     *
+     * @var string|null
      */
-    'from_email' => 'phlix@example.com',
+    'from_email' => null,
 
     /**
      * Sender name for newsletters.

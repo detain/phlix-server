@@ -56,10 +56,52 @@ class NewsletterSender
         $this->logger = $logger;
         $this->config = array_merge([
             'batch_size' => 50,
-            'from_email' => 'phlix@example.com',
+            // No placeholder default (platform-051): see configuredFromEmail()
+            // — an unset sender refuses the send path instead of silently
+            // mailing from an address nobody controls.
+            'from_email' => null,
             'from_name' => 'Phlix Media Server',
             'max_attempts' => 3,
         ], $config);
+    }
+
+    /**
+     * The configured sender address, or null when it is unset/blank.
+     *
+     * This class's own config read is the trust boundary (platform-051): the
+     * old silent fallback to 'phlix@example.com' let enabled-but-unconfigured
+     * boxes send campaigns from an address nobody controls (RFC 2606 reserves
+     * example.com) — every message bounced while the queue reported 'sent'.
+     * A non-string or blank value counts as unset exactly like the null
+     * default: there is no placeholder address any more.
+     */
+    private function configuredFromEmail(): ?string
+    {
+        $fromEmail = $this->config['from_email'] ?? null;
+
+        return is_string($fromEmail) && $fromEmail !== '' ? $fromEmail : null;
+    }
+
+    /**
+     * Never-return refusal raised when no sender address is configured.
+     *
+     * Declared `never` so each guard site narrows {@see
+     * configuredFromEmail()}'s null arm for static analysis. The message
+     * carries the fix instruction because it lands in the campaign log on
+     * every sweep of an enabled-but-misconfigured box — refusing (rows stay
+     * 'pending', budget untouched, self-heal once configured) beats silently
+     * bouncing or burning the queue on undeliverable mail.
+     *
+     * @throws \RuntimeException Always.
+     */
+    private static function refuseUnconfiguredSender(): never
+    {
+        throw new \RuntimeException(
+            'Newsletter sending refused: newsletter.from_email is not configured. '
+            . 'Set a real sender address (config/newsletter.php or the newsletter '
+            . 'settings in the admin UI) before enabling the newsletter; queued '
+            . 'rows stay pending until then.'
+        );
     }
 
     /**
@@ -143,9 +185,19 @@ class NewsletterSender
      * @param int $batchSize Maximum number of entries to process
      *
      * @return int Number of entries processed
+     *
+     * @throws \RuntimeException When no sender address is configured — the
+     *         batch is refused BEFORE the first query (platform-051 refuse-
+     *         enable): an unconfigured send loop cannot burn attempt budget
+     *         on mail that can only bounce, and the raising sweep logs the
+     *         misconfiguration loudly until an operator sets the address.
      */
     public function processQueue(int $batchSize = 50): int
     {
+        if ($this->configuredFromEmail() === null) {
+            self::refuseUnconfiguredSender();
+        }
+
         /** @var array<array<string, mixed>> $rows */
         $rows = $this->db->query(
             "SELECT id, user_id, week_start
@@ -379,7 +431,13 @@ class NewsletterSender
 
         $userName = isset($user['username']) && is_string($user['username']) ? $user['username'] : $userEmail;
         $fromName = is_string($this->config['from_name'] ?? null) ? $this->config['from_name'] : 'Phlix Media Server';
-        $fromEmail = is_string($this->config['from_email'] ?? null) ? $this->config['from_email'] : 'phlix@example.com';
+        $fromEmail = $this->configuredFromEmail();
+        if ($fromEmail === null) {
+            // Defense in depth: processQueue() refuses the whole batch first;
+            // any direct call of this protected method stays honest too —
+            // there is no placeholder address to fall back to (platform-051).
+            self::refuseUnconfiguredSender();
+        }
 
         $wire = self::composeEmail(
             $content,
@@ -390,18 +448,79 @@ class NewsletterSender
             self::generateMimeBoundary()
         );
 
-        $result = @mail(
+        $this->dispatchMail($wire);
+
+        return true;
+    }
+
+    /**
+     * Hand the composed wire to the PHP mail() transport, refusing loudly
+     * WITH the real transport detail on failure (platform-051: the old arm
+     * raised the one opaque sentence 'Failed to send email' and discarded
+     * whatever mail() had actually reported — operators could not tell a
+     * missing MTA from a rejected recipient).
+     *
+     * error_clear_last() first so the error read after a false return can
+     * only be THIS call's: PHP surfaces mail() transport failures as a
+     * suppressed warning, and a stale last-error from unrelated code must
+     * never masquerade as the cause.
+     *
+     * @param array{envelope_to: string, subject: string, body: string, headers: string} $wire
+     *
+     * @throws \RuntimeException Always on failure, carrying the detail.
+     */
+    protected function dispatchMail(array $wire): void
+    {
+        error_clear_last();
+
+        if (!$this->transportMail($wire)) {
+            $lastError = error_get_last();
+            throw new \RuntimeException(self::mailFailureMessage($lastError));
+        }
+    }
+
+    /**
+     * The raw transport call, its own seam so dispatchMail's failure routing
+     * is unit-pinnable without an MTA (a real mail() in tests could send
+     * real mail or stall on a reachable-but-remote server — either way
+     * unhermetic). @mail's warning stays recorded for error_get_last() even
+     * under the suppression operator.
+     *
+     * @param array{envelope_to: string, subject: string, body: string, headers: string} $wire
+     */
+    protected function transportMail(array $wire): bool
+    {
+        return @mail(
             $wire['envelope_to'],
             $wire['subject'],
             $wire['body'],
             $wire['headers']
         );
+    }
 
-        if (!$result) {
-            throw new \RuntimeException('Failed to send email');
+    /**
+     * Pure composer for the mail()-failure message: the engine's recorded
+     * detail when PHP captured one, an honest no-detail sentence otherwise
+     * (the second arm stays specific — mail() returned false and the
+     * suppress-at-read window held nothing, which is itself information).
+     *
+     * Public for the unit pin; the sent-message text lands verbatim in
+     * newsletter_queue.error_message (TEXT column), so operators see the
+     * real reason per row.
+     *
+     * @param array<array-key, mixed>|null $lastError error_get_last() snapshot.
+     */
+    public static function mailFailureMessage(?array $lastError): string
+    {
+        $detail = is_array($lastError) && isset($lastError['message']) && is_string($lastError['message'])
+            ? trim($lastError['message'])
+            : '';
+
+        if ($detail !== '') {
+            return 'Failed to send newsletter email: ' . $detail;
         }
 
-        return true;
+        return 'Failed to send newsletter email: mail() returned false with no error recorded by PHP';
     }
 
     /**

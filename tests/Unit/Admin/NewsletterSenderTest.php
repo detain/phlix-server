@@ -103,10 +103,155 @@ class NewsletterSenderTest extends TestCase
     {
         $this->db->method('query')->willReturn([]);
 
-        $sender = new NewsletterSender($this->db);
+        // platform-051: the batch is refused before the first query when the
+        // sender address is unset, so the empty-queue leg now runs with a
+        // configured address (the refusal arms are pinned separately below).
+        $sender = new NewsletterSender($this->db, null, ['from_email' => 'newsletter@example.org']);
         $result = $sender->processQueue(50);
 
         $this->assertEquals(0, $result);
+    }
+
+    /**
+     * platform-051 refuse-enable: an enabled-but-unconfigured sender must
+     * raise before touching the queue — rows stay 'pending' with their
+     * attempt budget intact (self-heal once the operator sets the address),
+     * and no mail can silently bounce off a placeholder nobody controls.
+     */
+    public function testProcessQueueRefusesUnconfiguredSenderWithoutTouchingTheDatabase(): void
+    {
+        foreach (
+            [
+            'shipped default (no config)' => [],
+            'explicit null' => ['from_email' => null],
+            'blank string' => ['from_email' => ''],
+            'non-string' => ['from_email' => 42],
+            ] as $label => $config
+        ) {
+            $db = $this->createMock(Connection::class);
+            $db->expects($this->never())->method('query');
+
+            $sender = new NewsletterSender($db, null, $config);
+
+            try {
+                $sender->processQueue(50);
+                $this->fail('unconfigured sender must refuse (' . $label . ')');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString(
+                    'newsletter.from_email is not configured',
+                    $e->getMessage(),
+                    'refusal must name the fix (' . $label . ')'
+                );
+            }
+        }
+    }
+
+    /**
+     * platform-051 failure-detail rotation: the opaque 'Failed to send email'
+     * string is replaced by the pure composer pinning here — the transport
+     * detail captured next to the mail() call must survive into the raised
+     * (and queue-stored) message verbatim.
+     */
+    public function testMailFailureMessageCarriesTheTransportDetail(): void
+    {
+        $detail = 'mail(): Failed to connect to mailserver at "localhost" version 0, '
+            . 'verify your "SMTP" and "smtp_port" setting';
+
+        $message = NewsletterSender::mailFailureMessage([
+            'type' => E_WARNING,
+            'message' => $detail,
+            'file' => '/srv/phlix/src/Admin/NewsletterSender.php',
+            'line' => 393,
+        ]);
+
+        $this->assertSame('Failed to send newsletter email: ' . $detail, $message);
+    }
+
+    /**
+     * The honest fallback arm: mail() returned false with nothing recorded
+     * (a stale-error window cleared by dispatchMail's error_clear_last()),
+     * the sentence must stay specific instead of pretending at detail.
+     */
+    public function testMailFailureMessageFallsBackHonestlyWithoutRecordedDetail(): void
+    {
+        foreach (
+            [
+            'no error at all' => null,
+            'empty snapshot' => [],
+            'blank message' => ['message' => ''],
+            'whitespace message' => ['message' => "  \t "],
+            'non-string message' => ['message' => 7],
+            ] as $label => $snapshot
+        ) {
+            $message = NewsletterSender::mailFailureMessage(is_array($snapshot) ? $snapshot : null);
+
+            $this->assertSame(
+                'Failed to send newsletter email: mail() returned false with no error recorded by PHP',
+                $message,
+                'fallback arm for ' . $label
+            );
+        }
+    }
+
+    /**
+     * Wiring pin: dispatchMail must route a false transport through the
+     * composer (failOnWarning="true" keeps trigger_error out of tests, so
+     * the failure arm runs with no recorded error and pins the fallback
+     * sentence end-to-end; the detail arm itself is pure-pinned above), and
+     * a true transport must return in silence. The transport seam also
+     * proves dispatchMail never touches a real MTA here.
+     */
+    public function testDispatchMailRoutesTransportOutcomeThroughTheComposedMessage(): void
+    {
+        $failing = new class ($this->db) extends NewsletterSender {
+            /** @param array{envelope_to: string, subject: string, body: string, headers: string} $wire */
+            protected function transportMail(array $wire): bool
+            {
+                return false;
+            }
+
+            /** @param array<string, string> $wire */
+            public function expose(array $wire): void
+            {
+                $this->dispatchMail($wire);
+            }
+        };
+
+        $succeeding = new class ($this->db) extends NewsletterSender {
+            /** @param array{envelope_to: string, subject: string, body: string, headers: string} $wire */
+            protected function transportMail(array $wire): bool
+            {
+                return true;
+            }
+
+            /** @param array<string, string> $wire */
+            public function expose(array $wire): void
+            {
+                $this->dispatchMail($wire);
+            }
+        };
+
+        $wire = [
+            'envelope_to' => 'reader@example.org',
+            'subject' => 'weekly',
+            'body' => 'hello',
+            'headers' => 'From: sender@example.org',
+        ];
+
+        try {
+            $failing->expose($wire);
+            $this->fail('a false transport must raise');
+        } catch (\RuntimeException $e) {
+            $this->assertSame(
+                'Failed to send newsletter email: mail() returned false with no error recorded by PHP',
+                $e->getMessage()
+            );
+        }
+
+        // Success arm: silent return — and with error_clear_last() ahead of
+        // the seam, a stale error can never turn a delivered send into a raise.
+        $succeeding->expose($wire);
+        $this->addToAssertionCount(1);
     }
 
     public function testGetPendingCount(): void
@@ -215,7 +360,9 @@ class NewsletterSenderTest extends TestCase
                 }
             );
 
-            $sender = new class ($db) extends NewsletterSender {
+            // platform-051: processQueue refuses an unconfigured sender
+            // before the first query, so the decode legs run configured.
+            $sender = new class ($db, null, ['from_email' => 'newsletter@example.org']) extends NewsletterSender {
                 /** @var list<array{string, string}> */
                 public array $seen = [];
 

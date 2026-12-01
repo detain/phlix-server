@@ -124,19 +124,153 @@ final class Detached
     }
 
     /**
-     * Whether a detached PID is still alive (signal-0 probe, /proc fallback).
+     * Task states in /proc/<pid>/stat that prove the task has already exited.
+     *
+     * 'Z' is the exit that the historical probe could not see: the kernel
+     * keeps the task entry until its parent reaps it, so signal-0 SUCCEEDS
+     * on a corpse (phlix-server-platform-026). 'X'/'x' are the kernel's
+     * transient dead marker.
+     */
+    private const DEAD_PROCESS_STATES = ['Z', 'X', 'x'];
+
+    /**
+     * Whether a detached PID is still alive — and still the SAME process.
+     *
+     * Three arms, in order of evidential strength:
+     *
+     *  1. /proc/<pid>/stat (Linux): a state in {@see DEAD_PROCESS_STATES}
+     *     is reported DEAD even though signal-0 would answer "alive" — a
+     *     zombie under a non-reaping supervisor is an exited job, and a
+     *     tracker that believes it must never conclude death (the failure
+     *     this closes: detached captures stuck "in flight" forever);
+     *     a `$recordedStartTicks` that no longer matches the kernel's
+     *     starttime (field 22) is PID REUSE — the number now belongs to an
+     *     unrelated process, so the tracked job has died silently.
+     *  2. signal-0 probe (`posix_kill($pid, 0)`) when ext-posix is loaded.
+     *  3. `is_dir('/proc/<pid>')` otherwise.
+     *
+     * BLIND-SPOT LAW: when the stat entry cannot be read or parsed (non-Linux,
+     * hidepid mounts, a race against reap) the probe FALLS THROUGH to arms
+     * 2/3 and the recorded-start check cannot run — a missing reading is
+     * never evidence of death (fail-open on the blind spot, fail-closed on a
+     * positive zombie/reuse sighting).
+     *
+     * Callers that want reuse detection record the stamp at spawn:
+     * `Detached::startTimeTicks($pid)` immediately after `pidFromLaunch()`,
+     * persist it beside the pid, and pass it back here on every later probe.
+     * {@see FfmpegRunner::isProcessRunning()} delegates here unchanged, so
+     * the zombie arm upgrades it for free; threading the recorded stamp
+     * through its job bookkeeping is separate wiring.
+     *
+     * starttime is in clock ticks since boot. The absolute unit never
+     * matters here — the check is pure equality against the recorded value.
+     *
+     * @param int      $pid                 Process id to check.
+     * @param int|null $recordedStartTicks  starttime captured at spawn via
+     *                                      {@see startTimeTicks()}; null
+     *                                      disables the reuse check.
+     * @param string   $procBase            /proc root; a seam for stat-file
+     *                                      doubles in tests.
      *
      * @since E-12 (ported verbatim from FfmpegRunner::isProcessRunning)
+     * @since S-server-platform-17 (zombie + PID-reuse arms)
      */
-    public static function isAlive(int $pid): bool
+    public static function isAlive(int $pid, ?int $recordedStartTicks = null, string $procBase = '/proc'): bool
     {
         if ($pid <= 0) {
             return false;
         }
+
+        $stat = self::readStat($pid, $procBase);
+
+        if ($stat !== null) {
+            if (in_array($stat['state'], self::DEAD_PROCESS_STATES, true)) {
+                return false;
+            }
+
+            if ($recordedStartTicks !== null && $stat['starttime'] !== $recordedStartTicks) {
+                return false;
+            }
+
+            return true;
+        }
+
         if (function_exists('posix_kill')) {
             return posix_kill($pid, 0);
         }
 
         return is_dir('/proc/' . $pid);
+    }
+
+    /**
+     * The kernel's starttime (field 22 of /proc/<pid>/stat, clock ticks
+     * since boot) for a pid — the value to record beside the pid at spawn
+     * and hand back to {@see isAlive()} as `$recordedStartTicks`.
+     *
+     * @return int|null null whenever the stat entry is absent or untrusted;
+     *                  callers must treat that as "no reuse protection on
+     *                  this pid", never as evidence the process is dead.
+     *
+     * @since S-server-platform-17
+     */
+    public static function startTimeTicks(int $pid, string $procBase = '/proc'): ?int
+    {
+        if ($pid <= 0) {
+            return null;
+        }
+
+        $stat = self::readStat($pid, $procBase);
+
+        return $stat === null ? null : $stat['starttime'];
+    }
+
+    /**
+     * Parse the two fields of a /proc/<pid>/stat line this class depends on.
+     *
+     * Field 2 (comm) may contain spaces and parentheses, so the split point
+     * is the LAST ')' on the line; state is field 3 and starttime field 22,
+     * i.e. indexes 0 and 19 of the remainder.
+     *
+     * @return array{state: string, starttime: int}|null null for ANY
+     *         untrusted content — callers must fall back, never infer death
+     *         from a line they could not parse (blind-spot law).
+     *
+     * @since S-server-platform-17
+     */
+    public static function parseProcStat(string $contents): ?array
+    {
+        $close = strrpos($contents, ')');
+        if ($close === false || $close + 2 >= strlen($contents) || $contents[$close + 1] !== ' ') {
+            return null;
+        }
+
+        $fields = explode(' ', substr($contents, $close + 2));
+        if (count($fields) < 20) {
+            return null;
+        }
+
+        $state = $fields[0];
+        $starttime = $fields[19];
+        if (strlen($state) !== 1 || !ctype_alpha($state) || !ctype_digit($starttime)) {
+            return null;
+        }
+
+        return ['state' => $state, 'starttime' => (int) $starttime];
+    }
+
+    /**
+     * Read and parse the stat entry for a pid under a /proc root.
+     *
+     * @return array{state: string, starttime: int}|null
+     */
+    private static function readStat(int $pid, string $procBase): ?array
+    {
+        $path = rtrim($procBase, '/') . '/' . $pid . '/stat';
+        $contents = @file_get_contents($path);
+        if ($contents === false) {
+            return null;
+        }
+
+        return self::parseProcStat($contents);
     }
 }

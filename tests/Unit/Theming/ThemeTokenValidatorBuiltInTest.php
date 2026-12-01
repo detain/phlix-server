@@ -20,7 +20,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
  * {@see ThemeTokenValidator::validate()} refuses them outright. S85 needs the
  * host to be able to produce exactly those three, and the tempting shortcut —
  * `new TokenTheme(...)` straight from a constant — would have created a SECOND
- * way into `GET /api/v1/themes`, one with no sanitiser on it.
+ * way into `GET /api/v1/themes`, one with no sanitiser on it. Since the TokenTheme
+ * production law that shortcut is not merely discouraged but impossible: the
+ * constructor is private and {@see \Phlix\Theming\TokenTheme::fromValidated()}
+ * refuses every scope but the validator's (pinned by
+ * {@see ThemeTokenValidatorTest::testValidatorIsTheSoleProducerOfInstances()}).
  *
  * `validateBuiltIn()` is the narrow alternative. Two properties matter and both
  * are asserted below:

@@ -24,8 +24,13 @@ namespace Phlix\Theming;
  * for the inline style attribute surface — see
  * {@see \Phlix\Server\Http\Middleware\SecurityHeaders::contentSecurityPolicy()}.
  *
- * Instances are only ever produced by {@see ThemeTokenValidator::validate()},
- * so an instance existing is itself the proof that its tokens are safe.
+ * Instances are only ever produced by {@see ThemeTokenValidator} — the
+ * constructor is private, and the one internal opening
+ * ({@see self::fromValidated()}) refuses at runtime any caller outside the
+ * validator. An instance existing is therefore itself the proof that its
+ * tokens are safe, and that law is now enforced by the language rather than
+ * by prose: a third path (a plugin, or a future refactor) cannot mint an
+ * unchecked theme without tripping a red test.
  *
  * @package Phlix\Theming
  * @since 0.44.0
@@ -33,6 +38,11 @@ namespace Phlix\Theming;
 final class TokenTheme
 {
     /**
+     * Private by law: only {@see ThemeTokenValidator} may build instances, via
+     * {@see self::fromValidated()} below. The promoted properties are exactly
+     * the fields {@see \Phlix\Theming\ThemeTokenValidator::build()} has already
+     * checked against the payload grammar and {@see ThemeTokenAllowlist}.
+     *
      * @param string $id Stable lowercase slug, unique across the registry.
      * @param string $name Human-readable label.
      * @param bool $dark Whether the theme is dark (drives `color-scheme`).
@@ -43,7 +53,7 @@ final class TokenTheme
      * @param string|null $sourceName Canonical name of the plugin theme
      *        source that contributed this theme; null when host-registered.
      */
-    public function __construct(
+    private function __construct(
         public readonly string $id,
         public readonly string $name,
         public readonly bool $dark,
@@ -51,6 +61,46 @@ final class TokenTheme
         public readonly array $tokens,
         public readonly ?string $sourceName = null,
     ) {
+    }
+
+    /**
+     * The validator's door into an instance — nothing else's.
+     *
+     * @internal Only {@see ThemeTokenValidator::build()} may call this; the
+     *         scope check below is that law enforced, not decoration. A caller
+     *         that skipped {@see ThemeTokenValidator::validate()} would be
+     *         smuggling unchecked values into the object whose existence the
+     *         HTTP layer reads as sanitiser-proof.
+     *
+     * @param array<string, string> $tokens
+     *
+     * @throws \LogicException When called from any scope other than
+     *         {@see ThemeTokenValidator}.
+     *
+     * @since 0.44.0
+     */
+    public static function fromValidated(
+        string $id,
+        string $name,
+        bool $dark,
+        ?string $extends,
+        array $tokens,
+        ?string $sourceName = null,
+    ): self {
+        // Frame 0 describes THIS call; frame 1 is the caller's frame. Called
+        // straight from global scope there is no frame 1 at all, which correctly
+        // fails the check.
+        $producer = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2)[1]['class'] ?? null;
+
+        if ($producer !== ThemeTokenValidator::class) {
+            throw new \LogicException(
+                'TokenTheme::fromValidated() is internal to ThemeTokenValidator; produce themes '
+                . 'through ThemeTokenValidator::validate() / ::validateBuiltIn() so every '
+                . 'instance carries the validator-proof that its tokens are safe.',
+            );
+        }
+
+        return new self($id, $name, $dark, $extends, $tokens, $sourceName);
     }
 
     /**

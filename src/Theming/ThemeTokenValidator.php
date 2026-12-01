@@ -166,7 +166,9 @@ final class ThemeTokenValidator
      * host theme that bypassed the slug rule.
      *
      * It exists so {@see BuiltInThemes} does not have to construct
-     * {@see TokenTheme} directly. That keeps a single trust boundary in front
+     * {@see TokenTheme} directly — and since the constructor went private
+     * (TokenTheme production law), directly is no longer even grammatically
+     * possible outside this class. That keeps a single trust boundary in front
      * of `GET /api/v1/themes`: plugin-supplied and host-supplied token maps are
      * checked by the same grammar, against the same allowlist, so "it came from
      * the host" is never a reason a value skipped sanitising.
@@ -221,7 +223,11 @@ final class ThemeTokenValidator
         $extends = self::readExtends($payload['extends'] ?? null, $origin, $id);
         $tokens = self::readTokens($payload['tokens'] ?? null, $origin, $id);
 
-        return new TokenTheme($id, $name, $dark, $extends, $tokens, $sourceName);
+        // Single production point: TokenTheme's constructor is private, and
+        // fromValidated() refuses every other scope at runtime, so reaching
+        // this line is the only way an instance exists (S84 law, pinned by
+        // ThemeTokenValidatorTest::testValidatorIsTheSoleProducerOfInstances).
+        return TokenTheme::fromValidated($id, $name, $dark, $extends, $tokens, $sourceName);
     }
 
     /**

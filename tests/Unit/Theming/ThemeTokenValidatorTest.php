@@ -10,6 +10,12 @@ use Phlix\Theming\ThemeTokenValidator;
 use Phlix\Theming\TokenTheme;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use FilesystemIterator;
+use LogicException;
+use PhpToken;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use ReflectionMethod;
 
 /**
  * S84's security boundary.
@@ -441,5 +447,130 @@ final class ThemeTokenValidatorTest extends TestCase
             $this->assertStringContainsString('"acme-noir"', $e->getMessage());
             $this->assertStringContainsString('"--bg"', $e->getMessage());
         }
+    }
+
+    // -------------------------------------------------- production law (S84)
+
+    /**
+     * An instance existing is the proof its tokens are safe, so the language
+     * — not the prose — must keep the producer set closed. The constructor is
+     * private; `new TokenTheme(...)` outside the class is a compile-time-shaped
+     * Error for any plugin or future refactor, and the grammar census below
+     * proves no construction site exists anywhere in `src/` other than the
+     * validator's single call into the internal door.
+     */
+    public function testTokenThemeCannotBeConstructedFromOutside(): void
+    {
+        $constructor = new ReflectionMethod(TokenTheme::class, '__construct');
+
+        $this->assertTrue(
+            $constructor->isPrivate(),
+            'TokenTheme::__construct() must stay private — a public constructor is a second, '
+            . 'unpinnable production path around ThemeTokenValidator.',
+        );
+    }
+
+    /**
+     * The internal door answers to exactly one scope. Called straight from a
+     * test — the same way a rogue producer class would call it — it refuses.
+     */
+    public function testFromValidatedRefusesEveryCallerOutsideTheValidator(): void
+    {
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage('internal to ThemeTokenValidator');
+
+        TokenTheme::fromValidated('acme-noir', 'Acme Noir', true, null, ['--bg' => '#08070a'], 'acme-themes');
+    }
+
+    /**
+     * Grammar census over all of `src/`: tokenised, so docblock prose that
+     * quotes the old shapes can neither hide a real call nor impersonate one.
+     */
+    public function testValidatorIsTheSoleProducerOfInstances(): void
+    {
+        [$newTheme, $door, $themeSelf] = $this->tokenThemeProductionSites();
+
+        $this->assertSame(
+            [],
+            $newTheme,
+            'Nothing in src/ may write `new TokenTheme(...)`; themes are produced only through '
+            . 'ThemeTokenValidator::build().',
+        );
+        $this->assertSame(
+            ['Theming/ThemeTokenValidator.php'],
+            $door,
+            'TokenTheme::fromValidated() must have exactly one call site in src/: the validator '
+            . '(paths are relative to src/).',
+        );
+        $this->assertSame(
+            ['Theming/TokenTheme.php'],
+            $themeSelf,
+            'TokenTheme.php itself may contain exactly one `new self(...)`/`new static(...)`, '
+            . 'the guarded return inside fromValidated(); a second one is an unguarded door.',
+        );
+    }
+
+    /**
+     * Scans every PHP file under `src/` for live (non-comment) token sequences.
+     *
+     * @return array{0: list<string>, 1: list<string>, 2: list<string>}
+     *         [files with `new TokenTheme`-tail constructions,
+     *          files calling `::fromValidated`,
+     *          `new self|static` sites inside TokenTheme.php]
+     */
+    private function tokenThemeProductionSites(): array
+    {
+        $root = dirname(__DIR__, 3) . '/src';
+        $newTheme = [];
+        $door = [];
+        $themeSelf = [];
+
+        $walker = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+        );
+
+        foreach ($walker as $file) {
+            if (!$file->isFile() || $file->getExtension() !== 'php') {
+                continue;
+            }
+
+            $relative = str_replace(
+                DIRECTORY_SEPARATOR,
+                '/',
+                substr($file->getPathname(), strlen($root) + 1),
+            );
+
+            $significant = array_values(array_filter(
+                PhpToken::tokenize((string) file_get_contents($file->getPathname())),
+                static fn (PhpToken $token): bool => !$token->is([T_WHITESPACE, T_COMMENT, T_DOC_COMMENT]),
+            ));
+
+            for ($index = 0, $count = count($significant) - 1; $index < $count; $index++) {
+                $current = $significant[$index];
+                $next = $significant[$index + 1];
+
+                if ($current->is(T_NEW)) {
+                    if ($next->is([T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED])) {
+                        $segments = explode('\\', $next->text);
+                        $tail = strtolower((string) end($segments));
+                        if ($tail === 'tokentheme') {
+                            $newTheme[] = $relative;
+                        } elseif ($relative === 'Theming/TokenTheme.php' && ($tail === 'self' || $tail === 'static')) {
+                            $themeSelf[] = $relative;
+                        }
+                    }
+                }
+
+                if (
+                    $current->is(T_DOUBLE_COLON)
+                    && $next->is(T_STRING)
+                    && strtolower($next->text) === 'fromvalidated'
+                ) {
+                    $door[] = $relative;
+                }
+            }
+        }
+
+        return [$newTheme, $door, $themeSelf];
     }
 }

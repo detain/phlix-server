@@ -69,7 +69,10 @@ namespace Phlix\Theming;
  *
  * {@see all()} runs each payload through
  * {@see ThemeTokenValidator::validateBuiltIn()} rather than calling
- * `new TokenTheme(...)` directly. That is deliberate: it means **no theme
+ * `new TokenTheme(...)` directly — and after the TokenTheme production law
+ * that is the ONLY option: the constructor is private and the validator's
+ * internal door ({@see TokenTheme::fromValidated()}) answers to no other
+ * scope. That is deliberate: it means **no theme
  * reaches the HTTP surface without having passed the S84 validator**, plugin or
  * built-in alike, so the endpoint has exactly one trust boundary instead of
  * two. All 159 values below satisfy the grammar today; the check exists so that

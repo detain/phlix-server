@@ -64,7 +64,25 @@ class PlaybackController
     /** @var \Phlix\Dlna\PlayToManager|null DLNA play-to manager for renderer sessions */
     private ?\Phlix\Dlna\PlayToManager $playToManager;
 
-    /** @var array<string, string> Map of sessionId:mediaItemId -> eventId for playback tracking */
+    /**
+     * Upper bound for {@see $playbackEventIds} (phlix-server-auth-044).
+     *
+     * Entries normally leave via the stop path or the session-end hook
+     * registered in the constructor; this cap bounds the residue of the
+     * blind {@see SessionManager::endAllUserSessions()} path, which deletes
+     * rows without naming the sessions it removed and therefore cannot
+     * notify. It sits with the estate's other resident-map ceilings
+     * (AccessScheduleService 512, AuthManager LRU): keys are
+     * `uuid:uuid` + a uuid value, so the full map costs well under 100 KB
+     * per worker.
+     */
+    public const MAX_TRACKED_PLAYBACK_EVENTS = 1024;
+
+    /**
+     * @var array<string, string> Map of sessionId:mediaItemId -> eventId for
+     *      playback tracking. Bounded by {@see self::MAX_TRACKED_PLAYBACK_EVENTS}
+     *      and cleared per-session when SessionManager ends a session.
+     */
     private array $playbackEventIds = [];
 
     /**
@@ -103,6 +121,14 @@ class PlaybackController
         $this->eventDispatcher = $eventDispatcher;
         $this->statsCollector = $statsCollector;
         $this->playToManager = $playToManager;
+
+        // S-auth-34 (phlix-server-auth-044): when a session ends (logout or
+        // the stale sweep) its abandoned plays can never send the stop
+        // request, so drop their dedupe entries with the session instead of
+        // leaking them for the life of the resident worker.
+        $sessionManager->onSessionEnded(function (string $sessionId): void {
+            $this->clearEventsForSession($sessionId);
+        });
     }
 
     /**
@@ -121,6 +147,28 @@ class PlaybackController
     private function createDefaultLogger(): StructuredLogger
     {
         return LoggerFactory::get(LogChannels::SESSION);
+    }
+
+    /**
+     * Drop every tracked stats-event id belonging to one session.
+     *
+     * S-auth-34 (phlix-server-auth-044): registered as a session-end
+     * listener in the constructor. An abandoned play never reaches
+     * {@see dispatchPlaybackStopped()}, so without this its entry would ride
+     * the resident worker's memory until the map's cap evicted it.
+     *
+     * @param string $sessionId Session whose entries should be cleared.
+     *
+     * @return void
+     */
+    public function clearEventsForSession(string $sessionId): void
+    {
+        $prefix = $sessionId . ':';
+        foreach (array_keys($this->playbackEventIds) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->playbackEventIds[$key]);
+            }
+        }
     }
 
     /**
@@ -788,6 +836,17 @@ class PlaybackController
                 $deviceId
             );
             $key = $sessionId . ':' . $mediaItemId;
+            // S-auth-34 (phlix-server-auth-044): at the ceiling, evict the
+            // oldest tracked play — the longest-lived entries are the
+            // likeliest to belong to abandoned sessions the sweep has not
+            // caught yet. One eviction per insert keeps the map inside the
+            // cap without a scan.
+            if (count($this->playbackEventIds) >= self::MAX_TRACKED_PLAYBACK_EVENTS) {
+                $oldest = array_key_first($this->playbackEventIds);
+                if ($oldest !== null) {
+                    unset($this->playbackEventIds[$oldest]);
+                }
+            }
             $this->playbackEventIds[$key] = $eventId;
         }
 

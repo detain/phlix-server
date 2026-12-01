@@ -46,6 +46,9 @@ class SessionManager
     /** @var StructuredLogger Application logger for session events */
     private StructuredLogger $logger;
 
+    /** @var list<callable(string): void> Listeners notified when a session ends */
+    private array $sessionEndListeners = [];
+
     /**
      * Create a new SessionManager instance.
      *
@@ -372,6 +375,46 @@ class SessionManager
         unset($this->activeSessions[$sessionId]);
 
         $this->logger->info('Session ended', ['session_id' => $sessionId]);
+
+        // phlix-server-auth-044: tell owners of resident per-session state
+        // (registered via onSessionEnded) that this session is gone.
+        $this->notifySessionEnded($sessionId);
+    }
+
+    /**
+     * Register a listener notified when a session ends.
+     *
+     * Fires on both death paths this class can name sessions for: an explicit
+     * {@see self::endSession()} and the idle sweep in
+     * {@see self::cleanupStaleSessions()} — the latter is the death
+     * certificate of ABANDONED sessions (closed tab, dropped network, crashed
+     * client): none of them ever sends the stop request, so per-session
+     * in-memory state can only be reclaimed through this hook. The blind
+     * {@see self::endAllUserSessions()} DELETE cannot name the rows it
+     * removes, so it does not notify; state it leaves behind must be bounded
+     * by its owner (phlix-server-auth-044: PlaybackController caps its map).
+     *
+     * @param callable(string): void $listener Receives the ended session UUID.
+     *
+     * @return void
+     */
+    public function onSessionEnded(callable $listener): void
+    {
+        $this->sessionEndListeners[] = $listener;
+    }
+
+    /**
+     * Fan out a session-end notification to every registered listener.
+     *
+     * @param string $sessionId Session UUID that just ended.
+     *
+     * @return void
+     */
+    private function notifySessionEnded(string $sessionId): void
+    {
+        foreach ($this->sessionEndListeners as $listener) {
+            $listener($sessionId);
+        }
     }
 
     /**
@@ -475,6 +518,15 @@ class SessionManager
             );
 
             $this->logger->info('Cleaned up stale sessions', ['count' => $count]);
+
+            // phlix-server-auth-044: the sweep reclaims abandoned sessions;
+            // notify per-id so resident per-session state is dropped with
+            // them. Ids ride in as strings (CHAR(36) UUIDs) but driver mode
+            // may hand back ints — cast to the client-supplied string form;
+            // an id no listener knows simply clears nothing.
+            foreach ($ids as $id) {
+                $this->notifySessionEnded((string) $id);
+            }
         }
 
         return $count;

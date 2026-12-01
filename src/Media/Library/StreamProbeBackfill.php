@@ -47,9 +47,11 @@ use Psr\Log\LoggerInterface;
  *   rows would fail identically forever, where retrying only burns one ~1s
  *   blocking ffprobe per request for nothing. The two reachable shapes were
  *   reproduced against real MySQL 8.0: err 1366, from an 11-byte `language` tag
- *   cut mid-character by {@see MediaScanner::streamLanguage()}'s BYTE-wise
- *   `substr($lang, 0, 10)`; and err 1054 on an un-migrated schema, which fails
- *   for EVERY item at once. (Err 1406 is NOT reachable from here — `title` and
+ *   cut mid-character by {@see MediaScanner::streamLanguage()}'s former BYTE-wise
+ *   `substr($lang, 0, 10)`; the method has since been fixed to character-wise
+ *   `mb_substr` (AGENTS.md law), but legacy rows may still carry byte-cut values
+ *   and the reproduction vectors stay pinned; and err 1054 on an un-migrated
+ *   schema, which fails for EVERY item at once. (Err 1406 is NOT reachable from here — `title` and
  *   `language` are both truncated to their column widths before the INSERT.)
  *   It is NOT stamped when the write fails TRANSIENTLY (deadlock, lock-wait
  *   timeout, lost connection, connection pool exhausted): the rollback leaves

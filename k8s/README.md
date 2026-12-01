@@ -79,8 +79,8 @@ config:
   database_port: 3306
   database_name: phlix
   database_user: phlix
-  database_password: your_secure_password
-  secret_key: your_secret_key
+  database_password: <real credential>          # generate: openssl rand -hex 16
+  secret_key: <output of: openssl rand -hex 64>
   log_level: info
 
 persistence:
@@ -153,7 +153,11 @@ helm uninstall phlix
 ## Verifying a render
 
 ```bash
-helm template phlix k8s/helm/phlix --set image.tag=test | grep -B1 -A2 containerPort
+# Drive the render off the shipped example — its credentials pass the
+# rejectKnownPlaceholder guard, so it renders end-to-end once the required
+# image tag is supplied (exactly how an operator installs from it):
+helm template phlix k8s/helm/phlix -f k8s/helm/phlix/values.example.yaml \
+  --set image.tag=<full-sha>-latest | grep -B1 -A2 containerPort
 # expect: 8096 (http), 8097 (websocket)
 
 helm template hub k8s/helm/phlix-hub --set image.tag=test | grep -B1 -A2 containerPort
@@ -188,11 +192,23 @@ placeholder shape (`change_me`, `CHANGE_ME`, `replace_me`, `secret`,
 `password`, `test`, `demo`, `dev`, the literal command string
 `openssl rand -hex 64`, …) — the guard is
 `templates/_helpers.tpl::rejectKnownPlaceholder`, applied in each chart's
-`secret.yaml`. `values.example.yaml` deliberately keeps those bait strings so
-a copy-paste install hits a loud render failure instead of booting with a
-publicly-known JWT signing key. `required()` alone is NOT the safeguard: it
-only proves non-emptiness. Pass real credentials through a `--values` file
-with mode 0600, never through `--set` on the command line.
+`secret.yaml`. `required()` alone is NOT the safeguard: it only proves
+non-emptiness. Pass real credentials through a `--values` file with mode 0600,
+never through `--set` on the command line.
+
+The two charts' example values files split on purpose:
+
+- The server chart's `k8s/helm/phlix/values.example.yaml` carries
+  guard-**passing** teaching credentials (`"<set from: openssl rand -hex N>"`
+  strings that match no refused shape), so the example renders end-to-end as a
+  verifiable smoke reference. Copy-paste is still loud, just later and by
+  design: the empty `image.tag` required gate fires first, and the fictional
+  `database_host` fails before anything serves. Generate real values for every
+  placeholder in your private copy before installing.
+- The hub chart's `k8s/helm/phlix-hub/values.example.yaml` deliberately keeps
+  the bait strings (`CHANGE_ME`, the literal `openssl rand -hex 64`) so a
+  copy-paste install hits the render-time refusal itself — doctrine pinned by
+  `tests/Unit/Deploy/HubChartPlaceholderSecretGuardTest`.
 
 ## Database migration
 

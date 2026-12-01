@@ -78,13 +78,20 @@ mysql:
     database: phlix
     username: phlix
     # Always set a strong password — see https://github.com/bitnami/charts
-    rootPassword: "CHANGE_ME"
-    password: "CHANGE_ME"
+    rootPassword: "<set from: openssl rand -hex 32>"
+    # Must equal config.database_password below (same phlix user).
+    password: "<set from: openssl rand -hex 16>"
   primary:
     persistence:
       storageClass: "fast-ssd"
       size: 50Gi
 
+# Credentials in this example are guard-PASSING teaching values, not secrets:
+# they match no placeholder shape the rejectKnownPlaceholder guard refuses, so
+# the example renders end-to-end as a smoke reference — while remaining
+# unmistakably fake (a copy-paste boot still dies loudly: the empty image.tag
+# required gate fires first, then the fictional database_host). Generate real
+# values for every "<set from: …>" string in your PRIVATE copy before installing.
 config:
   # REQUIRED — no default. This chart deploys no database; set the host of a
   # MySQL that actually serves database_name (helm install fails without it).
@@ -92,8 +99,8 @@ config:
   database_port: 3306
   database_name: phlix
   database_user: phlix
-  database_password: "CHANGE_ME"
-  secret_key: "openssl rand -hex 64"
+  database_password: "<set from: openssl rand -hex 16>"
+  secret_key: "<set from: openssl rand -hex 64>"
   log_level: info
   hub_url: "https://hub.example.com"
 

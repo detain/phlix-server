@@ -147,11 +147,15 @@ verification:
     ssh "$DEPLOY_SSH" 'code=$(curl -sS -o /dev/null --max-time 10 -w "%{http_code}" http://127.0.0.1:8098/) || exit 1; [ "$code" = 400 ] || { echo "expected 400 from :8098/ (WS worker down?), got $code" >&2; exit 1; }'
 
   # HTTP API health (different worker; the external health surface).
-  # Expects 200 with {"status":"ok",...}.
+  # Expects 200 with "status": "ok" — note the SPACE after the colon: the route
+  # (src/Server/Core/Application.php, GET /health) renders through
+  # Response::json(), which encodes with JSON_PRETTY_PRINT. The grep tolerates
+  # the spacing; do NOT "correct" it back to the compact form — that can never
+  # match the real wire bytes.
   http_health: |
     : "${DEPLOY_HOST:?set DEPLOY_HOST to the reachable deploy host}"
     body=$(curl -sS -f --max-time 10 "http://$DEPLOY_HOST:8096/health") || exit 1
-    grep -q '"status":"ok"' <<<"$body" || { echo "unexpected /health body: $body" >&2; exit 1; }
+    grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' <<<"$body" || { echo "unexpected /health body: $body" >&2; exit 1; }
 
   # HAProxy stats — loopback-bound, so fetched ON the deploy host via ssh.
   # -f fails on any HTTP >= 400; refused/timeout fails on curl's exit code.

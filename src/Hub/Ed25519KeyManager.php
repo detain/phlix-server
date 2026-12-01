@@ -36,16 +36,36 @@ use RuntimeException;
  * kid resolution materializes the keypair on demand ({@see getKid()}), so a
  * time-derived id can never be minted.
  *
+ * Concurrency (devices-010): the check-create-load sequence in
+ * {@see getOrCreateKeyPair()} and the overwrite in {@see rotate()} run under
+ * an exclusive flock on a sibling {@code <key-path>.lock} file, with the
+ * existence re-check performed INSIDE the lock. Pre-cure, two processes that
+ * both observed a missing key file would each generate a keypair and
+ * rename-clobber the file, so the loser kept serving a kid that no longer
+ * existed on disk — silently de-anchoring its hub pairing and JWKS identity.
+ * Locking a sibling (not the key file itself) because the key is
+ * rename-replaced and its inode turns over mid-write; the lock file's inode is
+ * stable, so flock serializes exactly the writers.
+ *
  * @package Phlix\Hub
  * @since 0.11.0
  */
 final class Ed25519KeyManager
 {
+    /** @var int Default ceiling (seconds) to wait for the exclusive key-file lock */
+    private const KEY_LOCK_TIMEOUT_SECONDS = 5;
+
+    /** @var int Poll interval (microseconds) between non-blocking lock attempts */
+    private const KEY_LOCK_POLL_MICROSECONDS = 200;
+
     /** @var string Path to the PEM-encoded private key file */
     private string $keyPath;
 
     /** @var string|null kid resolved once from the key's public half (deterministic fingerprint) */
     private ?string $kid = null;
+
+    /** @var float Seconds this instance waits for the key-file lock before failing loud */
+    private float $lockTimeoutSeconds;
 
     /**
      * Resolve where the hub identity keypair lives (SH-019).
@@ -112,37 +132,60 @@ final class Ed25519KeyManager
      *                       private key is stored (or will be written).
      *                       New callers should pass
      *                       {@see self::resolveKeyPath()} (SH-019).
+     * @param float  $lockTimeoutSeconds Ceiling for waiting on the exclusive
+     *                       key-file lock (devices-010) before
+     *                       create/rotate fails loud. The default is ample
+     *                       for the sub-millisecond critical section; tests
+     *                       shorten it to probe the contention path.
      */
-    public function __construct(string $keyPath)
+    public function __construct(string $keyPath, float $lockTimeoutSeconds = self::KEY_LOCK_TIMEOUT_SECONDS)
     {
         $this->keyPath = $keyPath;
+        $this->lockTimeoutSeconds = $lockTimeoutSeconds;
     }
 
     /**
      * Returns the current keypair, creating one if the key file does
      * not yet exist.
      *
+     * The existence check and the create-or-load decision run inside the
+     * exclusive key-file lock (devices-010): a caller that queued for the
+     * lock re-checks the file after acquiring it, so a key materialized by a
+     * sibling process while this call waited is LOADED, never regenerated
+     * over.
+     *
      * @return KeyPair The current 32-byte secret / 32-byte public keypair.
      *
-     * @throws RuntimeException If the key file exists but cannot be read.
+     * @throws RuntimeException If the key file exists but cannot be read, or
+     *                          the key-file lock cannot be acquired in time.
      */
     public function getOrCreateKeyPair(): KeyPair
     {
-        if (file_exists($this->keyPath)) {
-            return $this->loadKeyPair();
-        }
+        return $this->withKeyLock(function (): KeyPair {
+            // Re-check INSIDE the lock (the TOCTOU close): a sibling process
+            // may have created the key while this call queued for it.
+            if (file_exists($this->keyPath)) {
+                return $this->loadKeyPair();
+            }
 
-        return $this->generateAndStoreKeyPair();
+            return $this->generateAndStoreKeyPair();
+        });
     }
 
     /**
      * Generates a fresh keypair, persists it to disk, and returns it.
      *
+     * Runs under the exclusive key-file lock (devices-010) so a concurrent
+     * create/load can never observe or clobber the rename half-finished.
+     *
      * @return KeyPair The newly generated keypair.
+     *
+     * @throws RuntimeException If the key-file lock cannot be acquired in
+     *                          time, or the key file cannot be written.
      */
     public function rotate(): KeyPair
     {
-        return $this->generateAndStoreKeyPair();
+        return $this->withKeyLock(fn(): KeyPair => $this->generateAndStoreKeyPair());
     }
 
     /**
@@ -198,11 +241,72 @@ final class Ed25519KeyManager
     }
 
     /**
+     * Run {@code $op} while holding the exclusive lock on the key file.
+     *
+     * Locks a sibling {@code <key-path>.lock} file — the key itself is
+     * rename-replaced, so its inode turns over mid-write and cannot carry a
+     * stable lock; the sibling's inode does not.
+     *
+     * Acquisition polls LOCK_EX|LOCK_NB until the instance ceiling instead of
+     * issuing one blocking flock(): a plain blocking lock would hand an
+     * unbounded wait to the Workerman/Swoole event workers these controllers
+     * run on (house precedent: TraktApi / ProbeCache). The protected section
+     * is a keygen plus an atomic rename — sub-millisecond — so the poll only
+     * ever waits out a contention tail. Exceeding the ceiling fails loud:
+     * acting without the lock is the very race this method exists to close.
+     *
+     * @param callable(): KeyPair $op Critical section (check-create-load or generate).
+     *
+     * @return KeyPair Whatever $op produced under the lock.
+     *
+     * @throws RuntimeException If the lock file cannot be opened, or the lock
+     *                          cannot be acquired within $lockTimeoutSeconds.
+     */
+    private function withKeyLock(callable $op): KeyPair
+    {
+        $lockPath = $this->keyPath . '.lock';
+        $dir = dirname($lockPath);
+        if (!is_dir($dir)) {
+            // 0700: the private-dir law applies to the lock's home too (it
+            // is created before the key generator's own mkdir belt can run).
+            @mkdir($dir, 0700, true);
+        }
+
+        $handle = @fopen($lockPath, 'c');
+        if ($handle === false) {
+            throw new RuntimeException('Failed to open Ed25519 key lock file: ' . $lockPath);
+        }
+
+        $deadline = microtime(true) + $this->lockTimeoutSeconds;
+        while (!@flock($handle, LOCK_EX | LOCK_NB)) {
+            if (microtime(true) >= $deadline) {
+                fclose($handle);
+                throw new RuntimeException('Timed out acquiring Ed25519 key lock: ' . $lockPath);
+            }
+            usleep(self::KEY_LOCK_POLL_MICROSECONDS);
+        }
+
+        try {
+            return $op();
+        } finally {
+            @flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+    }
+
+    /**
      * Generates a new Ed25519 keypair and stores it in PEM format.
+     *
+     * Only ever reached through {@see withKeyLock()} (devices-010). After the
+     * atomic rename the key is re-read and its kid compared against the
+     * freshly memoized one, so the id this instance serves can never drift
+     * from the bytes on disk — the rename-win belt the step calls for, on top
+     * of the lock that prevents the race.
      *
      * @return KeyPair The newly generated keypair.
      *
-     * @throws RuntimeException If the key file cannot be written.
+     * @throws RuntimeException If the key file cannot be written, or the
+     *                          stored key does not match the generated one.
      */
     private function generateAndStoreKeyPair(): KeyPair
     {
@@ -223,6 +327,15 @@ final class Ed25519KeyManager
         }
 
         $this->writePrivateKeyAtomically($pem, $dir);
+
+        // Rename-win re-verification: we hold the key lock, so the bytes now
+        // on disk must be exactly what this call generated. An out-of-band
+        // writer that swapped the file mid-window fails loud here instead of
+        // leaving a memoized kid pointing at a key that no longer exists.
+        $diskKid = $this->extractKidFromPublicKey($this->loadKeyPair()->publicKey);
+        if ($diskKid !== $this->kid) {
+            throw new RuntimeException('Ed25519 key file does not match the generated keypair: ' . $this->keyPath);
+        }
 
         return $keyPair;
     }

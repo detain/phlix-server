@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Hub\Ed25519KeyManager;
 use Phlix\Hub\KeyPair;
+use RuntimeException;
+use Throwable;
 
 class Ed25519KeyManagerTest extends TestCase
 {
@@ -98,6 +100,205 @@ class Ed25519KeyManagerTest extends TestCase
         $this->assertNotEquals($original->publicKey, $rotated->publicKey);
         $this->assertEquals(64, strlen($rotated->secretKey));
         $this->assertEquals(32, strlen($rotated->publicKey));
+    }
+
+    // ---------------------------------------------------------------------
+    // devices-010 — TOCTOU close: the check-create-load sequence and the
+    // rotate overwrite run under an exclusive flock on <key-path>.lock, with
+    // the existence re-check inside the lock. The holdout pins below reddened
+    // against the pre-cure manager (it neither took the lock nor failed loud:
+    // it created/overwrote the key file straight through a foreign lock
+    // holder), and green against the locked one.
+    // ---------------------------------------------------------------------
+
+    /**
+     * Holdout pin, create path: while a foreign process holds the key lock, a
+     * manager must queue behind it — waiting out its ceiling and failing
+     * loud — and must NOT leave a key file behind. Pre-cure, the manager
+     * ignored the lock entirely: it checked existence, generated, and renamed
+     * the key into place right through the holder (the exact double-create
+     * race that clobbers a sibling's freshly stored key).
+     */
+    public function test_get_or_create_waits_behind_the_key_lock_instead_of_racing_it(): void
+    {
+        $manager = new Ed25519KeyManager($this->keyPath, 0.2);
+
+        $lockHandle = @fopen($this->keyPath . '.lock', 'c');
+        $this->assertIsResource($lockHandle, 'test must be able to open the lock file first');
+        $this->assertTrue(flock($lockHandle, LOCK_EX | LOCK_NB), 'test must win the lock before the manager runs');
+
+        $thrown = null;
+        try {
+            $manager->getOrCreateKeyPair();
+        } catch (RuntimeException $e) {
+            $thrown = $e;
+        } finally {
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
+        }
+
+        clearstatcache(false, $this->keyPath);
+        $this->assertNotNull($thrown, 'a locked-out create must fail loud, not act unsynchronized');
+        $this->assertStringContainsString('Ed25519 key lock', $thrown->getMessage());
+        $this->assertFileDoesNotExist(
+            $this->keyPath,
+            'a manager that never held the key lock must never touch the key file (the TOCTOU close)'
+        );
+    }
+
+    /**
+     * Holdout pin, rotate path: rotation is a whole-key overwrite, so it is
+     * serialized by the same lock. With a foreign holder active, rotate must
+     * fail loud and leave the stored key bytes untouched; pre-cure it
+     * rename-clobbered an existing key while another writer held the lock.
+     */
+    public function test_rotate_refuses_to_replace_the_key_while_the_lock_is_held(): void
+    {
+        $manager = new Ed25519KeyManager($this->keyPath);
+        $original = $manager->getOrCreateKeyPair();
+        $originalPem = (string) file_get_contents($this->keyPath);
+
+        $lockHandle = @fopen($this->keyPath . '.lock', 'c');
+        $this->assertIsResource($lockHandle, 'test must be able to open the lock file');
+        $this->assertTrue(
+            flock($lockHandle, LOCK_EX | LOCK_NB),
+            'test must win the lock (held by the just-finished create, so this is uncontended)'
+        );
+
+        $thrown = null;
+        try {
+            (new Ed25519KeyManager($this->keyPath, 0.2))->rotate();
+        } catch (RuntimeException $e) {
+            $thrown = $e;
+        } finally {
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
+        }
+
+        clearstatcache(false, $this->keyPath);
+        $this->assertNotNull($thrown, 'a locked-out rotation must fail loud, not overwrite unsynchronized');
+        $this->assertStringContainsString('Ed25519 key lock', $thrown->getMessage());
+        $this->assertSame(
+            $originalPem,
+            (string) file_get_contents($this->keyPath),
+            'a held-out rotation must leave the stored key bytes untouched'
+        );
+        $this->assertSame($original->secretKey, $manager->getCurrentPrivateKey());
+    }
+
+    /**
+     * The two-process race pin: three managers in separate OS processes boot
+     * against an ABSENT key file and must converge on one key and one kid —
+     * the served kid equal to the independent fingerprint of the key on disk.
+     * Children park on a start-file so they cross into the create path within
+     * the same microsecond window (the pre-cure overlap where each generated
+     * its own pair and rename-clobbered the loser's). This pin demonstrates
+     * convergence; the deterministic serialization law is pinned red-first by
+     * the two holdout pins above (a free-running race cannot be measured from
+     * red reliably on this machine's scheduler).
+     */
+    public function test_concurrent_managers_converge_on_the_disk_key(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            $this->markTestSkipped('pcntl/posix are required for the forked-manager race harness.');
+        }
+
+        $childCount = 3;
+        $pids = [];
+        $readyFiles = [];
+        $resultFiles = [];
+        $startFile = $this->tmpDir . '/start-gun';
+
+        for ($i = 0; $i < $childCount; $i++) {
+            $readyFiles[$i] = $this->tmpDir . '/ready-' . $i;
+            $resultFiles[$i] = $this->tmpDir . '/kid-' . $i;
+
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                self::fail('pcntl_fork failed for the race harness');
+            }
+
+            if ($pid === 0) {
+                // Child: announce readiness, spin for the gun, then race into
+                // kid resolution. Never return to PHPUnit state.
+                file_put_contents($readyFiles[$i], '1');
+                while (true) {
+                    clearstatcache(false, $startFile);
+                    if (file_exists($startFile)) {
+                        break;
+                    }
+                    usleep(50);
+                }
+
+                try {
+                    $kid = (new Ed25519KeyManager($this->keyPath))->getKid();
+                    file_put_contents($resultFiles[$i], $kid);
+                } catch (Throwable $t) {
+                    file_put_contents($resultFiles[$i], 'ERR-' . $t->getMessage());
+                }
+                posix_kill(posix_getpid(), SIGKILL);
+            }
+
+            $pids[] = $pid;
+        }
+
+        try {
+            foreach ($readyFiles as $ready) {
+                $deadline = microtime(true) + 10.0;
+                while (true) {
+                    clearstatcache(false, $ready);
+                    if (file_exists($ready)) {
+                        break;
+                    }
+                    $this->assertLessThan(
+                        $deadline,
+                        microtime(true),
+                        'a child never reached its ready barrier: ' . $ready
+                    );
+                    usleep(500);
+                }
+            }
+
+            // Gun: every child is parked on the start-file check.
+            touch($startFile);
+
+            $status = 0;
+            foreach ($pids as $pid) {
+                pcntl_waitpid($pid, $status);
+            }
+
+            $kids = [];
+            foreach ($resultFiles as $file) {
+                $this->assertFileExists($file, 'every child must record an outcome');
+                $kids[] = (string) file_get_contents($file);
+            }
+            foreach ($kids as $kid) {
+                $this->assertStringStartsNotWith('ERR-', $kid, 'a racing manager errored: ' . $kid);
+            }
+
+            $this->assertCount(
+                1,
+                array_unique($kids),
+                'every manager process must serve the SAME kid, not its own generation'
+            );
+
+            $diskKid = self::fingerprintKid(
+                sodium_crypto_sign_publickey_from_secretkey(
+                    self::secretFromNativePem((string) file_get_contents($this->keyPath))
+                )
+            );
+            $this->assertSame(
+                $diskKid,
+                $kids[0],
+                'the served kid must be the fingerprint of the key that is actually on disk'
+            );
+        } finally {
+            $status = 0;
+            foreach ($pids as $pid) {
+                posix_kill($pid, SIGKILL);
+                pcntl_waitpid($pid, $status);
+            }
+        }
     }
 
     public function test_getPublicKeyJwk_returns_valid_structure(): void

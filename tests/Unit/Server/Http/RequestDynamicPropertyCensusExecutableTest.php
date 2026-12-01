@@ -1494,7 +1494,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   StreamUrlScrubberTest.php) -- that inflation is not baked in here
     //   (SRV-4.1 law). Reads/writes denominators untouched: this commit
     //   moves no $request-> line (2210 -> 2216).
-    private const EXPECTED_PHP_FILES = 2216;
+    // Staircase continued -- S-server-stream-05 r2 (2026-12-01). +2: the
+    //   two LiveTv files the library-16 note above named as foreign
+    //   untracked WIP are now TRACKED (src/LiveTv/StreamUrlScrubber.php +
+    //   tests/Unit/LiveTv/StreamUrlScrubberTest.php, landed at 0d33138a);
+    //   this commit discharges that SRV-4.1 deferral. File-count only
+    //   (2216 -> 2218; tracked set and shared-tree disk walk both measure
+    //   2218 at this tip, r2's guard run red on
+    //   testTheEstateFileCountIsPinned alone: "2218 is identical to
+    //   2216"). Reads/writes denominators untouched: no $request-> line
+    //   moved (the scrubber never touches Request roots).
+    private const EXPECTED_PHP_FILES = 2218;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

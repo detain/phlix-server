@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Stats;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Process\Bounded;
+use Phlix\Common\Process\BoundedResult;
 use Phlix\Media\Library\MediaItemShaper;
 use Phlix\Stats\StatsCollector;
 use Phlix\Stats\StorageSnapshotHelper;
 use ReflectionClass;
+use ReflectionMethod;
 use Workerman\MySQL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -395,5 +398,262 @@ class StorageSnapshotHelperTest extends TestCase
 
             $this->assertSame($expectedCounts, $actualCounts, 'vector ' . json_encode($row));
         }
+    }
+
+    // ------------------------------------------------------------------
+    // S-metadata-13 (finding phlix-server-metadata-040): every `du` leg runs
+    // under a deadline, and each failure mode is reported as a failure —
+    // never as the zero that a snapshot would have recorded as fact.
+    // ------------------------------------------------------------------
+
+    /**
+     * Apparent bytes seeded into the temp vault's movie folder — a real du
+     * leg must measure at least this much.
+     */
+    private const SEEDED_BYTES = 8192;
+
+    /**
+     * Classification vectors for duBytesFromResult(): the outcome of spawning
+     * one leg ⇒ the byte count it may contribute (null = failure).
+     *
+     * @return array<string, array{0: BoundedResult|null, 1: int|null}>
+     */
+    public static function duLegClassificationProvider(): array
+    {
+        return [
+            'spawn never started' => [null, null],
+            'deadline fired mid-scan' => [new BoundedResult(-1, '', 'Terminated', true), null],
+            'non-zero exit, clean line' => [new BoundedResult(1, "9\t/tv\n", 'denied', false), null],
+            'error text where a count belongs' => [new BoundedResult(0, "du: cannot access\n", '', false), null],
+            'empty stdout is not a zero' => [new BoundedResult(0, '', '', false), null],
+            'digits not tab-terminated' => [new BoundedResult(0, '12abc', '', false), null],
+            'genuine zero line stays a zero' => [new BoundedResult(0, "0\t/movies\n", '', false), 0],
+            'healthy measured line parses' => [new BoundedResult(0, "12345\t/movies\n", '', false), 12345],
+        ];
+    }
+
+    #[DataProvider('duLegClassificationProvider')]
+    public function test_du_leg_is_classified_parse_before_cast(?BoundedResult $result, ?int $expected): void
+    {
+        $classify = new ReflectionMethod(StorageSnapshotHelper::class, 'duBytesFromResult');
+
+        $this->assertSame(
+            $expected,
+            $classify->invoke(null, $result, '/vault1/movies'),
+            'A failed du leg must be reported as a failure, never as a fabricated byte count.'
+        );
+    }
+
+    public function test_du_leg_on_a_missing_directory_fails_rather_than_reporting_zero(): void
+    {
+        $du = new ReflectionMethod(StorageSnapshotHelper::class, 'duDirectoryBytes');
+
+        $this->assertNull(
+            $du->invoke(null, '/phlix-no-such-vault-' . bin2hex(random_bytes(6))),
+            'A real du that cannot reach its argument must fail the leg, not cast to 0.'
+        );
+    }
+
+    public function test_real_du_leg_measures_a_seeded_temp_directory(): void
+    {
+        $du = new ReflectionMethod(StorageSnapshotHelper::class, 'duDirectoryBytes');
+
+        $root = $this->makeTempVault();
+        try {
+            $bytes = $du->invoke(null, $root . '/movies');
+            $this->assertIsInt($bytes);
+            $this->assertGreaterThanOrEqual(self::SEEDED_BYTES, $bytes);
+        } finally {
+            $this->removeTempTree($root);
+        }
+    }
+
+    /**
+     * The du leg spawns through Bounded::run with DU_TIMEOUT_SECONDS; this
+     * proves that call shape actually kills a stalled child inside deadline +
+     * grace instead of pinning the worker forever, and that the constant is a
+     * real bound (0 would mean "no deadline").
+     */
+    public function test_stalled_child_is_killed_by_the_deadline_the_du_leg_uses(): void
+    {
+        $timeout = (int) (new ReflectionClass(StorageSnapshotHelper::class))
+            ->getConstant('DU_TIMEOUT_SECONDS');
+        $this->assertGreaterThan(
+            0,
+            $timeout,
+            'A zero ceiling means NO deadline — the defect this step removes.'
+        );
+
+        $start = hrtime(true);
+        $result = Bounded::run(['sleep', '30'], null, 1);
+        $elapsedSeconds = (hrtime(true) - $start) / 1_000_000_000;
+
+        $this->assertNotNull($result, 'Bounded::run must return the killed result.');
+        $this->assertTrue($result->timedOut, 'A child outliving its deadline is a timeout.');
+        $this->assertLessThan(8.0, $elapsedSeconds, 'deadline (1s) + grace (5s) bound the wait.');
+    }
+
+    /**
+     * Teeth against regressing to the historical leg: the du spawn must stay
+     * on the bounded path and the class must never shell out again.
+     */
+    public function test_du_leg_source_stays_on_the_bounded_spawn(): void
+    {
+        $du = new ReflectionMethod(StorageSnapshotHelper::class, 'duDirectoryBytes');
+        $file = $du->getFileName();
+        $this->assertIsString($file);
+        $source = file_get_contents($file);
+        $this->assertIsString($source);
+
+        $this->assertStringContainsString('Bounded::run(', $source, 'du legs run under the bounded spawn.');
+        $this->assertStringContainsString('self::DU_TIMEOUT_SECONDS', $source, 'du legs pass the deadline.');
+        $this->assertStringNotContainsString('shell_exec', $source, 'the unbounded shell leg must never return');
+        $this->assertStringNotContainsString('escapeshellarg', $source, 'the argv spawn leaves no quoting surface');
+    }
+
+    public function test_collect_buckets_reports_healthy_scan_without_the_failure_flag(): void
+    {
+        $root = $this->makeTempVault();
+        try {
+            $scanFailed = false;
+            $buckets = StorageSnapshotHelper::collectBuckets(
+                $this->dbReturningTypeCounts([]),
+                $scanFailed,
+                [$root]
+            );
+
+            $this->assertFalse($scanFailed, 'A clean scan must not mark itself failed.');
+            $this->assertGreaterThanOrEqual(self::SEEDED_BYTES, $buckets['movie']['bytes']);
+            $this->assertSame(StorageSnapshotHelper::BUCKETS, array_keys($buckets));
+        } finally {
+            $this->removeTempTree($root);
+        }
+    }
+
+    /**
+     * A leg whose du exits non-zero (unreadable subdirectory) must (a) leave
+     * its bucket visibly short AND (b) raise the out-flag — the pairing that
+     * lets callers refuse to store the undercount as fact. Root bypasses DAC,
+     * so the leg is skipped when running as root.
+     */
+    public function test_failed_du_leg_raises_the_scan_flag_instead_of_zero_as_fact(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root bypasses DAC: an unreadable-directory du failure cannot be produced.');
+        }
+
+        $root = $this->makeTempVault();
+        $secret = $root . '/tv/secret';
+        $this->assertTrue(mkdir($secret));
+        $this->assertTrue(chmod($secret, 0000));
+        try {
+            $scanFailed = false;
+            $buckets = StorageSnapshotHelper::collectBuckets(
+                $this->dbReturningTypeCounts([]),
+                $scanFailed,
+                [$root]
+            );
+
+            $this->assertTrue($scanFailed, 'The failed leg must raise the scan flag.');
+            $this->assertSame(0, $buckets['series']['bytes'], 'a failed leg contributes no bytes');
+            $this->assertGreaterThanOrEqual(
+                self::SEEDED_BYTES,
+                $buckets['movie']['bytes'],
+                'while healthy legs still measure normally'
+            );
+        } finally {
+            chmod($secret, 0700);
+            $this->removeTempTree($root);
+        }
+    }
+
+    public function test_bootstrap_snapshot_records_a_healthy_temp_vault_scan(): void
+    {
+        $root = $this->makeTempVault();
+        try {
+            $db = $this->dbReturningTypeCounts([['type' => 'movie', 'item_count' => 4]]);
+
+            /** @var array<string, array{count: int, bytes: int}>|null $recorded */
+            $recorded = null;
+            $collector = $this->createMock(StatsCollector::class);
+            $collector->expects($this->once())
+                ->method('recordStorageSnapshots')
+                ->willReturnCallback(function (array $totals) use (&$recorded): void {
+                    $recorded = $totals;
+                });
+
+            StorageSnapshotHelper::bootstrapSnapshot($collector, $db, [$root]);
+
+            $this->assertIsArray($recorded);
+            $this->assertGreaterThanOrEqual(self::SEEDED_BYTES, $recorded['movie']['bytes']);
+            $this->assertSame(4, $recorded['movie']['count']);
+        } finally {
+            $this->removeTempTree($root);
+        }
+    }
+
+    /**
+     * The acceptance contract: when a du leg fails the FPM bootstrap must skip
+     * recording entirely — partial totals, once stored, are indistinguishable
+     * from a genuinely emptier vault.
+     */
+    public function test_bootstrap_snapshot_skips_recording_when_a_du_leg_fails(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('root bypasses DAC: an unreadable-directory du failure cannot be produced.');
+        }
+
+        $root = $this->makeTempVault();
+        $secret = $root . '/tv/secret';
+        $this->assertTrue(mkdir($secret));
+        $this->assertTrue(chmod($secret, 0000));
+        try {
+            $collector = $this->createMock(StatsCollector::class);
+            $collector->expects($this->never())->method('recordStorageSnapshots');
+            $collector->expects($this->never())->method('recordStorageSnapshot');
+
+            StorageSnapshotHelper::bootstrapSnapshot($collector, $this->dbReturningTypeCounts([]), [$root]);
+        } finally {
+            chmod($secret, 0700);
+            $this->removeTempTree($root);
+        }
+    }
+
+    /**
+     * A temp "vault root" holding two mapped folders: movies/ with a seeded
+     * file (healthy measurable leg) and an empty tv/ (healthy zero-content
+     * leg). Tests poison subdirectories themselves when they need a failure.
+     */
+    private function makeTempVault(): string
+    {
+        $root = sys_get_temp_dir() . '/storage-snapshot-' . bin2hex(random_bytes(6));
+        $this->assertTrue(mkdir($root . '/movies', 0700, true));
+        $this->assertNotFalse(
+            file_put_contents($root . '/movies/medium.mkv', str_repeat('x', self::SEEDED_BYTES))
+        );
+        $this->assertTrue(mkdir($root . '/tv', 0700, true));
+
+        return $root;
+    }
+
+    private function removeTempTree(string $root): void
+    {
+        if (!is_dir($root)) {
+            return;
+        }
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($iterator as $node) {
+            if ($node->isDir()) {
+                @chmod($node->getPathname(), 0700);
+                @rmdir($node->getPathname());
+            } else {
+                @unlink($node->getPathname());
+            }
+        }
+        @rmdir($root);
     }
 }

@@ -11,6 +11,10 @@ declare(strict_types=1);
 
 namespace Phlix\Stats;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Process\Bounded;
+use Phlix\Common\Process\BoundedResult;
 use Phlix\Common\Util\RowMap;
 use Workerman\MySQL\Connection;
 
@@ -136,52 +140,66 @@ final class StorageSnapshotHelper
     private const SNAPSHOT_MAX_AGE_SECONDS = 21600;
 
     /**
+     * Hard ceiling for one filesystem `du` leg before the bounded spawn
+     * (SIGTERM → grace → SIGKILL ladder) ends it.
+     *
+     * The historical leg was an unbounded blocking shell command: a `du` stuck
+     * on a dead NFS/SMB vault mount pinned the worker forever. 30 s per mapped
+     * folder bounds such an incident: a healthy multi-terabyte scan still
+     * completes inside the window, and the worst case (two vault roots × four
+     * mapped folders) is paid only when a snapshot is actually taken — the FPM
+     * fallback is rate-limited by {@see SNAPSHOT_MAX_AGE_SECONDS} (one refresh
+     * per 6 h) and the daemon timer records at the same cadence.
+     *
+     * (finding phlix-server-metadata-040)
+     */
+    private const DU_TIMEOUT_SECONDS = 30;
+
+    /**
      * Build the per-bucket item counts and byte totals for one snapshot.
      *
      * Byte totals come from the filesystem (the `file_size` field in
      * `media_items.metadata_json` is never populated); item counts come from
      * the database so they reflect what is actually indexed.
      *
-     * @param Connection $db Live MySQL connection
+     * A `du` leg that fails — stalled past the deadline, exited non-zero, or
+     * printed anything not parseable to an integer — contributes NO bytes and
+     * raises the {@see $scanFailed} out-flag, and logs its own warning. The
+     * historical shape (an unbounded, failure-silencing shell leg whose errors
+     * collapsed to a silent zero) is finding phlix-server-metadata-040; the
+     * flag exists so callers that store totals as fact can refuse a partial
+     * scan instead of recording the undercount.
+     *
+     * @param Connection     $db         Live MySQL connection
+     * @param bool|null      $scanFailed Out: true when at least one `du` leg
+     *                                   failed, so a caller that records the
+     *                                   result should skip the snapshot
+     *                                   (see {@see bootstrapSnapshot()}).
+     * @param list<string>|null $vaultRoots Roots to scan; null = {@see VAULT_ROOTS}.
+     *                                   Production callers pass nothing — the
+     *                                   override exists so the failure/skip
+     *                                   plumbing is testable without a real
+     *                                   /vault mount.
      *
      * @return array<string, array{count: int, bytes: int}> Totals keyed by
      *         bucket, always containing every {@see BUCKETS} member
      *
      * @since 1.8
      */
-    public static function collectBuckets(Connection $db): array
-    {
+    public static function collectBuckets(
+        Connection $db,
+        ?bool &$scanFailed = null,
+        ?array $vaultRoots = null
+    ): array {
         $buckets = self::EMPTY_BUCKETS;
 
         // Scan filesystem for actual storage sizes.
-        foreach (self::VAULT_ROOTS as $vaultRoot) {
-            if (!is_dir($vaultRoot)) {
+        $bytesByBucket = self::scanBucketBytes($vaultRoots ?? self::VAULT_ROOTS, $scanFailed);
+        foreach ($bytesByBucket as $bucket => $bytes) {
+            if (!isset($buckets[$bucket])) {
                 continue;
             }
-
-            $entries = @scandir($vaultRoot) ?: [];
-            foreach ($entries as $entry) {
-                if ($entry === '.' || $entry === '..') {
-                    continue;
-                }
-                $bucket = self::FOLDER_TO_BUCKET[$entry] ?? null;
-                if ($bucket === null) {
-                    continue;
-                }
-                $dirPath = $vaultRoot . '/' . $entry;
-                if (!is_dir($dirPath)) {
-                    continue;
-                }
-                // Use du -sb to get apparent size in bytes (follows symlinks)
-                $output = @shell_exec('du -sb ' . escapeshellarg($dirPath));
-                if (!is_string($output)) {
-                    continue;
-                }
-                $matches = [];
-                if (preg_match('/^(\d+)/', $output, $matches) === 1) {
-                    $buckets[$bucket]['bytes'] += (int) $matches[1];
-                }
-            }
+            $buckets[$bucket]['bytes'] += $bytes;
         }
 
         // Get item counts from database.
@@ -208,6 +226,146 @@ final class StorageSnapshotHelper
         }
 
         return $buckets;
+    }
+
+    /**
+     * Filesystem leg of {@see collectBuckets()}: per-bucket byte totals from a
+     * bounded `du -sb` over every mapped folder found under $vaultRoots.
+     *
+     * Only measured buckets appear in the result — a folder whose leg failed
+     * is absent rather than present with zero bytes, so the map itself never
+     * disguises a failure as an empty vault.
+     *
+     * Out: $scanFailed — set to true when any leg failed; see
+     *      {@see duDirectoryBytes()}.
+     *
+     * @param list<string> $vaultRoots
+     *
+     * @return array<string, int> Apparent byte totals keyed by bucket
+     *
+     * @since 1.9
+     */
+    private static function scanBucketBytes(array $vaultRoots, ?bool &$scanFailed = null): array
+    {
+        $bytesByBucket = [];
+
+        foreach ($vaultRoots as $vaultRoot) {
+            if (!is_dir($vaultRoot)) {
+                continue;
+            }
+
+            $entries = @scandir($vaultRoot) ?: [];
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $bucket = self::FOLDER_TO_BUCKET[$entry] ?? null;
+                if ($bucket === null) {
+                    continue;
+                }
+                $dirPath = $vaultRoot . '/' . $entry;
+                if (!is_dir($dirPath)) {
+                    continue;
+                }
+                // du -sb: apparent size in bytes (follows symlinks), run under
+                // a deadline so a stuck mount cannot pin this worker.
+                $bytes = self::duDirectoryBytes($dirPath);
+                if ($bytes === null) {
+                    if ($scanFailed !== null) {
+                        $scanFailed = true;
+                    }
+                    continue;
+                }
+                $bytesByBucket[$bucket] = ($bytesByBucket[$bucket] ?? 0) + $bytes;
+            }
+        }
+
+        return $bytesByBucket;
+    }
+
+    /**
+     * One bounded `du -sb` leg: apparent size of $dirPath in bytes, or null
+     * when the leg did not produce a trustworthy number.
+     *
+     * Replaces the historical unbounded shell leg (finding
+     * phlix-server-metadata-040), which had two compounding faults: a `du`
+     * stuck on a dead NFS/SMB mount pinned the worker forever, and its failure
+     * modes (error suppression, an integer cast of null/false) collapsed into
+     * a silent zero-byte contribution recorded as fact. Now the child runs
+     * through {@see Bounded::run()} under a {@see DU_TIMEOUT_SECONDS} deadline
+     * with the SIGTERM→grace→SIGKILL ladder, is spawned as a raw argv list (no
+     * shell re-parses the path, so no quoting surface remains), and every
+     * failure path is logged and reported as null by
+     * {@see duBytesFromResult()}.
+     *
+     * @param string $dirPath Directory to measure; the caller has already
+     *                        is_dir()-checked it.
+     *
+     * @return int|null Measured apparent bytes, or null when this leg failed
+     *
+     * @since 1.9
+     */
+    private static function duDirectoryBytes(string $dirPath): ?int
+    {
+        $result = Bounded::run(['du', '-sb', $dirPath], null, self::DU_TIMEOUT_SECONDS);
+
+        return self::duBytesFromResult($result, $dirPath);
+    }
+
+    /**
+     * Classify one bounded `du` leg: parse-before-cast failure honesty.
+     *
+     * A leg contributes bytes only when the spawn happened, the deadline did
+     * not fire, the child exited 0, AND stdout starts with the integer line
+     * `du -sb` prints (`<bytes>\t<path>`). Anything else is a FAILURE — logged
+     * with context and reported as null — never a zero: casting empty stdout,
+     * error text, or a truncated line to int would record an undercount as
+     * fact, the exact defect this method exists to kill. A literal "0" line
+     * from a scan that genuinely measured zero stays a legitimate zero.
+     *
+     * @param BoundedResult|null $result  Spawn outcome (null = the child never started)
+     * @param string             $dirPath Measured directory, for log context
+     *
+     * @return int|null Trustworthy byte count, or null when the leg failed
+     *
+     * @since 1.9
+     */
+    private static function duBytesFromResult(?BoundedResult $result, string $dirPath): ?int
+    {
+        $logger = LoggerFactory::get(LogChannels::APPLICATION);
+
+        if ($result === null) {
+            $logger->warning('Storage snapshot du leg failed to spawn', ['dir' => $dirPath]);
+            return null;
+        }
+
+        if ($result->timedOut) {
+            $logger->warning('Storage snapshot du leg timed out', [
+                'dir' => $dirPath,
+                'timeout_seconds' => self::DU_TIMEOUT_SECONDS,
+            ]);
+            return null;
+        }
+
+        if ($result->exitCode !== 0) {
+            $logger->warning('Storage snapshot du leg exited non-zero', [
+                'dir' => $dirPath,
+                'exit_code' => $result->exitCode,
+                'stderr' => $result->stderr,
+            ]);
+            return null;
+        }
+
+        $matches = [];
+        if (preg_match('/^(\d+)\t/', $result->stdout, $matches) !== 1) {
+            $logger->warning('Storage snapshot du leg produced non-numeric output', [
+                'dir' => $dirPath,
+                'output_prefix' => substr($result->stdout, 0, 120),
+            ]);
+            return null;
+        }
+
+        return (int) $matches[1];
     }
 
     /**
@@ -240,8 +398,19 @@ final class StorageSnapshotHelper
      * instead of duplicating it. The dashboard totals for such a pair are what the
      * S102 reader already computed from two rows — one row now, same bytes.
      *
-     * @param StatsCollector $collector Collector to write through
-     * @param Connection     $db        Live MySQL connection
+     * A scan whose `du` legs failed is NOT recorded: once stored, partial byte
+     * totals are indistinguishable from a genuinely emptier vault, so the
+     * honest move is to skip this refresh and let the next one try again —
+     * every failed leg has already logged its own warning, and the skip is
+     * logged too (finding phlix-server-metadata-040).
+     *
+     * @param StatsCollector  $collector  Collector to write through
+     * @param Connection      $db         Live MySQL connection
+     * @param list<string>|null $vaultRoots Roots to scan; null = {@see VAULT_ROOTS}.
+     *                                    Production callers pass nothing; the
+     *                                    override exists so the skip-on-failure
+     *                                    leg is testable without a real /vault
+     *                                    mount (see {@see collectBuckets()}).
      *
      * @return void
      *
@@ -249,15 +418,26 @@ final class StorageSnapshotHelper
      */
     public static function bootstrapSnapshot(
         StatsCollector $collector,
-        Connection $db
+        Connection $db,
+        ?array $vaultRoots = null
     ): void {
         if (!self::snapshotIsStale($db)) {
             return;
         }
 
+        $scanFailed = false;
+        $buckets = self::collectBuckets($db, $scanFailed, $vaultRoots);
+
+        if ($scanFailed) {
+            LoggerFactory::get(LogChannels::APPLICATION)->warning(
+                'Storage snapshot skipped: a du leg failed; refusing to record partial totals as fact'
+            );
+            return;
+        }
+
         // One batch call, so several raw types folding onto the same bucket become
         // ONE summed row instead of several rows sharing a `recorded_at` second.
-        $collector->recordStorageSnapshots(self::collectBuckets($db));
+        $collector->recordStorageSnapshots($buckets);
     }
 
     /**

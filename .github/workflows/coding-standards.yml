@@ -111,6 +111,32 @@ jobs:
         # no matter how many errors phpcs found (same defect class as S146).
         run: ./vendor/bin/phpcs --standard=phpcs-tests.xml --colors
 
+      - name: Lint migrations/ and bin/ (php -l)
+        # phlix-server-platform-054 / S-platform-25. migrations/080_backfill_missing_profiles.php,
+        # migrations/cleanup_072.php and migrations/cleanup_090.php are operator-run executables
+        # the migration runner's .sql-only glob never reads, and bin/phlix is the console
+        # entrypoint run by hand — until this step NOTHING parsed any of them. phpstan.neon and
+        # psalm.xml cover [src, scripts]; phpcs covers src/ and tests/. A parse error in a
+        # recovery script shipped green and was found at 2 a.m. by whoever ran it.
+        #
+        # The plan's example command, `find migrations bin -name '*.php' …`, can never match
+        # bin/phlix — a shebang'd PHP script with NO .php extension — so the finding's
+        # "migrations/*.php + bin/" scope is the two lines below: extension-filtered under
+        # migrations/, ALL regular files under bin/ (which is operator-executed PHP).
+        #
+        # Exit-code law (the S146 dead-gate class this file documents repeatedly): GitHub's
+        # default shell is `bash -eo pipefail`, so each line scores the step by the pipeline's
+        # exit code — php -l exits 255 on a parse error, GNU xargs then aborts the whole
+        # invocation with 124 (123 for any other non-zero child), and pipefail carries the
+        # failure to the step. Mutation-proven at authoring: a planted parse error in a
+        # scratch clone's migrations/ file reddened exactly the first line, exit 124.
+        # No `|| true`, no `if [ -f … ]` guard, no `-r` on xargs
+        # (that would make an empty find result a silent pass; the corpus floors in
+        # tests/Unit/Support/StaticAnalysisScopeTest.php are the honest backstop instead).
+        run: |
+          find migrations -name '*.php' -print0 | xargs -0 -n1 php -l
+          find bin -type f -print0 | xargs -0 -n1 php -l
+
   phpstan:
     name: PHPStan Static Analysis
     runs-on: ubuntu-26.04

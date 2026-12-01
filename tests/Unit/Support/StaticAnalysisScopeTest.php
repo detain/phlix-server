@@ -94,6 +94,17 @@ use Symfony\Component\Yaml\Yaml;
      * a silently ignored --limit, and a wrong config key); the only config additions are
      * the two path entries and the shared WaitGroup declaration in each tool's sanctioned
      * slot. No baseline, no ignoreErrors, no exclusions.
+     *
+     * ## S-platform-25 (phlix-server-platform-054) — migrations/ and bin/ get a syntax gate
+     *
+     * The .php operator scripts under migrations/ and the bin/ entrypoint are run BY HAND
+     * against production and were parsed by nothing: the migration runner globs .sql only
+     * and the two analysers' corpora are [src, scripts]. CI now runs a php -l pass over
+     * them (the "Lint migrations/ and bin/ (php -l)" step in this workflow). The pins
+     * below record that surface in this class's allow-list posture — verbatim step bodies
+     * (a `run: |` block's lines joined with \n), the escape-hatch sweep, a live `php -l`
+     * of every linted file, corpus floors keeping the gate from greening over an emptied
+     * directory, and narrowing mutants proving those pins are not paper tigers.
      */
 final class StaticAnalysisScopeTest extends TestCase
 {
@@ -131,6 +142,32 @@ final class StaticAnalysisScopeTest extends TestCase
 
     /** The single psalm stub — the same file PHPStan scans; one source of truth for the declaration. */
     private const WAITGROUP_STUB = 'phpstan-stubs/Swoole/Coroutine/WaitGroup.stub';
+
+    /**
+     * Directories the S-platform-25 php -l step covers (finding
+     * phlix-server-platform-054) paired with each line's filter: migrations/ is
+     * extension-gated to .php, bin/ lints every regular file — the two commands'
+     * shapes verbatim. lintCorpusFiles() walks this map, so the corpus the suite
+     * floors and lints live cannot drift from what the workflow's step covers.
+     *
+     * @var array<string, string|null>
+     */
+    private const LINT_DIRS = ['migrations' => 'php', 'bin' => null];
+
+    /**
+     * The lint step body verbatim: one string per `run: |` line, joined with \n exactly
+     * as the YAML parser flattens the block. The plan example's single
+     * `find migrations bin -name '*.php' …` can never match bin/phlix (shebang'd PHP,
+     * no extension), so migrations/ is extension-filtered and bin/ lints ALL regular
+     * files — the finding's stated "migrations/*.php + bin/" scope, and the posture the
+     * shipped step and these pins share.
+     *
+     * @var list<string>
+     */
+    private const LINT_STEP_RUNS = [
+        "find migrations -name '*.php' -print0 | xargs -0 -n1 php -l",
+        "find bin -type f -print0 | xargs -0 -n1 php -l",
+    ];
 
     /**
      * Every `run:` line in the workflow, flattened, with its job and step name.
@@ -1283,6 +1320,235 @@ final class StaticAnalysisScopeTest extends TestCase
             count($files),
             'scripts/ collapsed below 40 PHP files — the analysers would go green over a '
             . 'shrunk corpus (S256-residual measured 43)',
+        );
+    }
+
+    // ------------------------------------------- S-platform-25 — migrations/ + bin/ php -l
+
+    /**
+     * Bodies of every run step whose text carries the whole lint scope (php -l AND
+     * migrations AND bin), each flattened to its pinned shape: block-scalar lines
+     * trimmed and joined with \n, exactly how the pins compare them. The twin of
+     * stepsRunning() kept separate because a `run: |` block yields several lines and
+     * the verbatim assertion needs their exact join, not substring hits.
+     *
+     * @return list<string>
+     */
+    private function lintStepBodies(): array
+    {
+        $bodies = [];
+
+        foreach ($this->runSteps() as $step) {
+            $run = $step['run'];
+
+            if (
+                !str_contains($run, 'php -l')
+                || !str_contains($run, 'migrations')
+                || !str_contains($run, 'bin')
+            ) {
+                continue;
+            }
+
+            $bodies[] = implode(
+                "\n",
+                array_map('trim', explode("\n", rtrim($run, "\n"))),
+            );
+        }
+
+        return $bodies;
+    }
+
+    /**
+     * The files the lint step covers, collected with the step's own two filter shapes:
+     * migrations/ by .php extension, bin/ by "is a regular file" — recursively, like
+     * find. The corpus floor and the live lint both read this, so the same list that
+     * the CI step lints is the list the suite proves non-empty and lints itself.
+     *
+     * @return list<string>
+     */
+    private function lintCorpusFiles(): array
+    {
+        $targets = [];
+
+        foreach (self::LINT_DIRS as $dir => $extension) {
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(
+                self::REPO . '/' . $dir,
+                \FilesystemIterator::SKIP_DOTS,
+            ));
+
+            foreach ($iterator as $file) {
+                if (!$file instanceof \SplFileInfo || !$file->isFile()) {
+                    continue;
+                }
+
+                if ($extension !== null && $file->getExtension() !== $extension) {
+                    continue;
+                }
+
+                $targets[] = $file->getPathname();
+            }
+        }
+
+        sort($targets);
+
+        return $targets;
+    }
+
+    /**
+     * phlix-server-platform-054: the operator scripts under migrations/ and bin/ are run
+     * BY HAND against production and were parsed by nothing — the migration runner globs
+     * .sql only, and both analysers' corpora are [src, scripts]. CI now lints them; this
+     * is the verbatim pin that keeps that step real.
+     */
+    public function testCiLintsMigrationsAndBinVerbatim(): void
+    {
+        $bodies = $this->lintStepBodies();
+
+        self::assertCount(
+            1,
+            $bodies,
+            'exactly one CI step must php -l the migrations/ + bin/ corpus (finding '
+            . 'phlix-server-platform-054). Without it the .php operator scripts are '
+            . 'parsed by no gate at all.',
+        );
+
+        self::assertSame(
+            implode("\n", self::LINT_STEP_RUNS),
+            $bodies[0],
+            'the lint step is pinned verbatim — each command line IS its scope, and either '
+            . 'can be narrowed to nothing without renaming the step. Changing what gets '
+            . 'linted means changing the step AND this pin in the same commit.',
+        );
+
+        foreach ([' || true', '|| exit 0', 'continue-on-error', '; true', ' -r'] as $escape) {
+            self::assertStringNotContainsString(
+                $escape,
+                $bodies[0],
+                $escape === ' -r'
+                    ? 'xargs -r would make an empty find result a silent zero-lint pass — the '
+                      . 'corpus floor below is the honest backstop, not a mute'
+                    : 'a gate that cannot fail is not a gate',
+            );
+        }
+    }
+
+    /**
+     * Floor twin of the tests//scripts/ floors: the linted corpora are the files
+     * themselves, and a gate over an emptied directory can pass silently (find emits
+     * nothing, xargs then runs `php -l` once on empty stdin, which succeeds — the `-r`
+     * above is forbidden precisely so the emptiness stays visible). If the linted
+     * content leaves, this floor reddens the suite instead of the gate going green over
+     * nothing.
+     */
+    public function testTheLintCorpusIsActuallyPopulated(): void
+    {
+        $targets = $this->lintCorpusFiles();
+
+        self::assertGreaterThanOrEqual(
+            4,
+            count($targets),
+            'the migrations/+bin/ lint corpus fell below 4 files — phlix-server-platform-054 '
+            . 'was raised against 3 .php files under migrations/ plus bin/phlix. If a future '
+            . 'step legitimately removes one, rotate this floor in the same commit; never '
+            . 'let it shrink toward the empty find result that greens the lint step.',
+        );
+    }
+
+    /**
+     * A second EXECUTED reader: the suite runs inside a PHP checkout here (local and CI),
+     * so it CAN lint — a broken recovery script reddens the suite directly, not only the
+     * separate workflow step. PortForwardScriptTest is the in-repo precedent for exec'ing
+     * php -l from a test. The corpus comes from lintCorpusFiles(), pinned to the workflow
+     * by the verbatim body assert above, so this can never lint a surface CI does not.
+     */
+    public function testEveryLintedFilePassesPhpLint(): void
+    {
+        $targets = $this->lintCorpusFiles();
+        self::assertGreaterThanOrEqual(
+            4,
+            count($targets),
+            'anti-vacuity: the lint corpus collapsed under 4 files, so the loop below '
+            . 'would prove nothing',
+        );
+
+        foreach ($targets as $path) {
+            $output = [];
+            $exit = 0;
+            exec('php -l ' . escapeshellarg($path) . ' 2>&1', $output, $exit);
+
+            self::assertSame(
+                0,
+                $exit,
+                'php -l failed on ' . basename($path) . ' — the files under migrations/ '
+                . 'and bin/ are run by hand against production; a parse error here is '
+                . 'phlix-server-platform-054 shipping anyway:' . "\n"
+                . implode("\n", $output),
+            );
+        }
+    }
+
+    /**
+     * Negative fuzz for the S-platform-25 pins, in the class's established style: each
+     * mutant is one silent narrowing of the shipped workflow text, and the predicates
+     * behind the verbatim pin MUST falsify on it.
+     */
+    public function testTheLintStepPinsBiteOnNarrowingMutants(): void
+    {
+        $workflow = $this->workflowContents();
+
+        $lintLines = static function (string $text): array {
+            $hits = [];
+
+            foreach (explode("\n", $text) as $line) {
+                $trimmed = ltrim($line);
+
+                if (
+                    str_starts_with($trimmed, 'find migrations -name')
+                    || str_starts_with($trimmed, 'find bin -type f')
+                ) {
+                    $hits[] = $trimmed;
+                }
+            }
+
+            return $hits;
+        };
+
+        self::assertSame(
+            self::LINT_STEP_RUNS,
+            $lintLines($workflow),
+            'anti-vacuity: the shipped workflow must carry exactly the pinned lint lines, '
+            . 'in order — this predicate is what the mutants below must notice',
+        );
+
+        $mutant = str_replace(self::LINT_STEP_RUNS[0] . "\n", '', $workflow);
+        self::assertNotSame($workflow, $mutant, 'the migrations-lint deletion mutant must bite');
+        self::assertSame(
+            [self::LINT_STEP_RUNS[1]],
+            $lintLines($mutant),
+            'deleting the migrations lint line must leave exactly the bin line — the '
+            . 'verbatim body assert then fails on the missing entry',
+        );
+
+        $mutant = str_replace(self::LINT_STEP_RUNS[1], '', $workflow);
+        self::assertNotSame($workflow, $mutant, 'the bin-lint deletion mutant must bite');
+        self::assertSame(
+            [self::LINT_STEP_RUNS[0]],
+            $lintLines($mutant),
+            'deleting the bin lint line must leave exactly the migrations line',
+        );
+
+        // The plan-example regression: narrowing the bin line back to -name '*.php' keeps
+        // a plausible command and silently drops bin/phlix from the gate. The fragment
+        // search still hits it, so only the verbatim equality can see — rebuild the body
+        // from the mutant and prove the pin falsifies.
+        $mutant = str_replace('find bin -type f -print0', "find bin -name '*.php' -print0", $workflow);
+        self::assertNotSame($workflow, $mutant, 'the bin-narrowing mutant must actually bite');
+        self::assertNotSame(
+            implode("\n", self::LINT_STEP_RUNS),
+            implode("\n", $lintLines($mutant)),
+            'a bin line narrowed to *.php (dropping bin/phlix from the linted set) must '
+            . 'fail the verbatim pin — that silent narrowing is exactly what the '
+            . 'body-equality carries',
         );
     }
 }

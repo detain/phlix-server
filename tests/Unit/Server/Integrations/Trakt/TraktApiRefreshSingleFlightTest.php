@@ -37,6 +37,16 @@ use PHPUnit\Framework\TestCase;
  * `REFRESH_WAIT_MAX_ATTEMPTS` attempts, and a `pending` marker older than
  * `REFRESH_PENDING_STALE_SECONDS` is taken over instead of spun on forever.
  *
+ * Finding phlix-server-metadata-022 (this wave): every `at` stamp — code
+ * writes and test plants alike — lives in the MONOTONIC `hrtime(true)`
+ * nanosecond domain. Wall-clock seconds can step (NTP correction, DST),
+ * which either froze a dead pending marker fresh forever (negative age,
+ * never stale, key poisoned) or expired live flights early (duplicate
+ * rotating-token POSTs); an age clock that steps cannot move either outcome.
+ * The two clock-step/stamp-domain tests added here are the discriminating
+ * legs: both are red on the old `time()`-second arithmetic and green on the
+ * monotonic one, alongside the converted plant sites.
+ *
  * Seam law: the registry moved from a method-local static to a private static
  * property (reflection precedent: HttpClientCoroutineForkTest in this
  * directory). Tests that PLANT entries require the seam — they are red on the
@@ -50,6 +60,28 @@ use PHPUnit\Framework\TestCase;
 final class TraktApiRefreshSingleFlightTest extends TestCase
 {
     use RunsInCoroutine;
+
+    // Stamp domain for planted entries (finding phlix-server-metadata-022):
+    // `at` is a monotonic hrtime(true) nanosecond reading, never wall seconds.
+    private const NANOSECONDS_PER_SECOND = 1_000_000_000;
+
+    /**
+     * Precondition for the monotonic-domain tests: the host clock must have
+     * advanced far past the nanosecond magnitude of a wall-clock seconds
+     * value (~1.8e9) so a planted wall-shaped stamp cannot masquerade as a
+     * recent monotonic reading. hrtime(true) counts nanoseconds since boot;
+     * every environment running this suite (dev box, CI runner after
+     * checkout+composer) has long passed the floor. A red here would mean a
+     * sub-minute-old boot, not a product bug.
+     */
+    private function assertHostMeetsMonotonicTestFloor(): void
+    {
+        $this->assertGreaterThan(
+            60 * self::NANOSECONDS_PER_SECOND,
+            hrtime(true),
+            'monotonic-domain tests need >60s host uptime so wall-clock seconds cannot masquerade as nanoseconds'
+        );
+    }
 
     private function api(HttpClientInterface $http): TraktApi
     {
@@ -124,7 +156,9 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $this->setRegistry([
             $staleKey => [
                 'pending' => false,
-                'at' => time() - ($grace + 1),
+                // Monotonic domain (finding-022): grace + 1s BEFORE now on the
+                // hrtime clock, matching the stamp domain the code now uses.
+                'at' => hrtime(true) - ($grace + 1) * self::NANOSECONDS_PER_SECOND,
                 'result' => ['access_token' => 'LEAKED', 'refresh_token' => 'LEAKED', 'expires_in' => 1],
             ],
         ]);
@@ -153,7 +187,7 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $this->assertIsInt($cap, 'the cure must expose REFRESH_CACHE_MAX_ENTRIES');
 
         $store = [];
-        $now = time();
+        $now = hrtime(true);
         for ($i = 0; $i < $cap; $i++) {
             $store['seed_' . $i] = [
                 'pending' => false,
@@ -183,12 +217,13 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $cap = $this->constant('REFRESH_CACHE_MAX_ENTRIES');
         $this->assertIsInt($cap);
 
-        $now = time();
-        $store = ['live-pending' => ['pending' => true, 'at' => $now - 2, 'result' => null]];
+        $now = hrtime(true);
+        $liveAge = 2 * self::NANOSECONDS_PER_SECOND;
+        $store = ['live-pending' => ['pending' => true, 'at' => $now - $liveAge, 'result' => null]];
         for ($i = 0; $i < $cap - 1; $i++) {
             $store['seed_' . $i] = [
                 'pending' => false,
-                'at' => $i === 0 ? $now - 1 : $now,
+                'at' => $i === 0 ? $now - 1 * self::NANOSECONDS_PER_SECOND : $now,
                 'result' => ['access_token' => "a$i", 'refresh_token' => "r$i", 'expires_in' => 1],
             ];
         }
@@ -214,12 +249,12 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $cap = $this->constant('REFRESH_CACHE_MAX_ENTRIES');
         $this->assertIsInt($cap);
 
-        $now = time();
+        $now = hrtime(true);
         $store = [];
         for ($i = 0; $i < $cap; $i++) {
             $store['pend_' . $i] = [
                 'pending' => true,
-                'at' => $i === 0 ? $now - 3 : $now - 1,
+                'at' => $i === 0 ? $now - 3 * self::NANOSECONDS_PER_SECOND : $now - 1 * self::NANOSECONDS_PER_SECOND,
                 'result' => null,
             ];
         }
@@ -249,7 +284,7 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
 
         $token = 'contended-token';
         $this->setRegistry([
-            md5($token) => ['pending' => true, 'at' => time(), 'result' => null],
+            md5($token) => ['pending' => true, 'at' => hrtime(true), 'result' => null],
         ]);
 
         $http = new RefreshCountingHttpClient();
@@ -301,8 +336,9 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $this->assertIsInt($staleCeiling, 'the cure must expose REFRESH_PENDING_STALE_SECONDS');
 
         $token = 'orphaned-token';
+        $orphanStamp = hrtime(true) - ($staleCeiling + 5) * self::NANOSECONDS_PER_SECOND;
         $this->setRegistry([
-            md5($token) => ['pending' => true, 'at' => time() - ($staleCeiling + 5), 'result' => null],
+            md5($token) => ['pending' => true, 'at' => $orphanStamp, 'result' => null],
         ]);
 
         $http = new RefreshCountingHttpClient();
@@ -312,6 +348,68 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $this->assertSame(1, $http->postCount, 'the takeover must complete the refresh itself');
         $this->assertLessThan(1.0, microtime(true) - $started, 'takeover must not spin behind a dead marker');
         $this->assertSame('access-1', $result['access_token']);
+    }
+
+    /**
+     * Finding phlix-server-metadata-022 — clock-step simulation. A pending
+     * marker stamped just before a backward wall-clock step (NTP correction,
+     * DST fall-back) sits at a time() value AHEAD of every later time()
+     * reading: the old second-domain arithmetic computed a negative age, so
+     * the entry looked fresher than fresh, never aged into the stale ceiling,
+     * and the key stayed poisoned — every waiter spun its bounded wait and
+     * threw without takeover. The plant below reproduces exactly that
+     * arithmetic condition. On the monotonic clock a wall step moves nothing:
+     * the dead holder ages normally and the takeover proceeds as for any
+     * other stale marker. (A wall-seconds-magnitude number read as
+     * nanoseconds is a boot-era stamp — hence the uptime floor assertion.)
+     */
+    public function testBackwardWallClockStepCannotPoisonAPendingMarker(): void
+    {
+        $this->assertHostMeetsMonotonicTestFloor();
+
+        $token = 'clockstep-backward-token';
+        $this->setRegistry([
+            md5($token) => ['pending' => true, 'at' => time() + 3600, 'result' => null],
+        ]);
+
+        $http = new RefreshCountingHttpClient();
+        $started = microtime(true);
+        $result = $this->api($http)->refreshAfterAuthFailure($token);
+
+        $this->assertSame(1, $http->postCount, 'a stepped-back wall clock must not freeze a dead marker forever');
+        $this->assertLessThan(1.0, microtime(true) - $started, 'takeover must be immediate, not a bounded spin');
+        $this->assertSame('access-1', $result['access_token']);
+    }
+
+    /**
+     * Finding phlix-server-metadata-022 — stamp-domain bracket. A completed
+     * entry written by the code under test must carry an hrtime(true)
+     * nanosecond stamp: monotonic readings sampled immediately before and
+     * after the flight bracket the stored 'at'. On the old wall-clock shape
+     * the stamp was time() seconds — numerically tens of times smaller than
+     * any hrtime sample past the uptime floor — so the lower bound fails red.
+     */
+    public function testRegistryStampsLiveInTheMonotonicDomain(): void
+    {
+        $this->assertHostMeetsMonotonicTestFloor();
+
+        $token = 'stamp-domain-token';
+        $before = hrtime(true);
+        $this->api(new RefreshCountingHttpClient())->refreshAfterAuthFailure($token);
+        $after = hrtime(true);
+
+        $entry = $this->registry()[md5($token)];
+        $this->assertIsArray($entry);
+        $this->assertGreaterThanOrEqual(
+            $before,
+            (int) $entry['at'],
+            'a monotonic stamp cannot precede the flight that wrote it'
+        );
+        $this->assertLessThanOrEqual(
+            $after,
+            (int) $entry['at'],
+            'a monotonic stamp cannot postdate the flight that wrote it'
+        );
     }
 
     /**

@@ -41,7 +41,12 @@ class TraktApi
 
     // Bounded single-flight refresh registry (M-SERVER-37). Shape follows
     // AuthManager::$rateLimitStore: TTL-on-read expiry, hard cap,
-    // sweep-then-evict before insert. Eviction SPARES live pending
+    // sweep-then-evict before insert. Lifetimes are measured on the
+    // MONOTONIC clock: every 'at' stamp is a hrtime(true) nanosecond
+    // reading (AGENTS.md Monotonic Time law, finding phlix-server-metadata-022),
+    // so a wall-clock step — NTP correction, DST jump — can neither keep a
+    // dead pending marker looking fresh forever nor expire a live flight
+    // prematurely. Eviction SPARES live pending
     // markers: the oldest finished-result entry is the preferred victim, and
     // only when every resident entry is pending does the oldest pending
     // marker yield its slot. Exceeding the cap means 256 distinct rotated
@@ -55,6 +60,11 @@ class TraktApi
     private const REFRESH_CACHE_MAX_ENTRIES = 256;
     private const REFRESH_WAIT_MAX_ATTEMPTS = 400; // ~2s ceiling at 5ms per attempt
 
+    // Registry lifetimes are DECLARED in seconds (the SECONDS constants are
+    // the public seam) but STAMPED in hrtime(true) nanoseconds; age
+    // comparisons scale the declared ceiling into the stamp domain.
+    private const NANOSECONDS_PER_SECOND = 1_000_000_000;
+
     /**
      * Same-process single-flight registry for refreshAfterAuthFailure().
      *
@@ -64,6 +74,10 @@ class TraktApi
      * only kept — for the grace window. Trakt rotates the refresh token per
      * grant, so a completed key is never revisited; without pruning these
      * entries the resident-worker static would grow forever.
+     *
+     * `at` is a monotonic hrtime(true) nanosecond timestamp (never a
+     * wall-clock second value): ages derive from a clock that NTP/DST
+     * steps cannot move.
      *
      * @var array<string, array{pending: bool, at: int, result: array<string, mixed>|null}>
      */
@@ -244,7 +258,7 @@ class TraktApi
         // clear them at the next touch rather than at an unspecified later
         // sweep. Prune-then-decide, mirroring the TTL-on-read of
         // AuthManager::$rateLimitStore.
-        self::pruneRefreshRegistry(time());
+        self::pruneRefreshRegistry(hrtime(true));
 
         // Phase 1: Same-process single-flight (Workerman coroutines on same worker)
         // Yield to the event loop via coroutineAwareSleep(): inside a live
@@ -256,7 +270,10 @@ class TraktApi
         // over instead of spun behind forever.
         $waitAttempts = 0;
         while (isset(self::$inFlightRefresh[$tokenKey]) && self::$inFlightRefresh[$tokenKey]['pending']) {
-            if (time() - self::$inFlightRefresh[$tokenKey]['at'] >= self::REFRESH_PENDING_STALE_SECONDS) {
+            if (
+                hrtime(true) - self::$inFlightRefresh[$tokenKey]['at']
+                >= self::REFRESH_PENDING_STALE_SECONDS * self::NANOSECONDS_PER_SECOND
+            ) {
                 unset(self::$inFlightRefresh[$tokenKey]);
                 break;
             }
@@ -273,8 +290,9 @@ class TraktApi
             }
         }
 
-        self::boundRefreshRegistry(time());
-        self::$inFlightRefresh[$tokenKey] = ['pending' => true, 'at' => time(), 'result' => null];
+        $claimStamp = hrtime(true);
+        self::boundRefreshRegistry($claimStamp);
+        self::$inFlightRefresh[$tokenKey] = ['pending' => true, 'at' => $claimStamp, 'result' => null];
 
         // Phase 2: Cross-process mutex via flock()
         $fp = fopen($lockFile, 'c+');
@@ -308,7 +326,7 @@ class TraktApi
             $result = $this->refreshAccessToken($refreshToken, $redirectUri);
             // Replace our own pending marker in place: the key already holds a
             // slot, so no new bound check is needed for this write.
-            self::$inFlightRefresh[$tokenKey] = ['pending' => false, 'at' => time(), 'result' => $result];
+            self::$inFlightRefresh[$tokenKey] = ['pending' => false, 'at' => hrtime(true), 'result' => $result];
             flock($fp, LOCK_UN);
             fclose($fp);
 
@@ -330,14 +348,18 @@ class TraktApi
      * past which their holder is presumed dead and the key is freed for
      * takeover. Called at every refresh entry so an idle worker's store is
      * swept at the next touch rather than growing untouched.
+     *
+     * @param int $now a monotonic hrtime(true) nanosecond reading — the same
+     *                 clock domain as the stored `at` stamps; the declared
+     *                 SECONDS ceilings are scaled into that domain here.
      */
     private static function pruneRefreshRegistry(int $now): void
     {
         foreach (self::$inFlightRefresh as $key => $entry) {
             $age = $now - $entry['at'];
             $lapses = $entry['pending']
-                ? $age >= self::REFRESH_PENDING_STALE_SECONDS
-                : $age >= self::REFRESH_RESULT_GRACE_SECONDS;
+                ? $age >= self::REFRESH_PENDING_STALE_SECONDS * self::NANOSECONDS_PER_SECOND
+                : $age >= self::REFRESH_RESULT_GRACE_SECONDS * self::NANOSECONDS_PER_SECOND;
             if ($lapses) {
                 unset(self::$inFlightRefresh[$key]);
             }
@@ -353,6 +375,10 @@ class TraktApi
      * result and only falling back to the oldest live pending marker when no
      * result entry remains to spare (rider R-SERVER-06: a still-coalescing
      * flight must not be the first thing the cap kills).
+     *
+     * The oldest-entry scan compares `at` stamps to each other, so it is
+     * domain-agnostic; $now only feeds the expiry sweep and must arrive in
+     * the monotonic hrtime(true) nanosecond domain like the stamps.
      */
     private static function boundRefreshRegistry(int $now): void
     {

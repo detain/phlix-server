@@ -139,7 +139,10 @@ class RecordingDeduplicator
      *
      * Compares recordings by their series_rule_id priority (or recording
      * priority if no rule). Keeps the highest priority canonical recording
-     * and cancels all others.
+     * and cancels all others. Each group's cancellations go out as one
+     * batched {@code UPDATE ... WHERE recording_id IN (...)} statement, so
+     * the write count is one per duplicate group, not one per recording
+     * (the `WHERE recording_id = ?` per-row loop this replaced).
      *
      * @param string $preferRuleId Preferred rule ID to keep (or null for highest priority)
      * @return int Number of recordings cancelled
@@ -173,16 +176,26 @@ class RecordingDeduplicator
 
         $cancelled = 0;
         foreach ($grouped as $recordings) {
-            // Keep the first (highest priority), cancel the rest
+            // Keep the first (highest priority), cancel the rest as ONE batched
+            // UPDATE per group (phlix-server-stream-032: the old shape issued a
+            // separate UPDATE per loser recording — an N+1 write loop).
             array_shift($recordings);
-            foreach ($recordings as $rec) {
-                $this->db->query(
-                    "UPDATE livetv_recordings SET status = 'cancelled', updated_at = NOW()
-                     WHERE recording_id = ?",
-                    [RowAccess::string($rec, 'recording_id')]
-                );
-                $cancelled++;
+            if ($recordings === []) {
+                continue;
             }
+
+            $ids = [];
+            foreach ($recordings as $rec) {
+                $ids[] = RowAccess::string($rec, 'recording_id');
+            }
+
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $this->db->query(
+                "UPDATE livetv_recordings SET status = 'cancelled', updated_at = NOW()
+                 WHERE recording_id IN ($placeholders)",
+                $ids
+            );
+            $cancelled += count($ids);
         }
 
         return $cancelled;

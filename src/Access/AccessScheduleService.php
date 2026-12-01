@@ -223,6 +223,36 @@ final class AccessScheduleService
     }
 
     /**
+     * Normalize day tokens before they reach the `days_of_week` column.
+     *
+     * S-auth-015: the write path used to implode the caller's array
+     * verbatim, so 'Mon' (or ' MON ') could be stored as-is. The HTTP
+     * controller validates and lowercases, but the SERVICE is the storage
+     * boundary and has non-controller callers — those stored variants are
+     * exactly what the strict day gate used to miss (failing a curfew
+     * open). Readers are now case-insensitive too
+     * ({@see AccessSchedule::isActiveAt()}); this is the belt-and-braces
+     * pair that keeps NEW rows canonical without rewriting legacy ones
+     * (a data migration is out of this guard's scope).
+     *
+     * Folding is trim+lowercase ONLY, deliberately not vocabulary
+     * validation: rejecting non-day tokens is the controller's job at the
+     * HTTP boundary, and an unknown token can never match a day name, so
+     * preserving it here cannot fail a curfew open.
+     *
+     * @param array<string> $daysOfWeek
+     *
+     * @return list<string>
+     */
+    private static function normalizeDays(array $daysOfWeek): array
+    {
+        return array_values(array_map(
+            static fn (string $day): string => strtolower(trim($day)),
+            $daysOfWeek,
+        ));
+    }
+
+    /**
      * Create a new access schedule.
      *
      * @param string   $profileId  The profile ID (UUID) this schedule belongs to.
@@ -242,7 +272,7 @@ final class AccessScheduleService
         array $daysOfWeek,
         bool $isActive = true,
     ): int {
-        $daysOfWeekStr = implode(',', $daysOfWeek);
+        $daysOfWeekStr = implode(',', self::normalizeDays($daysOfWeek));
 
         $this->db->query(
             'INSERT INTO access_schedules (profile_id, name, start_time, end_time, days_of_week, is_active)'
@@ -290,9 +320,12 @@ final class AccessScheduleService
             if (is_array($rawDays)) {
                 /** @var array<string> $rawDaysArr */
                 $rawDaysArr = $rawDays;
-                $values[] = implode(',', $rawDaysArr);
+                $values[] = implode(',', self::normalizeDays($rawDaysArr));
             } elseif (is_string($rawDays)) {
-                $values[] = $rawDays;
+                // Same per-token normalization as the array shape: legacy
+                // callers hand the service a raw CSV string here, and
+                // 'Mon,tue' must not reach the column either (S-auth-015).
+                $values[] = implode(',', self::normalizeDays(explode(',', $rawDays)));
             } else {
                 $values[] = '';
             }

@@ -118,9 +118,23 @@ final class AccessSchedule
             return false;
         }
 
-        // Check day of week
+        // Check day of week.
+        //
+        // S-auth-015: the needle was already lowercased but the haystack was
+        // matched RAW and strict, so a legacy row storing 'Mon' (or ' MON ')
+        // — which the service write path used to persist verbatim — never
+        // matched, and a never-matching curfew silently FAILS OPEN: the exact
+        // shape of hole this whole guard exists to close. The gate now folds
+        // the haystack the same way it folds the needle; case and padding can
+        // never re-arm the fail-open direction. Unknown tokens still cannot
+        // match any day, and a day that is not listed still returns false
+        // before the time window is evaluated (pinned in AccessScheduleTest).
         $dayAbbrev = strtolower(substr($now->format('D'), 0, 3));
-        if (!in_array($dayAbbrev, $this->daysOfWeek, true)) {
+        $normalizedDays = array_map(
+            static fn (string $day): string => strtolower(trim($day)),
+            $this->daysOfWeek,
+        );
+        if (!in_array($dayAbbrev, $normalizedDays, true)) {
             return false;
         }
 

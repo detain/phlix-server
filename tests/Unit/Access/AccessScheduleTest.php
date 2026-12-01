@@ -259,6 +259,215 @@ class AccessScheduleTest extends TestCase
     }
 
     /**
+     * S-auth-015 — the day-gate DIRECTION, on both arms.
+     *
+     * The pre-existing {@see self::schedule()} helper seeded all 7 days, so
+     * the strict membership test in isActiveAt() was never exercised on a
+     * non-match: the entire non-listed-day half of the parental-curfew
+     * semantics sat at zero coverage. A schedule that lists today applies;
+     * one that does not list today must not — a day miss returns false
+     * BEFORE any time window is evaluated.
+     */
+    public function testDayGateAppliesOnlyOnListedDays(): void
+    {
+        $thursdayOnly = AccessSchedule::fromRow([
+            'id' => 1,
+            'profile_id' => 'a1b2c3d4-0000-4000-8000-000000000001',
+            'name' => 'ThursdayCurfew',
+            'start_time' => '00:00:00',
+            'end_time' => '23:59:59',
+            'days_of_week' => 'thu',
+            'is_active' => true,
+        ]);
+
+        // at() is 2026-08-20, a Thursday: the all-day window applies.
+        $this->assertTrue($thursdayOnly->isActiveAt($this->at('12:00:00')));
+        // 2026-08-19 is a Wednesday: not listed, so nothing about the
+        // window may make the schedule match.
+        $this->assertFalse($thursdayOnly->isActiveAt(new DateTimeImmutable('2026-08-19 12:00:00')));
+    }
+
+    /**
+     * S-auth-015 — a stored day token is case- and padding-insensitive:
+     * 'Mon' behaves EXACTLY like 'mon'.
+     *
+     * This is the security half of the finding: the needle was lowercased
+     * but the haystack was compared RAW and strict, so a legacy row holding
+     * 'Mon' (which the service write path used to store verbatim) never
+     * matched. A never-matching curfew is not a strict rejection — it is a
+     * silently DISARMED curfew. Both construction seams are pinned: the
+     * fromRow() haystack (legacy rows) and the direct constructor.
+     */
+    public function testStoredMixedCaseDayBehavesIdenticallyToStoredLowercase(): void
+    {
+        $monday = new DateTimeImmutable('2026-08-17 12:00:00');
+        $wednesday = new DateTimeImmutable('2026-08-19 12:00:00');
+
+        foreach (['mon', 'Mon', 'MON', ' Mon '] as $stored) {
+            $schedule = AccessSchedule::fromRow([
+                'id' => 1,
+                'profile_id' => 'a1b2c3d4-0000-4000-8000-000000000001',
+                'name' => 'MondayCurfew',
+                'start_time' => '09:00:00',
+                'end_time' => '17:00:00',
+                'days_of_week' => $stored,
+                'is_active' => true,
+            ]);
+
+            $this->assertTrue(
+                $schedule->isActiveAt($monday),
+                "stored '{$stored}' must block Monday noon exactly like 'mon'",
+            );
+            $this->assertFalse(
+                $schedule->isActiveAt($wednesday),
+                "stored '{$stored}' must not apply on a non-listed day",
+            );
+        }
+
+        $direct = new AccessSchedule(
+            id: 1,
+            profileId: 'a1b2c3d4-0000-4000-8000-000000000001',
+            name: 'MondayCurfew',
+            startTime: '09:00:00',
+            endTime: '17:00:00',
+            daysOfWeek: ['Mon'],
+            isActive: true,
+        );
+        $this->assertTrue($direct->isActiveAt($monday), 'the gate folds the haystack for every construction seam');
+    }
+
+    /**
+     * S-auth-015 — the finding as the shipped call graph sees it: a curfew
+     * stored with TODAY's weekday capitalized must still DENY access.
+     *
+     * Pre-fix the strict raw-haystack match missed this row every time and
+     * isAccessAllowed() returned true — fail OPEN, on the one feature whose
+     * whole purpose is closing access. The row uses date('D') (a 'Thu'-style
+     * token) so the pin holds on whatever day the suite runs.
+     */
+    public function testServiceDeniesAccessForAMixedCaseCurfewOnToday(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturn([[
+            'id' => 1,
+            'profile_id' => 'a1b2c3d4-0000-4000-8000-000000000001',
+            'name' => 'CapitalizedCurfew',
+            'start_time' => '00:00:00',
+            'end_time' => '23:59:59',
+            'days_of_week' => ucfirst(strtolower(date('D'))),
+            'is_active' => 1,
+        ]]);
+
+        $service = new AccessScheduleService($db);
+
+        $this->assertInstanceOf(AccessSchedule::class, $service->getActiveScheduleForProfile('profile-id'));
+        $this->assertFalse($service->isAccessAllowed('profile-id'));
+    }
+
+    /**
+     * S-auth-015 — the mirror arm: normalization is case-INSENSITIVE
+     * matching, not a match-everything hammer. A capitalized weekday other
+     * than today must still leave access allowed.
+     */
+    public function testServiceAllowsAccessForAMixedCaseCurfewOnADayOtherThanToday(): void
+    {
+        $today = strtolower(date('D'));
+        // Deterministic weekday that can never equal today's abbreviation.
+        $other = $today === 'mon' ? 'tue' : 'mon';
+
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturn([[
+            'id' => 1,
+            'profile_id' => 'a1b2c3d4-0000-4000-8000-000000000001',
+            'name' => 'WrongDayCurfew',
+            'start_time' => '00:00:00',
+            'end_time' => '23:59:59',
+            'days_of_week' => ucfirst($other),
+            'is_active' => 1,
+        ]]);
+
+        $service = new AccessScheduleService($db);
+
+        $this->assertNull($service->getActiveScheduleForProfile('profile-id'));
+        $this->assertTrue($service->isAccessAllowed('profile-id'));
+    }
+
+    /**
+     * S-auth-015 — the write boundary now stores canonical lowercase:
+     * createSchedule() used to implode the caller's array verbatim, so a
+     * direct (non-controller) caller wrote 'Mon' straight into the column
+     * and armed the fail-open above.
+     */
+    public function testCreateScheduleStoresDaysNormalized(): void
+    {
+        /** @var list<array{sql: string, params: array<int|string, mixed>}> $writes */
+        $writes = [];
+        $db = $this->recordingConnection($writes);
+
+        $service = new AccessScheduleService($db);
+        $id = $service->createSchedule(
+            'a1b2c3d4-0000-4000-8000-000000000001',
+            'Bedtime',
+            '20:00:00',
+            '22:00:00',
+            ['Mon', ' TUE ', 'wed'],
+        );
+
+        $this->assertSame(7, $id);
+        $this->assertCount(1, $writes);
+        $this->assertStringContainsString('INSERT INTO access_schedules', $writes[0]['sql']);
+        $this->assertSame(
+            ['a1b2c3d4-0000-4000-8000-000000000001', 'Bedtime', '20:00:00', '22:00:00', 'mon,tue,wed', true],
+            $writes[0]['params'],
+        );
+    }
+
+    /**
+     * S-auth-015 — same law on the update path, for BOTH input shapes the
+     * branch accepts: the array form and the raw CSV string form.
+     */
+    public function testUpdateScheduleStoresDaysNormalizedForBothInputShapes(): void
+    {
+        /** @var list<array{sql: string, params: array<int|string, mixed>}> $writes */
+        $writes = [];
+        $db = $this->recordingConnection($writes);
+
+        $service = new AccessScheduleService($db);
+
+        $this->assertTrue($service->updateSchedule(5, ['days_of_week' => ['Fri', ' SAT']]));
+        $this->assertTrue($service->updateSchedule(6, ['days_of_week' => 'Sun,mon']));
+
+        $this->assertCount(2, $writes);
+        $this->assertStringContainsString('UPDATE access_schedules', $writes[0]['sql']);
+        $this->assertSame(['fri,sat', 5], $writes[0]['params']);
+        $this->assertSame(['sun,mon', 6], $writes[1]['params']);
+    }
+
+    /**
+     * A mock connection that records every access_schedules write and
+     * answers with a fixed row count / insert id.
+     *
+     * @param list<array{sql: string, params: array<int|string, mixed>}> $writes
+     */
+    private function recordingConnection(array &$writes): Connection
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (mixed $sql = '', mixed $params = null) use (&$writes): mixed {
+                if (is_string($sql) && is_array($params) && str_contains($sql, 'access_schedules')) {
+                    /** @var array<int|string, mixed> $params */
+                    $writes[] = ['sql' => $sql, 'params' => $params];
+                }
+
+                return 7;
+            },
+        );
+        $db->method('lastInsertId')->willReturn('7');
+
+        return $db;
+    }
+
+    /**
      * E-09 cohort-3 byte-identity oracle (SRV-ROWMAP): the Access trio's
      * hand-written fromRow() narrowings are re-expressed VERBATIM here and
      * compared against the live bodies over a fixed type-class corpus. The

@@ -48,3 +48,16 @@ plans/
 **/node_modules/
 coverage.xml
 .phpunit-assertion-escapes.json
+
+# --- S-once-03 additions (findings phlix-server-once-042 / -044) -------------
+# `*.md` above is context-root-only — the same per-path lesson already fixed
+# for logs via `**/*.log` below. Nested markdown (module/README files under
+# k8s/, agent rule docs, docs kept out of the image only where a directory
+# line happens to cover them) was reaching the image through
+# `docker/Dockerfile`'s `COPY . /var/www/html/`: weight plus disclosure of
+# internals to anyone who achieves file read.
+**/*.md
+# `runs/` held 76 committed phpunit timing/skip scratch journals (now purged
+# from the repo). The pattern stays so a regrown local scratch directory can
+# never be baked into an image again.
+runs/

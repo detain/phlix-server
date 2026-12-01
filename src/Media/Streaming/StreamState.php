@@ -72,24 +72,34 @@ class StreamState
     /** @var bool Whether to force subtitle burn-in (ignore soft-subtitle preference) */
     public bool $forceSubtitleBurnIn = false;
 
-    /** @var float Timestamp when playback started (microtime) */
-    public float $startedAt;
+    /**
+     * Monotonic anchor for the start of playback, in nanoseconds.
+     *
+     * Stamped from hrtime(true) — the repo's Monotonic Time law. Immune to NTP
+     * steps, DST flips and manual clock changes; deliberately NOT an epoch
+     * wall-clock value, and never persisted (StreamManager's playback_state
+     * rows carry positions and status only).
+     *
+     * @var int
+     */
+    public int $startedAt;
 
-    /** @var float|null Timestamp when playback was paused (microtime) */
-    public ?float $pausedAt = null;
+    /** @var int|null Monotonic stamp (hrtime(true) ns) of the current pause, null while playing */
+    public ?int $pausedAt = null;
 
     /**
      * Creates a new StreamState instance.
      *
      * Initializes default values for all properties. Sets status to 'stopped',
-     * position and duration to 0, and generates a startedAt timestamp.
+     * position and duration to 0, and records the startedAt anchor on the
+     * monotonic clock.
      */
     public function __construct()
     {
         $this->status = self::STATUS_STOPPED;
         $this->positionTicks = 0;
         $this->durationTicks = 0;
-        $this->startedAt = microtime(true);
+        $this->startedAt = hrtime(true);
         $this->id = '';
         $this->mediaItemId = '';
         $this->sessionId = '';
@@ -186,16 +196,18 @@ class StreamState
     /**
      * Starts or resumes playback.
      *
-     * Sets status to 'playing'. If resuming from pause, adjusts the startedAt
-     * timestamp to account for pause duration so that elapsed time calculations
-     * remain accurate.
+     * Sets status to 'playing'. If resuming from pause, advances the startedAt
+     * anchor by the paused duration so that elapsed time calculations remain
+     * accurate. Both the pause stamp and this charge are taken from the
+     * monotonic counter (hrtime(true)), so a wall-clock step (NTP sync, DST,
+     * manual change) can neither corrupt the pause duration nor double-charge it.
      */
     public function play(): void
     {
         $this->status = self::STATUS_PLAYING;
         if ($this->pausedAt !== null) {
-            $pauseDuration = microtime(true) - $this->pausedAt;
-            $this->startedAt += $pauseDuration;
+            $pauseDurationNs = hrtime(true) - $this->pausedAt;
+            $this->startedAt += $pauseDurationNs;
             $this->pausedAt = null;
         }
     }
@@ -203,13 +215,13 @@ class StreamState
     /**
      * Pauses playback.
      *
-     * Sets status to 'paused' and records the pause timestamp for elapsed
-     * time calculation when playback resumes.
+     * Sets status to 'paused' and records the monotonic pause stamp for the
+     * elapsed-time charge when playback resumes.
      */
     public function pause(): void
     {
         $this->status = self::STATUS_PAUSED;
-        $this->pausedAt = microtime(true);
+        $this->pausedAt = hrtime(true);
     }
 
     /**

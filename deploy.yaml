@@ -22,7 +22,7 @@
 deployment:
   name: phlix-server
   version: "1.0"
-  last_updated: "2026-10-14"
+  last_updated: "2026-12-01"
 
 # WebSocket worker configuration
 websocket:
@@ -46,7 +46,9 @@ websocket:
 
   # Health check
   health_check:
-    # Port for external health monitoring (separate from WS traffic)
+    # Port for HOST-LOCAL health monitoring (separate from WS traffic). The
+    # frontend is bound to 127.0.0.1 on purpose (deploy/haproxy.cfg): probe it
+    # ON the deploy host; REST /health on :8096 is the external health surface.
     port: 8098
     # The WS worker answers a plain HTTP GET with 400 Bad Request — that IS
     # the alive signal (it speaks only the WebSocket handshake). 426 appears
@@ -120,23 +122,42 @@ ports:
     description: "Relay tunnel to phlix-hub — outbound client connection only, no server-side port"
 
 # Verification commands
+#
+# Each snippet is a runnable bash step (bash -n clean) that exits non-zero on a
+# real failure: unset inputs, connection refused, timeout, or an unexpected
+# status all fail the step — none of them merely print and pass. Inputs:
+#   DEPLOY_HOST  reachable host/address for the EXPOSED listeners (:8443 WS
+#                frontend, :8096 HTTP API worker)
+#   DEPLOY_SSH   ssh target (user@host) for the LOOPBACK-BOUND listeners — the
+#                :8098 WS health frontend and the :8404 stats page bind to
+#                127.0.0.1 on purpose (see deploy/haproxy.cfg), so no remote
+#                curl can reach them; they must be probed ON the deploy host.
 verification:
-  # Check WS worker liveness through the proxy (400 = worker alive; it only
-  # speaks the WebSocket handshake)
+  # Check WS worker liveness through the exposed proxy frontend (run from
+  # outside the host; 400 = worker alive — it only speaks the WS handshake).
   health_check: |
-    curl -s -o /dev/null -w '%{http_code}\n' http://<deploy-host>:8443/
+    : "${DEPLOY_HOST:?set DEPLOY_HOST to the reachable deploy host}"
+    code=$(curl -sS -o /dev/null --max-time 10 -w '%{http_code}' "http://$DEPLOY_HOST:8443/") || exit 1
+    [ "$code" = 400 ] || { echo "expected 400 from :8443/ (WS worker down?), got $code" >&2; exit 1; }
 
-  # Check WS health frontend (400 = worker alive)
+  # Check the loopback WS health frontend ON the deploy host (same 400 alive
+  # signal; refused/503 = worker down).
   health_endpoint: |
-    curl -s -o /dev/null -w '%{http_code}\n' http://<deploy-host>:8098/
+    : "${DEPLOY_SSH:?set DEPLOY_SSH to an ssh target (user@host) for the deploy host}"
+    ssh "$DEPLOY_SSH" 'code=$(curl -sS -o /dev/null --max-time 10 -w "%{http_code}" http://127.0.0.1:8098/) || exit 1; [ "$code" = 400 ] || { echo "expected 400 from :8098/ (WS worker down?), got $code" >&2; exit 1; }'
 
-  # HTTP API health (different worker)
+  # HTTP API health (different worker; the external health surface).
+  # Expects 200 with {"status":"ok",...}.
   http_health: |
-    curl -s http://<deploy-host>:8096/health
+    : "${DEPLOY_HOST:?set DEPLOY_HOST to the reachable deploy host}"
+    body=$(curl -sS -f --max-time 10 "http://$DEPLOY_HOST:8096/health") || exit 1
+    grep -q '"status":"ok"' <<<"$body" || { echo "unexpected /health body: $body" >&2; exit 1; }
 
-  # HAProxy stats
+  # HAProxy stats — loopback-bound, so fetched ON the deploy host via ssh.
+  # -f fails on any HTTP >= 400; refused/timeout fails on curl's exit code.
   stats: |
-    curl -s http://localhost:8404/stats
+    : "${DEPLOY_SSH:?set DEPLOY_SSH to an ssh target (user@host) for the deploy host}"
+    ssh "$DEPLOY_SSH" 'curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:8404/stats'
 
 # Dependencies
 depends_on:

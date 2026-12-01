@@ -345,6 +345,141 @@ class CdsControlHandlerTest extends TestCase
     }
 
     /**
+     * The service name must come from the action element's parsed namespace, so a
+     * prefixed (xmlns:u=) ContentDirectory action element still routes to Browse —
+     * the namespace is read, not assumed.
+     *
+     * @since 0.12.0
+     */
+    public function testContentDirectoryNamespacedActionRoutesViaParsedService(): void
+    {
+        $soapBody = '<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+    <s:Body>
+        <u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">
+            <ObjectID>0</ObjectID>
+            <BrowseFlag>BrowseDirectChildren</BrowseFlag>
+            <Filter>*</Filter>
+            <StartingIndex>0</StartingIndex>
+            <RequestedCount>0</RequestedCount>
+            <SortCriteria></SortCriteria>
+        </u:Browse>
+    </s:Body>
+</s:Envelope>';
+
+        $browseResult = [
+            'Result' => '<DIDL-Lite>test</DIDL-Lite>',
+            'NumberReturned' => 1,
+            'TotalMatches' => 1,
+            'UpdateID' => 1,
+        ];
+
+        $this->contentDirectoryMock
+            ->expects($this->once())
+            ->method('browse')
+            ->with('0', 'BrowseDirectChildren', '*', 0, 0, '')
+            ->willReturn($browseResult);
+
+        $this->dlnaServerMock
+            ->expects($this->once())
+            ->method('buildSoapResponse')
+            ->with('Browse', $browseResult)
+            ->willReturn($this->buildBrowseResponse($browseResult));
+
+        $response = $this->handler->handle($soapBody);
+
+        $this->assertStringContainsString('BrowseResponse', $response);
+    }
+
+    /**
+     * An action element in a foreign serviceType namespace must be rejected by the
+     * service guard: the service is derived from the namespace, so a
+     * ConnectionManager-namespaced Browse never reaches ContentDirectory::browse().
+     *
+     * @since 0.12.0
+     */
+    public function testHandleRejectsForeignServiceNamespace(): void
+    {
+        $soapBody = '<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+    <s:Body>
+        <Browse xmlns="urn:schemas-upnp-org:service:ConnectionManager:1">
+            <ObjectID>0</ObjectID>
+        </Browse>
+    </s:Body>
+</s:Envelope>';
+
+        $faultResponse = '<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+    <s:Body>
+        <s:Fault>
+            <faultcode>s:Client</faultcode>
+            <faultstring>Invalid service</faultstring>
+        </s:Fault>
+    </s:Body>
+</s:Envelope>';
+
+        $this->contentDirectoryMock
+            ->expects($this->never())
+            ->method('browse');
+
+        $this->dlnaServerMock
+            ->expects($this->once())
+            ->method('buildSoapFault')
+            ->with('Client', 'Invalid service')
+            ->willReturn($faultResponse);
+
+        $response = $this->handler->handle($soapBody);
+
+        $this->assertStringContainsString('Fault', $response);
+        $this->assertStringContainsString('Invalid service', $response);
+    }
+
+    /**
+     * UPnP Device Architecture requires the action element to carry the
+     * service's serviceType URN as its namespace; an unnamespaced action does
+     * not identify ContentDirectory and is rejected (no hardcoded default
+     * rescues it).
+     *
+     * @since 0.12.0
+     */
+    public function testHandleRejectsActionWithoutServiceNamespace(): void
+    {
+        $soapBody = '<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+    <s:Body>
+        <Browse>
+            <ObjectID>0</ObjectID>
+        </Browse>
+    </s:Body>
+</s:Envelope>';
+
+        $faultResponse = '<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+    <s:Body>
+        <s:Fault>
+            <faultcode>s:Client</faultcode>
+            <faultstring>Invalid service</faultstring>
+        </s:Fault>
+    </s:Body>
+</s:Envelope>';
+
+        $this->contentDirectoryMock
+            ->expects($this->never())
+            ->method('browse');
+
+        $this->dlnaServerMock
+            ->expects($this->once())
+            ->method('buildSoapFault')
+            ->with('Client', 'Invalid service')
+            ->willReturn($faultResponse);
+
+        $response = $this->handler->handle($soapBody);
+
+        $this->assertStringContainsString('Invalid service', $response);
+    }
+
+    /**
      * Helper to build a BrowseResponse SOAP envelope.
      *
      * @param array{Result?: string, NumberReturned?: int, TotalMatches?: int, UpdateID?: int} $result

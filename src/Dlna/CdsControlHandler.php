@@ -26,6 +26,20 @@ use Phlix\Common\Logger\StructuredLogger;
  */
 class CdsControlHandler
 {
+    /**
+     * The SOAP envelope namespace; the action element is the Body child that
+     * lives outside it.
+     */
+    private const SOAP_ENVELOPE_NS = 'http://schemas.xmlsoap.org/soap/envelope/';
+
+    /**
+     * Grammar of a UPnP serviceType URN: urn:schemas-upnp-org:service:<ServiceName>:<Version>.
+     * Per UPnP Device Architecture the action element of a control request is
+     * namespaced with the target service's serviceType URN, so the action's
+     * namespace URI is the authoritative source of the service name.
+     */
+    private const SERVICE_TYPE_URN = '/^urn:schemas-upnp-org:service:([A-Za-z][A-Za-z0-9]*):([0-9]+)$/';
+
     /** @var ContentDirectory The ContentDirectory service instance */
     private ContentDirectory $contentDirectory;
 
@@ -88,7 +102,8 @@ class CdsControlHandler
             'action' => $action,
         ]);
 
-        // Only handle ContentDirectory service
+        // The service name is derived from the action element's namespace (see
+        // parseSoapEnvelope()); only ContentDirectory is handled at this endpoint.
         if ($service !== 'ContentDirectory') {
             return $this->buildSoapFault('Client', 'Invalid service');
         }
@@ -223,7 +238,9 @@ class CdsControlHandler
      * Extract service name and action from SOAP Envelope.
      *
      * Parses the XML SOAP envelope to extract the service type, action name,
-     * and all parameters.
+     * and all parameters. The service name is derived from the action element's
+     * UPnP serviceType namespace; a missing or foreign namespace yields an empty
+     * service name so the caller's service guard rejects the request.
      *
      * @param string $body Raw SOAP XML body
      * @return array<string, mixed>|null Parsed data ['service' => string, 'action' => string, 'params' => array<string,
@@ -243,20 +260,17 @@ class CdsControlHandler
             return null;
         }
 
-        // Use XPath to find the action element regardless of namespace
-        $xmlString = $doc->asXML();
-        if ($xmlString === false) {
-            return null;
-        }
-        $xpath = new \SimpleXMLElement($xmlString, LIBXML_NONET);
-        $xpath->registerXPathNamespace('s', 'http://schemas.xmlsoap.org/soap/envelope/');
+        // Single parse: run the XPath lookup directly against the document that
+        // was just loaded. Re-serializing via asXML() and re-parsing doubled the
+        // libxml work on untrusted input for no behavioral gain.
+        $doc->registerXPathNamespace('s', self::SOAP_ENVELOPE_NS);
 
         // Find any element inside Body that is the action
-        $actionElements = $xpath->xpath('//s:Body/*[namespace-uri()!="http://schemas.xmlsoap.org/soap/envelope/"]');
+        $actionElements = $doc->xpath('//s:Body/*[namespace-uri()!="' . self::SOAP_ENVELOPE_NS . '"]');
 
         if (empty($actionElements)) {
             // Try without namespace filtering (some implementations don't use namespace on action)
-            $actionElements = $xpath->xpath('//s:Body/*');
+            $actionElements = $doc->xpath('//s:Body/*');
             if (empty($actionElements)) {
                 return null;
             }
@@ -265,9 +279,9 @@ class CdsControlHandler
         $actionElement = $actionElements[0];
         $actionName = (string)$actionElement->getName();
 
-        // Extract namespace from the action element to determine service
-        // For now, default to ContentDirectory
-        $service = 'ContentDirectory';
+        // The service is whatever namespace the action element carries; the
+        // caller enforces that only ContentDirectory is served here.
+        $service = self::serviceFromNamespace($actionElement);
 
         // Parse action-specific parameters
         /** @var array<string, string> $params */
@@ -288,6 +302,31 @@ class CdsControlHandler
             'action' => $actionName,
             'params' => $params,
         ];
+    }
+
+    /**
+     * Derive the UPnP service name from an element's namespace URI.
+     *
+     * Recognizes the serviceType URN grammar (urn:schemas-upnp-org:service:<Name>:<Version>)
+     * in either the element's default namespace or any prefix it declares, so both
+     * <Browse xmlns="urn:..."> and <u:Browse> forms resolve. Returns the service
+     * name ('ContentDirectory', 'ConnectionManager', ...) or an empty string when
+     * the namespace is absent or not a UPnP serviceType URN.
+     *
+     * @param \SimpleXMLElement $element The SOAP action element
+     * @return string The service name, or '' when the namespace does not identify one
+     *
+     * @since 0.12.0
+     */
+    private static function serviceFromNamespace(\SimpleXMLElement $element): string
+    {
+        // The element's own namespace (covers the xmlns= and xmlns:p= forms alike).
+        $uri = dom_import_simplexml($element)->namespaceURI;
+        if (is_string($uri) && preg_match(self::SERVICE_TYPE_URN, $uri, $matches) === 1) {
+            return $matches[1];
+        }
+
+        return '';
     }
 
     /**

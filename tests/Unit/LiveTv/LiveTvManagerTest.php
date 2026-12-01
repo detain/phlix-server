@@ -12,6 +12,7 @@ use Phlix\LiveTv\Recorder;
 use Phlix\LiveTv\Tuners\HdHomeRun\HdHomeRunDiscovery;
 use Phlix\LiveTv\Tuners\HdHomeRun\HdHomeRunApiClient;
 use Phlix\LiveTv\Tuners\HdHomeRun\HdHomeRunTunerDriver;
+use Phlix\LiveTv\Tuners\HdHomeRun\HdHomeRunDevice;
 use Phlix\LiveTv\Tuners\TunerDriverInterface;
 use Phlix\Common\Logger\StructuredLogger;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -239,5 +240,66 @@ class LiveTvManagerTest extends TestCase
         $this->manager->deleteTuner('iptv_x');
 
         $this->assertNull($this->manager->getTuner('iptv_x'));
+    }
+
+    /**
+     * phlix-server-stream-037: the 'Tuned to channel' line must log the scrubbed
+     * provider URL (query tokens redacted) while the player-facing tune payload
+     * keeps the working, unscrubbed URL — the scrub is log-only by contract.
+     */
+    public function testTuneToChannelLogsScrubbedStreamUrlButReturnsRawPayload(): void
+    {
+        $device = new HdHomeRunDevice('dev1', '10.0.0.1', 1, 'http://10.0.0.1/lineup.json');
+        $driver = $this->createMock(HdHomeRunTunerDriver::class);
+        $driver->method('getStreamUrl')
+            ->willReturn('http://provider.example/live/1.ts?token=SUPERSECRETTOKEN');
+
+        $this->manager = new LiveTvManager(
+            $this->mockDb,
+            $this->mockChannelManager,
+            $this->mockGuideManager,
+            $this->mockRecorder,
+            $driver,
+            $this->mockLogger
+        );
+
+        $this->mockChannelManager->method('getChannel')
+            ->willReturn(['id' => 'ch1', 'name' => 'One', 'number' => '7']);
+
+        $this->seedTunerCache([
+            'id' => 'hdhr_t1',
+            'name' => 'HDHomeRun (dev1)',
+            'type' => 'hdhomerun',
+            'status' => 'idle',
+            'tunerDevice' => $device,
+        ]);
+
+        /** @var list<array<string, mixed>> $logged */
+        $logged = [];
+        $this->mockLogger->method('info')
+            ->willReturnCallback(
+                /** @param array<string, mixed> $context */
+                static function (string|\Stringable $message, array $context = []) use (&$logged): void {
+                    $logged[] = $context;
+                }
+            );
+
+        $result = $this->manager->tuneToChannel('ch1');
+
+        self::assertCount(1, $logged, 'tuneToChannel logs exactly one info line');
+        self::assertSame(
+            'http://provider.example/live/1.ts?token=[redacted]',
+            $logged[0]['stream_url'],
+            'the logged URL must have its provider token redacted'
+        );
+        self::assertStringNotContainsString(
+            'SUPERSECRETTOKEN',
+            json_encode($logged[0], JSON_THROW_ON_ERROR)
+        );
+        self::assertSame(
+            'http://provider.example/live/1.ts?token=SUPERSECRETTOKEN',
+            $result['stream_url'],
+            'the player-facing tune payload keeps the working URL'
+        );
     }
 }

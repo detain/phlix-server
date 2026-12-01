@@ -737,7 +737,9 @@ class LiveTvManager
             'tune_request_id' => $tuneRequestId,
             'channel_id' => $channelId,
             'tuner_id' => $resolvedTunerId,
-            'stream_url' => $streamUrl,
+            // Log-only scrub (phlix-server-stream-037): provider URLs carry query
+            // tokens; the raw value stays in the tune payload above.
+            'stream_url' => StreamUrlScrubber::scrub($streamUrl),
         ]);
 
         return $this->activeTuneRequests[$tuneRequestId];

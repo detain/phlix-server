@@ -251,4 +251,59 @@ final class RecorderStartGuardTest extends TestCase
         );
         self::assertSame('rec-s81', $refusals[0][2]);
     }
+
+    /**
+     * phlix-server-stream-037: the 'Recording started' info line must log the
+     * scrubbed provider URL; the launcher command (the dial path) keeps the
+     * working token — log-only contract.
+     */
+    public function testRecordingStartedLogCarriesScrubbedStreamUrl(): void
+    {
+        $updates = [];
+        $launched = new \ArrayObject();
+        $recorder = $this->guardedRecorder(false, $updates, $launched);
+
+        /** @var list<array{message: string, context: array<string, mixed>}> $infos */
+        $infos = [];
+        $this->logger->method('info')
+            ->willReturnCallback(
+                /** @param array<string, mixed> $context */
+                static function (string|\Stringable $message, array $context = []) use (&$infos): void {
+                    $infos[] = ['message' => (string) $message, 'context' => $context];
+                }
+            );
+
+        $result = $recorder->startRecording(
+            'rec-s81',
+            'http://203.0.113.9:8080/s.ts?token=S81SECRETTOKEN&quality=high'
+        );
+
+        self::assertTrue($result, 'a guard-passing tokenised URL must still start');
+
+        $started = array_values(array_filter(
+            $infos,
+            static fn (array $entry): bool => $entry['message'] === 'Recording started'
+        ));
+        self::assertCount(1, $started);
+        self::assertSame(
+            'http://203.0.113.9:8080/s.ts?token=[redacted]&quality=high',
+            $started[0]['context']['stream_url'],
+            'the logged stream_url must be token-scrubbed'
+        );
+        self::assertStringNotContainsString(
+            'S81SECRETTOKEN',
+            json_encode($infos, JSON_THROW_ON_ERROR)
+        );
+
+        self::assertNotCount(0, $launched, 'the launcher seam must be reached');
+        /** @var array<int, array<string, mixed>> $launchedEntries */
+        $launchedEntries = $launched->getArrayCopy();
+        $cmd = $launchedEntries[0]['cmd'] ?? null;
+        self::assertIsString($cmd);
+        self::assertStringContainsString(
+            'token=S81SECRETTOKEN&quality=high',
+            $cmd,
+            'the dialed ffmpeg command keeps the working token (log-only law)'
+        );
+    }
 }

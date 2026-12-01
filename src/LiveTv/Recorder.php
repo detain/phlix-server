@@ -663,7 +663,8 @@ class Recorder
             'pre_padding' => $prePadding,
             'effective_start' => date('Y-m-d H:i:s', $effectiveStart),
             'pid' => $pid,
-            'stream_url' => $streamUrl,
+            // Log-only scrub (phlix-server-stream-037): provider URLs carry query tokens.
+            'stream_url' => StreamUrlScrubber::scrub($streamUrl),
         ]);
 
         return true;
@@ -1119,7 +1120,8 @@ class Recorder
 
         $this->logger->debug('Recording process spawned', [
             'pid' => $pid,
-            'stream_url' => $streamUrl,
+            // Log-only scrub (phlix-server-stream-037): provider URLs carry query tokens.
+            'stream_url' => StreamUrlScrubber::scrub($streamUrl),
             'output_path' => $outputPath,
         ]);
 
@@ -1179,7 +1181,8 @@ class Recorder
 
         $this->logger->debug('Time-shift buffer process spawned', [
             'pid' => $pid,
-            'stream_url' => $streamUrl,
+            // Log-only scrub (phlix-server-stream-037): provider URLs carry query tokens.
+            'stream_url' => StreamUrlScrubber::scrub($streamUrl),
             'buffer_dir' => $bufferDir,
             'hls_list_size' => $listSize,
         ]);

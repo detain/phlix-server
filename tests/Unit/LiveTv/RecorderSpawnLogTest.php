@@ -123,4 +123,129 @@ final class RecorderSpawnLogTest extends TestCase
         $this->assertStringContainsString('-i', $captured['cmd']);
         $this->assertStringContainsString('rec-333.ts', $captured['cmd']);
     }
+
+    /**
+     * phlix-server-stream-037: the spawn debug line logs the scrubbed provider
+     * URL while the ffmpeg command keeps the working token — the scrub is
+     * log-only, never dial-path (documented Recorder::launchDetached seam).
+     */
+    public function testSpawnRecordingLogsScrubbedStreamUrl(): void
+    {
+        /** @var list<array{message: string, context: array<string, mixed>}> $debugged */
+        $debugged = [];
+        $this->mockLogger->method('debug')
+            ->willReturnCallback(
+                /** @param array<string, mixed> $context */
+                static function (string|\Stringable $message, array $context = []) use (&$debugged): void {
+                    $debugged[] = ['message' => (string) $message, 'context' => $context];
+                }
+            );
+
+        $recorder = new class (
+            $this->mockDb,
+            new DbTimeShiftSessionStore($this->mockDb),
+            $this->tmpDir,
+            0,
+            $this->mockLogger
+        ) extends Recorder {
+            public string $capturedCmd = '';
+
+            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            {
+                $this->capturedCmd = $ffmpegCmd;
+
+                return 4242;
+            }
+        };
+
+        $logDir = $this->tmpDir . '/logs';
+        $pid = (new \ReflectionMethod(Recorder::class, 'spawnRecording'))->invoke(
+            $recorder,
+            'http://example.com/live/1.ts?token=TOPSECRET&quality=high',
+            $logDir . '/rec-scrub.ts',
+            $logDir,
+            'rec-scrub'
+        );
+        $this->assertSame(4242, $pid);
+
+        $spawned = array_values(array_filter(
+            $debugged,
+            static fn (array $entry): bool => $entry['message'] === 'Recording process spawned'
+        ));
+        $this->assertCount(1, $spawned);
+        $this->assertSame(
+            'http://example.com/live/1.ts?token=[redacted]&quality=high',
+            $spawned[0]['context']['stream_url'],
+            'the logged stream_url must be token-scrubbed'
+        );
+        $this->assertStringNotContainsString(
+            'TOPSECRET',
+            json_encode($debugged, JSON_THROW_ON_ERROR)
+        );
+        $this->assertStringContainsString(
+            'token=TOPSECRET&quality=high',
+            $recorder->capturedCmd,
+            'the dialed ffmpeg command keeps the working token (log-only law)'
+        );
+    }
+
+    /**
+     * phlix-server-stream-037: same law for the time-shift buffer spawn line.
+     */
+    public function testTimeShiftSpawnLogsScrubbedStreamUrl(): void
+    {
+        /** @var list<array{message: string, context: array<string, mixed>}> $debugged */
+        $debugged = [];
+        $this->mockLogger->method('debug')
+            ->willReturnCallback(
+                /** @param array<string, mixed> $context */
+                static function (string|\Stringable $message, array $context = []) use (&$debugged): void {
+                    $debugged[] = ['message' => (string) $message, 'context' => $context];
+                }
+            );
+
+        $recorder = new class (
+            $this->mockDb,
+            new DbTimeShiftSessionStore($this->mockDb),
+            $this->tmpDir,
+            0,
+            $this->mockLogger
+        ) extends Recorder {
+            public string $capturedCmd = '';
+
+            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            {
+                $this->capturedCmd = $ffmpegCmd;
+
+                return 4242;
+            }
+        };
+
+        $pid = (new \ReflectionMethod(Recorder::class, 'spawnTimeShiftBuffer'))->invoke(
+            $recorder,
+            'http://example.com/live/2.ts?token=TSSECRET',
+            $this->tmpDir . '/tsbuf'
+        );
+        $this->assertSame(4242, $pid);
+
+        $spawned = array_values(array_filter(
+            $debugged,
+            static fn (array $entry): bool => $entry['message'] === 'Time-shift buffer process spawned'
+        ));
+        $this->assertCount(1, $spawned);
+        $this->assertSame(
+            'http://example.com/live/2.ts?token=[redacted]',
+            $spawned[0]['context']['stream_url'],
+            'the logged time-shift URL must be token-scrubbed'
+        );
+        $this->assertStringNotContainsString(
+            'TSSECRET',
+            json_encode($debugged, JSON_THROW_ON_ERROR)
+        );
+        $this->assertStringContainsString(
+            'token=TSSECRET',
+            $recorder->capturedCmd,
+            'the dialed ffmpeg command keeps the working token (log-only law)'
+        );
+    }
 }

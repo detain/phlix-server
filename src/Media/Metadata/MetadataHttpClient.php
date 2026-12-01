@@ -26,9 +26,15 @@ use Workerman\Http\Client;
  * caching, error handling, and API key authentication. It validates JSON responses
  * and logs errors appropriately.
  *
- * **Caching (SV-3.5):** Response cache is LRU-bound ({@see CACHE_MAX} entries)
- * with a monotonic-time TTL ({@see CACHE_TTL_MS}) — never grows unbounded in a
- * resident worker.
+ * **Caching (SV-3.5):** Response cache is bounded on two independent ceilings:
+ * entry count ({@see CACHE_MAX}) and approximate serialized bytes
+ * ({@see CACHE_BYTE_BUDGET}) — cached bodies are fully decoded provider arrays
+ * that can each run to hundreds of KB, so a count-only bound let resident-worker
+ * RSS scale with payload size rather than store size. A monotonic-time TTL
+ * ({@see CACHE_TTL_MS}) expires entries per key on re-lookup, and expired
+ * entries are additionally purged opportunistically whenever an overflow
+ * eviction scan walks the store — cold expired keys no longer linger until the
+ * count ceiling.
  *
  * **Retry with backoff (SV-3.5):** HTTP 429 and 5xx responses trigger jittered
  * exponential backoff retry ({@see RETRY_MAX_RETRIES}) so rate-limiting and
@@ -68,18 +74,30 @@ class MetadataHttpClient
     /**
      * LRU-bound response cache keyed by endpoint+params hash.
      *
-     * Each entry is `array{body: array<string, mixed>, expires_at: int}` — the
-     * `expires_at` is a monotonic ms clock value so the cache is immune to
-     * NTP/DST clock jumps (see the same pattern in {@see ItemRepository::$genreFacetCache}).
-     * The unset-then-reassign eviction idiom is identical to that cache's:
+     * Each entry is `array{body: array<string, mixed>, expires_at: int, bytes: int}` —
+     * the `expires_at` is a monotonic ms clock value so the cache is immune to
+     * NTP/DST clock jumps (see the same pattern in {@see ItemRepository::$genreFacetCache}),
+     * and `bytes` is the approximate serialized size of the body measured on
+     * store, tracked as the running total {@see $cacheBytes}. The
+     * unset-then-reassign eviction idiom is identical to that cache's:
      * without the `unset()` a stale-entry recompute would leave the re-refreshed
      * key at its original array position instead of the logical "now it was
      * touched" end, causing array_key_first() to incorrectly evict the freshly
      * used entry on the next overflow.
      *
-     * @var array<string, array{body: array<string, mixed>, status: int, expires_at: int}>
+     * @var array<string, array{body: array<string, mixed>, status: int, expires_at: int, bytes: int}>
      */
     private array $cache = [];
+
+    /**
+     * Running total of {@see $cache} entries' approximate serialized bytes.
+     *
+     * Maintained by the single add/remove helpers ({@see cacheWithLruEviction()},
+     * {@see forgetCacheEntry()}) so the byte ceiling check never re-walks the
+     * store; every removal path must go through {@see forgetCacheEntry()} or
+     * {@see clearCache()} or this drifts.
+     */
+    private int $cacheBytes = 0;
 
     /**
      * Short provider label derived from the base URL host, e.g. `tmdb`.
@@ -111,6 +129,17 @@ class MetadataHttpClient
 
     /** @var int Maximum cache entries before LRU eviction kicks in. */
     private const CACHE_MAX = 4096;
+
+    /**
+     * Approximate serialized-byte ceiling for the whole response cache.
+     *
+     * Entries are decoded provider arrays (hundreds of KB each is normal for a
+     * search result), so the byte bound, not the count bound, is what actually
+     * caps resident RSS. 24 MiB sits in the 16-32 MiB band called for by the
+     * metadata cache audit; evictions over this budget are independent of
+     * {@see CACHE_MAX} — a full budget trips the scan even at two entries.
+     */
+    private const CACHE_BYTE_BUDGET = 24 * 1024 * 1024;
 
     /** @var int Maximum retry attempts for 429/5xx backoff. */
     private const RETRY_MAX_RETRIES = 5;
@@ -288,8 +317,8 @@ class MetadataHttpClient
                 $this->health->recordSuccess($this->providerLabel);
                 return MetadataHttpResult::success($entry['status'], $entry['body']);
             }
-            // Expired: drop and refetch.
-            unset($this->cache[$cacheKey]);
+            // Expired: drop (byte-accurately) and refetch.
+            $this->forgetCacheEntry($cacheKey);
         }
 
         $params['api_key'] = $this->apiKey;
@@ -502,12 +531,15 @@ class MetadataHttpClient
     }
 
     /**
-     * Store a cache entry with LRU eviction when at capacity.
+     * Store a cache entry, enforcing both ceilings with LRU eviction.
      *
      * Uses the same unset-then-reassign pattern as {@see ItemRepository::$genreFacetCache}
      * to ensure freshly-touched entries stay at the logical "end" of the PHP
      * array so array_key_first() correctly identifies the oldest entry for
-     * eviction.
+     * eviction. The stored body's approximate serialized size is measured here
+     * and kept on the entry so {@see forgetCacheEntry()} can decrement
+     * {@see $cacheBytes} without re-serializing; either ceiling (entry count or
+     * bytes) trips the eviction scan.
      *
      * @param string $cacheKey Cache key.
      * @param array<string, mixed> $body Decoded JSON body.
@@ -516,18 +548,68 @@ class MetadataHttpClient
      */
     private function cacheWithLruEviction(string $cacheKey, array $body, int $status, int $now): void
     {
-        unset($this->cache[$cacheKey]);
+        $this->forgetCacheEntry($cacheKey);
+        $bytes = strlen(serialize($body));
         $this->cache[$cacheKey] = [
             'body' => $body,
             'status' => $status,
             'expires_at' => $now + self::CACHE_TTL_MS,
+            'bytes' => $bytes,
         ];
+        $this->cacheBytes += $bytes;
 
-        if (count($this->cache) > self::CACHE_MAX) {
-            $oldest = array_key_first($this->cache);
-            if ($oldest !== null) {
-                unset($this->cache[$oldest]);
+        if (count($this->cache) > self::CACHE_MAX || $this->cacheBytes > self::CACHE_BYTE_BUDGET) {
+            $this->evictCache($now);
+        }
+    }
+
+    /**
+     * Remove one cache entry, keeping {@see $cacheBytes} in step.
+     *
+     * The single removal path for {@see $cache}: every drop (expiry, eviction,
+     * re-store of the same key) must go through here so the running byte total
+     * never drifts from the store.
+     *
+     * @param string $cacheKey Cache key to forget; absent keys are a no-op.
+     */
+    private function forgetCacheEntry(string $cacheKey): void
+    {
+        if (!isset($this->cache[$cacheKey])) {
+            return;
+        }
+
+        $this->cacheBytes -= $this->cache[$cacheKey]['bytes'];
+        unset($this->cache[$cacheKey]);
+    }
+
+    /**
+     * Eviction scan run when either cache ceiling is tripped on store.
+     *
+     * Phase one purges every entry whose TTL has passed — the keys are already
+     * being walked, so expired-but-cold entries that only a same-key re-lookup
+     * would ever collect are dropped opportunistically instead of lingering to
+     * the count ceiling. Phase two trims oldest-first until both ceilings hold
+     * again. The loop breaks on an empty store: a single body larger than the
+     * whole budget is therefore not retained even on its own first store — the
+     * ceiling wins over caching one oversized payload.
+     *
+     * @param int $now Monotonic ms timestamp from {@see monotonicMs()}.
+     */
+    private function evictCache(int $now): void
+    {
+        foreach ($this->cache as $cacheKey => $entry) {
+            if ($entry['expires_at'] <= $now) {
+                $this->forgetCacheEntry($cacheKey);
             }
+        }
+
+        while (count($this->cache) > self::CACHE_MAX || $this->cacheBytes > self::CACHE_BYTE_BUDGET) {
+            $oldest = array_key_first($this->cache);
+            if ($oldest === null) {
+                break;
+            }
+
+            $this->forgetCacheEntry($oldest);
         }
     }
 
@@ -683,10 +765,14 @@ class MetadataHttpClient
     /**
      * Clear the response cache.
      *
+     * Resets the running byte total alongside the store; both must move
+     * together or the byte ceiling mis-enforces after a clear.
+     *
      * @return void
      */
     public function clearCache(): void
     {
         $this->cache = [];
+        $this->cacheBytes = 0;
     }
 }

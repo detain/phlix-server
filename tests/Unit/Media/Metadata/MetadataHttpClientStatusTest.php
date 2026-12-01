@@ -10,6 +10,8 @@ use Phlix\Media\Metadata\MetadataFailureKind;
 use Phlix\Media\Metadata\MetadataHttpClient;
 use Phlix\Media\Metadata\ProviderHealthTracker;
 use Psr\Http\Message\ResponseInterface;
+use ReflectionClassConstant;
+use ReflectionProperty;
 use Workerman\Http\Response;
 
 /**
@@ -18,6 +20,9 @@ use Workerman\Http\Response;
  * Only the transport is replaced, so the status classification, caching, and
  * health-tracking wiring under test is the production code path — this is the
  * exact layer where an HTTP 401 body was being returned as if it were data.
+ * The lower half of the file drives the same production store/eviction path
+ * for the cache's dual ceilings (entry count and serialized bytes) and its
+ * opportunistic expiry purge.
  */
 class MetadataHttpClientStatusTest extends TestCase
 {
@@ -174,5 +179,193 @@ class MetadataHttpClientStatusTest extends TestCase
 
         $this->assertSame(MetadataFailureKind::InvalidBody, $result->kind);
         $this->assertNull($result->body());
+    }
+
+    /**
+     * Build a client whose transport returns one canned 200 body per request,
+     * popping a queue — so several distinct keys can be stored through one
+     * client and the store's eviction behaviour observed end-to-end.
+     *
+     * @param list<string> $bodies Raw response bodies, consumed in order.
+     */
+    private function clientReturningQueue(array $bodies): MetadataHttpClient
+    {
+        return new class ('https://api.themoviedb.org/3', 'k', 10, $bodies) extends MetadataHttpClient {
+            /** @var list<string> */
+            private array $bodies;
+
+            /**
+             * @param list<string> $bodies
+             */
+            public function __construct(string $baseUrl, string $apiKey, int $timeout, array $bodies)
+            {
+                parent::__construct($baseUrl, $apiKey, $timeout);
+                $this->bodies = $bodies;
+            }
+
+            protected function requestCurl(string $url, array $headers): ResponseInterface
+            {
+                $body = array_shift($this->bodies);
+                if ($body === null) {
+                    throw new \LogicException(
+                        'canned body queue exhausted — more transport calls than bodies provided'
+                    );
+                }
+
+                return new Response(200, [], $body);
+            }
+        };
+    }
+
+    /**
+     * @return array<string, array{body: array<string, mixed>, status: int, expires_at: int, bytes: int}>
+     */
+    private function cacheOf(MetadataHttpClient $client): array
+    {
+        /** @var array<string, array{body: array<string, mixed>, status: int, expires_at: int, bytes: int}> $cache */
+        $cache = (new ReflectionProperty(MetadataHttpClient::class, 'cache'))->getValue($client);
+
+        return $cache;
+    }
+
+    private function cacheBytesOf(MetadataHttpClient $client): int
+    {
+        return (new ReflectionProperty(MetadataHttpClient::class, 'cacheBytes'))->getValue($client);
+    }
+
+    private function byteBudget(): int
+    {
+        return (new ReflectionClassConstant(MetadataHttpClient::class, 'CACHE_BYTE_BUDGET'))->getValue();
+    }
+
+    private function cacheMax(): int
+    {
+        return (new ReflectionClassConstant(MetadataHttpClient::class, 'CACHE_MAX'))->getValue();
+    }
+
+    /**
+     * @param array<string, array{body: array<string, mixed>, status: int, expires_at: int, bytes: int}> $cache
+     */
+    private function sumBytes(array $cache): int
+    {
+        return array_sum(array_column($cache, 'bytes'));
+    }
+
+    public function testStoredEntryTracksItsApproximateSerializedBytes(): void
+    {
+        $client = $this->clientReturningQueue([json_encode(['ok' => true])]);
+
+        $this->assertSame(['ok' => true], $client->get('/search/movie', ['query' => 'bytes']));
+
+        $cache = $this->cacheOf($client);
+        $this->assertCount(1, $cache);
+        $entry = $cache[(string) array_key_first($cache)];
+
+        // The stored byte figure is the serialized size of the very body the
+        // store kept, and the running total equals it exactly.
+        $this->assertSame(strlen(serialize($entry['body'])), $entry['bytes']);
+        $this->assertSame($entry['bytes'], $this->cacheBytesOf($client));
+    }
+
+    public function testByteBudgetEvictsIndependentlyOfTheEntryCount(): void
+    {
+        $budget = $this->byteBudget();
+        $this->assertGreaterThanOrEqual(16 * 1024 * 1024, $budget);
+        $this->assertLessThanOrEqual(32 * 1024 * 1024, $budget);
+
+        $blob = str_repeat('a', 13 * 1024 * 1024);
+        $body = json_encode(['blob' => $blob]);
+        $oneBytes = strlen(serialize(['blob' => $blob]));
+        $this->assertLessThanOrEqual($budget, $oneBytes, 'one provider-sized blob must fit the budget');
+        $this->assertGreaterThan($budget, 2 * $oneBytes, 'two blobs must overrun the budget');
+
+        $client = $this->clientReturningQueue([$body, $body]);
+
+        $client->get('/search/movie', ['query' => 'b1']);
+        $cache = $this->cacheOf($client);
+        $this->assertCount(1, $cache);
+        $firstKey = array_key_first($cache);
+        $this->assertLessThanOrEqual($budget, $this->cacheBytesOf($client));
+
+        // Second store overruns the byte budget while the count is nowhere
+        // near CACHE_MAX — eviction must happen on bytes alone.
+        $client->get('/search/movie', ['query' => 'b2']);
+
+        $cache = $this->cacheOf($client);
+        $this->assertArrayNotHasKey($firstKey, $cache);
+        $this->assertCount(1, $cache);
+        $bytes = $this->cacheBytesOf($client);
+        $this->assertLessThanOrEqual($budget, $bytes);
+        $this->assertSame($bytes, $this->sumBytes($cache));
+    }
+
+    public function testExpiredColdKeyIsPurgedByTheOverflowScan(): void
+    {
+        $budget = $this->byteBudget();
+        $blob = str_repeat('a', 13 * 1024 * 1024);
+        $bigBody = json_encode(['blob' => $blob]);
+
+        $client = $this->clientReturningQueue([$bigBody, json_encode(['v' => 2]), $bigBody]);
+
+        // x1: a large fresh entry (LRU-oldest). x2: a small entry that will be
+        // expired in place — deliberately NOT the oldest, so its disappearance
+        // can only come from the scan's TTL phase, not from LRU trimming.
+        $client->get('/search/movie', ['query' => 'x1']);
+        $client->get('/search/movie', ['query' => 'x2']);
+        $cache = $this->cacheOf($client);
+        $keys = array_keys($cache);
+        $this->assertCount(2, $keys);
+        [$x1Key, $x2Key] = $keys;
+
+        $cache[$x2Key]['expires_at'] = 1;
+        (new ReflectionProperty(MetadataHttpClient::class, 'cache'))->setValue($client, $cache);
+
+        // Expired, cold (never re-looked-up), and still present: TTL expiry is
+        // lazy, so nothing sweeps it eagerly.
+        $this->assertArrayHasKey($x2Key, $this->cacheOf($client));
+
+        // x3 trips the byte ceiling, and the eviction scan that walks the
+        // store to make room collects the expired entry on the way.
+        $client->get('/search/movie', ['query' => 'x3']);
+
+        $cache = $this->cacheOf($client);
+        $this->assertArrayNotHasKey(
+            $x2Key,
+            $cache,
+            'expired entry must be purged opportunistically by the overflow scan'
+        );
+        $this->assertArrayNotHasKey($x1Key, $cache, 'byte overrun must still be trimmed oldest-first');
+        $this->assertCount(1, $cache);
+        $bytes = $this->cacheBytesOf($client);
+        $this->assertLessThanOrEqual($budget, $bytes);
+        $this->assertSame($bytes, $this->sumBytes($cache));
+    }
+
+    public function testCountOverflowTrimsOldestAndKeepsTheByteTotalInStep(): void
+    {
+        $max = $this->cacheMax();
+
+        $bodies = [];
+        for ($i = 0; $i <= $max; $i++) {
+            $bodies[] = json_encode(['i' => $i]);
+        }
+        $client = $this->clientReturningQueue($bodies);
+
+        for ($i = 0; $i < $max; $i++) {
+            $client->get('/search/movie', ['query' => 'e' . $i]);
+        }
+        $cache = $this->cacheOf($client);
+        $this->assertCount($max, $cache);
+        $this->assertSame($this->sumBytes($cache), $this->cacheBytesOf($client));
+        $oldestKey = array_key_first($cache);
+
+        // One store past the count ceiling: the scan runs, nothing is expired,
+        // so the trim is pure oldest-first LRU.
+        $client->get('/search/movie', ['query' => 'e' . $max]);
+
+        $cache = $this->cacheOf($client);
+        $this->assertArrayNotHasKey($oldestKey, $cache);
+        $this->assertCount($max, $cache);
+        $this->assertSame($this->sumBytes($cache), $this->cacheBytesOf($client));
     }
 }

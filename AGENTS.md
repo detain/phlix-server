@@ -117,22 +117,25 @@ Three classes use `Workerman\Http\Client` for async HTTP:
 - `Hub\HttpClient` (`src/Hub/`) — Hub relay API calls
 - `S3Client` (`src/Admin/`) — S3-compatible storage
 
-Pattern: lazy-initialized `Client` with callback-based async request + cooperative `usleep` wait loop:
+Pattern: lazy-initialized `Client` with callback-based async request + `Swoole\Coroutine\Channel` wait (`S3Client::requestAsync()`, `MetadataHttpClient::requestAsync()`) — the success/error callbacks push onto a capacity-1 `Channel`, and `pop(timeout)` suspends the calling coroutine until the request completes or times out. There is no `usleep` busy-poll wait loop:
 
 ```php
-$client = new Client(['timeout' => $this->timeout]);
-$client->request($url, [
-    'success' => fn($response) => $state['response'] = $response,
-    'error'   => fn($error)   => $state['error']   = $error,
-]);
-// Cooperative wait — yields to event loop
-while (!$state['done'] && $waited < $maxWait) {
-    usleep(1000);
-    $waited += 0.001;
-}
+$channel = new \Swoole\Coroutine\Channel(1);
+$options['success'] = function (ResponseInterface $response) use (&$state, $channel): void {
+    $state['response'] = $response;
+    $channel->push(true);
+};
+$options['error'] = function (\Throwable $error) use (&$state, $channel): void {
+    $state['error'] = $error;
+    $channel->push(true);
+};
+$client->request($url, $options);  // non-blocking; callbacks push
+$channel->pop(60.0);               // yields to the scheduler until a push or the timeout
 ```
 
-When `Workerman\Coroutine` is available (coroutine context), use `requestCoroutine()` for true async. Falls back to synchronous cURL in CLI/testing contexts.
+`Hub\HttpClient` instead uses `requestCoroutine()`: inside a coroutine the hooked Workerman client suspends/resumes it, so `$response = $client->request($url, $options)` returns the response directly.
+
+SV-0.4 caveat: a `Channel`/coroutine wait is only valid inside a coroutine (`getCid() > 0`) — outside one, `Channel::pop()` returns false immediately (a false timeout). All three classes therefore fall back to the synchronous `requestCurl()` path under PHPUnit/plain CLI (no running Workerman event loop), and https requests on a Swoole event loop take the blocking cURL path too (`EventLoopTls::requiresBlockingCurl()`).
 
 **Monotonic Time — Use `hrtime(true)` not `microtime(true)`:**
 `hrtime(true)` returns a monotonically increasing nanosecond counter, immune to system clock adjustments (NTP sync, daylight savings, manual changes). Use for all elapsed-time measurement:

@@ -25,6 +25,12 @@ use Phlix\Media\Transcoding\Subtitles\AssWebVttCleaner;
  * text formats providers return (SubRip / WebVTT), which are the only ones
  * `opensubtitles` and its peers deliver via their download endpoints.
  *
+ * Every payload first passes a UTF-8 pre-validation gate in
+ * {@see self::toWebVtt()}: malformed code units are dropped at the boundary
+ * so a mis-encoded provider file degrades into a still-readable track instead
+ * of the empty one the cleaner's /u regexes used to produce from a null
+ * `preg_replace`.
+ *
  * @package Phlix\Media\Subtitles
  * @since 0.43.0
  */
@@ -62,6 +68,17 @@ final class WebVttConverter
     {
         if (strlen($content) > self::MAX_BYTES) {
             $content = substr($content, 0, self::MAX_BYTES);
+        }
+
+        // Pre-validation gate: parse at the boundary so everything downstream
+        // sees only well-formed UTF-8. Provider payloads arrive with broken
+        // bytes (mis-encoded release files), and the MAX_BYTES cut above can
+        // itself sever a multi-byte sequence. Such a subject used to reach the
+        // cleaner's /u regexes, whose null was cast to '' — one bad byte stream
+        // silently produced a completely empty track. mb_convert_encoding
+        // UTF-8→UTF-8 drops the malformed code units and keeps the valid text.
+        if (!mb_check_encoding($content, 'UTF-8')) {
+            $content = mb_convert_encoding($content, 'UTF-8', 'UTF-8');
         }
 
         $normalised = str_replace(["\r\n", "\r"], "\n", $content);

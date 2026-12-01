@@ -80,4 +80,42 @@ final class WebVttConverterTest extends TestCase
         $this->assertStringStartsWith('WEBVTT', $vtt);
         $this->assertLessThanOrEqual(9 * 1024 * 1024, strlen($vtt), 'output bounded by the cap');
     }
+
+    /**
+     * The pre-validation gate: a provider payload carrying invalid UTF-8 is
+     * repaired at the boundary — malformed code units are dropped, the valid
+     * text survives, and the served track is always well-formed UTF-8. Before
+     * the gate, such a subject hit the cleaner's /u regex as-is and the
+     * null-cast silently produced a blanked track (phlix-server-stream-026).
+     */
+    public function testInvalidUtf8IsRepairedAtTheGateAndNeverBlanksTheTrack(): void
+    {
+        $vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nCaf\xc3\xa9 \xFF\xFE corrupt bytes\n";
+
+        $out = WebVttConverter::toWebVtt($vtt, 'vtt');
+
+        $this->assertTrue(mb_check_encoding($out, 'UTF-8'), 'converter output is always valid UTF-8');
+        $this->assertStringStartsWith('WEBVTT', $out);
+        $this->assertStringContainsString('Café', $out);
+        $this->assertStringContainsString('corrupt bytes', $out);
+        $this->assertStringNotContainsString("\xFF", $out);
+    }
+
+    /**
+     * The gate also repairs the SubRip path (which never touches the cleaner's
+     * /u regexes but would otherwise emit the invalid bytes verbatim into a
+     * `charset=utf-8` response) — including the mid-sequence cut the MAX_BYTES
+     * truncation itself can produce.
+     */
+    public function testInvalidUtf8InSubRipIsRepairedAtTheGate(): void
+    {
+        $srt = "1\r\n00:00:01,000 --> 00:00:04,000\r\nHello \xFF\xFE world\xC3\r\n";
+
+        $out = WebVttConverter::toWebVtt($srt, 'srt');
+
+        $this->assertTrue(mb_check_encoding($out, 'UTF-8'));
+        $this->assertStringContainsString('Hello', $out);
+        $this->assertStringContainsString('world', $out);
+        $this->assertStringNotContainsString("\xFF", $out);
+    }
 }

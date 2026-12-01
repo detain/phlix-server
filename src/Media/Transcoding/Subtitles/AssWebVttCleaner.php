@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Transcoding\Subtitles;
 
+use RuntimeException;
+
 /**
  * Cleans the WebVTT that FFmpeg's `webvtt` encoder emits from an ASS/SSA source.
  *
@@ -27,6 +29,14 @@ namespace Phlix\Media\Transcoding\Subtitles;
  *   - removes cues whose text is a pure ASS vector-drawing path (typeset shapes
  *     that have no dialogue value), collapsing them to empty so they are skipped;
  *   - preserves the `WEBVTT` header, cue timing lines and blank-line structure.
+ *
+ * Encoding posture: a subject that fails UTF-8 validation (one corrupt byte in a
+ * mis-encoded track) must never blank the cue. The `/u` override-block pattern
+ * is retried byte-wise on `PREG_BAD_UTF8_ERROR` — `{`/`}` are ASCII and can never
+ * occur inside a well-formed multi-byte sequence, so the strip is equivalent —
+ * and any residual PCRE resource error throws loudly instead of emitting a
+ * silently emptied track. {@see \Phlix\Media\Subtitles\WebVttConverter} repairs
+ * provider-supplied payloads before they ever reach this class.
  *
  * The transform is a pure string→string function with no I/O so it is trivially
  * unit-testable; {@see SubtitleExtractor} writes the cleaned result to disk.
@@ -95,7 +105,16 @@ final class AssWebVttCleaner
     {
         // 1. Remove every {...} ASS override/comment block, including {*\...}.
         //    Non-greedy so adjacent blocks aren't merged across real text.
-        $text = (string) preg_replace('/\{[^}]*\}/u', '', $text);
+        //    Under /u a subject that fails UTF-8 validation yields null
+        //    (PREG_BAD_UTF8_ERROR); the historic `(string)` cast turned that
+        //    into '' and silently blanked every cue of a mis-encoded track.
+        //    Retry byte-wise instead — the pattern is pure ASCII literals, so
+        //    stripping is equivalent and the dialogue survives bad bytes.
+        $stripped = preg_replace('/\{[^}]*\}/u', '', $text);
+        if ($stripped === null && preg_last_error() === PREG_BAD_UTF8_ERROR) {
+            $stripped = preg_replace('/\{[^}]*\}/', '', $text);
+        }
+        $text = self::requireCleanResult($stripped, 'ASS override-block strip');
 
         // 2. Convert ASS hard line breaks (\N and \n) to real newlines and the
         //    non-breaking space (\h) to a normal space.
@@ -103,7 +122,14 @@ final class AssWebVttCleaner
         $text = str_replace('\\h', ' ', $text);
 
         // 3. Drop <font ...> / </font> (VTT has no font tag) but keep b/i/u/ruby.
-        $text = (string) preg_replace('#</?font[^>]*>#i', '', $text);
+        //    Deliberately byte-wise (no /u): the tag names and < > delimiters
+        //    are ASCII and can never straddle a multi-byte boundary, so this
+        //    behaves identically on valid and invalid UTF-8 — the same posture
+        //    the step-1 fallback takes, applied consistently.
+        $text = self::requireCleanResult(
+            preg_replace('#</?font[^>]*>#i', '', $text),
+            'font-tag strip'
+        );
 
         // 4. A cue that is now nothing but an ASS vector-drawing path (e.g.
         //    "m 0 0 l 150 0 150 150 0 150 b 1 2 3 4 5 6") carries no dialogue;
@@ -114,6 +140,29 @@ final class AssWebVttCleaner
 
         // 5. Trim trailing whitespace introduced by stripped markup.
         return rtrim($text);
+    }
+
+    /**
+     * Unwrap a preg_replace() result, failing loudly on a real PCRE error.
+     *
+     * Encoding-driven nulls (invalid UTF-8 under /u) are handled by the
+     * byte-wise retry at the call site; a null surviving THAT check can only
+     * be a PCRE resource failure — and it must surface as an error rather than
+     * masquerade as "cue text is empty", the silent-blank-track bug this class
+     * exists to prevent.
+     *
+     * @param string|null $result Raw preg_replace() return value.
+     * @param string      $stage  Human-readable name of the cleaning stage.
+     */
+    private static function requireCleanResult(?string $result, string $stage): string
+    {
+        if ($result === null) {
+            throw new RuntimeException(
+                sprintf('AssWebVttCleaner stage "%s" failed: %s', $stage, preg_last_error_msg())
+            );
+        }
+
+        return $result;
     }
 
     /**

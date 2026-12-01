@@ -102,4 +102,45 @@ final class AssWebVttCleanerTest extends TestCase
         self::assertStringContainsString('Hello', $out);
         self::assertStringNotContainsString("\r", $out);
     }
+
+    /**
+     * One corrupt byte must never silently blank the cue: preg_replace with /u
+     * returns null on a subject that fails UTF-8 validation, and the old
+     * `(string)` cast turned that null into '' — every dialogue cue in a
+     * mis-encoded track vanished into an empty subtitle file. The byte-wise
+     * fallback keeps the text and still strips the override block
+     * (regression pin for finding phlix-server-stream-026).
+     */
+    public function test_invalid_utf8_subject_is_never_silently_blanked(): void
+    {
+        $line = "Hello \xFF\xFE world {\\an8}keep me";
+
+        $out = AssWebVttCleaner::cleanCueText($line);
+
+        self::assertNotSame('', $out, 'invalid UTF-8 must not blank the cue');
+        self::assertStringContainsString('Hello', $out);
+        self::assertStringContainsString('keep me', $out);
+        self::assertStringNotContainsString('{\\an8}', $out);
+    }
+
+    /**
+     * The same guarantee one level up: a document carrying a damaged byte in
+     * one cue still comes out with every cue's dialogue intact — not the old
+     * header-plus-timings shell with blanked text lines.
+     */
+    public function test_clean_document_with_invalid_utf8_keeps_dialogue(): void
+    {
+        $raw = "WEBVTT\n\n"
+            . "00:23.000 --> 00:23.040\n"
+            . "Caf\xE9 \xFF broken encoding\n\n"
+            . "00:47.110 --> 00:47.190\n"
+            . "{\\an8}Second cue\n";
+
+        $out = AssWebVttCleaner::clean($raw);
+
+        self::assertStringStartsWith('WEBVTT', $out);
+        self::assertStringContainsString('Caf', $out);
+        self::assertStringContainsString('broken encoding', $out);
+        self::assertStringContainsString('Second cue', $out);
+    }
 }

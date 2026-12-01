@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Integrations\Trakt;
 
+use Phlix\Common\Runtime\WorkerContext;
 use Phlix\Media\Library\MediaItem;
 use Phlix\Shared\Security\Pkce as SharedPkce;
 use Psr\Log\LoggerInterface;
@@ -246,7 +247,9 @@ class TraktApi
         self::pruneRefreshRegistry(time());
 
         // Phase 1: Same-process single-flight (Workerman coroutines on same worker)
-        // Use \Co\sleep to yield to the event loop instead of blocking with usleep().
+        // Yield to the event loop via coroutineAwareSleep(): inside a live
+        // Swoole coroutine it suspends the coroutine cooperatively; outside one
+        // (PHPUnit / plain CLI) it degrades to a blocking usleep.
         // The wait is bounded like the flock loop below; a marker still pending
         // past the stale ceiling belongs to a holder that died without cleanup
         // (e.g. coroutine cancellation skipped the catch below), so it is taken
@@ -260,11 +263,7 @@ class TraktApi
             if (++$waitAttempts > self::REFRESH_WAIT_MAX_ATTEMPTS) {
                 throw new TraktApiException('Timed out waiting for a concurrent Trakt token refresh');
             }
-            if (function_exists('\Co\sleep')) {
-                \Co\sleep(0.005); // 5ms - yields to event loop in async context
-            } else {
-                usleep(5000); // Fallback for non-Swoole (unit tests)
-            }
+            $this->coroutineAwareSleep(0.005); // 5ms poll interval
         }
 
         if (isset(self::$inFlightRefresh[$tokenKey])) {
@@ -285,8 +284,8 @@ class TraktApi
         }
 
         // Acquire the lock with a NON-BLOCKING flock (LOCK_NB) in a polling retry
-        // loop, yielding to the event loop between attempts via the same \Co\sleep
-        // (with usleep fallback) idiom as Phase 1 above. A bare blocking
+        // loop, yielding between attempts via the same coroutineAwareSleep()
+        // idiom as Phase 1 above. A bare blocking
         // flock($fp, LOCK_EX) would stall the entire Workerman/Swoole worker event
         // loop while contended, freezing every other concurrent connection on that
         // worker — defeating the point of the async refactor.
@@ -294,11 +293,7 @@ class TraktApi
         $attempts = 0;
         $acquired = flock($fp, LOCK_EX | LOCK_NB);
         while (!$acquired && $attempts < $maxWaitAttempts) {
-            if (function_exists('\Co\sleep')) {
-                \Co\sleep(0.005); // 5ms - yields to event loop in async context
-            } else {
-                usleep(5000); // Fallback for non-Swoole (unit tests)
-            }
+            $this->coroutineAwareSleep(0.005); // 5ms poll interval
             ++$attempts;
             $acquired = flock($fp, LOCK_EX | LOCK_NB);
         }
@@ -589,17 +584,12 @@ class TraktApi
                         'delay_ms' => $delayMs,
                         'error' => $e->getMessage(),
                     ]);
-                    // Coroutine-friendly sleep: \Co\sleep yields to the event
-                    // loop so the resident worker keeps serving other
-                    // connections during the backoff; usleep is the fallback for
-                    // non-Swoole contexts (unit tests / plain CLI). Mirrors the
-                    // idiom in refreshAfterAuthFailure() above.
-                    $delaySeconds = $delayMs / 1_000;
-                    if (function_exists('\Co\sleep')) {
-                        \Co\sleep($delaySeconds);
-                    } else {
-                        usleep((int) ($delayMs * 1_000));
-                    }
+                    // Coroutine-friendly backoff: coroutineAwareSleep() yields to
+                    // the event loop inside a coroutine so the resident worker
+                    // keeps serving other connections during the backoff;
+                    // blocking usleep outside one (unit tests / plain CLI).
+                    // Mirrors the idiom in refreshAfterAuthFailure() above.
+                    $this->coroutineAwareSleep($delayMs / 1_000);
                     continue;
                 }
                 throw $e;
@@ -708,15 +698,10 @@ class TraktApi
                         'delay_ms' => $delayMs,
                         'error' => $e->getMessage(),
                     ]);
-                    // Coroutine-friendly sleep mirroring getWatchedHistory(): \Co\sleep
-                    // yields to the event loop so the resident worker keeps serving other
-                    // connections during the backoff; usleep is the non-Swoole fallback.
-                    $delaySeconds = $delayMs / 1_000;
-                    if (function_exists('\Co\sleep')) {
-                        \Co\sleep($delaySeconds);
-                    } else {
-                        usleep((int) ($delayMs * 1_000));
-                    }
+                    // Coroutine-friendly backoff mirroring getWatchedHistory():
+                    // coroutineAwareSleep() yields to the event loop inside a
+                    // coroutine; blocking usleep outside one.
+                    $this->coroutineAwareSleep($delayMs / 1_000);
                     continue;
                 }
                 throw $e;
@@ -846,6 +831,34 @@ class TraktApi
         // Uniform jitter in [0, delay].
         $jitter = mt_rand(0, (int) $delay);
         return (float) ($delay + $jitter);
+    }
+
+    /**
+     * Sleep without blocking the Workerman/Swoole event loop.
+     *
+     * Uses the shared {@see WorkerContext::inCoroutine()} guard, the same
+     * coroutine predicate as RemoteRokuClient / RokuEcpClient /
+     * HdHomeRunTunerDriver: inside a live coroutine it uses the cooperative
+     * {@see \Swoole\Coroutine::sleep()} (which yields to the scheduler);
+     * outside a coroutine (CLI/tests) it falls back to blocking usleep.
+     *
+     * This replaces the historical dead `function_exists` guards around a
+     * namespaced coroutine-sleep FUNCTION (phlix-server-metadata-030): the
+     * short `Co` name is a class alias for `Swoole\Coroutine`, never a
+     * function namespace, so the yield arm never fired and every async wait
+     * actually ran the blocking usleep.
+     *
+     * @param float $seconds Sleep duration in seconds.
+     * @return void
+     */
+    private function coroutineAwareSleep(float $seconds): void
+    {
+        if (WorkerContext::inCoroutine()) {
+            \Swoole\Coroutine::sleep($seconds);
+            return;
+        }
+
+        usleep((int) ($seconds * 1_000_000));
     }
 
     /**

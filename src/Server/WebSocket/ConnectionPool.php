@@ -63,7 +63,22 @@ class ConnectionPool
      */
     public function add(ConnectionInterface $connection): void
     {
-        $this->connections[$connection->getId()] = $connection;
+        $id = $connection->getId();
+
+        // Identity-gated slot takeover (S-auth-29 / phlix-server-auth-054).
+        // A Connection id embeds spl_object_id($tcp) plus a uniqid()
+        // microsecond stamp, so a recycled Workerman object-id slot whose
+        // replacement wrapper is minted within the same microsecond can
+        // re-register an id a retiring wrapper still occupies. Overwriting
+        // the primary map alone would strand the incumbent in the derived
+        // indexes (a dead connection findByUserId() keeps handing out), so
+        // unlink it first — never touching slots the new registration owns.
+        $incumbent = $this->connections[$id] ?? null;
+        if ($incumbent !== null && $incumbent !== $connection) {
+            $this->purgeDerivedEntries($id, $incumbent);
+        }
+
+        $this->connections[$id] = $connection;
 
         // Index by TcpConnection object ID for O(1) findConnection lookup
         if ($connection instanceof Connection) {
@@ -75,14 +90,14 @@ class ConnectionPool
             $userId = $connection->getUserId();
             if ($userId !== null) {
                 $this->connectionsByUserId[$userId] ??= [];
-                $this->connectionsByUserId[$userId][$connection->getId()] = $connection;
+                $this->connectionsByUserId[$userId][$id] = $connection;
             }
 
             // Index by sessionId for O(1) sendToSession lookup
             $sessionId = $connection->getSessionId();
             if ($sessionId !== null) {
                 $this->connectionsBySessionId[$sessionId] ??= [];
-                $this->connectionsBySessionId[$sessionId][$connection->getId()] = $connection;
+                $this->connectionsBySessionId[$sessionId][$id] = $connection;
             }
         }
     }
@@ -90,40 +105,85 @@ class ConnectionPool
     /**
      * Removes a connection from the pool.
      *
+     * Identity gate (S-auth-29 / phlix-server-auth-054): when the expected
+     * connection is supplied, eviction is gated on object identity — the same
+     * mapping-gate discipline as WebSocketServer::finalizeConnectionTeardown().
+     * A late close of a retired wrapper (Workerman defers destroy()/onClose
+     * behind an undrained send buffer) can arrive after a replacement session
+     * has re-registered under the reused id; an unconditional by-id unset
+     * would then evict the NEW live session, hiding it from every pool-driven
+     * broadcast until its next inbound frame re-adds it. With the gate, that
+     * stale teardown pass is a no-op.
+     *
      * @param string $id The connection ID to remove
+     * @param ConnectionInterface|null $connection When given, the entry is
+     *        removed only if the pool's current occupant of $id is this exact
+     *        object; a legacy id-only call removes whatever occupies the slot
      * @return void
      */
-    public function remove(string $id): void
+    public function remove(string $id, ?ConnectionInterface $connection = null): void
     {
-        $connection = $this->connections[$id] ?? null;
-        if ($connection === null) {
+        $registered = $this->connections[$id] ?? null;
+        if ($registered === null) {
+            return;
+        }
+
+        if ($connection !== null && $registered !== $connection) {
+            // The slot belongs to a different, live connection: this call is
+            // the retired wrapper's late teardown. Leaving every index alone
+            // is correct — under an id collision the replacement's add()
+            // already overwrote (or identity-gated purged) the incumbent's
+            // derived slots, so nothing here still points at the dead object.
             return;
         }
 
         unset($this->connections[$id]);
+        $this->purgeDerivedEntries($id, $registered);
+    }
 
-        // Remove from TcpConnection object ID index
-        if ($connection instanceof Connection) {
-            $tcpConnection = $connection->getConnection();
-            $objectId = spl_object_id($tcpConnection);
+    /**
+     * Unlinks derived-index entries that still point at exactly one wrapper.
+     *
+     * Every unset below is identity-gated: under an id-reuse collision a
+     * derived slot may already belong to the replacement registration (the
+     * object-id map shares the recycled number, the user/session leaves
+     * share the reused connection id), so an unconditional unset would evict
+     * the live replacement instead of the retired wrapper it names. Indexes
+     * must never outlive the primary-map entry they index, and never preempt
+     * a live one (see clear()).
+     *
+     * @param string $id The connection id the user/session leaves are keyed under
+     * @param ConnectionInterface $connection The retired wrapper to unlink
+     * @return void
+     */
+    private function purgeDerivedEntries(string $id, ConnectionInterface $connection): void
+    {
+        if (! $connection instanceof Connection) {
+            return;
+        }
+
+        $objectId = spl_object_id($connection->getConnection());
+        if (($this->connectionsByObjectId[$objectId] ?? null) === $connection) {
             unset($this->connectionsByObjectId[$objectId]);
+        }
 
-            // Remove from userId index
-            $userId = $connection->getUserId();
-            if ($userId !== null) {
+        $userId = $connection->getUserId();
+        if ($userId !== null) {
+            if (($this->connectionsByUserId[$userId][$id] ?? null) === $connection) {
                 unset($this->connectionsByUserId[$userId][$id]);
-                if ($this->connectionsByUserId[$userId] === []) {
-                    unset($this->connectionsByUserId[$userId]);
-                }
             }
+            if (($this->connectionsByUserId[$userId] ?? []) === []) {
+                unset($this->connectionsByUserId[$userId]);
+            }
+        }
 
-            // Remove from sessionId index
-            $sessionId = $connection->getSessionId();
-            if ($sessionId !== null) {
+        $sessionId = $connection->getSessionId();
+        if ($sessionId !== null) {
+            if (($this->connectionsBySessionId[$sessionId][$id] ?? null) === $connection) {
                 unset($this->connectionsBySessionId[$sessionId][$id]);
-                if ($this->connectionsBySessionId[$sessionId] === []) {
-                    unset($this->connectionsBySessionId[$sessionId]);
-                }
+            }
+            if (($this->connectionsBySessionId[$sessionId] ?? []) === []) {
+                unset($this->connectionsBySessionId[$sessionId]);
             }
         }
     }

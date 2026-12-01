@@ -95,6 +95,32 @@ final class ListenEndpoints
     public const DEFAULT_HTTP_WORKER_COUNT = 14;
 
     /**
+     * Shipped per-connection request-size ceiling for the HTTP worker
+     * (S-http-28), in bytes: 10 MiB = 10 × 1024 × 1024 = 10485760.
+     *
+     * Before this constant existed the ceiling was INHERITED: Workerman
+     * copies its static `TcpConnection::$defaultMaxPackageSize` (also
+     * 10485760) onto every accepted connection, and the HTTP protocol
+     * answers `413` for a `Content-Length` over the connection's
+     * `maxPackageSize` (and caps buffered chunked input at it). So the
+     * production ceiling was a number no file in this repo named, and a
+     * vendor-default change would have moved it silently.
+     *
+     * `start.php` now assigns this constant to `maxPackageSize` on every
+     * connection the HTTP listener accepts, so the ceiling is OURS —
+     * changed deliberately, pinned by
+     * {@see \Phlix\Tests\Unit\Server\Workerman\HttpRequestSizeCeilingGuardTest},
+     * documented in `docs/dev/REQUEST_SIZE_LIMITS.md`. The WebSocket
+     * worker (:8097) deliberately keeps the inherited vendor default —
+     * this step owns the HTTP rail only, and the WS rail's exposure is
+     * frame-sized, not HTTP-package-sized (see the doc for the full
+     * per-rail picture).
+     *
+     * @since 1.4.0
+     */
+    public const DEFAULT_HTTP_MAX_PACKAGE_SIZE = 10485760;
+
+    /**
      * cgroup v2 CPU-limit file: one line `"<quota> <period>"` in µs, or
      * `"max <period>"` when unlimited (SH-025).
      */

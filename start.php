@@ -308,6 +308,23 @@ $httpWorker->count = $httpListen['workerCount'];
 $httpWorker->reloadable = ListenEndpoints::reloadable($config);
 $httpWorker->reusePort = ListenEndpoints::reusePort($config);
 $httpWorker->name = 'phlix-server-http';
+// S-http-28: explicit request-size ceiling on the HTTP listener. Before
+// this the per-connection maxPackageSize was the INHERITED vendor default
+// — Workerman copies TcpConnection::$defaultMaxPackageSize (10 MiB) onto
+// every accepted connection — so the production 413 line was a number no
+// file in this repo named, and a vendor-default change would move it
+// silently. Pin OURS, per connection, at accept — onConnect fires in the
+// worker process before any request byte reaches the Http protocol's
+// input(). Behavior over the ceiling is unchanged (413 for an oversized
+// Content-Length, chunked input capped at the same number); only
+// ownership moved. The WebSocket worker below deliberately keeps the
+// inherited default (maxPackageSize gates WS frames, and this step owns
+// the HTTP rail).
+// {@see \Phlix\Server\Runtime\ListenEndpoints::DEFAULT_HTTP_MAX_PACKAGE_SIZE}
+// {@see docs/dev/REQUEST_SIZE_LIMITS.md}
+$httpWorker->onConnect = static function (\Workerman\Connection\TcpConnection $connection): void {
+    $connection->maxPackageSize = ListenEndpoints::DEFAULT_HTTP_MAX_PACKAGE_SIZE;
+};
 $httpWorker->onWorkerStart = static function (Worker $w) use ($config, $publicRoot, $applyCuratedCoroutineHooks): void {
     $applyCuratedCoroutineHooks();
     // Overlay the persisted `server_settings` overrides onto the boot config

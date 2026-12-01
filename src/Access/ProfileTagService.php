@@ -178,7 +178,9 @@ final class ProfileTagService
      * @param string $tag       The tag string to remove.
      * @param string $type      The tag type ('blocked' or 'allowed').
      *
-     * @return bool True if a tag was removed.
+     * @return bool True when a matching row was removed, false when no tag
+     *              matched. A failed statement throws — this never returns
+     *              false to report an error.
      */
     public function removeTag(string $profileId, string $tag, string $type): bool
     {
@@ -187,7 +189,10 @@ final class ProfileTagService
             [$profileId, $tag, $type],
         );
 
-        return $result !== false;
+        // S131 int-rowcount shape (mirrors AccessScheduleService::deleteSchedule):
+        // DELETE returns the affected-row count and never false, so 0 rows is a
+        // miss — not the silent success the old `$result !== false` reported.
+        return is_int($result) ? $result > 0 : false;
     }
 
     /**
@@ -196,7 +201,9 @@ final class ProfileTagService
      * @param string $profileId The profile ID (UUID).
      * @param string $type      The tag type to clear ('blocked' or 'allowed').
      *
-     * @return bool True if any tags were cleared.
+     * @return bool True when at least one tag of the given type was cleared,
+     *              false when the profile had none. A failed statement throws
+     *              — this never returns false to report an error.
      */
     public function clearTags(string $profileId, string $type): bool
     {
@@ -210,7 +217,10 @@ final class ProfileTagService
             [$profileId, $type],
         );
 
-        return $result !== false;
+        // S131 int-rowcount shape: 0 rows cleared means the profile had no
+        // tags of this type — a miss, not the silent success `$result !==
+        // false` used to report.
+        return is_int($result) ? $result > 0 : false;
     }
 
     /**
@@ -271,7 +281,9 @@ final class ProfileTagService
      *
      * @param int $tagId The profile tag ID to delete.
      *
-     * @return bool True if the tag was deleted.
+     * @return bool True when the row was deleted, false when no tag with that
+     *              ID existed. A failed statement throws — this never returns
+     *              false to report an error.
      */
     public function deleteTag(int $tagId): bool
     {
@@ -280,6 +292,8 @@ final class ProfileTagService
             [$tagId],
         );
 
-        return $result !== false;
+        // S131 int-rowcount shape: DELETE's rowcount IS the answer; an unknown
+        // id is a miss, never a silent success.
+        return is_int($result) ? $result > 0 : false;
     }
 }

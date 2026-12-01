@@ -41,6 +41,18 @@ final class FuzzyMatcher
     private StructuredLogger $logger;
 
     /**
+     * Byte ceiling the Levenshtein similarity leg trusts.
+     *
+     * PHP before 8.0 returned -1 for levenshtein() inputs over 255 bytes;
+     * the old ratio read that sentinel as a genuine distance, scoring the
+     * pair above 1.0 and rounding to a false exact match. The limit was
+     * removed in PHP 8.0.0 and this package requires >= 8.3, so the sentinel
+     * can no longer fire — but over-long titles still carry no usable text
+     * signal, and a degenerate comparison must never reach confidence 1.0.
+     */
+    private const LEVENSHTEIN_MAX_INPUT_BYTES = 255;
+
+    /**
      * @param Connection     $db   Workerman MySQL connection.
      * @param TmdbProvider   $tmdb TMDB provider for searches.
      * @param StructuredLogger|null $logger Optional logger; defaults to MEDIA channel.
@@ -108,11 +120,23 @@ final class FuzzyMatcher
             $resultYear = $this->yearFromResult($result);
             $normalizedResult = self::normalizeForComparison($resultTitle);
 
-            $levenshtein = levenshtein($normalizedQuery, $normalizedResult);
             $maxLen = max(mb_strlen($normalizedQuery, 'UTF-8'), mb_strlen($normalizedResult, 'UTF-8'));
 
-            // Levenshtein similarity: 1 - (distance / maxLength), clamped to [0, 1]
-            $textSimilarity = $maxLen > 0 ? max(0.0, 1.0 - ($levenshtein / $maxLen)) : 0.0;
+            // Inputs beyond the trusted length (see LEVENSHTEIN_MAX_INPUT_BYTES)
+            // carry no usable text signal: score them as fully dissimilar
+            // (distance = maxLen) instead of feeding unbounded strings into
+            // the ratio below, where they could only ever fake a 1.0 match.
+            if (
+                strlen($normalizedQuery) > self::LEVENSHTEIN_MAX_INPUT_BYTES
+                || strlen($normalizedResult) > self::LEVENSHTEIN_MAX_INPUT_BYTES
+            ) {
+                $textSimilarity = 0.0;
+            } else {
+                $levenshtein = levenshtein($normalizedQuery, $normalizedResult);
+
+                // Levenshtein similarity: 1 - (distance / maxLength), clamped to [0, 1]
+                $textSimilarity = $maxLen > 0 ? max(0.0, 1.0 - ($levenshtein / $maxLen)) : 0.0;
+            }
 
             // Year proximity score: 1.0 if exact match, decay by 0.15 per year difference
             $yearDiff = abs($year - $resultYear);
@@ -246,7 +270,7 @@ final class FuzzyMatcher
         // transcribed); the is_scalar legs are a different pre-fold shape,
         // kept as-is here. Pinned by the legacy-oracle vectors in
         // tests/Unit/Media/Metadata/LibraryMetadataMatcherPluginRatingsTest.php
-        // (sibling placement: no dedicated FuzzyMatcher suite exists).
+        // (sibling placement predates the dedicated FuzzyMatcherTest suite).
         $row = RowMap::fromMixed($row);
         return [
             'media_item_id' => is_scalar($row['media_item_id'] ?? null) ? (string) $row['media_item_id'] : '',

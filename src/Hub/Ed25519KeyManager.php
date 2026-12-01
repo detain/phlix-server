@@ -250,10 +250,14 @@ final class Ed25519KeyManager
      * Acquisition polls LOCK_EX|LOCK_NB until the instance ceiling instead of
      * issuing one blocking flock(): a plain blocking lock would hand an
      * unbounded wait to the Workerman/Swoole event workers these controllers
-     * run on (house precedent: TraktApi / ProbeCache). The protected section
-     * is a keygen plus an atomic rename — sub-millisecond — so the poll only
-     * ever waits out a contention tail. Exceeding the ceiling fails loud:
-     * acting without the lock is the very race this method exists to close.
+     * run on (house precedent: TraktApi / ProbeCache). The ceiling is counted
+     * on the monotonic hrtime clock, never wall clock (Monotonic Time law,
+     * exact-shape precedent MediaAssetJobStore::acquireStreamLock) — a clock
+     * step must not stretch the wait past the ceiling nor spuriously time out
+     * a legitimate creation. The protected section is a keygen plus an atomic
+     * rename — sub-millisecond — so the poll only ever waits out a contention
+     * tail. Exceeding the ceiling fails loud: acting without the lock is the
+     * very race this method exists to close.
      *
      * @param callable(): KeyPair $op Critical section (check-create-load or generate).
      *
@@ -277,9 +281,9 @@ final class Ed25519KeyManager
             throw new RuntimeException('Failed to open Ed25519 key lock file: ' . $lockPath);
         }
 
-        $deadline = microtime(true) + $this->lockTimeoutSeconds;
+        $deadline = hrtime(true) + (int) ($this->lockTimeoutSeconds * 1_000_000_000);
         while (!@flock($handle, LOCK_EX | LOCK_NB)) {
-            if (microtime(true) >= $deadline) {
+            if (hrtime(true) >= $deadline) {
                 fclose($handle);
                 throw new RuntimeException('Timed out acquiring Ed25519 key lock: ' . $lockPath);
             }

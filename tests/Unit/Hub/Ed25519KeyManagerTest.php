@@ -244,7 +244,7 @@ class Ed25519KeyManagerTest extends TestCase
 
         try {
             foreach ($readyFiles as $ready) {
-                $deadline = microtime(true) + 10.0;
+                $deadline = hrtime(true) + 10_000_000_000; // 10 s, monotonic ns
                 while (true) {
                     clearstatcache(false, $ready);
                     if (file_exists($ready)) {
@@ -252,8 +252,9 @@ class Ed25519KeyManagerTest extends TestCase
                     }
                     $this->assertLessThan(
                         $deadline,
-                        microtime(true),
+                        hrtime(true),
                         'a child never reached its ready barrier: ' . $ready
+                            . ' (' . sprintf('%.2f', (hrtime(true) - $deadline) / 1e9) . 's past the deadline)'
                     );
                     usleep(500);
                 }

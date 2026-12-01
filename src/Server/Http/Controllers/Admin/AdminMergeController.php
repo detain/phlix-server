@@ -47,6 +47,16 @@ use Phlix\Server\Http\Response;
 final class AdminMergeController
 {
     /**
+     * Hard cap on the number of entries accepted in a single `duplicate_ids`
+     * request body (phlix-server-http-011 input-size defense). The apply path
+     * fans out a batched validation lookup and a transactional re-parent over
+     * this list, so an unbounded body is an unbounded-work amplifier. Enforced
+     * on the RAW list length, before any parsing or database access, and the
+     * refusal message is wire-visible to the admin UI.
+     */
+    private const MAX_DUPLICATE_IDS = 100;
+
+    /**
      * @param ItemRepository    $items  Read-access for primary/duplicate lookup + validation.
      * @param DuplicateFinder   $finder Groups the merge candidates for the preview.
      * @param SeriesMerger|null $merger Applies a merge (re-parent children + delete shells).
@@ -99,6 +109,8 @@ final class AdminMergeController
      *
      *  - `primary_id` empty / not a string → 400.
      *  - `duplicate_ids` not a non-empty list of strings → 400.
+     *  - `duplicate_ids` with more than {@see self::MAX_DUPLICATE_IDS} raw
+     *    entries → 400 (input-size cap, checked before any lookup).
      *  - `primary_id` listed in `duplicate_ids` (self-merge) → 400.
      *  - primary row not found → 404.
      *  - any duplicate row not found, or in a different library, or of a
@@ -128,7 +140,18 @@ final class AdminMergeController
             return (new Response())->status(400)->json(['error' => 'Primary ID is required']);
         }
 
-        $duplicateIds = $this->normalizeDuplicateIds($request->input('duplicate_ids'));
+        $duplicateIdsRaw = $request->input('duplicate_ids');
+        // Input-size cap (phlix-server-http-011): refuse an oversized list up
+        // front, before the dedup/trim walk and before any database access,
+        // so a huge body cannot amplify into unbounded work. The refusal
+        // message is wire-visible to the admin UI.
+        if (is_array($duplicateIdsRaw) && count($duplicateIdsRaw) > self::MAX_DUPLICATE_IDS) {
+            return (new Response())->status(400)->json([
+                'error' => 'Duplicate IDs exceed the maximum of ' . self::MAX_DUPLICATE_IDS . ' per merge request',
+            ]);
+        }
+
+        $duplicateIds = $this->normalizeDuplicateIds($duplicateIdsRaw);
         if ($duplicateIds === null) {
             return (new Response())->status(400)->json([
                 'error' => 'Duplicate IDs must be a non-empty array of item IDs',
@@ -154,8 +177,24 @@ final class AdminMergeController
         // as the primary before mutating anything. SeriesMerger also re-checks
         // this internally, but the controller must reject bad input with a
         // proper 400 rather than silently dropping rows.
+        //
+        // Batch Queries law (phlix-server-http-011): ONE findByIds() lookup for
+        // the whole list replaces one findById() per duplicate (N+1). The batch
+        // result omits missing ids, so the id-keyed map below is the set-diff
+        // oracle: walking $duplicateIds in REQUEST order and taking the first
+        // id the map lacks reproduces the old loop's first-failure semantics
+        // byte-for-byte (same 404 message naming the first missing id, same
+        // first cross-library / cross-type 400).
+        $duplicatesById = [];
+        foreach ($this->items->findByIds($duplicateIds) as $duplicate) {
+            $foundId = is_string($duplicate['id'] ?? null) ? $duplicate['id'] : '';
+            if ($foundId !== '') {
+                $duplicatesById[$foundId] = $duplicate;
+            }
+        }
+
         foreach ($duplicateIds as $duplicateId) {
-            $duplicate = $this->items->findById($duplicateId);
+            $duplicate = $duplicatesById[$duplicateId] ?? null;
             if ($duplicate === null) {
                 return (new Response())->status(404)->json([
                     'error' => 'Duplicate item not found: ' . $duplicateId,

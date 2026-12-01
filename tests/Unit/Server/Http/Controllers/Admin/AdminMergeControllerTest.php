@@ -23,6 +23,12 @@ interface SeedableItemRepository
 {
     /** @param array<string, mixed> $row */
     public function seed(array $row): string;
+
+    /** Number of `findById()` calls made against this double (N+1 conviction). */
+    public function findByIdCallCount(): int;
+
+    /** Number of `findByIds()` calls made against this double (batch conviction). */
+    public function findByIdsCallCount(): int;
 }
 
 /**
@@ -327,6 +333,110 @@ final class AdminMergeControllerTest extends TestCase
     }
 
     // ─────────────────────────────────────────────────────────────────
+    // merge() — batched validation + input-size cap (phlix-server-http-011)
+    // ─────────────────────────────────────────────────────────────────
+
+    public function testMergeValidatesDuplicatesWithASingleBatchedLookup(): void
+    {
+        $repo = $this->makeRepo();
+        $primary = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show']);
+        $dupA = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show A']);
+        $dupB = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show B']);
+        $crossLib = $repo->seed([
+            'library_id' => 'lib-2', 'parent_id' => null, 'type' => 'series', 'name' => 'Foreign',
+        ]);
+        $controller = $this->makeController($repo);
+
+        // The cross-library row aborts validation, so the (mock-connection-
+        // backed) SeriesMerger never runs and the counters measure ONLY the
+        // controller's validation walk.
+        $response = $controller->merge($this->jsonRequest([
+            'primary_id' => $primary,
+            'duplicate_ids' => [$dupA, $dupB, $crossLib],
+        ]));
+
+        $this->assertSame(400, $response->statusCode);
+        $this->assertSame(
+            'All items must be in the same library as the primary',
+            $this->decode($response->body)['error']
+        );
+        // N+1 conviction: 3 duplicate ids resolve through exactly ONE findByIds
+        // batch; the per-id loop this replaces made 3 extra findById calls.
+        $this->assertSame(1, $repo->findByIdsCallCount());
+        $this->assertSame(1, $repo->findByIdCallCount()); // the primary only
+    }
+
+    public function testMerge404NamesTheFirstMissingIdInRequestOrder(): void
+    {
+        $repo = $this->makeRepo();
+        $primary = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show']);
+        $valid = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show A']);
+        $controller = $this->makeController($repo);
+
+        $response = $controller->merge($this->jsonRequest([
+            'primary_id' => $primary,
+            'duplicate_ids' => [$valid, 'ghost-first', 'ghost-second'],
+        ]));
+
+        $this->assertSame(404, $response->statusCode);
+        // Set-diff over the batch result names the first missing id in REQUEST
+        // order — byte-identical to the old per-id loop's message.
+        $this->assertSame('Duplicate item not found: ghost-first', $this->decode($response->body)['error']);
+        $this->assertSame(1, $repo->findByIdsCallCount());
+    }
+
+    public function testMergeRejectsMoreThanOneHundredDuplicateIdsBeforeAnyLookup(): void
+    {
+        $repo = $this->makeRepo();
+        $primary = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show']);
+        $controller = $this->makeController($repo);
+
+        $ids = [];
+        for ($i = 0; $i < 101; $i++) {
+            $ids[] = 'ghost-' . $i;
+        }
+
+        $response = $controller->merge($this->jsonRequest([
+            'primary_id' => $primary,
+            'duplicate_ids' => $ids,
+        ]));
+
+        $this->assertSame(400, $response->statusCode);
+        $this->assertSame(
+            'Duplicate IDs exceed the maximum of 100 per merge request',
+            $this->decode($response->body)['error']
+        );
+        // The cap refuses on the RAW list length before parsing or querying:
+        // neither lookup primitive was touched.
+        $this->assertSame(0, $repo->findByIdCallCount());
+        $this->assertSame(0, $repo->findByIdsCallCount());
+    }
+
+    public function testMergeAcceptsExactlyOneHundredDuplicateIds(): void
+    {
+        $repo = $this->makeRepo();
+        $primary = $repo->seed(['library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => 'Show']);
+        $ids = [];
+        for ($i = 0; $i < 100; $i++) {
+            $ids[] = $repo->seed([
+                'library_id' => 'lib-1', 'parent_id' => null, 'type' => 'series', 'name' => "Dup {$i}",
+            ]);
+        }
+        $controller = $this->makeController($repo);
+
+        $response = $controller->merge($this->jsonRequest([
+            'primary_id' => $primary,
+            'duplicate_ids' => $ids,
+        ]));
+
+        // Boundary pin: the cap fires at MORE than 100, never at 100.
+        $this->assertSame(200, $response->statusCode);
+        $body = $this->decode($response->body);
+        $this->assertSame(0, $body['moved']);
+        $this->assertSame(100, $body['deleted']);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
     // Helpers
     // ─────────────────────────────────────────────────────────────────
 
@@ -402,6 +512,8 @@ final class AdminMergeControllerTest extends TestCase
             /** @var array<string, array<string, mixed>> */
             private array $store = [];
             private int $seq = 0;
+            private int $findByIdCount = 0;
+            private int $findByIdsCount = 0;
 
             /** @param array<string, mixed> $row */
             public function seed(array $row): string
@@ -421,7 +533,38 @@ final class AdminMergeControllerTest extends TestCase
 
             public function findById(string $id): ?array
             {
+                $this->findByIdCount++;
                 return isset($this->store[$id]) ? $this->hydrate($this->store[$id]) : null;
+            }
+
+            /**
+             * Batched lookup mirroring the production contract: result ordered by
+             * the input ids, missing ids simply absent. Counted SEPARATELY from
+             * findById so a test can convict an N+1 loop (one findById per id)
+             * versus the single batch the controller now performs.
+             *
+             * @param array<int, string> $ids
+             */
+            public function findByIds(array $ids, bool $applyProfileTagFilter = true): array
+            {
+                $this->findByIdsCount++;
+                $out = [];
+                foreach ($ids as $id) {
+                    if (isset($this->store[$id])) {
+                        $out[] = $this->hydrate($this->store[$id]);
+                    }
+                }
+                return $out;
+            }
+
+            public function findByIdCallCount(): int
+            {
+                return $this->findByIdCount;
+            }
+
+            public function findByIdsCallCount(): int
+            {
+                return $this->findByIdsCount;
             }
 
             public function getTopLevelByLibrary(string $libraryId, int $limit = 500, int $offset = 0): array

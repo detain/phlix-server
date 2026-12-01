@@ -58,6 +58,7 @@ final class WsQueryTokenAdminControlTest extends TestCase
     private const DENY_LITERALS = ['legacy ?token= query carrier', 'PHLIX_WS_QUERY_TOKEN=deny'];
     private const REDACTED_FORM = 'token=[redacted]';
     private const UNUSABLE_MARK = 'holds an unusable value';
+    private const UNRECOGNIZED_ENV_MARK = 'holds an unrecognized value';
     private const UNREADABLE_MARK = 'settings store unreadable';
 
     private JwtHandler $jwtHandler;
@@ -356,6 +357,50 @@ final class WsQueryTokenAdminControlTest extends TestCase
         }
     }
 
+    public function test_unrecognizedEnvOutranksAdminRowAllowAndFailsClosed(): void
+    {
+        // phlix-server-auth-050 (2026-12-01, owner ruling): the tightened
+        // env tier still SPEAKS for EVERY set value — a boolean-spelled
+        // disable outranks the row exactly like an explicit deny does (read
+        // counter 0, the row never consulted) but lands on deny through the
+        // fail-closed arm with its own bounded alarm. At the parent this arm
+        // saw allow (the fail-open vocabulary) with the row unread — the
+        // precedence half held while the vocabulary half inverted.
+        $repo = $this->fakeRepo([self::ROW_KEY => 'allow']);
+        $offset = $this->logOffset();
+        $middleware = new SyncPlayAuthMiddleware($this->jwtSecret, true, null, 'off', $repo);
+
+        $this->assertFalse(
+            $middleware->queryTokenCarrierAllowed(),
+            'Boolean-spelled disable must fail CLOSED, not open to allow.'
+        );
+        $this->assertSame(0, $repo->reads, 'A set env value must short-circuit before the row read.');
+        $this->assertStringContainsString(self::UNRECOGNIZED_ENV_MARK, $this->logSegment($offset));
+    }
+
+    public function test_envTrueOverRowDenyRestoresTheEscapeHatchByteIdent(): void
+    {
+        // The alternate allow word rides the SAME handshake path as
+        // 'allow' — accepted socket, established telemetry literals (the
+        // server's disposition strings are hardcoded, not value-derived),
+        // row never consulted. Pins the tighten-step's "'allow'/'true' keep
+        // allow" acceptance half at the live seam, not just the predicate.
+        $repo = $this->fakeRepo([self::ROW_KEY => 'deny']);
+        $token = $this->jwtHandler->createAccessToken('user-env-true-row-deny');
+
+        $result = $this->runHandshake($this->authConfig('true'), $repo, $token);
+
+        $connections = ConnectionPool::getInstance()->all();
+        $this->assertCount(1, $connections);
+        $this->assertTrue($connections[0]->isAuthenticated());
+        $this->assertArrayNotHasKey('close', $result['tracker']);
+        $this->assertSame(0, $repo->reads, 'The alternate allow word must outrank the row without reading it.');
+        foreach (self::ALLOW_LITERALS as $literal) {
+            $this->assertStringContainsString($literal, $result['log']);
+        }
+        $this->assertStringNotContainsString(self::UNRECOGNIZED_ENV_MARK, $result['log']);
+    }
+
     // --- unusable / unreadable rows normalize to deny (CP-024 empty-knob family) --
 
     public function test_nonEnumRowStringNormalizesToDenyWithBoundedRedactedLog(): void
@@ -364,10 +409,13 @@ final class WsQueryTokenAdminControlTest extends TestCase
         // near-miss string) denies + logs a BOUNDED (once per resolver
         // instance) warning naming the key — and NEVER the stored bytes
         // (the estate redaction law extended to config data: only gettype).
-        // Mirrors the CP-024 empty-knob normalization family; the disclosed
-        // divergence from the env tier: garbage env fails OPEN (typo
-        // never-lock-out), garbage row fails CLOSED (an explicit-but-broken
-        // admin statement can only restore the shipped deny posture).
+        // Mirrors the CP-024 empty-knob normalization family; since the
+        // 2026-12-01 phlix-server-auth-050 tightening the two tiers share
+        // the failure direction (an unrecognized env word also fails CLOSED
+        // with its own bounded alarm — WsQueryTokenGateTest vocabulary
+        // dataset). What still differs is the vocabulary strictness: the
+        // row tier keeps the exact-enum law (no trim/case play), the env
+        // tier keeps the reader's case/trim tolerance.
         $repo = $this->fakeRepo([self::ROW_KEY => 'ALLOWED']);
         $offset = $this->logOffset();
         $middleware = new SyncPlayAuthMiddleware($this->jwtSecret, true, null, null, $repo);
@@ -526,7 +574,7 @@ final class WsQueryTokenAdminControlTest extends TestCase
 
     // --- disclosed constructor-shape boundary ---------------------------------
 
-    public function test_directCtorEmptyStringPolicyCountsAsEnvSilentAndGarbageEnvStillFailsOpen(): void
+    public function test_directCtorEmptyStringPolicyCountsAsEnvSilentAndGarbageEnvFailsClosedWithAlarm(): void
     {
         // Disclosed boundary (register): an EMPTY 4th-arg now means "operator
         // silent" (falls to the row/default tiers — deny with no store), where
@@ -534,19 +582,25 @@ final class WsQueryTokenAdminControlTest extends TestCase
         // Unreachable from config/server.php in BOTH eras (EnvConfig folds
         // empty into unset for text AND nullableText), so no shipped surface
         // moves; pinned because the resolver owns the boundary now. Adjacent
-        // arm: a SET-but-unrecognized env value keeps failing OPEN — the
-        // PHASE A vocabulary is UNMOVED behind the new precedence.
+        // arm RE-VOICED by the 2026-12-01 phlix-server-auth-050 tightening:
+        // a SET-but-unrecognized env value now fails CLOSED with the bounded
+        // alarm — it used to inherit the PHASE A fail-open vocabulary. This
+        // is the deployment-behavior flip: hosts that spelled the knob
+        // off/false/0 to disable the carrier were being told ALLOW, and now
+        // get the denial they meant (owner reel row carried in the commit).
         $silent = new SyncPlayAuthMiddleware($this->jwtSecret, true, null, '');
         $this->assertFalse(
             $silent->queryTokenCarrierAllowed(),
             'Empty direct-ctor policy counts as silence -> default deny.'
         );
 
+        $offset = $this->logOffset();
         $garbage = new SyncPlayAuthMiddleware($this->jwtSecret, true, null, 'bananas');
-        $this->assertTrue(
+        $this->assertFalse(
             $garbage->queryTokenCarrierAllowed(),
-            'Set-but-garbage env still fails open (never-lock-out law).'
+            'Set-but-garbage env fails closed to deny (auth-050 tightening).'
         );
+        $this->assertStringContainsString(self::UNRECOGNIZED_ENV_MARK, $this->logSegment($offset));
 
         $silentWithRow = $this->fakeRepo([self::ROW_KEY => 'allow']);
         $rescued = new SyncPlayAuthMiddleware($this->jwtSecret, true, null, '', $silentWithRow);

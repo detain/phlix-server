@@ -12,10 +12,13 @@
  * phlix-mobile-client bdbe1e1). The env knob remains the escape hatch:
  * explicit allow restores the PHASE A behavior byte-ident (accept +
  * one redacted telemetry line); explicit deny is the same rejection path
- * the new default takes. The parser vocabulary is UNCHANGED from PHASE A:
- * only the exact word deny (case/trim tolerant) denies, so unrecognized
- * garbage still fails open to allow — a typo cannot silently tighten the
- * surface beyond the shipped posture. The gate governs the QUERY carrier
+ * the new default takes. The parser vocabulary was TIGHTENED 2026-12-01
+ * (phlix-server-auth-050, owner ruling): of the SET values `allow`/`true`
+ * (case/trim tolerant) allow and `deny` refuses, while unrecognized garbage
+ * (`off`, `false`, `0`, typos) now fails CLOSED to deny with a bounded
+ * boot warning — the old PHASE A fail-open arm inverted the intent of
+ * boolean-spelled disables at a security gate, the worst direction a typo
+ * can point. The gate governs the QUERY carrier
  * ONLY: bearer and admitted cookie legs are byte-ident under EVERY
  * setting including gate-absent (CP-006 precedence law, §2.3) and are
  * pinned against exactly that by the identity legs below.
@@ -46,6 +49,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Server\WebSocket;
 
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Phlix\Auth\JwtHandler;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Controllers\AuthController;
@@ -61,6 +65,8 @@ final class WsQueryTokenGateTest extends TestCase
     private const ALLOW_LITERALS = ['legacy ?token= query carrier', 'PHLIX_WS_QUERY_TOKEN=allow'];
     private const DENY_LITERALS = ['legacy ?token= query carrier', 'PHLIX_WS_QUERY_TOKEN=deny'];
     private const REDACTED_FORM = 'token=[redacted]';
+    private const UNRECOGNIZED_ENV_MARK = 'holds an unrecognized value';
+    private const FAIL_CLOSED_MARK = 'failing closed to deny';
 
     private JwtHandler $jwtHandler;
     private string $jwtSecret = 'ws-query-token-gate-secret-256bit-x';
@@ -128,6 +134,12 @@ final class WsQueryTokenGateTest extends TestCase
 
     private function logSegment(int $from): string
     {
+        // A fully silent leg (recognized vocabulary word, bounded alarm
+        // never fired, no handshake) leaves app.log uncreated — reading it
+        // would emit a stream warning. Silence is the answer, not an error.
+        if (!is_file($this->logPath)) {
+            return '';
+        }
         $contents = (string)file_get_contents($this->logPath);
         return substr($contents, $from);
     }
@@ -406,15 +418,107 @@ final class WsQueryTokenGateTest extends TestCase
 
     public function test_parseQueryTokenPolicyFailsOpenOnEveryOtherValue(): void
     {
-        // Opt-in tightening: garbage/empty/near-miss values never silently
-        // tighten the surface (a typo in production must not lock legacy
-        // clients out). Flip the comparison to a strict allow-list -> red.
+        // READER-only pin: parseQueryTokenPolicy keeps its PHASE A shape as
+        // the explicit-denies check — everything that is not `deny` reads as
+        // not-deny (flip the comparison to a strict allow-list inside the
+        // READER -> red). Since the 2026-12-01 phlix-server-auth-050
+        // tightening this is NO LONGER the gate's last word: tier 1 layers
+        // the explicit allow-word arm on top and refuses everything else
+        // fail-closed with a bounded alarm — pinned by
+        // test_envTierVocabularyResolvesAcknowledgeWordsAndFailsClosedOnGarbage.
         foreach (['allow', '', '   ', 'false', '0', 'denyish', 'no'] as $value) {
             $this->assertTrue(
                 SyncPlayAuthMiddleware::parseQueryTokenPolicy($value),
-                "Policy value '{$value}' must fail open to allow."
+                "Policy value '{$value}' must read as not-explicit-deny (the gate tightens on top)."
             );
         }
+    }
+
+    /**
+     * @return array<string, array{string, bool, bool}> value, may-allow, warns
+     */
+    public static function envTierVocabulary(): array
+    {
+        return [
+            'allow' => ['allow', true, false],
+            'allow upper/trim-tolerant' => ['  ALLOW ', true, false],
+            'true' => ['true', true, false],
+            'true mixed-case' => ['True', true, false],
+            'deny' => ['deny', false, false],
+            'deny upper/trim-tolerant' => [' DENY ', false, false],
+            'off (boolean-spelled disable — the flipped case)' => ['off', false, true],
+            'false (boolean-spelled disable — the flipped case)' => ['false', false, true],
+            'zero (boolean-spelled disable — the flipped case)' => ['0', false, true],
+            'disabled' => ['disabled', false, true],
+            'one' => ['1', false, true],
+            'yes' => ['yes', false, true],
+            'on' => ['on', false, true],
+            'near-miss denyish' => ['denyish', false, true],
+            'garbage' => ['bananas', false, true],
+            'whitespace-only set knob' => ['   ', false, true],
+        ];
+    }
+
+    #[DataProvider('envTierVocabulary')]
+    public function test_envTierVocabularyResolvesAcknowledgeWordsAndFailsClosedOnGarbage(
+        string $value,
+        bool $mayAllow,
+        bool $warns
+    ): void {
+        // phlix-server-auth-050 (2026-12-01, owner ruling): the deployment-
+        // behavior flip pinned at the DIRECT middleware seam (no settings
+        // store — the row tier never speaks for these values either way).
+        // Recognized words are SILENCE (`allow`/`true` accept, `deny`
+        // refuses on the established path); every other set word denies AND
+        // carries the bounded alarm exactly once. REDDENED at the parent for
+        // off/false/0/disabled/1/yes/on/denyish/bananas/whitespace — each
+        // saw the old fail-open allow (and no warning).
+        $offset = $this->logOffset();
+
+        $allowed = (new SyncPlayAuthMiddleware($this->jwtSecret, true, null, $value))
+            ->queryTokenCarrierAllowed();
+
+        $this->assertSame(
+            $mayAllow,
+            $allowed,
+            "Env value '{$value}' must resolve to " . ($mayAllow ? 'allow' : 'deny') . '.'
+        );
+
+        $segment = $this->logSegment($offset);
+        $this->assertSame(
+            $warns ? 1 : 0,
+            substr_count($segment, self::UNRECOGNIZED_ENV_MARK),
+            "Vocabulary recognition of '{$value}' must " . ($warns ? 'alarm' : 'stay silent') . '.'
+        );
+        if ($warns) {
+            $this->assertStringContainsString(self::FAIL_CLOSED_MARK, $segment);
+        }
+    }
+
+    public function test_envTierAlarmIsBoundedPerInstanceAndNeverLogsTheOperatorBytes(): void
+    {
+        // Two laws in one seam: the alarm is once-per-instance like the row
+        // tier's bounded pair, and the redacted-log law has no exceptions on
+        // this rail — the disclosure is value_length only, never the typed
+        // bytes (config data gets the same treatment credentials are denied).
+        $offset = $this->logOffset();
+        $middleware = new SyncPlayAuthMiddleware($this->jwtSecret, true, null, 's3cr3t-typo-value');
+
+        $this->assertFalse($middleware->queryTokenCarrierAllowed());
+        $this->assertFalse($middleware->queryTokenCarrierAllowed());
+
+        $segment = $this->logSegment($offset);
+        $this->assertSame(
+            1,
+            substr_count($segment, self::UNRECOGNIZED_ENV_MARK),
+            'The unrecognized-env alarm is bounded per instance.'
+        );
+        $this->assertStringNotContainsString(
+            's3cr3t-typo-value',
+            $segment,
+            'Operator-entered bytes must never reach the log.'
+        );
+        $this->assertStringContainsString('"value_length":17', $segment);
     }
 
     public function test_configSurfacePassesTheEnvTierThroughAndDefersWhenSilent(): void

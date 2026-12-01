@@ -95,9 +95,13 @@ under either disposition. PHASE A shipped the gate with default `allow`; **PHASE
 (CP-024) flipped the default to `deny`** — unset or empty now refuses a query-carrier
 handshake pre-101 with the existing reject idiom (pool reap + TCP close — no envelope,
 zero new wire codes). An explicit `allow` is the straggler-host escape hatch and
-restores the byte-identical Phase-A acceptance. The parser vocabulary is unchanged by
-the flip: `deny` is the only value that denies — unrecognized values still fail open to
-`allow` (opt-in-tightening law). Bearer and admitted-cookie handshakes are byte-identical
+restores the byte-identical Phase-A acceptance. The parser vocabulary was
+TIGHTENED 2026-12-01 (phlix-server-auth-050): `allow` and `true` (case/trim
+tolerant) are the only values that allow — unrecognized values now fail CLOSED
+to `deny` with a bounded boot warning. The old opt-in-tightening law (`deny`
+the only denier, garbage failing open) inverted the intent of operators who
+spelled `off`/`false`/`0` as a disable: fail-closed is the only direction a
+typo may point at a security gate. Bearer and admitted-cookie handshakes are byte-identical
 under every setting — gate absent, `allow` or `deny` (precedence law CP-006 UNMOVED).
 PHASE C removes the branch; that remains an owner timing call trailing fleet update.
 
@@ -116,6 +120,10 @@ EXPLICIT ENV PHLIX_WS_QUERY_TOKEN  >  ADMIN ROW auth.ws_query_token  >  PHASE B 
 - **Env wins both ways.** `PHLIX_WS_QUERY_TOKEN=deny` outranks an admin-row
   `allow` (host lockdown); `=allow` outranks an admin-row `deny` — the
   straggler escape hatch works without DB access. Env stays restart-class.
+  Every SET value is answered by the env tier (tightened 2026-12-01,
+  phlix-server-auth-050): `allow`/`true` accept, `deny` refuses, an
+  unrecognized word refuses fail-closed with a bounded boot warning naming
+  the knob and its length — never the typed bytes.
   An unset/empty knob is SILENCE: it now falls THROUGH to the row tier
   instead of synthesizing `'deny'` at the config surface — with no row the
   answer is the same shipped deny, byte-ident to the CP-024 posture
@@ -126,11 +134,13 @@ EXPLICIT ENV PHLIX_WS_QUERY_TOKEN  >  ADMIN ROW auth.ws_query_token  >  PHASE B 
   any other stored value (near-miss case, surrounding whitespace, a
   non-string from a raw-SQL or restored write) normalizes to DENY with one
   bounded, redacted warning — the type name only, never the stored bytes.
-  The env tier's opt-in-tightening rule (garbage fails open to `allow`)
-  deliberately does NOT apply here: a garbage env is an operator typo
-  mid-boot, a garbage row is an explicit-but-broken admin statement, and at
+  Since the 2026-12-01 phlix-server-auth-050 tightening the two tiers share
+  the failure direction: an unrecognized env word also fails CLOSED. What
+  still differs is vocabulary strictness — the row keeps the exact-enum law
+  because a garbage row is an explicit-but-broken admin statement, and at
   a security gate whose shipped default is already deny, only the safe
-  direction may answer. An unreachable store likewise fails CLOSED to deny
+  direction may answer (the same reason a garbage env now refuses).
+  An unreachable store likewise fails CLOSED to deny
   with a bounded warning — never a throw (a throw out of
   `onWebSocketConnect` takes the `:8097` worker down with it).
 - **Query-only, as ever.** Bearer and admitted-cookie legs never consult

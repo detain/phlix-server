@@ -38,12 +38,19 @@ use Psr\Log\LoggerInterface;
  *     `websocket.query_token`) when set to a non-empty value. The operator
  *     override wins in BOTH directions: `deny` outranks an admin-row allow,
  *     `allow` outranks an admin-row deny (the straggler-host escape hatch).
- *     The ENV-tier vocabulary is UNMOVED from PHASE A and lives in
- *     {@see SyncPlayAuthMiddleware::parseQueryTokenPolicy()}: among SET
- *     values only an exact `deny` denies, a misspelled value still fails
- *     open to `allow` (opt-in-tightening law — a typo in a production env
- *     file must never silently lock legacy clients out). Env is
- *     restart-class: read once at boot and handed in.
+ *     TIGHTENED 2026-12-01 (phlix-server-auth-050, owner ruling): this tier
+ *     now fails CLOSED like the row tier beneath it. Of the SET values,
+ *     `allow` and `true` (case/trim-tolerant, mirroring the reader's own
+ *     tolerance) allow, `deny` refuses, and every other word (`off`,
+ *     `false`, `0`, `disabled`, typos) refuses WITH a bounded boot warning
+ *     naming the knob. The old PHASE A fail-open vocabulary — only an exact
+ *     `deny` denies — inverted intent for operators who spelled the knob
+ *     like a boolean: an attempted disable became an allow at a security
+ *     gate, the worst direction a typo can point. The explicit-denies check
+ *     is still adjudicated by {@see
+ *     SyncPlayAuthMiddleware::parseQueryTokenPolicy()}; the allow arm now
+ *     demands an explicit allow word on top. Env is restart-class: read
+ *     once at boot and handed in.
  *  2. **ADMIN DB ROW** — the shared-schema key `auth.ws_query_token` (the
  *     `allow`/`deny` string enum, phlix-shared schemas/server-settings.schema.json).
  *     LIVE per decision — an admin flip lands on the very next handshake,
@@ -77,6 +84,11 @@ use Psr\Log\LoggerInterface;
  * bytes (gettype only) — the estate's redacted-log law has no exceptions
  * on this rail, and config data is not owed a log line the way credentials
  * are denied one.
+ *
+ * The 2026-12-01 phlix-server-auth-050 tightening gave the ENV tier the
+ * same direction: an unrecognized env word normalizes to DENY with its own
+ * bounded alarm, so NO misconfigured value in either tier can ever widen
+ * the surface beyond the shipped deny posture.
  */
 final class QueryTokenGatePolicy
 {
@@ -86,10 +98,21 @@ final class QueryTokenGatePolicy
      */
     public const ADMIN_SETTING_KEY = 'auth.ws_query_token';
 
+    /**
+     * Second accepted allow word of the ENV tier only (phlix-server-auth-050
+     * tightening, 2026-12-01). The shared-schema enum stored form stays
+     * exactly `allow`/`deny`; the env knob additionally accepts `true` for
+     * operators who spell it boolean-ish — every OTHER set word is
+     * unrecognized and refuses with a bounded boot alarm.
+     */
+    private const ENV_ALLOW_ALTERNATE = 'true';
+
     /** Bounded-alarm latches (once per instance = once per worker life). */
     private bool $unusableRowLogged = false;
 
     private bool $unreadableRowLogged = false;
+
+    private bool $unrecognizedEnvLogged = false;
 
     /**
      * @param string|null            $envPolicy Raw `PHLIX_WS_QUERY_TOKEN` value
@@ -125,11 +148,13 @@ final class QueryTokenGatePolicy
     public function allowsQueryCarrier(): bool
     {
         // Tier 1: the operator spoke through env (or the direct config
-        // surface) — their word wins, parsed by the UNMOVED PHASE A
-        // vocabulary. Empty string counts as silence, matching EnvConfig's
-        // unset-or-empty "not configured" law.
+        // surface) — their word wins, adjudicated by the TIGHTENED PHASE A
+        // vocabulary (phlix-server-auth-050): an explicit allow word allows,
+        // an explicit `deny` refuses, anything else refuses fail-closed with
+        // a bounded alarm. Empty string counts as silence, matching
+        // EnvConfig's unset-or-empty "not configured" law.
         if ($this->envPolicy !== null && $this->envPolicy !== '') {
-            return SyncPlayAuthMiddleware::parseQueryTokenPolicy($this->envPolicy);
+            return $this->envTierAllows($this->envPolicy);
         }
 
         // Tier 2: ask the admin row — live, once per decision.
@@ -159,6 +184,55 @@ final class QueryTokenGatePolicy
         $this->logUnusableRow($stored);
 
         return false;
+    }
+
+    /**
+     * Tier 1 vocabulary — tightened 2026-12-01 (phlix-server-auth-050):
+     * only recognized allow words admit the carrier. The explicit-denies
+     * check is still adjudicated by the PHASE A reader
+     * {@see SyncPlayAuthMiddleware::parseQueryTokenPolicy()}; the reader's
+     * fail-open arm survives as that explicit-deny test only and is no
+     * longer the last word for unrecognized values — those refuse
+     * fail-closed with a bounded alarm. Case/trim tolerance mirrors the
+     * reader's own so `ALLOW` and ` deny ` land exactly where spelled.
+     */
+    private function envTierAllows(string $rawPolicy): bool
+    {
+        if (!SyncPlayAuthMiddleware::parseQueryTokenPolicy($rawPolicy)) {
+            return false;
+        }
+
+        $normalized = strtolower(trim($rawPolicy));
+        if ($normalized === SyncPlayAuthMiddleware::QUERY_TOKEN_ALLOW || $normalized === self::ENV_ALLOW_ALTERNATE) {
+            return true;
+        }
+
+        $this->logUnrecognizedEnv($rawPolicy);
+
+        return false;
+    }
+
+    /**
+     * Bounded alarm: the env knob is set to a word outside the
+     * {allow,true,deny} vocabulary. Since the auth-050 tightening this
+     * fails CLOSED to deny — before it, such words failed OPEN to allow,
+     * inverting the intent of `off`/`false`/`0` at a security gate. NEVER
+     * logs the operator-entered bytes: length is the whole disclosure,
+     * exactly like the row tier's unusable-value alarm.
+     */
+    private function logUnrecognizedEnv(string $rawPolicy): void
+    {
+        if ($this->unrecognizedEnvLogged || $this->logger === null) {
+            return;
+        }
+        $this->unrecognizedEnvLogged = true;
+
+        $this->logger->warning(
+            'WebSocket query-token gate: PHLIX_WS_QUERY_TOKEN holds an unrecognized value; failing closed to deny '
+                . '(expected "allow" or "true" to accept the legacy ?token= carrier, "deny" to refuse it; '
+                . 'other words no longer fail open to allow)',
+            ['value_length' => strlen($rawPolicy)],
+        );
     }
 
     /**

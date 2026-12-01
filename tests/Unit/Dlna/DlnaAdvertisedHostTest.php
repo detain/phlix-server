@@ -119,13 +119,13 @@ final class DlnaAdvertisedHostTest extends TestCase
     /**
      * An empty setting — the shipped default — falls back to detection.
      *
-     * Asserted on the SHAPE of the answer, not against
-     * `SsdpAdvertiser::detectLocalIp()`'s return value. That helper opens a real
-     * socket to 8.8.8.8:53 with a one-second timeout and answers `127.0.0.1`
-     * when it times out, so calling it twice in one test is a coin flip: an
-     * earlier draft of this file compared the two and failed with
-     * `'69.10.33.243' !== '127.0.0.1'`. What matters here is that the empty
-     * setting produced a usable address rather than an empty host.
+     * Asserted on the SHAPE of the answer, not its value. Whether detection
+     * finds a LAN address or the `127.0.0.1` fallback depends on the host's
+     * routing, so pinning either couples this test to the CI box's network;
+     * that the empty setting produced a usable IPv4-shaped host at all is the
+     * contract here. (Since S-devices-09 the probe is also once-per-process,
+     * so repeated lookups agree by construction — pinned directly in
+     * {@see self::test_two_host_lookups_cause_at_most_one_egress_probe}.)
      */
     public function test_an_empty_setting_falls_back_to_auto_detection(): void
     {
@@ -203,5 +203,57 @@ final class DlnaAdvertisedHostTest extends TestCase
         (new ReflectionProperty(SsdpAdvertiser::class, 'port'))->setValue($advertiser, 8096);
 
         self::assertSame('198.51.100.4', $advertiser->getIpAddress());
+    }
+
+    /**
+     * The auto-detection probe is paid for once per process, not per lookup.
+     *
+     * Pre-S-devices-09 every fallback lookup opened a fresh socket toward a
+     * public address; the NOTIFY loop and the description requests could each
+     * ask, so the same answer was bought over and over. The counter seam makes
+     * the "any number of lookups, at most one probe" contract directly
+     * assertable, and the reset leg proves the gate is the memo rather than
+     * this test running after some earlier lookup happened to warm it.
+     */
+    public function test_two_host_lookups_cause_at_most_one_egress_probe(): void
+    {
+        SsdpAdvertiser::resetLocalIpDetection();
+        self::assertSame(0, SsdpAdvertiser::localIpProbeCount());
+
+        $this->bootstrapDlnaConfig(['advertise_host' => '']);
+
+        $first = DlnaAdvertisedHost::host();
+        $second = DlnaAdvertisedHost::host();
+
+        self::assertSame(
+            $first,
+            $second,
+            'Memoized detection: repeated lookups must agree by construction.'
+        );
+        self::assertMatchesRegularExpression(
+            '/^\d{1,3}(?:\.\d{1,3}){3}$/',
+            $first,
+            'The memoized answer must still be an IPv4-shaped host.'
+        );
+        self::assertSame(
+            1,
+            SsdpAdvertiser::localIpProbeCount(),
+            'Two lookups must cost at most one real probe.'
+        );
+
+        // Reset leg: the count above came from the memo gating the probe,
+        // not from the probe being broken or skipped — after a reset the
+        // next lookup pays again, and pays exactly once more.
+        SsdpAdvertiser::resetLocalIpDetection();
+        self::assertSame(0, SsdpAdvertiser::localIpProbeCount());
+
+        DlnaAdvertisedHost::host();
+        self::assertSame(
+            1,
+            SsdpAdvertiser::localIpProbeCount(),
+            'After a reset the next lookup must re-probe exactly once.'
+        );
+
+        SsdpAdvertiser::resetLocalIpDetection();
     }
 }

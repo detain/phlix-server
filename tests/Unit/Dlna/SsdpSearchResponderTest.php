@@ -4,12 +4,19 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Dlna;
 
+use Monolog\Handler\TestHandler;
+use Monolog\Level;
+use Monolog\Logger;
+use Monolog\LogRecord;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Version;
 use Phlix\Dlna\DlnaDevice;
 use Phlix\Dlna\SsdpAdvertiser;
 use Phlix\Dlna\SsdpSearchResponder;
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionClass;
+use ReflectionMethod;
+use ReflectionProperty;
 
 /**
  * The SSDP `M-SEARCH` protocol rules, table-tested.
@@ -407,6 +414,133 @@ final class SsdpSearchResponderTest extends TestCase
     public function test_the_fixture_usn_is_the_advertisers_real_usn(): void
     {
         self::assertSame(self::USN, SsdpAdvertiser::USN);
+    }
+
+    // ------------------------------------------------------------------
+    // Send-failure logging on the advertiser (S-devices-09)
+    //
+    // `sendUdpMessage` used to swallow every failure in an empty catch, so a
+    // server whose multicast path was dead announced to nobody and said
+    // nothing (finding phlix-server-devices-036). These tests pin the new
+    // contract with a Monolog TestHandler tapped straight into the
+    // advertiser's lazy sink: exactly one line per failed send, warning-rate-
+    // limited, and silence on the happy path.
+    // ------------------------------------------------------------------
+
+    /**
+     * An advertiser with no constructor (no Worker registration), a socket
+     * handle, and a test log sink installed in place of the lazy channel.
+     *
+     * A memory handle opened read-only makes `fwrite()` return false, the
+     * exact production arm the old code ignored; `$writable` provides the
+     * successful-send CONTROL.
+     *
+     * @return array{0: SsdpAdvertiser, 1: TestHandler}
+     */
+    private function advertiserWithLogTap(bool $writable = false): array
+    {
+        $advertiser = (new ReflectionClass(SsdpAdvertiser::class))->newInstanceWithoutConstructor();
+        $handler = new TestHandler();
+
+        $socket = fopen('php://memory', $writable ? 'w+b' : 'rb');
+        self::assertIsResource($socket);
+
+        (new ReflectionProperty(SsdpAdvertiser::class, 'socket'))->setValue($advertiser, $socket);
+        (new ReflectionProperty(SsdpAdvertiser::class, 'sendFailureLogger'))
+            ->setValue($advertiser, new Logger('test', [$handler]));
+
+        return [$advertiser, $handler];
+    }
+
+    private function sendOneMessage(SsdpAdvertiser $advertiser): void
+    {
+        $method = new ReflectionMethod(SsdpAdvertiser::class, 'sendUdpMessage');
+        $method->invoke($advertiser, 'NOTIFY * HTTP/1.1');
+    }
+
+    /**
+     * @param LogRecord[] $records
+     * @return LogRecord[]
+     */
+    private function recordsAtLevel(array $records, Level $level): array
+    {
+        return array_values(array_filter(
+            $records,
+            static fn (LogRecord $record): bool => $record->level === $level
+        ));
+    }
+
+    public function test_a_failed_send_emits_exactly_one_log_line(): void
+    {
+        [$advertiser, $handler] = $this->advertiserWithLogTap();
+
+        $this->sendOneMessage($advertiser);
+
+        $records = $handler->getRecords();
+        self::assertCount(1, $records, 'One failed send must produce exactly one log line.');
+        self::assertSame(Level::Warning, $records[0]->level, 'The first failure of a window is a warning.');
+        self::assertStringContainsString('SSDP', $records[0]->message);
+    }
+
+    public function test_repeated_failures_warn_once_then_debug_under_the_cooldown(): void
+    {
+        [$advertiser, $handler] = $this->advertiserWithLogTap();
+
+        $this->sendOneMessage($advertiser);
+        $this->sendOneMessage($advertiser);
+        $this->sendOneMessage($advertiser);
+
+        $records = $handler->getRecords();
+        self::assertCount(3, $records, 'Every failure still emits one line — nothing is swallowed again.');
+        self::assertCount(
+            1,
+            $this->recordsAtLevel($records, Level::Warning),
+            'Inside one cooldown window only the first failure warns.'
+        );
+        self::assertCount(
+            2,
+            $this->recordsAtLevel($records, Level::Debug),
+            'Further failures demote to debug, not to silence.'
+        );
+    }
+
+    public function test_the_warning_resumes_after_the_cooldown_reporting_suppression(): void
+    {
+        [$advertiser, $handler] = $this->advertiserWithLogTap();
+
+        $this->sendOneMessage($advertiser);
+        $this->sendOneMessage($advertiser);
+        $this->sendOneMessage($advertiser);
+
+        // Backdate the window stamp so the next failure lands past the
+        // cooldown — the clock seam is the monotonic hrtime field itself.
+        (new ReflectionProperty(SsdpAdvertiser::class, 'sendFailureWarningAtHrtime'))->setValue(
+            $advertiser,
+            hrtime(true) / 1e9 - SsdpAdvertiser::SEND_FAILURE_WARNING_COOLDOWN_SECONDS - 1
+        );
+
+        $this->sendOneMessage($advertiser);
+
+        $warnings = $this->recordsAtLevel($handler->getRecords(), Level::Warning);
+        self::assertCount(2, $warnings, 'A new window must open with a new warning.');
+        self::assertSame(
+            2,
+            $warnings[1]->context['suppressed_failures'],
+            'The resumed warning must carry the count of failures it held down.'
+        );
+    }
+
+    public function test_a_successful_send_logs_nothing(): void
+    {
+        [$advertiser, $handler] = $this->advertiserWithLogTap(true);
+
+        $this->sendOneMessage($advertiser);
+
+        self::assertSame(
+            [],
+            $handler->getRecords(),
+            'The happy path must stay silent — and must not resolve the channel sink at all.'
+        );
     }
 
     /**

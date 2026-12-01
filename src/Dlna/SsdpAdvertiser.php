@@ -11,9 +11,11 @@ declare(strict_types=1);
 
 namespace Phlix\Dlna;
 
-use Exception;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Config\EffectiveConfig;
 use Phlix\Server\Http\Middleware\DlnaAllowlistMiddleware;
+use Psr\Log\LoggerInterface;
 use Workerman\Connection\UdpConnection;
 use Workerman\Timer;
 use Workerman\Worker;
@@ -133,6 +135,60 @@ class SsdpAdvertiser extends Worker
      * that the call did not throw.
      */
     private bool $multicastJoined = false;
+
+    /**
+     * The LAN address, detected at most once per process.
+     *
+     * {@see self::detectLocalIp()} used to ask the kernel on every call, and
+     * every call paid for a fresh socket `connect()` toward a public address.
+     * The answer cannot change over the life of a running process short of a
+     * network re-plumb, and the two things that must agree on it — the SSDP
+     * `LOCATION` header and the URLs in the device description — share it.
+     * One process, one probe.
+     *
+     * The `127.0.0.1` fallback is memoized too: a boot-time miss sticks until
+     * the next process start or graceful reload (re-forked children re-run
+     * detection). Deliberate — the contract this state exists to hold is "any
+     * number of lookups, at most one egress probe", and re-probing on failure
+     * would reinstate exactly the stall the memoization removes. Operators who
+     * re-plumb without restarting set `dlna.advertise_host` explicitly.
+     */
+    private static ?string $detectedLocalIp = null;
+
+    /**
+     * How many real probes {@see self::detectLocalIp()} has actually paid for.
+     *
+     * State rather than a log line for the same reason
+     * {@see self::$multicastJoined} is: "we did not touch the network" is not
+     * observable from the answer alone. Cleared by
+     * {@see self::resetLocalIpDetection()}.
+     */
+    private static int $localIpProbeCount = 0;
+
+    /**
+     * Window in which repeated send failures downgrade to `debug`.
+     *
+     * A dead multicast path fails every NOTIFY cycle — 30 s cadence across
+     * five targets, so ten failures a minute forever. One warning per window
+     * carries the count of failures suppressed beneath it.
+     */
+    public const SEND_FAILURE_WARNING_COOLDOWN_SECONDS = 300;
+
+    /**
+     * Sink for send failures, resolved lazily on the first one.
+     *
+     * Lazy because the advertiser is constructed in the pre-fork master while
+     * failures happen in the child, and the log level behind
+     * {@see LoggerFactory} is the child's own. Overridable via reflection in
+     * tests exactly as {@see self::$socket} is.
+     */
+    private ?LoggerInterface $sendFailureLogger = null;
+
+    /** @var float|null Monotonic (hrtime) seconds of the last warning-level failure line. */
+    private ?float $sendFailureWarningAtHrtime = null;
+
+    /** @var int Failures folded into `debug` since the last warning line. */
+    private int $sendFailuresSuppressed = 0;
 
     /**
      * Decides which peers get an answer. Null until `onWorkerStart` builds one,
@@ -705,6 +761,10 @@ class SsdpAdvertiser extends Worker
     /**
      * Send a UDP message to the SSDP multicast address.
      *
+     * A failed send is no longer silence: every failure becomes exactly one
+     * log line, warning-level and rate-limited per
+     * {@see self::SEND_FAILURE_WARNING_COOLDOWN_SECONDS}.
+     *
      * @param string $message The UDP message to send
      * @return void
      *
@@ -716,17 +776,63 @@ class SsdpAdvertiser extends Worker
             return;
         }
 
-        $address = self::SSDP_MULTICAST_ADDRESS;
-        $port = self::SSDP_PORT;
+        $failure = null;
 
         try {
             $result = @fwrite($this->socket, $message);
             if ($result === false) {
-                // Silently ignore write failures in case network is unavailable
+                $failure = 'DLNA SSDP multicast send failed (fwrite returned false)';
             }
-        } catch (Exception $e) {
-            // Silently ignore socket errors
+        } catch (\Throwable $e) {
+            $failure = 'DLNA SSDP multicast send threw: ' . $e->getMessage();
         }
+
+        if ($failure !== null) {
+            $this->logSendFailure($failure, strlen($message));
+        }
+    }
+
+    /**
+     * Turn one failed send into exactly one log line.
+     *
+     * The first failure of a window (and any failure after the cooldown has
+     * elapsed) is a `warning` carrying how many earlier failures it suppressed;
+     * further failures inside the window demote to `debug`, which the default
+     * log level filters out of production output while leaving the trail for
+     * an operator who turns it on. This replaced a catch that did nothing at
+     * all (finding phlix-server-devices-036): a server on a machine whose
+     * multicast route was broken announced to nobody and said nothing.
+     *
+     * Interval math is on `hrtime()` — monotonic, immune to clock steps — per
+     * the repo rule against wall-clock durations.
+     *
+     * @param string $reason One-sentence failure description.
+     * @param int $bytes Size of the datagram that did not go out.
+     */
+    private function logSendFailure(string $reason, int $bytes): void
+    {
+        $logger = $this->sendFailureLogger ??= LoggerFactory::get(LogChannels::DLNA);
+
+        $context = [
+            'bytes' => $bytes,
+            'target' => self::SSDP_MULTICAST_ADDRESS . ':' . self::SSDP_PORT,
+        ];
+
+        $nowHrtime = hrtime(true) / 1e9;
+
+        if (
+            $this->sendFailureWarningAtHrtime === null
+            || $nowHrtime - $this->sendFailureWarningAtHrtime >= self::SEND_FAILURE_WARNING_COOLDOWN_SECONDS
+        ) {
+            $logger->warning($reason, $context + ['suppressed_failures' => $this->sendFailuresSuppressed]);
+            $this->sendFailureWarningAtHrtime = $nowHrtime;
+            $this->sendFailuresSuppressed = 0;
+
+            return;
+        }
+
+        $this->sendFailuresSuppressed++;
+        $logger->debug($reason, $context);
     }
 
     /**
@@ -766,35 +872,102 @@ class SsdpAdvertiser extends Worker
      * two disagree every browse request goes to the wrong host. Keeping one
      * implementation is what guarantees they agree.
      *
-     * Opens a UDP socket toward a public address purely to ask the kernel which
-     * local interface it would route through; no packet is sent.
+     * Once per process: the answer is memoized in
+     * {@see self::$detectedLocalIp}, so repeated lookups (the NOTIFY loop, the
+     * description requests, the search responder) cost at most one probe. The
+     * probe itself lives in {@see self::probeRouteSource()}.
      *
-     * @return string Local IP address, or `127.0.0.1` when detection fails.
+     * @return string Local IP address, or `127.0.0.1` when detection fails —
+     *         a failure answer that is memoized like any other, see the
+     *         property doc for why that is deliberate.
      *
      * @since 1.3.0
      */
     public static function detectLocalIp(): string
     {
-        // Connect to an external address to determine the local IP.
-        // NOTE: deliberately NOT `(new self())->…` — this class extends
-        // Workerman\Worker, whose constructor registers the instance in
-        // Worker::$workers, so instantiating one just to read an IP would
-        // inject a phantom worker into the runtime.
-        $socket = @fsockopen('8.8.8.8', 53, $errno, $errstr, 1);
-        if ($socket !== false) {
-            $localAddress = stream_socket_get_name($socket, false);
-            fclose($socket);
-
-            if ($localAddress !== false) {
-                $parts = explode(':', $localAddress);
-                if (count($parts) >= 2) {
-                    return $parts[0];
-                }
-            }
+        if (self::$detectedLocalIp !== null) {
+            return self::$detectedLocalIp;
         }
 
-        // Fallback to localhost
+        self::$localIpProbeCount++;
+        self::$detectedLocalIp = self::probeRouteSource();
+
+        return self::$detectedLocalIp;
+    }
+
+    /**
+     * Ask the kernel which local address routes toward the wider internet.
+     *
+     * The pre-S-devices-09 version of this detection opened a TCP socket to
+     * 8.8.8.8:53 while its docblock claimed "no packet is sent" — the claim
+     * described the intended idiom, not the code: every lookup paid a real
+     * SYN/handshake toward a public DNS server, and with no route it stalled
+     * for the full connect timeout. This is the intended idiom now: connecting
+     * a UDP socket performs the route lookup and reads back the source
+     * address the kernel would pick, with ZERO packets on the wire, and it
+     * fails immediately when there is no route at all.
+     *
+     * NOTE: deliberately NOT `(new self())->…` — this class extends
+     * Workerman\Worker, whose constructor registers the instance in
+     * Worker::$workers, so instantiating one just to read an IP would
+     * inject a phantom worker into the runtime.
+     *
+     * @return string The local IPv4 address, or `127.0.0.1` on any failure.
+     */
+    private static function probeRouteSource(): string
+    {
+        // Public DNS anycast address, used solely as the destination of a
+        // route lookup. The standalone literal is carried on the allow-list
+        // of tests/Unit/Network/LocalAddressProbeTest.php alongside
+        // LocalAddressProbe's own fallback — this file stays a named carrier.
+        $probeHost = '8.8.8.8';
+
+        $socket = @fsockopen('udp://' . $probeHost, 53, $errno, $errstr, 1);
+        if ($socket === false) {
+            return '127.0.0.1';
+        }
+
+        $localAddress = stream_socket_get_name($socket, false);
+        fclose($socket);
+
+        if ($localAddress === false) {
+            return '127.0.0.1';
+        }
+
+        $parts = explode(':', $localAddress);
+        if (count($parts) >= 2) {
+            return $parts[0];
+        }
+
         return '127.0.0.1';
+    }
+
+    /**
+     * Probes actually paid for since the last {@see self::resetLocalIpDetection()}.
+     *
+     * Zero until a lookup happens, one forever after — the observable form of
+     * the "any number of lookups, at most one egress probe" contract.
+     *
+     * @since 1.11.0
+     */
+    public static function localIpProbeCount(): int
+    {
+        return self::$localIpProbeCount;
+    }
+
+    /**
+     * Forget the memoized address (and the probe counter).
+     *
+     * Test seam, and the only supported way to re-probe inside a live process
+     * (after a network re-plumb, say). Production never calls it: detection is
+     * lazy on first lookup and a restart/reload re-fork resets it for free.
+     *
+     * @since 1.11.0
+     */
+    public static function resetLocalIpDetection(): void
+    {
+        self::$detectedLocalIp = null;
+        self::$localIpProbeCount = 0;
     }
 
     /**

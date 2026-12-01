@@ -338,14 +338,27 @@ final class AdminHubController
      * @param Request              $request The HTTP request (unused).
      * @param array<string, string> $params  Path parameters (unused).
      *
-     * @return Response JSON { success: true }.
+     * @return Response JSON { success: true } (also when nothing was enrolled),
+     *   or the fixed-copy 500 { success: false } when an enrollment file is in
+     *   place but could not be removed.
      */
     public function hubUnenroll(Request $request, array $params): Response
     {
         try {
             $enrollmentPath = $this->configDir . '/hub-enrollment.json';
-            if (file_exists($enrollmentPath)) {
-                @unlink($enrollmentPath);
+            // Honest unlink: a REFUSED removal must not report success. The
+            // re-stat after the false return keeps concurrent-deletion benign
+            // (absent now == already unenrolled) while a real refusal (locked
+            // directory, read-only mount, a non-file in the file's place)
+            // throws — routed by the existing catch through internalFailure():
+            // fixed-copy 500 on the wire, cause incl. error_get_last() in the
+            // HTTP channel log only (zero new wire codes).
+            if (file_exists($enrollmentPath) && @unlink($enrollmentPath) === false && file_exists($enrollmentPath)) {
+                $lastError = error_get_last();
+                throw new \RuntimeException(
+                    'Hub enrollment file could not be removed at ' . $enrollmentPath
+                    . (is_array($lastError) ? ': ' . $lastError['message'] : '')
+                );
             }
 
             return (new Response())->json([
@@ -923,7 +936,12 @@ final class AdminHubController
     /**
      * Returns the hub enrollment data from the JSON config file.
      *
-     * @return array<string, mixed>|null The enrollment data or null if not enrolled.
+     * @return array<string, mixed>|null The enrollment data, or null when the
+     *   file is absent or holds malformed JSON.
+     *
+     * @throws \RuntimeException when the file is present but unreadable — an
+     *   I/O failure must surface as the endpoint's fixed-copy 500, never as a
+     *   confident "not enrolled" answer. Every call site runs in a try/catch.
      */
     private function getHubEnrollment(): ?array
     {
@@ -932,9 +950,24 @@ final class AdminHubController
             return null;
         }
 
+        // Present-but-unreadable is an error, never a confident "not enrolled":
+        // a directory (or other non-regular file) in the config's place reads
+        // back as an EMPTY STRING (PHP 8: read error surfaces via the warning,
+        // not the return), and a permission/device failure reads back as false.
+        // Both must surface; only absence is null.
+        if (!is_file($path)) {
+            throw new \RuntimeException(
+                'Hub enrollment file is present but unreadable at ' . $path . ': not a regular file'
+            );
+        }
+
         $content = @file_get_contents($path);
         if ($content === false) {
-            return null;
+            $lastError = error_get_last();
+            throw new \RuntimeException(
+                'Hub enrollment file is present but unreadable at ' . $path
+                . (is_array($lastError) ? ': ' . $lastError['message'] : '')
+            );
         }
 
         /** @var array<string, mixed>|null $data */
@@ -945,7 +978,12 @@ final class AdminHubController
     /**
      * Returns the subdomain config data from the JSON config file.
      *
-     * @return array<string, mixed>|null The subdomain config or null if not claimed.
+     * @return array<string, mixed>|null The subdomain config, or null when the
+     *   file is absent or holds malformed JSON.
+     *
+     * @throws \RuntimeException when the file is present but unreadable — an
+     *   I/O failure must surface as the endpoint's fixed-copy 500, never as a
+     *   confident "not claimed" answer. Every call site runs in a try/catch.
      */
     private function getSubdomainConfig(): ?array
     {
@@ -954,9 +992,22 @@ final class AdminHubController
             return null;
         }
 
+        // Mirror of the enrollment reader: non-regular file → empty-string read,
+        // I/O failure → false; both are present-but-unreadable errors, never a
+        // confident "not claimed". Only absence is null.
+        if (!is_file($path)) {
+            throw new \RuntimeException(
+                'Hub subdomain config file is present but unreadable at ' . $path . ': not a regular file'
+            );
+        }
+
         $content = @file_get_contents($path);
         if ($content === false) {
-            return null;
+            $lastError = error_get_last();
+            throw new \RuntimeException(
+                'Hub subdomain config file is present but unreadable at ' . $path
+                . (is_array($lastError) ? ': ' . $lastError['message'] : '')
+            );
         }
 
         /** @var array<string, mixed>|null $data */

@@ -744,6 +744,122 @@ final class AdminHubControllerTest extends TestCase
         );
     }
 
+    public function testHubUnenrollDeletesTheEnrollmentFileAndReportsSuccess(): void
+    {
+        file_put_contents($this->dir . '/hub-enrollment.json', '{"server_id":"srv-1"}');
+
+        $response = $this->controller()->hubUnenroll($this->request(), []);
+
+        $this->assertSame(200, $response->statusCode);
+        $this->assertSame(['success' => true], $this->decode($response->body));
+        $this->assertFileDoesNotExist($this->dir . '/hub-enrollment.json');
+    }
+
+    public function testHubUnenrollIsIdempotentWhenNothingIsEnrolled(): void
+    {
+        // No file at all: the documented benign arm of the honest unlink —
+        // absence IS "unenrolled", so success:true stands (no 500 theater).
+        $response = $this->controller()->hubUnenroll($this->request(), []);
+
+        $this->assertSame(200, $response->statusCode);
+        $this->assertSame(['success' => true], $this->decode($response->body));
+    }
+
+    public function testHubUnenrollAnswersFixedCopyAndLogsTheCauseWhenRemovalIsRefused(): void
+    {
+        $logPath = $this->initCapturedLogger();
+        // A DIRECTORY in the enrollment file's place: unlink() refuses with
+        // EISDIR for every uid (root included), so the refused-removal branch
+        // is deterministic without read-only mounts or privileges. The old arm
+        // answered success:true over this doomed @unlink — success theater.
+        $blocker = $this->dir . '/hub-enrollment.json';
+        mkdir($blocker, 0700);
+
+        try {
+            $response = $this->controller()->hubUnenroll($this->request(), []);
+
+            $this->assertE2WEnvelope(
+                $response,
+                $logPath,
+                'Admin hub endpoint failed: hub unenroll',
+                'RuntimeException',
+                'could not be removed',
+                ['success' => false, 'message' => 'Failed to unenroll from the hub.']
+            );
+            self::assertTrue(is_dir($blocker), 'a refused removal must leave the enrollment in place');
+        } finally {
+            @rmdir($blocker); // keep tearDown's @rmdir($this->dir) effective
+        }
+    }
+
+    public function testHubStatusTreatsUnreadableEnrollmentAsAnErrorNotAsUnpaired(): void
+    {
+        // Absent → honest paired:false (never an error).
+        $absent = $this->controller()->hubStatus($this->request(), []);
+        $this->assertSame(200, $absent->statusCode);
+        $this->assertSame(['paired' => false], $this->decode($absent->body));
+
+        // Present but malformed JSON → still reported unpaired: a parse failure
+        // is a shape statement, not an I/O failure (characterization pin).
+        file_put_contents($this->dir . '/hub-enrollment.json', 'not-json');
+        $malformed = $this->controller()->hubStatus($this->request(), []);
+        $this->assertSame(200, $malformed->statusCode);
+        $this->assertSame(['paired' => false], $this->decode($malformed->body));
+        @unlink($this->dir . '/hub-enrollment.json');
+
+        // Present but UNREADABLE (directory in the file's place): the old
+        // reader returned null, so the SPA was told 'paired:false' over a
+        // broken config — the lie this step kills. Now the fixed-copy 500.
+        $blocker = $this->dir . '/hub-enrollment.json';
+        mkdir($blocker, 0700);
+
+        try {
+            $unreadable = $this->controller()->hubStatus($this->request(), []);
+            $this->assertSame(500, $unreadable->statusCode);
+            $this->assertSame(
+                ['success' => false, 'message' => 'Failed to load hub status.'],
+                $this->decode($unreadable->body)
+            );
+            self::assertStringNotContainsString('paired', $unreadable->body);
+            self::assertStringNotContainsString('unreadable', $unreadable->body);
+            self::assertStringNotContainsString($this->dir, $unreadable->body);
+        } finally {
+            @rmdir($blocker);
+        }
+    }
+
+    public function testSubdomainStatusTreatsUnreadableConfigAsAnErrorNotAsUnclaimed(): void
+    {
+        $absent = $this->controller()->subdomainStatus($this->request(), []);
+        $this->assertSame(200, $absent->statusCode);
+        $this->assertSame(['claimed' => false], $this->decode($absent->body));
+
+        file_put_contents($this->dir . '/hub-subdomain.json', 'not-json');
+        $malformed = $this->controller()->subdomainStatus($this->request(), []);
+        $this->assertSame(200, $malformed->statusCode);
+        $this->assertSame(['claimed' => false], $this->decode($malformed->body));
+        @unlink($this->dir . '/hub-subdomain.json');
+
+        // Present but UNREADABLE: 'claimed:false' over a broken config is the
+        // same lie in the subdomain mirror of the reader — now a fixed-copy 500.
+        $blocker = $this->dir . '/hub-subdomain.json';
+        mkdir($blocker, 0700);
+
+        try {
+            $unreadable = $this->controller()->subdomainStatus($this->request(), []);
+            $this->assertSame(500, $unreadable->statusCode);
+            $this->assertSame(
+                ['success' => false, 'message' => 'Failed to load subdomain status.'],
+                $this->decode($unreadable->body)
+            );
+            self::assertStringNotContainsString('claimed', $unreadable->body);
+            self::assertStringNotContainsString('unreadable', $unreadable->body);
+            self::assertStringNotContainsString($this->dir, $unreadable->body);
+        } finally {
+            @rmdir($blocker);
+        }
+    }
+
     public function testNoCatchArmEchoesExceptionTextOntoTheWire(): void
     {
         // Source tripwire for the arms no unit drive can reach deterministically

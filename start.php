@@ -1357,7 +1357,7 @@ try {
 
                     // Built inside the fork so the child owns its own DB/HTTP state.
                     $container = ContainerFactory::create($config);
-                    /** @var \Phlix\Media\Library\LibraryScanWorker|\Phlix\Plugins\Catalog\PluginAutoUpdateWorker|\Phlix\Media\Markers\Detection\BackgroundDetectorWorker|\Phlix\Media\MediaAsset\MediaAssetWorker|\Phlix\Media\SimilarityWorker $managed */
+                    /** @var \Phlix\Media\Library\LibraryScanWorker|\Phlix\Plugins\Catalog\PluginAutoUpdateWorker|\Phlix\Media\Markers\Detection\BackgroundDetectorWorker|\Phlix\Media\MediaAsset\MediaAssetWorker|\Phlix\Media\SimilarityWorker|\Phlix\Media\CollectionWorker|\Phlix\Media\Metadata\Writer\MetadataWriteWorker $managed */
                     $managed = $container->get($workerClass);
 
                     // F1 — plugin boot activation in the scan/job worker. The

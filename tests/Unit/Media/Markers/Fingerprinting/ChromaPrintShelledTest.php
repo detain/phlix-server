@@ -143,4 +143,81 @@ BASH;
 
         $this->assertFalse($result);
     }
+
+    /**
+     * S-server-library-10 (-031): a wedged fpcalc (sleep-forever binary) must
+     * throw via the Bounded::run() deadline — the legacy capture() mode's
+     * timeout parameter was vacuous and the call hung until the child
+     * finished. The `exec` form in the script makes the wedged sleep the
+     * DIRECT child, so the kill ladder reaps it (no orphan).
+     */
+    public function testFingerprintWedgedBinaryThrowsViaDeadline(): void
+    {
+        $script = <<<'BASH'
+#!/bin/bash
+exec sleep 60
+BASH;
+        file_put_contents($this->tempFpcalc, $script);
+        chmod($this->tempFpcalc, 0755);
+
+        $tempFile = $this->tempDir . '/test.mkv';
+        touch($tempFile);
+
+        $chromaprint = new ChromaPrintShelled($this->tempFpcalc, null, 1);
+
+        $start = hrtime(true);
+        try {
+            $chromaprint->fingerprint($tempFile);
+            $this->fail('a wedged fpcalc binary must throw via the Bounded deadline');
+        } catch (ChromaPrintFingerprintFailedException $e) {
+            $elapsedSeconds = (hrtime(true) - $start) / 1e9;
+
+            $this->assertStringContainsString('timed out', $e->getMessage());
+            $this->assertLessThan(
+                10,
+                $elapsedSeconds,
+                'the 1 s deadline + kill ladder must end the wedged spawn promptly'
+            );
+        }
+    }
+
+    /**
+     * S-server-library-10 (-031): the availability probe runs inside the
+     * factory build path, so it must fail FAST on a wedged binary — a bounded
+     * false, never an unbounded spawn.
+     */
+    public function testIsAvailableWedgedBinaryFailsFast(): void
+    {
+        $script = <<<'BASH'
+#!/bin/bash
+exec sleep 60
+BASH;
+        file_put_contents($this->tempFpcalc, $script);
+        chmod($this->tempFpcalc, 0755);
+
+        $chromaprint = new ChromaPrintShelled($this->tempFpcalc);
+
+        $start = hrtime(true);
+        $result = $chromaprint->isAvailable();
+        $elapsedSeconds = (hrtime(true) - $start) / 1e9;
+
+        $this->assertFalse($result, 'a wedged availability probe must report false, never hang the build');
+        $this->assertLessThan(
+            15,
+            $elapsedSeconds,
+            'the availability probe deadline must cap the wedged spawn'
+        );
+    }
+
+    /**
+     * S-server-library-10 (-031) acceptance: the implementation carries no
+     * bare CLI-exec fallback — every spawn rides the Bounded SSOT.
+     */
+    public function testTheImplementationCarriesNoShellExec(): void
+    {
+        $src = file_get_contents((new \ReflectionClass(ChromaPrintShelled::class))->getFileName());
+
+        $this->assertIsString($src);
+        $this->assertStringNotContainsString('shell_exec', $src);
+    }
 }

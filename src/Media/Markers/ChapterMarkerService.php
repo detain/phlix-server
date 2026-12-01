@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Markers;
 
+use Phlix\Common\Process\Bounded;
 use Phlix\Media\Transcoding\FfmpegRunner;
 
 /**
@@ -19,7 +20,12 @@ use Phlix\Media\Transcoding\FfmpegRunner;
  * FFmpeg can read chapter metadata from all three formats using the same
  * {@see extractFromFile()} command, which invokes:
  *
- *   ffprobe -show_chapters -print_format json <file>
+ *   timeout -k 2 10 ffprobe -show_chapters -print_format json <file>
+ *
+ * The probe carries the same coreutils `timeout -k` deadline wrapper that
+ * {@see FfmpegRunner::probe()} uses, and the non-coroutine fallback rides the
+ * E-12 {@see Bounded::run()} SSOT, so a wedged ffprobe can never park a
+ * resident worker (neither its coroutine nor its blocking fallback) forever.
  *
  * The extracted chapters are returned as {@see ChapterMarker} DTOs and can
  * be stored via {@see MarkerService::storeChapters()}.
@@ -28,26 +34,48 @@ use Phlix\Media\Transcoding\FfmpegRunner;
  */
 class ChapterMarkerService
 {
+    /**
+     * Probe deadline seconds carried by the `timeout -k` wrapper.
+     *
+     * Same values as FfmpegRunner's PROBE_TIMEOUT_SECONDS /
+     * PROBE_KILL_GRACE_SECONDS so the chapter probe and the format probe
+     * expire under identical budgets.
+     */
+    private const PROBE_TIMEOUT_SECONDS = 10;
+
+    /** @var int SIGTERM-to-SIGKILL grace seconds for the `timeout -k` wrapper */
+    private const PROBE_KILL_GRACE_SECONDS = 2;
+
     /** @var FfmpegRunner FFprobe runner for executing commands */
     private FfmpegRunner $ffmpeg;
+
+    /** @var int Effective probe deadline seconds (PROBE_TIMEOUT_SECONDS unless overridden) */
+    private int $probeTimeoutSeconds;
 
     /**
      * Create a new ChapterMarkerService.
      *
      * @param FfmpegRunner $ffmpeg FFmpeg/FFprobe runner (injected for testability)
+     * @param int|null $probeTimeoutSeconds Probe deadline override (test seam,
+     *                                      ComskipRunner precedent); null or
+     *                                      non-positive = PROBE_TIMEOUT_SECONDS.
      *
      * @since 0.13.0
      */
-    public function __construct(FfmpegRunner $ffmpeg)
+    public function __construct(FfmpegRunner $ffmpeg, ?int $probeTimeoutSeconds = null)
     {
         $this->ffmpeg = $ffmpeg;
+        $this->probeTimeoutSeconds = ($probeTimeoutSeconds !== null && $probeTimeoutSeconds > 0)
+            ? $probeTimeoutSeconds
+            : self::PROBE_TIMEOUT_SECONDS;
     }
 
     /**
      * Extract chapter markers from a media file using FFprobe.
      *
-     * Runs `ffprobe -show_chapters -print_format json <filePath>` and parses
-     * the JSON output into {@see ChapterMarker} DTOs. Supports MKV, MP4, and WebM
+     * Runs {@see buildProbeCommand()}'s deadline-wrapped
+     * `ffprobe -show_chapters -print_format json <filePath>` and parses the JSON
+     * output into {@see ChapterMarker} DTOs. Supports MKV, MP4, and WebM
      * containers, as FFmpeg reads chapter metadata from all three with the same
      * command.
      *
@@ -67,13 +95,7 @@ class ChapterMarkerService
      */
     public function extractFromFile(string $filePath): array
     {
-        $cmd = sprintf(
-            '%s -v quiet -print_format json -show_chapters %s 2>/dev/null',
-            escapeshellarg($this->ffmpeg->getFfprobePath()),
-            escapeshellarg($filePath)
-        );
-
-        $output = $this->runCommand($cmd);
+        $output = $this->runCommand($this->buildProbeCommand($filePath));
 
         if ($output === null || $output === '') {
             return [];
@@ -133,15 +155,51 @@ class ChapterMarkerService
     }
 
     /**
+     * Build the deadline-wrapped chapter probe command.
+     *
+     * Same `timeout -k <grace> <deadline>` construction as
+     * {@see FfmpegRunner::probe()}: the coroutine exec primitive takes no
+     * timeout parameter, so the production-path bound lives in the command
+     * itself. On hosts without coreutils timeout the wrapper fails to exec
+     * and the probe reads as no output — FfmpegRunner's documented posture,
+     * mirrored here.
+     *
+     * @param string $filePath Absolute filesystem path to the media file.
+     *
+     * @return string Fully shell-escaped probe command.
+     */
+    private function buildProbeCommand(string $filePath): string
+    {
+        return sprintf(
+            'timeout -k %d %d %s -v quiet -print_format json -show_chapters %s 2>/dev/null',
+            self::PROBE_KILL_GRACE_SECONDS,
+            $this->probeTimeoutSeconds,
+            escapeshellarg($this->ffmpeg->getFfprobePath()),
+            escapeshellarg($filePath)
+        );
+    }
+
+    /**
      * Run a shell command, coroutine-aware under Swoole.
      *
-     * Mirrors the pattern in {@see FfmpegRunner::runProbeCommand()}: uses
-     * {@see \Swoole\Coroutine\System::exec()} inside a coroutine and falls
-     * back to {@see shell_exec()} in CLI/non-coroutine contexts.
+     * Makes good on the pattern this class always claimed to mirror (the
+     * private runProbeCommand() in FfmpegRunner): inside a coroutine the
+     * command runs through {@see \Swoole\Coroutine\System::exec()}, duration
+     * bounded by the `timeout -k` wrapper the production call site carries
+     * (see {@see buildProbeCommand()}); outside one the command rides the
+     * E-12 {@see Bounded::run()} SSOT — a real wall-clock deadline, a
+     * SIGTERM→grace→SIGKILL ladder, and the 1 MiB output cap — replacing the
+     * old unbounded bare shell_exec() fallback. The Bounded deadline is
+     * padded by two kill-grace windows so the inner `timeout` wins first and
+     * the ladder stays the backstop.
+     *
+     * The historical arm-shape divergence for unexecutable commands (''
+     * in-coroutine vs null on the blocking arm) is preserved and pinned as
+     * S403 by tests/Unit/Support/Coroutine/CoroutineShellExecDivergenceContractTest.
      *
      * @param string $cmd Fully shell-escaped command to execute.
      *
-     * @return string|null Captured stdout, or null on failure.
+     * @return string|null Captured stdout, or null on failure/timeout.
      */
     private function runCommand(string $cmd): ?string
     {
@@ -159,8 +217,21 @@ class ChapterMarkerService
             return null;
         }
 
-        $output = shell_exec($cmd);
+        $result = Bounded::run(
+            $cmd,
+            null,
+            $this->probeTimeoutSeconds + 2 * self::PROBE_KILL_GRACE_SECONDS,
+            self::PROBE_KILL_GRACE_SECONDS
+        );
 
-        return is_string($output) ? $output : null;
+        if ($result === null || $result->timedOut) {
+            return null;
+        }
+
+        if ($result->exitCode !== 0 && $result->stdout === '') {
+            return null;
+        }
+
+        return $result->stdout;
     }
 }

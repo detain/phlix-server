@@ -18,7 +18,12 @@ use Psr\Log\NullLogger;
 /**
  * Shelled fpcalc-based ChromaPrint implementation.
  *
- * Wraps the fpcalc binary via proc_open() to generate audio fingerprints.
+ * Wraps the fpcalc binary through the E-12 {@see Bounded::run()} SSOT: every
+ * spawn — including the availability probe that runs inside the factory
+ * build — carries a wall-clock deadline, a SIGTERM→grace→SIGKILL ladder and
+ * the 1 MiB output cap, so a wedged fpcalc can never park a resident worker.
+ * (The legacy path used Bounded::capture(), whose timeout parameter was a
+ * vacuous stream_set_timeout relic, plus an unbounded bare CLI exec at boot.)
  * Used as a fallback when FFI is unavailable or disabled.
  *
  * @since 0.12.0
@@ -34,20 +39,36 @@ class ChromaPrintShelled implements ChromaPrintInterface
     /** @var int Timeout for fpcalc execution in seconds */
     private const TIMEOUT_SECONDS = 60;
 
+    /** @var int SIGTERM-to-SIGKILL grace seconds for the Bounded kill ladder */
+    private const KILL_GRACE_SECONDS = 5;
+
+    /** @var int Deadline seconds for the availability probe spawn */
+    private const AVAILABILITY_TIMEOUT_SECONDS = 5;
+
+    /** @var int Effective fpcalc deadline seconds (TIMEOUT_SECONDS unless overridden) */
+    private int $timeoutSeconds;
+
     /**
      * Creates a new ChromaPrintShelled instance.
      *
      * @param string $fpcalcPath Path to the fpcalc binary
      * @param LoggerInterface|null $logger Optional PSR logger
+     * @param int|null $timeoutSeconds Optional fpcalc deadline (test seam,
+     *                                 ComskipRunner precedent); null or
+     *                                 non-positive = TIMEOUT_SECONDS.
      *
      * @since 0.12.0
      */
     public function __construct(
         string $fpcalcPath,
-        ?LoggerInterface $logger = null
+        ?LoggerInterface $logger = null,
+        ?int $timeoutSeconds = null
     ) {
         $this->fpcalcPath = $fpcalcPath;
         $this->logger = $logger ?? new NullLogger();
+        $this->timeoutSeconds = ($timeoutSeconds !== null && $timeoutSeconds > 0)
+            ? $timeoutSeconds
+            : self::TIMEOUT_SECONDS;
     }
 
     /**
@@ -69,21 +90,26 @@ class ChromaPrintShelled implements ChromaPrintInterface
 
         $this->logger->debug('Running fpcalc', ['command' => $cmd]);
 
-        // E-12: bounded capture-of-both-streams proc_open grammar lives in the
-        // Bounded SSOT. The stdin pipe keeps its historical shape (handed to the
-        // child already closed) and the stdout read timeout is preserved.
-        $result = Bounded::capture(
-            $cmd,
-            null,
-            Bounded::PIPE,
-            Bounded::PIPE,
-            Bounded::PIPE,
-            self::TIMEOUT_SECONDS
-        );
+        // E-12: the deadline-enforcing entry of the Bounded SSOT replaces the
+        // legacy capture() mode — capture()'s timeout parameter was a vacuous
+        // stream_set_timeout relic that never interrupted the blocking read.
+        // The child's own `2>/dev/null` redirect keeps the captured stderr
+        // empty, so the 'Unknown error' fallback shape below is unchanged.
+        $result = Bounded::run($cmd, null, $this->timeoutSeconds, self::KILL_GRACE_SECONDS);
 
         if ($result === null) {
             throw new ChromaPrintFingerprintFailedException(
                 sprintf('Failed to start fpcalc process for %s', $path)
+            );
+        }
+
+        if ($result->timedOut) {
+            $this->logger->error('fpcalc timed out', [
+                'path' => $path,
+                'timeout' => $this->timeoutSeconds,
+            ]);
+            throw new ChromaPrintFingerprintFailedException(
+                sprintf('fpcalc timed out after %d s for %s', $this->timeoutSeconds, $path)
             );
         }
 
@@ -130,15 +156,20 @@ class ChromaPrintShelled implements ChromaPrintInterface
         }
 
         $cmd = sprintf('%s -help 2>/dev/null', escapeshellarg($this->fpcalcPath));
-        $output = shell_exec($cmd);
+        $result = Bounded::run(
+            $cmd,
+            null,
+            self::AVAILABILITY_TIMEOUT_SECONDS,
+            self::KILL_GRACE_SECONDS
+        );
 
-        if (!is_string($output) || !str_contains($output, 'Usage')) {
-            $this->logger->debug('fpcalc binary not functional', ['path' => $this->fpcalcPath]);
-            return false;
+        if ($result !== null && !$result->timedOut && str_contains($result->stdout, 'Usage')) {
+            $this->logger->debug('fpcalc is available', ['path' => $this->fpcalcPath]);
+            return true;
         }
 
-        $this->logger->debug('fpcalc is available', ['path' => $this->fpcalcPath]);
-        return true;
+        $this->logger->debug('fpcalc binary not functional', ['path' => $this->fpcalcPath]);
+        return false;
     }
 
     /**

@@ -642,6 +642,166 @@ final class NatPmpMaintenanceWorkerTest extends TestCase
     }
 
     // ==================================================================
+    // Trigger-rate cooldown (phlix-server-devices-020)
+    // ==================================================================
+
+    public function test_fresh_valued_announcements_in_the_cooldown_window_cascade_exactly_once(): void
+    {
+        // Equality dedup collapses honest retransmits, but a spoofer on the
+        // pinned source emits FRESH sssoe values — every one of them a
+        // "change". The cooldown must let the first cascade through, suppress
+        // the rest of the flood while STILL committing each observation, and
+        // re-admit once the window passes (the counter doubles).
+        $this->writeStateFile(self::grantState([
+            'mapping_last_sssoe' => 86_400,
+            'mapping_renew_at' => time() + 3000,
+        ]));
+
+        $natpmp = $this->createMock(NatPmpClient::class);
+        $natpmp->expects(self::exactly(2))
+            ->method('discoverGateway')
+            ->willReturn('203.0.113.7');
+        $natpmp->expects(self::exactly(2))
+            ->method('addPortMapping')
+            ->with(self::anything(), 32400, 32400)
+            ->willReturn(['external_port' => 32400, 'granted_lifetime' => 3600]);
+
+        $upnp = $this->createMock(UpnpIgdClient::class);
+        $upnp->method('discoverGateway')->willReturn(null); // IGD absent → natpmp leg
+
+        // Counting seam over the REAL service+file (same gateway-pinning
+        // posture as service()): autoConfigure() runs exactly once per window
+        // no matter how many fresh-valued announcements arrive.
+        $service = new class (
+            $upnp,
+            $this->createMock(StunClient::class),
+            $natpmp,
+            new NullLogger(),
+            32400,
+            true,
+            $this->tmpDir
+        ) extends PortForwardService {
+            public int $cascades = 0;
+
+            /** @return array{success: bool, public_endpoint: string|null, method: string|null, external_ip: string|null} */
+            public function autoConfigure(): array
+            {
+                $this->cascades++;
+
+                return parent::autoConfigure();
+            }
+
+            /** Covariant narrowing: this seam always pins a concrete gateway. */
+            protected function discoverDefaultGateway(): string
+            {
+                return '192.168.1.1';
+            }
+        };
+
+        $worker = new NatPmpMaintenanceWorker('udp://127.0.0.1:0');
+        $this->withoutWarning(static function () use ($worker, $service): void {
+            $worker->serve($service);
+        });
+
+        $t0 = time();
+        $announce = static function (int $sssoe, int $at) use ($worker): string {
+            $datagram = chr(0) . chr(128) . pack('n', 0) . pack('N', $sssoe) . inet_pton('203.0.113.7');
+
+            return $worker->handleAnnouncement('192.168.1.1', $datagram, $at);
+        };
+
+        self::assertSame(
+            NatPmpMaintenanceWorker::ANNOUNCE_RECONFIGURED,
+            $announce(5, $t0),
+            'The first fresh change is legitimate: full cascade.'
+        );
+
+        // Four more FRESH values inside the base window — a strictly
+        // decreasing sequence forces detectChange=true on every packet, the
+        // exact flood equality dedup cannot absorb.
+        foreach ([4, 3, 2, 1] as $i => $sssoe) {
+            self::assertSame(
+                NatPmpMaintenanceWorker::ANNOUNCE_OBSERVED_COOLDOWN,
+                $announce($sssoe, $t0 + $i + 1),
+                "fresh sssoe={$sssoe} inside the window must not cascade"
+            );
+        }
+        self::assertSame(
+            1,
+            $service->cascades,
+            'Five fresh-valued announcements in-window: exactly one autoConfigure() call.'
+        );
+
+        $state = $this->readStateFile();
+        self::assertIsArray($state);
+        self::assertSame(1, $state['mapping_last_sssoe'], 'Suppressed announcements still commit the observation.');
+        self::assertSame($t0, $state['mapping_reconfigure_at'], 'The anchor is the trigger second and survives the flood.');
+        self::assertSame(0, (int) ($state['mapping_reconfigure_attempts'] ?? 0), 'A successful cascade keeps the base window.');
+
+        // Past the base window (60s; the ledger stays at base because every
+        // cascade succeeded): a fresh change re-admits. The gate bounds the
+        // trigger RATE, it is never a mute.
+        self::assertSame(
+            NatPmpMaintenanceWorker::ANNOUNCE_RECONFIGURED,
+            $announce(0, $t0 + NatPmpMaintenance::RETRY_BASE_SECONDS),
+            'Window expiry re-admits on the >= boundary (mirrors plan()).'
+        );
+        self::assertSame(2, $service->cascades, 'The counter doubles only when the window passes.');
+    }
+
+    public function test_failed_cascades_widen_the_trigger_window_on_the_shared_curve(): void
+    {
+        // The flood against a DEAD gateway: each fired cascade fails, so the
+        // next admissible trigger waits nextRetryDelay(attempts+1) — 60, 120,
+        // … capped at 900 — instead of one blocking exchange per base window
+        // forever. Ledger visible on disk, curve shared with §3.3 renewals.
+        $this->writeStateFile(self::grantState([
+            'mapping_last_sssoe' => 86_400,
+            'mapping_renew_at' => time() + 3000,
+        ]));
+
+        $natpmp = $this->createMock(NatPmpClient::class);
+        $natpmp->method('discoverGateway')->willReturn(null); // gateway dead → cascade fails
+        $natpmp->expects(self::never())->method('addPortMapping'); // never reached
+
+        $service = $this->service($natpmp, $this->createMock(UpnpIgdClient::class));
+        $worker = new NatPmpMaintenanceWorker('udp://127.0.0.1:0');
+        $this->withoutWarning(static function () use ($worker, $service): void {
+            $worker->serve($service);
+        });
+
+        $t0 = time();
+        $announce = static function (int $sssoe, int $at) use ($worker): string {
+            $datagram = chr(0) . chr(128) . pack('n', 0) . pack('N', $sssoe) . inet_pton('203.0.113.7');
+
+            return $worker->handleAnnouncement('192.168.1.1', $datagram, $at);
+        };
+
+        self::assertSame(NatPmpMaintenanceWorker::ANNOUNCE_RECONFIGURE_FAILED, $announce(5, $t0));
+
+        $state = $this->readStateFile();
+        self::assertIsArray($state);
+        self::assertSame(1, $state['mapping_reconfigure_attempts'], 'One failed cascade widens to the 120s step.');
+
+        // +60s is INSIDE the widened window now: suppressed, and the ledger
+        // must not grow from suppression alone.
+        self::assertSame(NatPmpMaintenanceWorker::ANNOUNCE_OBSERVED_COOLDOWN, $announce(4, $t0 + 60));
+        self::assertSame(
+            1,
+            $this->readStateFile()['mapping_reconfigure_attempts'] ?? null,
+            'Suppression never touches the attempt ledger.'
+        );
+
+        // +120s: the widened window passed → second (still failing) cascade.
+        self::assertSame(NatPmpMaintenanceWorker::ANNOUNCE_RECONFIGURE_FAILED, $announce(3, $t0 + 120));
+        self::assertSame(
+            2,
+            $this->readStateFile()['mapping_reconfigure_attempts'] ?? null,
+            'Second failure widens to nextRetryDelay(3) = 240s.'
+        );
+    }
+
+    // ==================================================================
     // Degradation rungs
     // ==================================================================
 

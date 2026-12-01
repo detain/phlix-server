@@ -298,4 +298,58 @@ final class NatPmpMaintenanceTest extends TestCase
             );
         }
     }
+
+    // ==================================================================
+    // reconfigureAllowed() — §3.2.1 announcement trigger-rate cooldown
+    // (phlix-server-devices-020)
+    // ==================================================================
+
+    public function test_reconfigure_cooldown_ceiling_is_the_renewal_ceiling(): void
+    {
+        // Declared AS RETRY_MAX_SECONDS — the two bounded-exchange postures
+        // mirror each other and cannot drift.
+        self::assertSame(
+            NatPmpMaintenance::RETRY_MAX_SECONDS,
+            NatPmpMaintenance::RECONFIGURE_COOLDOWN_MAX_SECONDS
+        );
+    }
+
+    public function test_reconfigure_gate_opens_on_the_shared_backoff_curve_and_never_before(): void
+    {
+        // Never triggered: the first change-detected announcement is always
+        // allowed through (and establishes the anchor).
+        self::assertTrue(NatPmpMaintenance::reconfigureAllowed(null, 0, self::NOW));
+
+        // Base window after a trigger (clean ledger): 60s, strict inside.
+        self::assertFalse(
+            NatPmpMaintenance::reconfigureAllowed(self::NOW, 0, self::NOW),
+            'The trigger second itself is inside the window.'
+        );
+        self::assertFalse(
+            NatPmpMaintenance::reconfigureAllowed(self::NOW, 0, self::NOW + 59),
+            'One provoked exchange per base window at most.'
+        );
+        self::assertTrue(
+            NatPmpMaintenance::reconfigureAllowed(self::NOW, 0, self::NOW + 60),
+            '>= posture mirrors plan(): the instant the window passes, re-admit.'
+        );
+
+        // Failed cascades widen the window along the renewal curve itself.
+        self::assertFalse(NatPmpMaintenance::reconfigureAllowed(self::NOW, 1, self::NOW + 60));
+        self::assertTrue(NatPmpMaintenance::reconfigureAllowed(self::NOW, 1, self::NOW + 120));
+        self::assertFalse(NatPmpMaintenance::reconfigureAllowed(self::NOW, 5, self::NOW + 899));
+        self::assertTrue(NatPmpMaintenance::reconfigureAllowed(self::NOW, 5, self::NOW + 900));
+
+        // Ceiling holds under an absurd ledger.
+        self::assertFalse(NatPmpMaintenance::reconfigureAllowed(self::NOW, 31, self::NOW + 899));
+        self::assertTrue(NatPmpMaintenance::reconfigureAllowed(self::NOW, 31, self::NOW + 900));
+        self::assertTrue(NatPmpMaintenance::reconfigureAllowed(self::NOW, 100_000, self::NOW + 900));
+
+        // Clock rewind suppresses rather than re-arms: negative elapsed can
+        // never reach the delay, so an NTP step-back gifts a spoofer nothing.
+        self::assertFalse(
+            NatPmpMaintenance::reconfigureAllowed(self::NOW, 0, self::NOW - 1),
+            'Backward clock must never widen a forger’s trigger budget.'
+        );
+    }
 }

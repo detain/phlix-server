@@ -91,6 +91,15 @@ final class NatPmpMaintenance
     public const RETRY_MAX_SECONDS = 900;
 
     /**
+     * Ceiling of the §3.2.1 announcement-triggered reconfigure cooldown —
+     * declared AS the renewal ceiling so the two postures cannot drift
+     * (phlix-server-devices-020). 15 minutes is this estate's settled answer
+     * to "how often may this process pay for a bounded gateway exchange it
+     * was provoked into".
+     */
+    public const RECONFIGURE_COOLDOWN_MAX_SECONDS = self::RETRY_MAX_SECONDS;
+
+    /**
      * Wire opcode of a §3.2.1 gratuitous address response: the §3.2 address
      * reply (opcode 0) with the response bit (0x80) set, sent unsolicited to
      * 224.0.0.1:5350 by the gateway on address change or boot.
@@ -255,5 +264,50 @@ final class NatPmpMaintenance
         $delay = self::RETRY_BASE_SECONDS * (2 ** $exponent);
 
         return (int) min($delay, self::RETRY_MAX_SECONDS);
+    }
+
+    /**
+     * May a change-detected §3.2.1 announcement trigger the autoConfigure()
+     * cascade, or is it inside the trigger-rate cooldown?
+     *
+     * ## Why equality dedup is not enough (phlix-server-devices-020)
+     *
+     * The commit-first discipline collapses a gateway's honest retransmit
+     * burst: identical (ip, sssoe) pairs compare equal and take the cheap
+     * path. An anomalous — or deliberately spoofed — sender on the pinned
+     * source instead emits FRESH SSSoE values, and every fresh value is, by
+     * construction, a "change". Without a rate policy each packet buys the
+     * count=1 maintenance process another blocking cascade.
+     *
+     * ## The mirror
+     *
+     * The gate reuses the renewal ladder's own curve — {@see self::nextRetryDelay()}
+     * with the consecutive-failed-cascade ledger as the step — so the posture
+     * is the documented one: one exchange per 60s when cascades keep working
+     * (the ladder resets after success), widening 60→120→…→900 as cascades
+     * fail against a dead gateway, exactly how §3.3 renewals stop hammering
+     * it. This is TRIGGER-RATE policy, not source policy: the pin-or-drop
+     * gate upstream is untouched and still the only admission test.
+     *
+     * Inside the window the observation is still committed (the state must
+     * never lie about what the gateway announced); only the trigger is held.
+     * Clock-skew posture: a backward step in `now` suppresses rather than
+     * re-arms (negative elapsed can never reach the delay), mirroring the
+     * plan()'s backoff precedence — the window always terminates.
+     *
+     * @param int|null $lastReconfigureAt Clock second of the last TRIGGERED
+     *        cascade for this pinned-gateway stream, null when none has ever
+     *        fired (first observation is always allowed through).
+     * @param int $consecutiveFailedCascades Failed cascades since the last
+     *        success; widens the window along the shared backoff curve.
+     * @param int $now Unix epoch second.
+     */
+    public static function reconfigureAllowed(?int $lastReconfigureAt, int $consecutiveFailedCascades, int $now): bool
+    {
+        if ($lastReconfigureAt === null) {
+            return true;
+        }
+
+        return ($now - $lastReconfigureAt) >= self::nextRetryDelay($consecutiveFailedCascades + 1);
     }
 }

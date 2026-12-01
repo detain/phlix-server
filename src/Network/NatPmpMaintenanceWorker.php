@@ -60,7 +60,16 @@ use Workerman\Worker;
  *    §3.2.1 announcements repeatedly, so the commit makes the whole burst
  *    idempotent), then a FULL {@see PortForwardService::autoConfigure()}
  *    re-cascade runs — not just the NAT-PMP leg, because after a reboot the
- *    honest answer to "what does this router speak now" is unknown.
+ *    honest answer to "what does this router speak now" is unknown. Change-
+ *    triggered cascades are additionally RATE-GATED per pinned-gateway stream
+ *    ({@see NatPmpMaintenance::reconfigureAllowed()}): dedup collapses honest
+ *    retransmits, but an anomalous sender emits FRESH SSSoE values and every
+ *    fresh value is a "change" — ungated, each packet would buy this count=1
+ *    process another blocking cascade. Inside the cooldown window the
+ *    observation still commits; only the trigger is held, and the §3.3
+ *    renewal ladder stays the recovery path meanwhile
+ *    (phlix-server-devices-020). This is trigger-RATE policy, not source
+ *    policy — the pin-or-drop gate above remains the only admission test.
  *
  * ## Blocking IO
  *
@@ -143,6 +152,7 @@ class NatPmpMaintenanceWorker extends Worker
     public const ANNOUNCE_OBSERVED_UNCHANGED = 'observed-unchanged';
     public const ANNOUNCE_RECONFIGURED = 'reconfigured';
     public const ANNOUNCE_RECONFIGURE_FAILED = 'reconfigure-failed';
+    public const ANNOUNCE_OBSERVED_COOLDOWN = 'observed-in-cooldown';
 
     private ?PortForwardService $service = null;
 
@@ -325,7 +335,7 @@ class NatPmpMaintenanceWorker extends Worker
      * @param string $sourceIp Remote IP as the kernel saw it.
      * @param string $datagram Raw UDP payload.
      *
-     * @return self::ANNOUNCE_DROP_*|self::ANNOUNCE_OBSERVED_UNCHANGED|self::ANNOUNCE_RECONFIGURED|self::ANNOUNCE_RECONFIGURE_FAILED
+     * @return self::ANNOUNCE_DROP_*|self::ANNOUNCE_OBSERVED_UNCHANGED|self::ANNOUNCE_OBSERVED_COOLDOWN|self::ANNOUNCE_RECONFIGURED|self::ANNOUNCE_RECONFIGURE_FAILED
      *     outcome token.
      *
      * @since 1.8.0
@@ -379,6 +389,17 @@ class NatPmpMaintenanceWorker extends Worker
         $clock = $now ?? time();
         $cachedIp = is_string($state['external_ip'] ?? null) ? (string) $state['external_ip'] : null;
         $lastSssoe = is_int($state['mapping_last_sssoe'] ?? null) ? (int) $state['mapping_last_sssoe'] : null;
+        // Trigger-rate ledger (phlix-server-devices-020): when the last
+        // change-triggered cascade fired, and how many consecutive cascades
+        // have failed since the last success. Non-int junk (hand-edited file)
+        // parses as "never fired / no failures" — self-healing, and bounded
+        // anyway by the source pin above.
+        $lastReconfigureAt = is_int($state['mapping_reconfigure_at'] ?? null)
+            ? (int) $state['mapping_reconfigure_at']
+            : null;
+        $failedCascades = is_int($state['mapping_reconfigure_attempts'] ?? null)
+            ? max(0, (int) $state['mapping_reconfigure_attempts'])
+            : 0;
 
         $changed = NatPmpMaintenance::detectChange(
             $cachedIp,
@@ -399,6 +420,38 @@ class NatPmpMaintenanceWorker extends Worker
         if ($changed) {
             $patch['external_ip'] = $announcement['external_ip'];
         }
+
+        if ($changed && !NatPmpMaintenance::reconfigureAllowed($lastReconfigureAt, $failedCascades, $clock)) {
+            // Fresh-valued announcements inside the cooldown window are, by
+            // construction, anomalous — an honest gateway's retransmit burst
+            // was already collapsed by the equality dedup above. Commit the
+            // observation anyway (the state must never lie about what the
+            // pin announced; commit-first still makes the flood idempotent
+            // per value) but do NOT buy the process another blocking cascade.
+            // The §3.3 renewal ladder keeps maintaining the mapping while the
+            // window runs; the next eligible change announcement re-cascades.
+            $service->mergeState($patch);
+            $this->logger->info(
+                'NAT-PMP change announcement inside the reconfigure cooldown; '
+                . 'observation recorded, trigger suppressed',
+                [
+                    'source' => $sourceIp,
+                    'announced_external_ip' => $announcement['external_ip'],
+                    'previous_external_ip' => $cachedIp,
+                    'sssoe' => $announcement['seconds_since_epoch'],
+                    'previous_sssoe' => $lastSssoe,
+                    'last_reconfigure_at' => $lastReconfigureAt,
+                ]
+            );
+            return self::ANNOUNCE_OBSERVED_COOLDOWN;
+        }
+
+        if ($changed) {
+            // Anchor the window BEFORE the blocking exchange: a crash
+            // mid-cascade must not hand a flood a fresh trigger on restart
+            // (same commit-first discipline as the observation itself).
+            $patch['mapping_reconfigure_at'] = $clock;
+        }
         $service->mergeState($patch);
 
         if (!$changed) {
@@ -415,6 +468,12 @@ class NatPmpMaintenanceWorker extends Worker
 
         $result = $service->autoConfigure();
         if ($result['success'] === true) {
+            if ($failedCascades !== 0) {
+                // Success clears the widening curve — the next provoked
+                // cascade waits only the base window again (mirror of the
+                // renewal ledger's cleared-on-success posture).
+                $service->mergeState(['mapping_reconfigure_attempts' => 0]);
+            }
             $this->logger->info('NAT-PMP reconfiguration after gateway change succeeded', [
                 'endpoint' => $result['public_endpoint'],
                 'method' => $result['method'],
@@ -422,6 +481,11 @@ class NatPmpMaintenanceWorker extends Worker
             return self::ANNOUNCE_RECONFIGURED;
         }
 
+        // Failed cascade: widen the trigger window along the shared backoff
+        // curve (60→120→…→900, the §3.3 renewal ladder's own shape) so a dead
+        // gateway that keeps announcing costs at most one bounded exchange
+        // per widening slot, never one per packet or one per base window.
+        $service->mergeState(['mapping_reconfigure_attempts' => min($failedCascades + 1, 31)]);
         $this->logger->warning('NAT-PMP reconfiguration after gateway change failed; renewal backoff continues', [
             'method' => $result['method'],
         ]);

@@ -73,15 +73,26 @@ final class CoreUpdateCheckService
     private const MARKER_PATTERN = '/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/';
 
     /**
-     * Completion callback for the in-flight {@see check()}, if any.
+     * Completion callbacks for the in-flight dispatches, keyed by dispatch id.
      *
-     * Single-slot and cleared as soon as it fires: the only production caller
-     * is the count=1 background-timer worker, which never has two checks in
-     * flight, so this cannot grow without bound (resident-memory rule).
+     * A PER-DISPATCH queue rather than one shared slot: a fetcher is not
+     * required to call back synchronously, so the count=1 background-timer
+     * worker and an admin's `checkNow()` can be in flight at the same time on
+     * one instance — with a single slot the later dispatch would silently
+     * overwrite, or the earlier completion clear, the other caller's callback.
+     * Each entry fires exactly once, when the fetch it belongs to completes
+     * ({@see complete()}), so the queue cannot grow without bound
+     * (resident-memory rule).
      *
-     * @var (callable(CoreUpdateStatus):void)|null
+     * @var array<int, callable(CoreUpdateStatus):void>
      */
-    private $pendingCompletion = null;
+    private array $pendingCompletions = [];
+
+    /**
+     * Monotonic id of the most recent dispatch — the key into
+     * {@see self::$pendingCompletions} the completion retrieves.
+     */
+    private int $nextDispatchId = 0;
 
     /**
      * @param SettingsRepository            $settings       Server settings store (defaults + overrides + result rows).
@@ -151,7 +162,7 @@ final class CoreUpdateCheckService
     {
         if (!$this->isCheckEnabled()) {
             $this->logger->debug('Updates: core update check is disabled, skipping fetch');
-            $this->complete($onComplete);
+            $this->invokeCompletion($onComplete);
             return;
         }
 
@@ -180,7 +191,7 @@ final class CoreUpdateCheckService
     }
 
     /**
-     * Hand one fetch to the non-blocking transport and arm the completion slot.
+     * Hand one fetch to the non-blocking transport and arm its completion slot.
      *
      * @param callable(CoreUpdateStatus):void|null $onComplete Optional completion callback.
      *
@@ -188,16 +199,29 @@ final class CoreUpdateCheckService
      */
     private function dispatch(?callable $onComplete): void
     {
+        $dispatchId = ++$this->nextDispatchId;
+        if ($onComplete !== null) {
+            $this->pendingCompletions[$dispatchId] = $onComplete;
+        }
+
         // ORDER MATTERS: the completion slot is armed BEFORE the fetch is
         // issued. A fetcher is free to call back synchronously (every test
         // double does, and a cached/failed-fast transport may too), in which
         // case record() -> complete() runs inside the call below — arming the
         // slot afterwards would silently drop the callback.
-        $this->pendingCompletion = $onComplete;
-
-        $this->fetcher->fetch($this->markerUrl, function (?string $body, ?string $error): void {
-            $this->record($body, $error);
-        });
+        try {
+            $this->fetcher->fetch($this->markerUrl, function (?string $body, ?string $error) use ($dispatchId): void {
+                $this->record($body, $error, $dispatchId);
+            });
+        } catch (Throwable $e) {
+            // The fetcher broke its 'dispatches and calls back exactly once'
+            // contract; its completion will never arrive, so disarm the slot
+            // and let the caller see the throw unchanged (a transport that
+            // throws synchronously is their error to handle, not a
+            // completion to announce with a stale status).
+            unset($this->pendingCompletions[$dispatchId]);
+            throw $e;
+        }
     }
 
     /**
@@ -269,15 +293,17 @@ final class CoreUpdateCheckService
     }
 
     /**
-     * Persist the outcome of one completed fetch and fire the pending
+     * Persist the outcome of one completed fetch and fire that dispatch's
      * completion callback.
      *
-     * @param string|null $body  Marker body when the fetch succeeded.
-     * @param string|null $error Error text when it did not.
+     * @param string|null $body       Marker body when the fetch succeeded.
+     * @param string|null $error      Error text when it did not.
+     * @param int         $dispatchId The {@see dispatch()} whose callback (if
+     *                                any) this completion belongs to.
      *
      * @return void
      */
-    private function record(?string $body, ?string $error): void
+    private function record(?string $body, ?string $error, int $dispatchId): void
     {
         $now = time();
 
@@ -289,7 +315,7 @@ final class CoreUpdateCheckService
                     'url'   => $this->markerUrl,
                     'error' => $error,
                 ]);
-                $this->complete();
+                $this->complete($dispatchId);
                 return;
             }
 
@@ -301,7 +327,7 @@ final class CoreUpdateCheckService
                 $this->logger->warning('Updates: core update check returned an unusable marker', [
                     'url' => $this->markerUrl,
                 ]);
-                $this->complete();
+                $this->complete($dispatchId);
                 return;
             }
 
@@ -321,20 +347,35 @@ final class CoreUpdateCheckService
             ]);
         }
 
-        $this->complete();
+        $this->complete($dispatchId);
     }
 
     /**
-     * Fire (and clear) the pending completion callback with a fresh status.
+     * Fire (and clear) one dispatch's completion callback with a fresh status.
      *
-     * @param (callable(CoreUpdateStatus):void)|null $override Callback to use instead of the pending one.
+     * Only the slot keyed by `$dispatchId` is removed, so a completion for
+     * one dispatch never touches another in-flight dispatch's callback.
+     *
+     * @param int $dispatchId The {@see dispatch()} this completion belongs to.
      *
      * @return void
      */
-    private function complete(?callable $override = null): void
+    private function complete(int $dispatchId): void
     {
-        $callback = $override ?? $this->pendingCompletion;
-        $this->pendingCompletion = null;
+        $callback = $this->pendingCompletions[$dispatchId] ?? null;
+        unset($this->pendingCompletions[$dispatchId]);
+        $this->invokeCompletion($callback);
+    }
+
+    /**
+     * Invoke a completion callback with a fresh status, if there is one.
+     *
+     * @param (callable(CoreUpdateStatus):void)|null $callback Callback to fire.
+     *
+     * @return void
+     */
+    private function invokeCompletion(?callable $callback): void
+    {
         if ($callback === null) {
             return;
         }

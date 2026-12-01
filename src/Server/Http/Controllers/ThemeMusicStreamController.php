@@ -228,24 +228,19 @@ final class ThemeMusicStreamController
         /** @var int<1, max> $length */
         $length = $end - $start + 1;
 
-        $handle = fopen($filePath, 'rb');
-        if ($handle === false) {
-            return (new Response())->status(500)->json(['error' => 'Could not open file']);
-        }
-        fseek($handle, $start);
-        $content = fread($handle, $length);
-        fclose($handle);
-
-        if ($content === false) {
-            return (new Response())->status(500)->json(['error' => 'Could not read file range']);
-        }
-
+        // The resolved window goes to the event-loop file sender instead of being
+        // f-read into the reply: `bytes=0-` on a multi-MB theme file is a full-file
+        // seek that must not be buffered into resident worker memory (AGENTS.md S3
+        // withFile doctrine; finding phlix-server-http-028). Per the
+        // DlnaStreamController::serveBytes precedent, withFile() with a non-zero
+        // window makes Workerman emit Content-Length + Content-Range itself
+        // (mirrored for the CGI path by Response::finalizeFileHeaders()), so the
+        // manual CL/CR headers the buffered version set are dropped; Accept-Ranges
+        // stays explicit because clients probe it.
         return (new Response())
             ->status(206)
             ->header('Content-Type', $contentType)
-            ->header('Content-Length', (string) $length)
-            ->header('Content-Range', "bytes {$start}-{$end}/{$fileSize}")
             ->header('Accept-Ranges', 'bytes')
-            ->body($content);
+            ->withFile($filePath, $start, $length);
     }
 }

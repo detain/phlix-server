@@ -68,6 +68,15 @@ final class ThemeMusicStreamControllerTest extends TestCase
     }
 
     /**
+     * Canonical cached-theme path written by {@see cachedThemeController()} —
+     * exposed so the streaming pins can assert the exact path handed to withFile().
+     */
+    private function cachedThemeFile(): string
+    {
+        return $this->tmpRoot . '/cache/81797.mp3';
+    }
+
+    /**
      * Controller wired to serve a cached Plex theme of the given bytes for the
      * tvdb id 81797, used by the range tests.
      */
@@ -77,7 +86,7 @@ final class ThemeMusicStreamControllerTest extends TestCase
         if (!is_dir($cacheDir)) {
             mkdir($cacheDir, 0o775, true);
         }
-        file_put_contents($cacheDir . '/81797.mp3', $bytes);
+        file_put_contents($this->cachedThemeFile(), $bytes);
 
         $items = $this->createMock(ItemRepository::class);
         $items->method('findById')->willReturn([
@@ -125,10 +134,20 @@ final class ThemeMusicStreamControllerTest extends TestCase
         $controller = $this->cachedThemeController('0123456789');
         $response = $controller->streamItemTheme($this->rangeRequest('bytes=2-5'), ['mediaItemId' => 'series-1']);
 
+        // S-http-25: the window is handed to the event-loop file sender (withFile)
+        // — no theme bytes are buffered into the Response body — and once
+        // materialized the wire shape matches the old buffered reply exactly.
         $this->assertSame(206, $response->statusCode);
         $this->assertSame('audio/mpeg', $response->headers['Content-Type']);
+        $this->assertSame($this->cachedThemeFile(), $response->filePath);
+        $this->assertSame(2, $response->fileOffset);
+        $this->assertSame(4, $response->fileLength);
+        $this->assertSame('', $response->body);
+
+        $response->materializeFileWindow();
         $this->assertSame('2345', $response->body);
         $this->assertSame('bytes 2-5/10', $response->headers['Content-Range']);
+        $this->assertSame('4', $response->headers['Content-Length']);
     }
 
     public function testServesOpenEndedRange(): void
@@ -137,8 +156,15 @@ final class ThemeMusicStreamControllerTest extends TestCase
         $response = $controller->streamItemTheme($this->rangeRequest('bytes=7-'), ['mediaItemId' => 'series-1']);
 
         $this->assertSame(206, $response->statusCode);
+        $this->assertSame($this->cachedThemeFile(), $response->filePath);
+        $this->assertSame(7, $response->fileOffset);
+        $this->assertSame(3, $response->fileLength);
+        $this->assertSame('', $response->body);
+
+        $response->materializeFileWindow();
         $this->assertSame('789', $response->body);
         $this->assertSame('bytes 7-9/10', $response->headers['Content-Range']);
+        $this->assertSame('3', $response->headers['Content-Length']);
     }
 
     public function testServesSuffixRange(): void
@@ -148,6 +174,11 @@ final class ThemeMusicStreamControllerTest extends TestCase
         $response = $controller->streamItemTheme($this->rangeRequest('bytes=-3'), ['mediaItemId' => 'series-1']);
 
         $this->assertSame(206, $response->statusCode);
+        $this->assertSame(7, $response->fileOffset);
+        $this->assertSame(3, $response->fileLength);
+        $this->assertSame('', $response->body);
+
+        $response->materializeFileWindow();
         $this->assertSame('789', $response->body);
         $this->assertSame('bytes 7-9/10', $response->headers['Content-Range']);
     }
@@ -159,8 +190,51 @@ final class ThemeMusicStreamControllerTest extends TestCase
         $response = $controller->streamItemTheme($this->rangeRequest('bytes=8-100'), ['mediaItemId' => 'series-1']);
 
         $this->assertSame(206, $response->statusCode);
+        $this->assertSame(8, $response->fileOffset);
+        $this->assertSame(2, $response->fileLength);
+        $this->assertSame('', $response->body);
+
+        $response->materializeFileWindow();
         $this->assertSame('89', $response->body);
         $this->assertSame('bytes 8-9/10', $response->headers['Content-Range']);
+    }
+
+    /**
+     * S-http-25 / finding phlix-server-http-028 conviction: `bytes=0-` on a large
+     * file resolves to the whole-file window, and it must still be handed to the
+     * file sender rather than f-read into the reply. A regression to the buffered
+     * leg lands the whole fixture in the body AND spikes worker memory by the
+     * fixture size — both arms are pinned here (structural + memory conviction).
+     */
+    public function testWholeFileOpenEndedRangeIsStreamedNotBuffered(): void
+    {
+        $size = 8 * 1024 * 1024;
+        $controller = $this->cachedThemeController(str_repeat('A', $size));
+
+        gc_collect_cycles();
+        $before = memory_get_usage();
+        $response = $controller->streamItemTheme($this->rangeRequest('bytes=0-'), ['mediaItemId' => 'series-1']);
+        $delta = memory_get_usage() - $before;
+
+        $this->assertSame(206, $response->statusCode);
+        $this->assertSame($this->cachedThemeFile(), $response->filePath);
+        $this->assertSame(0, $response->fileOffset);
+        $this->assertSame(
+            $size,
+            $response->fileLength,
+            'the whole-file window is expressed as a length, not a buffered body'
+        );
+        $this->assertSame('', $response->body, 'range leg must never buffer the window into the body');
+        $this->assertLessThan(
+            1024 * 1024,
+            $delta,
+            'streaming must not read the multi-MB fixture into worker memory'
+        );
+
+        $response->materializeFileWindow();
+        $this->assertSame('bytes 0-' . ($size - 1) . '/' . $size, $response->headers['Content-Range']);
+        $this->assertSame((string) $size, $response->headers['Content-Length']);
+        $this->assertSame($size, strlen($response->body));
     }
 
     public function testMalformedRangeReturns416(): void
@@ -170,6 +244,7 @@ final class ThemeMusicStreamControllerTest extends TestCase
 
         $this->assertSame(416, $response->statusCode);
         $this->assertSame('bytes */10', $response->headers['Content-Range']);
+        $this->assertNull($response->filePath);
     }
 
     public function testUnsatisfiableRangeStartReturns416(): void
@@ -178,6 +253,7 @@ final class ThemeMusicStreamControllerTest extends TestCase
         $response = $controller->streamItemTheme($this->rangeRequest('bytes=50-60'), ['mediaItemId' => 'series-1']);
 
         $this->assertSame(416, $response->statusCode);
+        $this->assertNull($response->filePath);
     }
 
     public function testServesLocalThemeWhenPresent(): void

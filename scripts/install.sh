@@ -2630,7 +2630,12 @@ if [ "$SKIP_HAPROXY" = "yes" ]; then
 		fi
 	fi
 	log "Skipping HAProxy / certbot setup (--no-proxy)"
-	info "Run your own reverse proxy in front of 127.0.0.1:${HTTP_PORT} (HTTP/WebSocket)."
+	info "Phlix listens on TWO separate ports — front BOTH with your own reverse proxy:"
+	info "  - 127.0.0.1:${HTTP_PORT} — HTTP + the /app portal (terminate TLS here)"
+	info "  - 127.0.0.1:8097         — the SyncPlay/watch-party WebSocket, a separate"
+	info "    plaintext listener (the HTTP worker has NO upgrade logic — fronting only"
+	info "    ${HTTP_PORT} silently breaks group sessions). reverse-proxy/nginx/phlix.conf"
+	info "    documents the exact two-listener topology."
 	info "See README.md → 'Running alongside phlix-hub' for a sample shared HAProxy config."
 
 	# Best-effort: open the HTTP port directly on the firewall.
@@ -2796,6 +2801,7 @@ log "Phlix Media Server installation complete"
 if [ "$SKIP_HAPROXY" = "yes" ]; then
 	info "URL          : http://<server-ip>:${HTTP_PORT}/  (configure your own reverse proxy in front)"
 	info "Health check : curl http://localhost:${HTTP_PORT}/health"
+	PORTAL_URL="http://<server-ip>:${HTTP_PORT}/app"
 	warn "=================================================================="
 	warn "TLS NOT CONFIGURED — this install serves PLAIN-TEXT HTTP on ${HTTP_PORT}."
 	warn "Terminate TLS in your own reverse proxy (see reverse-proxy/ and"
@@ -2804,9 +2810,11 @@ if [ "$SKIP_HAPROXY" = "yes" ]; then
 elif [ "$TLS_ENABLED" = "yes" ]; then
 	info "URL          : https://${DOMAIN}/"
 	info "Health check : curl https://${DOMAIN}/health"
+	PORTAL_URL="https://${DOMAIN}/app"
 else
 	info "URL          : http://${PUBLIC_DOMAIN}/  (or http://<server-ip>/)"
 	info "Health check : curl http://localhost:${HTTP_PORT}/health"
+	PORTAL_URL="http://${PUBLIC_DOMAIN}/app"
 	[ -n "$DOMAIN" ] || info "Re-run with --domain and --admin-email to enable HTTPS."
 	warn "=================================================================="
 	warn "TLS NOT CONFIGURED — HAProxy is fronting PLAIN-TEXT HTTP."
@@ -2820,7 +2828,9 @@ info "Env file      : ${ENV_FILE}  (DB_PASSWORD + JWT_SECRET stored here)"
 info "Database pass : stored in ${ENV_FILE} (mode 640) — show with: sudo grep '^DB_PASSWORD=' ${ENV_FILE}"
 echo
 info "Next:"
-info "  - Sign in at the URL. There is no setup wizard — create the first admin from the CLI:"
+info "  - Open the portal at $PORTAL_URL and create an account — the first account"
+info "    on an empty server always becomes the active admin. There is no setup wizard."
+info "    Headless or SSH-less? Create the first admin from the CLI instead:"
 info "      php $INSTALL_PATH/bin/phlix user:create <name> --email=<email> --password-file=-"
 # SH-032: --password-file=- reads the password from stdin, keeping the secret
 # out of shell history and every local /proc/<pid>/cmdline reader (an

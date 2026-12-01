@@ -767,4 +767,112 @@ class NatPmpClientTest extends TestCase
         $this->assertSame(12, strlen($observed), 'the deletion request reached the responder on 5351');
         $this->assertFalse($acknowledged, '§3.5 code 2 (Not Authorized) is a failed deletion, never an ack');
     }
+
+    /**
+     * S-devices-21 acceptance pin (finding phlix-server-devices-037): a
+     * truncated mapping reply — 12 of the 16 §3.3 bytes, the granted-lifetime
+     * field missing — must NOT fail the operation. Pre-fix mapPort() closed
+     * the socket and returned null on that short datagram even though the
+     * gateway's full reply was already en route 150 ms later; the unified
+     * short-response loop policy (discoverGateway is the model) discards the
+     * partial packet and keeps polling to the deadline, so the complete
+     * record still lands and the mapping succeeds.
+     */
+    public function testAddPortMappingAcceptsFullReplyAfterAShortReply(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            $this->markTestSkipped('pcntl/posix are required for the forked-responder harness.');
+        }
+
+        $gateway = '127.0.0.99';
+        $server = $this->bindLoopbackGateway($gateway);
+
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            $read = [$server];
+            $write = null;
+            $except = null;
+            if (@socket_select($read, $write, $except, 5) < 1) {
+                posix_kill(posix_getpid(), SIGKILL);
+            }
+            $buf = '';
+            $clientIp = '';
+            $clientPort = 0;
+            if (@socket_recvfrom($server, $buf, 1024, 0, $clientIp, $clientPort) === false) {
+                posix_kill(posix_getpid(), SIGKILL);
+            }
+            $full = $this->natPmpMappingReply(ord($buf[1]), 0, 32400, 41000, 1800);
+            @socket_sendto($server, substr($full, 0, 12), 12, 0, $clientIp, $clientPort);
+            usleep(150000);
+            @socket_sendto($server, $full, strlen($full), 0, $clientIp, $clientPort);
+            posix_kill(posix_getpid(), SIGKILL);
+        }
+
+        socket_close($server);
+
+        $client = new NatPmpClient(new NullLogger(), 3000);
+        try {
+            $this->assertSame(
+                ['external_port' => 41000, 'granted_lifetime' => 1800],
+                $client->addPortMapping($gateway, 32400, 32400),
+                'a 12-byte short reply must not false-fail the mapping while the '
+                . 'full §3.3 reply that follows it is still inside the deadline'
+            );
+        } finally {
+            pcntl_waitpid($pid, $status);
+        }
+    }
+
+    /**
+     * S-devices-21 teardown arm of the same policy: an 8-byte deletion reply
+     * (under the 12-byte floor) pre-fix closed the socket and returned false,
+     * so PortForwardService::disable() reported a failed teardown while the
+     * gateway's code-0 acknowledgement was already in flight. With the loop
+     * continuing on short packets, the full code-0 ack 150 ms later must be
+     * the verdict. This is the false-fail-after-second-packet-en-route case
+     * the finding names, on the path the finding says matters most.
+     */
+    public function testRemovePortMappingAcceptsFullAckAfterAShortReply(): void
+    {
+        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            $this->markTestSkipped('pcntl/posix are required for the forked-responder harness.');
+        }
+
+        $gateway = '127.0.0.99';
+        $server = $this->bindLoopbackGateway($gateway);
+
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            $read = [$server];
+            $write = null;
+            $except = null;
+            if (@socket_select($read, $write, $except, 5) < 1) {
+                posix_kill(posix_getpid(), SIGKILL);
+            }
+            $buf = '';
+            $clientIp = '';
+            $clientPort = 0;
+            if (@socket_recvfrom($server, $buf, 1024, 0, $clientIp, $clientPort) === false) {
+                posix_kill(posix_getpid(), SIGKILL);
+            }
+            $full = $this->natPmpMappingReply(ord($buf[1]), 0, 32400, 0, 0);
+            @socket_sendto($server, substr($full, 0, 8), 8, 0, $clientIp, $clientPort);
+            usleep(150000);
+            @socket_sendto($server, $full, strlen($full), 0, $clientIp, $clientPort);
+            posix_kill(posix_getpid(), SIGKILL);
+        }
+
+        socket_close($server);
+
+        $client = new NatPmpClient(new NullLogger(), 3000);
+        try {
+            $this->assertTrue(
+                $client->removePortMapping($gateway, 32400),
+                'a short deletion reply must keep the loop alive so the real code-0 '
+                . 'acknowledgement that follows still returns true (§3.4)'
+            );
+        } finally {
+            pcntl_waitpid($pid, $status);
+        }
+    }
 }

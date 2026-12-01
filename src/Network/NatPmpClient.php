@@ -88,6 +88,13 @@ class NatPmpClient
      * Sends a NAT-PMP public address request to the gateway address
      * (typically 192.168.1.1) and expects a response.
      *
+     * This loop is the model for the unified short-response policy
+     * (S-devices-21): a datagram from the gateway too short to be a complete
+     * reply is a partial packet, not an answer — the loop keeps running to
+     * the deadline instead of closing the socket and failing, so a second,
+     * full reply already in flight still lands. removePortMapping() and
+     * mapPort() apply the same rule against their own length floors.
+     *
      * @param string $gatewayIp The router's LAN IP address.
      *
      * @return string|null The external IP address or null on failure.
@@ -247,11 +254,18 @@ class NatPmpClient
                 continue;
             }
 
-            socket_close($socket);
-
+            // S-devices-21: unified short-response loop policy (discoverGateway
+            // is the model). Pre-fix this closed the socket and returned false
+            // on a datagram under the 12-byte minimum, so a teardown false-
+            // failed even though the gateway's real code-0 reply was already en
+            // route. A short packet is a partial datagram, not an answer: keep
+            // looping to the deadline; only a full-size reply is terminal, and
+            // the socket closes exactly when a verdict exists.
             if ($recvLen === false || $recvLen < 12 || strlen($response) < 12) {
-                return false;
+                continue;
             }
+
+            socket_close($socket);
 
             // The deletion reply is "formatted as defined in Section 3.3"
             // (§3.4, line 708), so the opcode echo is 128 + the request's
@@ -326,12 +340,20 @@ class NatPmpClient
                 continue;
             }
 
-            socket_close($socket);
-
-            if ($recvLen !== false && $recvLen >= 16) {
-                return $this->parseMappingResponse($response, $opCode);
+            // S-devices-21: unified short-response loop policy. A reply under
+            // the full 16-byte §3.3 length cannot carry the granted-lifetime
+            // field parseMappingResponse() must read, so it is a partial
+            // datagram, not an answer — keep looping to the deadline instead
+            // of the pre-fix close-the-socket-and-return-null, which failed a
+            // mapping whose real reply was already in flight. The floor is 16,
+            // not 12: §3.3 lines 664-666 let the gateway reduce the lifetime
+            // and bytes 12-15 are the only answer to when the mapping expires.
+            if ($recvLen === false || $recvLen < 16 || strlen($response) < 16) {
+                continue;
             }
-            return null;
+
+            socket_close($socket);
+            return $this->parseMappingResponse($response, $opCode);
         }
 
         socket_close($socket);
@@ -371,6 +393,15 @@ class NatPmpClient
      * moved from 12 to the full 16-byte reply: a datagram without the
      * lifetime field cannot answer the question this parser now has to
      * answer.
+     *
+     * Since S-devices-21 the receive loops (discoverGateway, mapPort,
+     * removePortMapping) share one short-response policy — a datagram under
+     * the reply's minimum length never produces a verdict, it just keeps the
+     * loop running to the deadline — so in live flow this guard is reached
+     * only with a full-size reply. It stays as the parser's own fail-safe:
+     * the contract is "complete §3.3 reply in, mapping record or null out",
+     * and a caller that bypasses the loop (the direct-call unit pins above)
+     * must never get a port read off a datagram missing its fields.
      *
      * @param string $response Raw reply payload.
      * @param int    $opCode   Request opcode (OP_CODE_MAP_UDP/OP_CODE_MAP_TCP).

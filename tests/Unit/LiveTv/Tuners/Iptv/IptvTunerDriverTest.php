@@ -386,6 +386,35 @@ class IptvTunerDriverTest extends TestCase
         $this->assertFalse($deviceWithoutEpd->hasEpg());
     }
 
+    /**
+     * Pin the deprecated hasEpd() typo alias: external callers that still use
+     * the old spelling must keep working through the deprecation cycle and get
+     * exactly the answer hasEpg() gives. Without this pin, a later edit could
+     * break or delete the forwarding alias silently and turn the advertised
+     * compatibility guarantee into a fatal Error for those callers.
+     */
+    public function testIptvDeviceHasEpdAliasForwardsToHasEpg(): void
+    {
+        $deviceWithEpd = new IptvDevice(
+            sourceId: 'test',
+            name: 'Test',
+            playlistUrl: 'http://example.com/playlist.m3u8',
+            epgUrl: 'http://example.com/epg.xml',
+            isEnabled: true
+        );
+
+        $deviceWithoutEpd = new IptvDevice(
+            sourceId: 'test',
+            name: 'Test',
+            playlistUrl: 'http://example.com/playlist.m3u8',
+            epgUrl: null,
+            isEnabled: true
+        );
+
+        $this->assertTrue($deviceWithEpd->hasEpd());
+        $this->assertFalse($deviceWithoutEpd->hasEpd());
+    }
+
     public function testIptvDeviceToArray(): void
     {
         $array = $this->device->toArray();

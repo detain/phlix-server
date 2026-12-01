@@ -147,6 +147,8 @@ services:
     command: --max-connections=300
     # Explicitly unpublished: MySQL is reached only over phlix_network.
     ports: []
+    volumes:
+      - mysql_hub_data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
@@ -172,6 +174,8 @@ services:
     # "Too many connections" 500-storm.
     command: --max-connections=300
     ports: []
+    volumes:
+      - mysql_server_data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s

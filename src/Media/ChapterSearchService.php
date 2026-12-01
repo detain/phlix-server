@@ -47,7 +47,9 @@ final class ChapterSearchService
      * @param string     $userId     User ID to exclude watched items for
      * @param int        $limit      Maximum results to return
      *
-     * @return array<int, array<string, mixed>> Shaped media items with marker info
+     * @return list<array<string, mixed>> Shaped media items, each carrying the
+     *   advertised `marker` sub-object ({start_time_ms, end_time_ms, label,
+     *   duration_ms} as read from the ranking query) — see attachMarkers().
      *
      * @since 0.14.0
      */
@@ -105,14 +107,19 @@ final class ChapterSearchService
         $itemIds = array_values(array_column($rows, 'media_item_id'));
         $items = $this->itemRepository->findByIds($itemIds);
 
-        // Merge marker info into each item
+        // Merge marker info into each item (library-011: the map is READ now —
+        // the advertised 'with marker info' contract ships as a per-item
+        // `marker` sub-object; before that repair this construction was dead).
+        /** @var array<string, array<string, mixed>> $markerMap */
         $markerMap = [];
         foreach ($rows as $row) {
             // E-09 cohort 5a: RowMap fold (str default '' transcribed; the
             // direct marker reads below are pre-fold shapes kept as-is).
             // Pinned by the legacy-oracle vectors in
-            // tests/Unit/Server/WebPortal/WebPortalRouterSearchTotalTest.php
-            // (sibling placement: no dedicated ChapterSearchService suite).
+            // tests/Unit/Media/ChapterSearchServiceTest.php (dedicated suite;
+            // the vectors moved there when the map became a read contract —
+            // a non-string media_item_id still decodes to '', and its marker
+            // entry can therefore never attach to a shaped item).
             $id = RowMap::str($row, 'media_item_id', '');
             $markerMap[$id] = [
                 'start_time_ms' => $row['start_time_ms'],
@@ -122,10 +129,7 @@ final class ChapterSearchService
             ];
         }
 
-        return array_map(
-            static fn(array $item): array => MediaItemShaper::shape($item),
-            $items
-        );
+        return self::attachMarkers($items, $markerMap);
     }
 
     /**
@@ -164,7 +168,10 @@ final class ChapterSearchService
      * @param int        $limit       Maximum results
      * @param int        $offset      Pagination offset
      *
-     * @return array<int, array<string, mixed>> Shaped media items with marker info
+     * @return list<array<string, mixed>> Shaped media items, each carrying the
+     *   advertised `marker` sub-object (same contract as
+     *   searchByMarkerProximity(); the marker columns this query selects are
+     *   read, not discarded — library-011)
      *
      * @since 0.14.0
      */
@@ -212,9 +219,57 @@ final class ChapterSearchService
         $itemIds = array_values(array_column($rows, 'media_item_id'));
         $items = $this->itemRepository->findByIds($itemIds);
 
-        return array_map(
-            static fn(array $item): array => MediaItemShaper::shape($item),
-            $items
-        );
+        // library-011: the marker columns this query selects are folded into
+        // the result instead of discarded — same decode fold (E-09 cohort 5a,
+        // str default '') and same merge contract as the proximity search.
+        /** @var array<string, array<string, mixed>> $markerMap */
+        $markerMap = [];
+        foreach ($rows as $row) {
+            $id = RowMap::str($row, 'media_item_id', '');
+            $markerMap[$id] = [
+                'start_time_ms' => $row['start_time_ms'],
+                'end_time_ms' => $row['end_time_ms'],
+                'label' => $row['label'] ?? '',
+                'duration_ms' => $row['duration_ms'],
+            ];
+        }
+
+        return self::attachMarkers($items, $markerMap);
+    }
+
+    /**
+     * Shape items and attach the marker info that ranks them (library-011).
+     *
+     * This is the single implementation of the "shaped media items with marker
+     * info" contract both search methods advertise: every returned item goes
+     * through MediaItemShaper::shape() and then gains a `marker` sub-object
+     * when the marker map has an entry for its (already string-coerced) id.
+     * A duplicate id folds LAST-WINS exactly as the pre-merge construction
+     * did (query order ranks the window; the fold keeps its final row), and an
+     * item whose id has no entry (e.g. a non-string media_item_id decodes to
+     * '' under the E-09 fold) is returned WITHOUT the key rather than with a
+     * hollow null — a present `marker` always means real data.
+     *
+     * @param list<array<string, mixed>> $items       Hydrated media items
+     * @param array<string, array<string, mixed>> $markers Marker info keyed by decoded media_item_id
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function attachMarkers(array $items, array $markers): array
+    {
+        $shaped = [];
+        foreach ($items as $item) {
+            $row = MediaItemShaper::shape($item);
+            // shape() guarantees a string `id`, but the return is typed
+            // array<string,mixed> — narrow before the map read.
+            $itemId = $row['id'];
+            $marker = is_string($itemId) ? ($markers[$itemId] ?? null) : null;
+            if (is_array($marker)) {
+                $row['marker'] = $marker;
+            }
+            $shaped[] = $row;
+        }
+
+        return $shaped;
     }
 }

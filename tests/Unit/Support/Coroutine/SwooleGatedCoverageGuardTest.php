@@ -27,14 +27,18 @@ use Symfony\Component\Yaml\Yaml;
  *
  * ## THE POLICY THIS GUARD ENFORCES (repo-consistent leg, not 39 edits)
  *
- * 1. The Unit leg is the canonical swoole leg: `.github/workflows/phpunit.yml`
- *    job `test` carries `swoole` in its setup-php extensions list, launches the
- *    Unit suite, and runs the fail-loud `Verify swoole + uv loaded` step
- *    (`php -m | grep …`, no `if:` / `continue-on-error:` — an assertion step
- *    that can choose not to run is the S304 "naming is NOT a gate" class one
- *    level up).
+ * 1. Both swoole legs are asserted: `.github/workflows/phpunit.yml` job `test`
+ *    (the Unit leg — the suite launch where the gated coroutine set actually
+ *    runs) and job `test-server` each carry `swoole` in their setup-php
+ *    extensions list and run the fail-loud `Verify swoole + uv loaded` step,
+ *    which asserts the two extensions INDEPENDENTLY (`php -m | grep -qix swoole
+ *    && php -m | grep -qix uv`, no `if:` / `continue-on-error:`). An assertion
+ *    step that can choose not to run is the S304 "naming is NOT a gate" class
+ *    one level up; an OR-grep is the sibling class — the uv build above it hard-
+ *    fails, so uv is always present at verify time and the disjunction could
+ *    never red for a missing swoole.
  *    {@see testTheUnitLegDeclaresAndExecutablyAssertsTheSwooleExtension}
- *    pins all of it from the parsed YAML.
+ *    pins both legs from the parsed YAML.
  * 2. The gated set is an explicit allow-list: {@see GATED_FILES} must equal the
  *    tokenized scan exactly, in both directions. A new gated file is a
  *    deliberate diff here, never a surprise at runtime.
@@ -46,7 +50,8 @@ use Symfony\Component\Yaml\Yaml;
  *    in a child PHPUnit process with its own report-free config and demands the
  *    unqualified `OK (N tests, M assertions)` summary. On hosts without swoole
  *    this case skips, and the static halves above are what carry the guarantee
- *    (CI can never be such a host silently: half 1's executed grep reds the job).
+ *    (CI can never be such a host silently: half 1's executed per-extension grep
+ *    reds either swoole leg the moment swoole is missing).
  *
  * ## WHAT THE LEG MUST EXERCISE (recorded per the plan; -010/-029/-031 territory)
  *
@@ -164,8 +169,11 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         'tests/Unit/Webhooks/WebhookHttpClientCoroutineForkTest.php',
     ];
 
-    /** The exact fail-loud load assertion of the Unit leg (verified step body). */
-    private const VERIFY_STEP_RUN = "php -m | grep -iE '^(swoole|uv)$'";
+    /** The exact fail-loud load assertion of both swoole legs (verified step body). */
+    private const VERIFY_STEP_RUN = "php -m | grep -qix swoole && php -m | grep -qix uv";
+
+    /** r1 MINOR: idle ceiling past which a `swoole-leg-*` scratch dir counts as leaked. */
+    private const LEG_SCRATCH_STALE_SECONDS = 3600;
 
     public function testTheSwooleGatedTestSetIsTheExplicitAllowList(): void
     {
@@ -221,11 +229,43 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         $yaml = Yaml::parseFile(self::WORKFLOW);
         self::assertIsArray($yaml, 'phpunit.yml no longer parses as a mapping.');
 
-        $job = $yaml['jobs']['test'] ?? null;
+        // r1 MAJOR: both jobs carry the verify step, so both legs are pinned —
+        // the Unit leg ('test') is the one whose suite launch executes the
+        // gated coroutine set; 'test-server' runs the server boot suites.
+        $this->assertLegAssertsSwooleLoad($yaml, 'test');
+        $this->assertLegAssertsSwooleLoad($yaml, 'test-server');
+
+        $steps = $yaml['jobs']['test']['steps'];
+        self::assertIsArray($steps);
+        $runsUnitSuite = false;
+        foreach ($steps as $step) {
+            $run = is_array($step) ? ($step['run'] ?? null) : null;
+            if (is_string($run) && str_contains($run, 'scripts/parallel/run-suite.sh Unit')) {
+                $runsUnitSuite = true;
+            }
+        }
+
+        self::assertTrue(
+            $runsUnitSuite,
+            'the `test` job no longer launches the Unit suite via scripts/parallel/run-suite.sh; '
+            . 'this guard pins THAT invocation as the swoole leg.',
+        );
+    }
+
+    /**
+     * One swoole leg: setup-php must name swoole, and the job must run the exact
+     * fail-loud per-extension assertion (no `if:`, no `continue-on-error:`).
+     *
+     * @param array<array-key, mixed> $yaml
+     */
+    private function assertLegAssertsSwooleLoad(array $yaml, string $jobId): void
+    {
+        $job = $yaml['jobs'][$jobId] ?? null;
         self::assertIsArray(
             $job,
-            'phpunit.yml no longer has the `test` job — the Unit suite leg this guard pins is '
-            . 'gone, and with it the repo-consistent swoole leg (finding -054).',
+            "phpunit.yml no longer has the `{$jobId}` job — the swoole leg this guard pins "
+            . 'is gone, and with it the executed assertion that keeps the coroutine skip set '
+            . 'from vanishing to green (finding -054).',
         );
 
         $steps = $job['steps'] ?? null;
@@ -233,7 +273,6 @@ final class SwooleGatedCoverageGuardTest extends TestCase
 
         $sawSetupPhp = false;
         $verifyStep = null;
-        $runsUnitSuite = false;
 
         foreach ($steps as $step) {
             if (!is_array($step)) {
@@ -250,9 +289,10 @@ final class SwooleGatedCoverageGuardTest extends TestCase
                 self::assertContains(
                     'swoole',
                     array_map('trim', explode(',', $extensions)),
-                    'the Unit-leg setup-php step lost `swoole` from its extensions list (S-library-23 '
-                    . '/ finding -054). Without it the gated set skips its coroutine arms and skipped '
-                    . 'tests read as passes; this leg is the canonical place those arms execute.',
+                    "the `{$jobId}` setup-php step lost `swoole` from its extensions list "
+                    . '(S-library-23 / finding -054). Without it the gated set skips its '
+                    . 'coroutine arms and skipped tests read as passes; these legs are the '
+                    . 'canonical places those arms execute.',
                 );
             }
 
@@ -260,30 +300,20 @@ final class SwooleGatedCoverageGuardTest extends TestCase
             if (is_string($run) && rtrim($run, "\n") === self::VERIFY_STEP_RUN) {
                 $verifyStep = $step;
             }
-
-            if (is_string($run) && str_contains($run, 'scripts/parallel/run-suite.sh Unit')) {
-                $runsUnitSuite = true;
-            }
         }
 
         self::assertTrue(
             $sawSetupPhp,
-            'no setup-php step found on the Unit leg — the extensions pin above never executed.',
-        );
-
-        self::assertTrue(
-            $runsUnitSuite,
-            'the `test` job no longer launches the Unit suite via scripts/parallel/run-suite.sh; '
-            . 'this guard pins THAT invocation as the swoole leg.',
+            "no setup-php step found on the `{$jobId}` leg — the extensions pin above never executed.",
         );
 
         self::assertNotNull(
             $verifyStep,
-            "the Unit leg lost its fail-loud load assertion (the step body must be exactly:\n"
+            "the `{$jobId}` leg lost its fail-loud load assertion (the step body must be exactly:\n"
             . self::VERIFY_STEP_RUN . ").\n"
             . 'setup-php fail_fast defaults to FALSE, so the extensions list alone is naming, not '
-            . 'gating (S304): this executed grep is what turns a missing swoole into a RED job '
-            . 'instead of a green run full of silent coroutine skips.',
+            . 'gating (S304): this executed per-extension grep is what turns a missing swoole into '
+            . 'a RED job instead of a green run full of silent coroutine skips.',
         );
 
         self::assertArrayNotHasKey(
@@ -312,27 +342,37 @@ final class SwooleGatedCoverageGuardTest extends TestCase
             );
         }
 
+        // r1 MINOR: collect scratch leaked by interrupted runs before minting our
+        // own — the name sits outside the S439 phlix_* census (that census
+        // baselines at bootstrap, so a stale leak is absorbed and never flagged),
+        // which is exactly why nothing else ever removes it.
+        $this->sweepStaleLegScratch();
+
         $scratch = sys_get_temp_dir() . '/swoole-leg-' . bin2hex(random_bytes(6));
-        self::assertTrue(mkdir($scratch, 0o700), 'could not create the leg scratch directory');
-        self::assertTrue(mkdir($scratch . '/cache', 0o700), 'could not create the leg cache directory');
 
-        $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
-            . '<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
-            . ' bootstrap="' . realpath(self::REPO . '/tests/bootstrap.php') . '"'
-            . ' cacheDirectory="' . $scratch . '/cache"'
-            . ' executionOrder="default" failOnRisky="true" failOnWarning="true"'
-            . ' displayDetailsOnSkippedTests="true">' . "\n"
-            . '<testsuites><testsuite name="swoole-leg">' . "\n";
-        foreach (self::FORK_TEST_FILES as $file) {
-            $absolute = realpath(self::REPO . '/' . $file);
-            self::assertIsString($absolute, $file . ' disappeared mid-test.');
-            $xml .= '<file>' . $absolute . '</file>' . "\n";
-        }
-        $xml .= '</testsuite></testsuites></phpunit>' . "\n";
-
-        $log = $scratch . '/leg.log';
-
+        // r1 MINOR: creation and config-building live INSIDE the try — the
+        // assertIsString in the loop below (and the mkdir asserts) can throw, and
+        // the old shape minted the directory before the try existed, stranding it.
         try {
+            self::assertTrue(mkdir($scratch, 0o700), 'could not create the leg scratch directory');
+            self::assertTrue(mkdir($scratch . '/cache', 0o700), 'could not create the leg cache directory');
+
+            $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+                . '<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+                . ' bootstrap="' . realpath(self::REPO . '/tests/bootstrap.php') . '"'
+                . ' cacheDirectory="' . $scratch . '/cache"'
+                . ' executionOrder="default" failOnRisky="true" failOnWarning="true"'
+                . ' displayDetailsOnSkippedTests="true">' . "\n"
+                . '<testsuites><testsuite name="swoole-leg">' . "\n";
+            foreach (self::FORK_TEST_FILES as $file) {
+                $absolute = realpath(self::REPO . '/' . $file);
+                self::assertIsString($absolute, $file . ' disappeared mid-test.');
+                $xml .= '<file>' . $absolute . '</file>' . "\n";
+            }
+            $xml .= '</testsuite></testsuites></phpunit>' . "\n";
+
+            $log = $scratch . '/leg.log';
+
             self::assertGreaterThan(0, file_put_contents($scratch . '/leg.xml', $xml));
 
             // Report-free config on purpose: the child must not write coverage.xml /
@@ -368,14 +408,68 @@ final class SwooleGatedCoverageGuardTest extends TestCase
                 . 'deleted) has the same silent-vanish shape as the skip this guard answers.',
             );
         } finally {
-            foreach (glob($scratch . '/cache/*') ?: [] as $cached) {
-                @unlink($cached);
-            }
-            @rmdir($scratch . '/cache');
-            @unlink($scratch . '/leg.xml');
-            @unlink($log);
-            @rmdir($scratch);
+            // r1 MINOR: depth-first recursive removal. The one-level teardown
+            // (glob cache/* + fixed unlinks) stranded the whole directory the
+            // moment any nested entry existed at an interruption point.
+            $this->removeDirectoryTree($scratch);
         }
+    }
+
+    /**
+     * Remove leaked `swoole-leg-*` scratch directories from interrupted runs of
+     * {@see testTheCoroutineForkSetExecutesWhenSwooleIsLoaded}. Only exact mint
+     * shapes idle past {@see LEG_SCRATCH_STALE_SECONDS} are touched, so a
+     * concurrently running sibling leg (or the ~12 s child suite itself, which
+     * stays far inside the ceiling) is never clobbered.
+     */
+    private function sweepStaleLegScratch(): void
+    {
+        $mintShape = '#' . preg_quote('^' . sys_get_temp_dir() . '/swoole-leg-', '#') . '[0-9a-f]{12}$#';
+
+        foreach (glob(sys_get_temp_dir() . '/swoole-leg-*') ?: [] as $path) {
+            if (!is_dir($path) || preg_match($mintShape, $path) !== 1) {
+                continue;
+            }
+
+            $newest = (int) (filemtime($path) ?: 0);
+            $walk = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::SELF_FIRST,
+            );
+            foreach ($walk as $entry) {
+                $newest = max($newest, $entry->getMTime());
+            }
+
+            if (time() - $newest > self::LEG_SCRATCH_STALE_SECONDS) {
+                $this->removeDirectoryTree($path);
+            }
+        }
+    }
+
+    /**
+     * Depth-first removal so an interruption inside the walk cannot leave a
+     * non-empty parent behind; silently tolerates a directory that was never
+     * created or vanished underneath us.
+     */
+    private function removeDirectoryTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+
+        $walk = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($walk as $entry) {
+            if ($entry->isDir()) {
+                @rmdir($entry->getPathname());
+            } else {
+                @unlink($entry->getPathname());
+            }
+        }
+
+        @rmdir($dir);
     }
 
     /**

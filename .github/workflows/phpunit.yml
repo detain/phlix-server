@@ -40,14 +40,16 @@ jobs:
           # because `config.platform-check: true` aborts every `vendor/autoload.php`
           # include when one is missing.
           extensions: ctype, curl, dom, exif, fileinfo, filter, gd, hash, iconv, json, ldap, libxml, mbstring, openssl, pcntl, pdo, pdo_mysql, posix, random, simplexml, sockets, sodium, zip, zlib, mysql, swoole, pcov
-          # S-library-23 (finding phlix-server-library-054) — THIS job is the repo-
-          # consistent swoole unit leg. swoole here is a non-required extra (the S314
-          # contract list is the REQUIRED floor), so what makes it a leg and not a wish
-          # is the executed `Verify swoole + uv loaded` step below — naming is not a
-          # gate (S304) — plus this job's `run-suite.sh Unit` launch, under which the
-          # extension-gated coroutine set in tests/ executes instead of silently
-          # skipping. The leg, the gated allow-list, and the must-EXECUTE-not-skip
-          # requirement are pinned by
+          # S-library-23 (finding phlix-server-library-054) — this job AND `test-server`
+          # below are the swoole legs. swoole is a non-required extra (the S314 contract
+          # list is the REQUIRED floor), so what makes it a leg and not a wish is the
+          # executed `Verify swoole + uv loaded` step below — which asserts BOTH
+          # extensions independently (naming is not a gate, S304; an OR-grep could never
+          # red for a missing swoole because the uv build above hard-fails without
+          # continue-on-error, so uv is always present at verify time) — plus this job's
+          # `run-suite.sh Unit` launch, under which the extension-gated coroutine set in
+          # tests/ executes instead of silently skipping. Both legs, the gated allow-list,
+          # and the must-EXECUTE-not-skip requirement are pinned by
           # tests/Unit/Support/Coroutine/SwooleGatedCoverageGuardTest.php.
           # PCOV is dramatically faster than Xdebug for line-coverage, which keeps
           # the full ~3700-test suite comfortably inside timeout-minutes.
@@ -70,7 +72,7 @@ jobs:
           echo "extension=uv.so" | sudo tee "$(php-config --ini-dir 2>/dev/null || php -i | awk -F'=> ' '/Scan this dir/{print $2}')/zz-uv.ini"
 
       - name: Verify swoole + uv loaded
-        run: php -m | grep -iE '^(swoole|uv)$'
+        run: php -m | grep -qix swoole && php -m | grep -qix uv
 
       - name: Verify ffmpeg (distro binary; BtbN pin retired)
         # Post-fix reality: FfmpegRunner's mjpeg/image2 outputs (single thumbnail,
@@ -433,7 +435,9 @@ jobs:
           echo "extension=uv.so" | sudo tee "$(php-config --ini-dir 2>/dev/null || php -i | awk -F'=> ' '/Scan this dir/{print $2}')/zz-uv.ini"
 
       - name: Verify swoole + uv loaded
-        run: php -m | grep -iE '^(swoole|uv)$'
+        # S-library-23 r1: BOTH extensions asserted independently; this exact body is
+        # pinned by SwooleGatedCoverageGuardTest (case 3 pins both legs).
+        run: php -m | grep -qix swoole && php -m | grep -qix uv
 
       - name: Install Composer dependencies
         run: composer install --no-interaction --prefer-dist

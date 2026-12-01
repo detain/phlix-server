@@ -40,6 +40,15 @@ jobs:
           # because `config.platform-check: true` aborts every `vendor/autoload.php`
           # include when one is missing.
           extensions: ctype, curl, dom, exif, fileinfo, filter, gd, hash, iconv, json, ldap, libxml, mbstring, openssl, pcntl, pdo, pdo_mysql, posix, random, simplexml, sockets, sodium, zip, zlib, mysql, swoole, pcov
+          # S-library-23 (finding phlix-server-library-054) — THIS job is the repo-
+          # consistent swoole unit leg. swoole here is a non-required extra (the S314
+          # contract list is the REQUIRED floor), so what makes it a leg and not a wish
+          # is the executed `Verify swoole + uv loaded` step below — naming is not a
+          # gate (S304) — plus this job's `run-suite.sh Unit` launch, under which the
+          # extension-gated coroutine set in tests/ executes instead of silently
+          # skipping. The leg, the gated allow-list, and the must-EXECUTE-not-skip
+          # requirement are pinned by
+          # tests/Unit/Support/Coroutine/SwooleGatedCoverageGuardTest.php.
           # PCOV is dramatically faster than Xdebug for line-coverage, which keeps
           # the full ~3700-test suite comfortably inside timeout-minutes.
           coverage: pcov

@@ -2380,6 +2380,11 @@ class MediaScannerTest extends TestCase
      */
     public function testProbeManyConcurrentlyCapsBoundedConcurrencyAtConfiguredLimit(): void
     {
+        // S-library-23 policy: this gate silences coroutine fan-out coverage on
+        // hosts without swoole, where a skip reads as a pass. The CI Unit leg
+        // installs AND executably asserts swoole (phpunit.yml job `test`), and
+        // SwooleGatedCoverageGuardTest pins the leg and the gated allow-list —
+        // these fan-out cases are recorded there as leg-mandated coverage.
         if (!extension_loaded('swoole') || !class_exists(\Swoole\Coroutine::class)) {
             $this->markTestSkipped('ext-swoole not loaded; coroutine fan-out not exercisable');
         }

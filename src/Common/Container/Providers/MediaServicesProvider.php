@@ -108,7 +108,8 @@ use function DI\get;
  *
  * The HlsStreamer needs a segments directory and a base URL that are
  * not class-level concerns, so they come from $appConfig['hls'] with
- * sensible defaults aligned to public/index.php's current behaviour.
+ * sensible defaults aligned to the pre-S171 CGI behaviour they were written
+ * against (that front controller was deleted; these defaults now stand alone).
  *
  * @internal Phlix-internal service provider.
  *

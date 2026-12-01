@@ -83,8 +83,9 @@ return [
 
     // FFmpeg / transcoding settings (binary paths, hardware accel, timeouts).
     // Loaded here so the DI providers (MediaServicesProvider, the transcode
-    // wiring) see it via $appConfig['ffmpeg'] in BOTH entry points
-    // (public/index.php CGI path and the Workerman daemon Application boot),
+    // wiring) see it via $appConfig['ffmpeg'] in the sole live entry point
+    // (the Workerman daemon Application boot; S171 deleted the
+    // public/index.php CGI path),
     // rather than only the ad-hoc include bin/phlix does for hwaccel probing.
     'ffmpeg' => require __DIR__ . '/ffmpeg.php',
 
@@ -100,8 +101,9 @@ return [
     // Loaded here so the DI layer (LiveTvServicesProvider reads
     // $appConfig['livetv']) wires the fully-assembled DVR stack — Recorder +
     // LiveTvManager + RecordingScheduler — with the real storage_path,
-    // max_storage_bytes and comskip settings in BOTH entry points
-    // (public/index.php CGI path and the Workerman daemon in start.php),
+    // max_storage_bytes and comskip settings in the sole live entry point
+    // (the Workerman daemon in start.php; S171 deleted the
+    // public/index.php CGI path),
     // instead of the bare per-class constructor defaults. Without this the
     // capture pipeline had no wired producer at all. (SV-3.1b0)
     'livetv' => require __DIR__ . '/livetv.php',
@@ -123,23 +125,24 @@ return [
     // Local artwork cache (SV-3.4) config. Sourced here so MediaServicesProvider
     // constructs ArtworkStorage with the operator-configured `storage_path`
     // (env ARTWORK_STORAGE_PATH) instead of the hard-coded /var/artwork default.
-    // Reaches BOTH entry points (public/index.php CGI path and the Workerman
-    // daemon in start.php), exactly like the ffmpeg/hub/relay/theme_music sub-arrays.
+    // Reaches the sole live entry point (the Workerman daemon in start.php;
+    // S171 deleted the public/index.php CGI path), exactly like the
+    // ffmpeg/hub/relay/theme_music sub-arrays.
     'artwork' => require __DIR__ . '/artwork.php',
 
     // Metrics / live-traffic telemetry config (Step S1). Sourced here so
     // MetricsServicesProvider (which reads $config['metrics']) constructs the
     // registry/collector/flush-service/repository with the real
-    // enabled/bucket/retention knobs instead of bare defaults. Reaches BOTH
-    // entry points (public/index.php CGI path and the Workerman daemon in
-    // start.php), exactly like the ffmpeg/hub/relay/theme_music sub-arrays.
+    // enabled/bucket/retention knobs instead of bare defaults. Reaches the sole live entry point
+    // (the Workerman daemon in start.php; S171 deleted the public/index.php
+    // CGI path), exactly like the ffmpeg/hub/relay/theme_music sub-arrays.
     'metrics' => require __DIR__ . '/metrics.php',
 
     // Folder-watch config. Sourced here so MediaServicesProvider (which reads
     // $config['folder_watch']) builds FolderWatchScheduler with the real
-    // enabled/interval knobs instead of its constructor defaults. Reaches BOTH
-    // entry points (public/index.php CGI path and the Workerman daemon in
-    // start.php), exactly like the ffmpeg/hub/relay/theme_music sub-arrays.
+    // enabled/interval knobs instead of its constructor defaults. Reaches the sole live entry point
+    // (the Workerman daemon in start.php; S171 deleted the public/index.php
+    // CGI path), exactly like the ffmpeg/hub/relay/theme_music sub-arrays.
     // Ships disabled: config/folder_watch.php sets 'enabled' => false.
     'folder_watch' => require __DIR__ . '/folder_watch.php',
 

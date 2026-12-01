@@ -17,8 +17,9 @@ use support\Context;
  * Thin, typed wrapper around {@see \support\Context} for per-request data.
  *
  * Workerman 5 + Webman 2.2 run HTTP handlers inside coroutines once the
- * Swoole eventLoop driver is enabled (see `start.php` lines ~48-58, wired
- * in step 0.2a). Inside a
+ * Swoole eventLoop driver is enabled (see `start.php` section 0
+ * "Coroutine runtime", ~lines 173-204, where `Worker::$eventLoopClass` is
+ * assigned in the master; wired in step 0.2a). Inside a
  * coroutine, ANY use of `static` / `global` / `$GLOBALS` to hold
  * request-scoped data is a correctness bug: the next request handled by
  * the same worker will see (or trample) the previous request's value.

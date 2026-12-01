@@ -58,8 +58,9 @@ class JwtHandler
      * {@see \Phlix\Auth\WatchHistory}, which documents scoping by `user_id`
      * precisely because "profile_id is always NULL"). Reviving it would mean
      * threading a session id into every request, and the hub RELAY path does not
-     * carry one. A JWT claim travels on every authenticated request through every
-     * entry point — the Workerman handler, `public/index.php`, and the relay — and
+     * carry one. A JWT claim travels on every authenticated request through both
+     * live entry points — the Workerman handler and the relay (S171 deleted the
+     * pre-S171 CGI front controller) — and
      * two devices holding two tokens naturally hold two different active profiles,
      * which is exactly the concurrency the step asks for. `is_active` in the
      * database stays as the account-wide DEFAULT for a session that has not

@@ -6840,8 +6840,8 @@ class TranscodeManager
      * Returns null for pre-073 / un-rescanned items (unpopulated color columns),
      * whereupon the decision falls back to {@see FfmpegRunner::extractColorMetadata()}.
      * The {@see ItemRepository} is built from the shared Connection here rather than
-     * injected — no constructor/DI change, so this loads identically under
-     * public/index.php and start.php.
+     * injected — no constructor/DI change, so the single live (start.php daemon)
+     * runtime path is unaffected.
      *
      * @param string $mediaItemId Media item identifier
      *

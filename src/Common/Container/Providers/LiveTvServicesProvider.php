@@ -68,11 +68,12 @@ use function DI\get;
  *  - {@see RecordingScheduler} — start/stop-at-boundary scheduler (its Timers are
  *    a separate sub-step, SV-3.1c; this only wires the object).
  *
- * Dual-entrypoint: this provider lives in the shared container
- * ({@see \Phlix\Common\Container\ContainerFactory}) so both `public/index.php`
- * (CGI) and `start.php` (Workerman daemon) resolve the same stack. Boot-time
- * recovery ({@see LiveTvManager::bootstrap()}) is triggered ONLY from the
- * long-running `start.php` master (SV-3.1e), never from the single-shot CGI path.
+ * Single-entrypoint: this provider lives in the shared container
+ * ({@see \Phlix\Common\Container\ContainerFactory}), which only the
+ * `start.php` Workerman daemon resolves — the pre-S171 CGI front controller
+ * that once shared it was deleted by S171. Boot-time recovery
+ * ({@see LiveTvManager::bootstrap()}) is triggered ONLY from the
+ * long-running `start.php` master (SV-3.1e).
  *
  * @internal Phlix-internal service provider.
  *

@@ -268,8 +268,9 @@ class AdminRestartController
      *
      * Falls back to signalling immediately when there is no Workerman event
      * loop to schedule on (`Timer::add()` throws "Timer can only be used in
-     * workerman running environment"), e.g. the CGI/`public/index.php` dispatch
-     * path — better a slightly early signal than a restart that never happens.
+     * workerman running environment"), e.g. a test harness that constructs this
+     * controller without a loop — better a slightly early signal than a restart
+     * that never happens.
      *
      * Extracted to a protected method so tests can observe it.
      *

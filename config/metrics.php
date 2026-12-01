@@ -7,9 +7,10 @@ declare(strict_types=1);
  *
  * Consumed by the {@see \Phlix\Stats\Metrics} subsystem (registry / collector /
  * flush service / repository). Threaded into the DI container via
- * config/server.php (`$config['metrics']`), so it reaches BOTH entry points
- * (public/index.php CGI path and the Workerman daemon in start.php) as
- * `$appConfig['metrics']`, exactly like the ffmpeg/hub/relay sub-arrays.
+ * config/server.php (`$config['metrics']`), so it reaches the sole live
+ * entry point (the Workerman daemon in start.php; S171 deleted the
+ * public/index.php CGI path) as `$appConfig['metrics']`, exactly like the
+ * ffmpeg/hub/relay sub-arrays.
  *
  * All knobs accept an environment-variable override with a sane default so the
  * feature works out of the box and can be tuned / disabled without editing code.

@@ -678,10 +678,10 @@ class Application
         // router — runs it first and falls through to WebPortalRouter only when it
         // answers 404 (HttpHandler.php:241-269), so an anonymous caller got a 200
         // with the full playback plan (container/codec details, direct-play URL,
-        // audio/subtitle track list). (`public/index.php`, the CGI entry point,
-        // never dispatches this router at all: it builds its own Router, registers
-        // only the admin group, and sends every other `/api/` path straight to
-        // WebPortalRouter — public/index.php:212-243.) Registered inside an
+        // audio/subtitle track list). (The pre-S171 CGI front controller
+        // never dispatched this router at all: it built its own Router,
+        // registered only the admin group, and sent every other `/api/` path
+        // straight to WebPortalRouter — deleted by S171.) Registered inside an
         // AuthMiddleware group using the same nested `''`-prefix + full-path
         // pattern as the marker/extras group below.
         //
@@ -5087,9 +5087,9 @@ class Application
      * `MetadataManager` graph this factory used to build — those fed the
      * `media_items.metadata_json` read path, which the music scanner never
      * populates. This is the ONLY construction site for MusicController
-     * (`public/index.php` dispatches WebPortalRouter, not this router, and no DI
-     * provider registers the class), so the two-argument signature is mirrored
-     * here and nowhere else.
+     * (the pre-S171 CGI front controller dispatched WebPortalRouter, not this
+     * router, and no DI provider registers the class), so the two-argument
+     * signature is mirrored here and nowhere else.
      *
      * @return \Phlix\Server\Http\Controllers\MusicController The controller instance.
      */

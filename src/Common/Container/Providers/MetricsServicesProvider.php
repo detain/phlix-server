@@ -35,8 +35,9 @@ use function DI\get;
  * resolution the collector's counters would be silently dropped on every flush.
  *
  * Configuration is read from `$appConfig['metrics']` (threaded in by
- * config/server.php so it reaches BOTH entry points — the public/index.php CGI
- * path and the Workerman daemon in start.php). When that sub-array is absent
+ * config/server.php so it reaches the sole live entry point — the Workerman
+ * daemon in start.php; S171 deleted the public/index.php CGI path). When that
+ * sub-array is absent
  * (e.g. a bare unit-test container) the provider falls back to a direct include
  * of config/metrics.php, and finally to the classes' own built-in defaults, so
  * the bindings always resolve.

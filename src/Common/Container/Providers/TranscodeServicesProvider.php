@@ -331,7 +331,7 @@ final class TranscodeServicesProvider implements ServiceProviderInterface
                     // any direct kill). Resolving TranscodeManager always precedes
                     // launching — hence registering — any encode, so the guard is
                     // set before a kill can ever find a key to reap. Shared provider
-                    // → both entrypoints (public/index.php + start.php) get it.
+                    // → the start.php daemon container (the only one) gets it.
                     /** @var SegmentProcessRegistry $registry */
                     $registry = $c->get(SegmentProcessRegistry::class);
                     // The stall / wall-clock watchdog sweeps the same registry, so the

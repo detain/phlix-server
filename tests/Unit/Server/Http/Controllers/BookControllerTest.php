@@ -226,6 +226,10 @@ class BookControllerTest extends TestCase
 
     /**
      * S11/C4 path jail: a legitimate in-library cover_path serves the image.
+     *
+     * S-http-24: the image is now file-backed (withFile), not buffered —
+     * the bytes reach the body only through the materialization seam that
+     * mirrors the wire shape.
      */
     #[Test]
     public function testGetCoverServesLegitInLibraryCover(): void
@@ -251,7 +255,11 @@ class BookControllerTest extends TestCase
             $response = $this->controller->getCover(new Request(), ['id' => 'book-123']);
             $this->assertEquals(200, $response->statusCode);
             $this->assertEquals('image/png', $response->headers['Content-Type'] ?? '');
-            $this->assertEquals('PNGDATA', $response->body);
+            // Streamed, not buffered: the controller hands the path over and
+            // reads nothing into the body (S-http-24 acceptance pin).
+            $this->assertSame($coverPath, $response->filePath);
+            $this->assertSame('', $response->body);
+            $this->assertSame('PNGDATA', $response->materializeFileWindow()->body);
         } finally {
             unlink($coverPath);
             rmdir($tempDir);
@@ -297,6 +305,79 @@ class BookControllerTest extends TestCase
             }
             \Phlix\Common\Fs\LibraryRootGuard::reset();
         }
+    }
+
+    /**
+     * S-http-24: the cover leg is handed to the event-loop file sender
+     * (withFile) — no cover bytes are buffered into the Response body — and
+     * once materialized the wire shape matches the old buffered reply:
+     * 200, same Content-Type, Cache-Control preserved, Content-Length equal
+     * to the file size, identical bytes, and no forced 206/Content-Range.
+     */
+    #[Test]
+    public function testGetCoverStreamsWithHeaderParityToBufferedShape(): void
+    {
+        $bytes = random_bytes(4096);
+        $this->withCoverFixture($bytes, 'jpg', function (string $path) use ($bytes): void {
+            $response = $this->controller->getCover(new Request(), ['id' => 'book-cover']);
+
+            // Streamed, not buffered — nothing was read off disk into the body.
+            $this->assertSame($path, $response->filePath);
+            $this->assertSame(0, $response->fileOffset);
+            $this->assertSame(0, $response->fileLength, 'a full cover GET must pass no window (no forced 206)');
+            $this->assertSame('', $response->body);
+            $this->assertArrayNotHasKey('Content-Range', $response->headers);
+
+            $response->materializeFileWindow();
+
+            $this->assertSame(200, $response->statusCode);
+            $this->assertSame('image/jpeg', $response->headers['Content-Type'] ?? null);
+            $this->assertSame('public, max-age=86400', $response->headers['Cache-Control'] ?? null);
+            $this->assertSame((string) strlen($bytes), $response->headers['Content-Length'] ?? null);
+            $this->assertSame('bytes', $response->headers['Accept-Ranges'] ?? null);
+            $this->assertArrayNotHasKey('Content-Range', $response->headers);
+            $this->assertSame($bytes, $response->body);
+        });
+    }
+
+    /**
+     * S-http-24 single-CL doctrine (L-7 / RFC 9110 §4.2, same law pinned by
+     * S-http-06's cover-parity test on its own surface): the manual
+     * Content-Length leg is gone, so the controller seeds no case variant of
+     * the header that the file sender derives — exactly one Content-Length
+     * reaches the wire, never two contradictory copies.
+     */
+    #[Test]
+    public function testGetCoverEmitsExactlyOneContentLengthHeader(): void
+    {
+        $bytes = str_repeat("PNG\x00\xFF", 250);
+        $this->withCoverFixture($bytes, 'png', function () use ($bytes): void {
+            $response = $this->controller->getCover(new Request(), ['id' => 'book-cover']);
+
+            // Pre-materialization the sender owns Content-Length: the
+            // controller set none (the old manual strlen() header rode here).
+            $this->assertSame(
+                [],
+                array_values(array_filter(
+                    array_keys($response->headers),
+                    static fn (string $key): bool => strcasecmp($key, 'Content-Length') === 0
+                )),
+                'S-http-24: no controller-set Content-Length may coexist beside the derived one'
+            );
+
+            $response->materializeFileWindow();
+
+            $clKeys = array_values(array_filter(
+                array_keys($response->headers),
+                static fn (string $key): bool => strcasecmp($key, 'Content-Length') === 0
+            ));
+            $this->assertSame(
+                ['Content-Length'],
+                $clKeys,
+                'L-7: exactly one case-variant of Content-Length on the wire'
+            );
+            $this->assertSame((string) strlen($bytes), $response->headers['Content-Length']);
+        });
     }
 
     #[Test]
@@ -530,6 +611,48 @@ class BookControllerTest extends TestCase
         } finally {
             if (is_file($bookPath)) {
                 unlink($bookPath);
+            }
+            rmdir($tempDir);
+            if ($prevRoots === false) {
+                putenv('PHLIX_LIBRARY_ROOTS');
+            } else {
+                putenv('PHLIX_LIBRARY_ROOTS=' . $prevRoots);
+            }
+            \Phlix\Common\Fs\LibraryRootGuard::reset();
+        }
+    }
+
+    /**
+     * Runs $fn against an in-library cover fixture written inside a jailed
+     * temp directory (mirrors withDownloadFixture), with the book metadata
+     * pointing cover_path at it.
+     *
+     * @param callable(string): void $fn Receives the absolute cover path.
+     */
+    private function withCoverFixture(string $bytes, string $ext, callable $fn): void
+    {
+        $tempDir = sys_get_temp_dir() . '/phlix_cover_' . uniqid();
+        mkdir($tempDir, 0755, true);
+        $coverPath = $tempDir . '/cover.' . $ext;
+        file_put_contents($coverPath, $bytes);
+
+        $this->itemRepo->method('findById')->willReturn([
+            'id' => 'book-cover',
+            'name' => 'Cover Book',
+            'type' => 'book',
+            'path' => $tempDir . '/book.epub',
+            'metadata' => ['cover_path' => $coverPath],
+        ]);
+
+        $prevRoots = getenv('PHLIX_LIBRARY_ROOTS');
+        putenv('PHLIX_LIBRARY_ROOTS=' . $tempDir);
+        \Phlix\Common\Fs\LibraryRootGuard::reset();
+
+        try {
+            $fn($coverPath);
+        } finally {
+            if (is_file($coverPath)) {
+                unlink($coverPath);
             }
             rmdir($tempDir);
             if ($prevRoots === false) {

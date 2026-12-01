@@ -579,6 +579,10 @@ class BookController
      *
      * GET /books/{id}/cover
      *
+     * S-http-24: the cover is handed to the event-loop file sender via
+     * {@see Response::withFile()} — the bytes are never buffered into the
+     * Response body, so a large cover cannot land in resident worker heap.
+     *
      * @param Request $request The HTTP request
      * @param array<string, string> $params Route parameters including 'id'
      * @return Response Image response or 404
@@ -610,8 +614,13 @@ class BookController
             return (new Response())->errorPlain(404, 'Cover not found');
         }
 
-        $content = file_get_contents($coverPath);
-        if ($content === false) {
+        // Resident workers outlive file changes: clear THIS path's stat-cache
+        // entry so a cover replaced between requests is never sized/sent from
+        // a stale stat (downloadBook/SubtitleController idiom). A path that
+        // vanished or became unreadable after the jail keeps the buffered
+        // shape's 500 envelope — the same contract as the old false read.
+        clearstatcache(true, $coverPath);
+        if (!is_file($coverPath) || !is_readable($coverPath)) {
             return (new Response())->errorPlain(500, 'Failed to read cover');
         }
 
@@ -624,11 +633,14 @@ class BookController
             default => 'image/jpeg',
         };
 
+        // Full-file send: NO window (offset 0, length 0). Workerman derives
+        // Content-Length, Accept-Ranges and Last-Modified at send — a manual
+        // Content-Length set beside withFile() would ride the wire as a
+        // second, contradictory case of the same header (L-7 / RFC 9110 §4.2).
         return (new Response())
             ->header('Content-Type', $mimeType)
             ->header('Cache-Control', 'public, max-age=86400')
-            ->header('Content-Length', (string)strlen($content))
-            ->body($content);
+            ->withFile($coverPath);
     }
 
     /**

@@ -277,7 +277,7 @@ class LiveTvManager
                         'capabilities' => [
                             'iptv' => true,
                             'tuner_count' => 1,
-                            'has_epg' => $device->hasEpd(),
+                            'has_epg' => $device->hasEpg(),
                             'stream_url_template' => $device->playlistUrl,
                         ],
                         'tunerDevice' => $device,

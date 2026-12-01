@@ -364,7 +364,7 @@ class IptvTunerDriverTest extends TestCase
         $this->assertEquals('Channel 1', $lineup[0]['name']);
     }
 
-    public function testIptvDeviceHasEpd(): void
+    public function testIptvDeviceHasEpg(): void
     {
         $deviceWithEpd = new IptvDevice(
             sourceId: 'test',
@@ -382,8 +382,8 @@ class IptvTunerDriverTest extends TestCase
             isEnabled: true
         );
 
-        $this->assertTrue($deviceWithEpd->hasEpd());
-        $this->assertFalse($deviceWithoutEpd->hasEpd());
+        $this->assertTrue($deviceWithEpd->hasEpg());
+        $this->assertFalse($deviceWithoutEpd->hasEpg());
     }
 
     public function testIptvDeviceToArray(): void

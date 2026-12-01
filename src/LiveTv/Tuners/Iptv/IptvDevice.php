@@ -42,9 +42,23 @@ final class IptvDevice
      *
      * @return bool True if an EPG URL is set
      */
-    public function hasEpd(): bool
+    public function hasEpg(): bool
     {
         return $this->epgUrl !== null;
+    }
+
+    /**
+     * Check if this device has EPG data configured (legacy typo spelling).
+     *
+     * @deprecated The name carried a typo ("Epd" for EPG). Use
+     *             {@see self::hasEpg()}; this forwarding alias is retained
+     *             for one deprecation cycle so external callers keep working.
+     *
+     * @return bool True if an EPG URL is set
+     */
+    public function hasEpd(): bool
+    {
+        return $this->hasEpg();
     }
 
     /**

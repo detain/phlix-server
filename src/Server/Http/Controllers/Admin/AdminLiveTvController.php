@@ -927,7 +927,23 @@ final class AdminLiveTvController
     // -------------------------------------------------------------------------
 
     /**
-     * Build a standardised error JSON response.
+     * Build a standardised error JSON response on the flat {error} envelope.
+     *
+     * S-http-10 (phlix-server-http-013): every arm now renders through
+     * {@see Response::errorPlain()}, so the required openapi Error schema key
+     * `error` is on the wire for all ~50 call sites. The legacy admin SPA keys
+     * survive as extras: `success` (false) and `message` ride every error,
+     * and `detail` still rides 4xx arms. The phlix-ui LiveTV admin pages read
+     * errors through ApiClient.extractError(), which prefers `message` and
+     * falls back to `error` — both carry the same $message text here, so
+     * displayed copy is unchanged.
+     *
+     * Consolidated review C2 (5xx-detail-never-on-wire law) is kept intact:
+     * every 5xx arm in this controller passed the raw exception message as
+     * `detail` — a re-thrown PDOException text embeds whole SQL statements.
+     * At 500+ the detail never rides the wire; it is recorded server-side in
+     * the HTTP channel instead. 4xx detail stays (it is authored by this
+     * controller's validation arms).
      *
      * @param int    $statusCode HTTP status code (400, 404, 500, etc.).
      * @param string $message   Human-readable error summary.
@@ -937,11 +953,6 @@ final class AdminLiveTvController
      */
     private function error(int $statusCode, string $message, string $detail = ''): Response
     {
-        // Consolidated review C2: every 5xx arm in this controller passed the
-        // raw exception message as `detail` — a re-thrown PDOException text
-        // embeds whole SQL statements. At 500+ the detail never rides the
-        // wire; it is recorded server-side in the HTTP channel instead. 4xx
-        // detail stays (it is authored by this controller's validation arms).
         if ($detail !== '' && $statusCode >= 500) {
             LoggerFactory::get(LogChannels::HTTP)->error(
                 'LiveTV admin action failed: ' . $message,
@@ -950,15 +961,15 @@ final class AdminLiveTvController
             $detail = '';
         }
 
-        $payload = [
+        $extra = [
             'success' => false,
             'message' => $message,
         ];
 
         if ($detail !== '') {
-            $payload['detail'] = $detail;
+            $extra['detail'] = $detail;
         }
 
-        return (new Response())->status($statusCode)->json($payload);
+        return (new Response())->errorPlain($statusCode, $message, $extra);
     }
 }

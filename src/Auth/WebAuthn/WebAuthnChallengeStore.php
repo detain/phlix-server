@@ -170,10 +170,20 @@ final class WebAuthnChallengeStore
 
             $this->db->commitTrans();
             return true;
-        } catch (RuntimeException $e) {
+        } catch (\Throwable $e) {
+            // Every failure shape must unwind the transaction, not just
+            // RuntimeException: an Error escaping here (engine TypeError,
+            // driver failure surfacing as Error) used to leave the BEGIN open
+            // with the FOR UPDATE row lock still held — the challenge stays
+            // un-consumable-but-present and the pooled connection carries a
+            // dangling transaction for its next borrower. Sibling
+            // QuickConnectStateStore guards the same way; unlike its Throwable
+            // arm (which collapses to a safe result code), this one rethrows:
+            // consume()'s bool contract has no honest collapse — answering
+            // "invalid challenge" to a storage fault would lie to the caller.
             try {
                 $this->db->rollBackTrans();
-            } catch (RuntimeException) {
+            } catch (\Throwable) {
                 // The original failure is the reportable one; a rollback
                 // complaint after it cannot change the outcome.
             }

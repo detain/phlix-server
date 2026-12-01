@@ -41,14 +41,14 @@ use RuntimeException;
  * for PLUGIN writers; the built-in never passes through it.
  *
  * Failure contract (ruling R2 — the S87 interface, not the superseded plan
- * wording): {@see self::write()} throws. The is_writable() pre-flight throws
- * the NAMED {@see SidecarNotWritableException} carrying item id + target dir +
- * reason, and {@see MetadataWriteWorker}'s per-writer `catch (Throwable) →
- * logger->warning` makes that warning line the operator-visible status. A
- * directory not being writable is exactly the known prior failure mode (the
- * `/var/artwork` sandbox incident: media dirs are NOT in any systemd
- * `ReadWritePaths` list), hence the remediation hint inside the exception
- * message.
+ * wording): {@see self::write()} throws. The is_writable() pre-flight and an
+ * oversize image source throw the NAMED {@see SidecarNotWritableException}
+ * carrying item id + refused path + reason, and {@see MetadataWriteWorker}'s
+ * per-writer `catch (Throwable) → logger->warning` makes that warning line the
+ * operator-visible status. A directory not being writable is exactly the known
+ * prior failure mode (the `/var/artwork` sandbox incident: media dirs are NOT
+ * in any systemd `ReadWritePaths` list), hence the remediation hint inside the
+ * exception message.
  *
  * Image sidecars are opportunistic, never invented: they are written only when
  * the bytes already exist locally — the server's own artwork cache for the
@@ -57,7 +57,12 @@ use RuntimeException;
  * `backdrop_path`. Remote TMDB paths (relative strings, URLs) and any path
  * outside the media directory resolve to "no source" and that image sidecar is
  * skipped: a sidecar writer must never become an arbitrary file-read primitive
- * driven by provider-controlled metadata.
+ * driven by provider-controlled metadata. They are also BOUNDED and STREAMED
+ * (S-server-metadata-30): a source over {@see self::MAX_SIDECAR_IMAGE_BYTES}
+ * is refused through the named taxonomy — mirroring how
+ * {@see EmbeddedMetadataWriter} refuses a symlinked media file — and the copy
+ * runs through stream_copy_to_stream into the sibling temp, never a full
+ * in-memory read of an arbitrary-sized file.
  *
  * KNOWN LIMIT: fanart has no server-side byte source today — `ArtworkStorage`
  * caches posters only, so `fanart.jpg` is written only in the media-dir-local
@@ -73,6 +78,18 @@ final class SidecarWriter implements MetadataWriterInterface
      * writer produced a sidecar (and survives tool round-trips through Kodi).
      */
     public const string GENERATOR_MARKER = 'S88SIDECARWRITERX7Q3';
+
+    /**
+     * Documented maximum for image sidecar sources (S-server-metadata-30):
+     * a poster/fanart source larger than this is REFUSED through the named
+     * {@see SidecarNotWritableException} taxonomy instead of being copied.
+     * Legitimate posters and fanart run to a few MiB even at 4K widths; past
+     * 16 MiB a "picture" is pathological input (the finding's multi-MB TIFF
+     * scenario) and does not belong beside library media. The copy itself
+     * streams (writeAtomicallyFromStream), so this cap bounds the artefact
+     * size and the induced work, not a full in-memory read of the source.
+     */
+    public const int MAX_SIDECAR_IMAGE_BYTES = 16 * 1024 * 1024;
 
     /** @var list<string> media_items.type discriminators this writer handles */
     private const SUPPORTED_TYPES = ['movie', 'episode', 'track'];
@@ -92,7 +109,8 @@ final class SidecarWriter implements MetadataWriterInterface
      * @param array<string, mixed> $canonicalMetadata The canonical metadata map (decoded `metadata_json`)
      * @param string               $mediaDir          Directory containing the media file (sidecar home)
      *
-     * @throws SidecarNotWritableException Pre-flight: target dir missing or unwritable (named, R2).
+     * @throws SidecarNotWritableException Pre-flight: target dir missing/unwritable, or an image
+     *                                     source over MAX_SIDECAR_IMAGE_BYTES (named, R2).
      * @throws RuntimeException            I/O failure mid-write (previous on-disk bytes stay intact).
      */
     public function write(MediaItem $item, array $canonicalMetadata, string $mediaDir): void
@@ -441,7 +459,29 @@ final class SidecarWriter implements MetadataWriterInterface
     }
 
     /**
-     * @throws RuntimeException Propagated from {@see self::writeAtomically()}.
+     * Copy one image sidecar from a local source — bounded and streamed
+     * (S-server-metadata-30, finding metadata-046).
+     *
+     * The size guard runs on the stat, never on the contents: an oversize
+     * source is REFUSED through the named {@see SidecarNotWritableException}
+     * taxonomy (mirroring how {@see EmbeddedMetadataWriter} refuses a
+     * symlinked media file), so the operator sees the refusal as the worker's
+     * warning line instead of the writer silently inventing or silently
+     * skipping bytes. A stat failure (the source vanished between the checks)
+     * falls back to the established opportunistic skip, exactly like the
+     * unreadable-source case.
+     *
+     * The copy itself streams into the sibling temp file, so transient memory
+     * stays O(stream buffer) for any accepted source instead of O(file size).
+     *
+     * Residual (accepted, same doctrine as the realpath jail note): the cap is
+     * a pre-check on the stat — the pump budget plus the post-copy size check
+     * in {@see self::writeAtomicallyFromStream()} bound even a source swapped
+     * or grown after the stat; an attacker who can rewrite these paths can
+     * write the sidecars directly anyway.
+     *
+     * @throws SidecarNotWritableException Oversize image source (named refusal, R2).
+     * @throws RuntimeException            Propagated from {@see self::writeAtomicallyFromStream()}.
      */
     private function writeImageSidecar(string $mediaDir, string $sidecarName, ?string $sourcePath, string $itemId): void
     {
@@ -461,12 +501,98 @@ final class SidecarWriter implements MetadataWriterInterface
             return;
         }
 
-        $bytes = file_get_contents($sourcePath);
-        if ($bytes === false) {
-            return;
+        $size = @filesize($sourcePath);
+        if ($size === false) {
+            return; // vanished between is_file() and the stat: opportunistic skip
+        }
+        if ($size > self::MAX_SIDECAR_IMAGE_BYTES) {
+            // Strict `>`: a source exactly AT the cap is within the law (pinned).
+            throw SidecarNotWritableException::oversizeImageRefused(
+                $itemId,
+                $sourcePath,
+                $size,
+                self::MAX_SIDECAR_IMAGE_BYTES,
+            );
         }
 
-        $this->writeAtomically($targetPath, $bytes, $itemId);
+        $source = @fopen($sourcePath, 'rb');
+        if ($source === false) {
+            return; // raced away between the stat and the open: opportunistic skip
+        }
+
+        try {
+            $this->writeAtomicallyFromStream($targetPath, $source, $sourcePath, $itemId);
+        } finally {
+            fclose($source);
+        }
+    }
+
+    /**
+     * Streamed sibling of {@see self::writeAtomically()} for image bytes:
+     * stream-copy into the same unique-name sibling temp, then publish with
+     * the identical rename discipline.
+     *
+     * The pump budget is ONE BYTE PAST the image cap (the estate's
+     * MAX_PACKAGE_BYTES + 1 idiom): a source that grew or was swapped after
+     * the stat guard can induce at most that much work, and the post-copy
+     * size check turns any such overshoot into the same named refusal —
+     * never a silently truncated sidecar published over good bytes.
+     *
+     * @param resource $source     readable binary stream at offset 0
+     * @param string   $sourcePath the file being copied (for the refusal status)
+     *
+     * @throws SidecarNotWritableException Source overshot the cap mid-copy.
+     * @throws RuntimeException            On any I/O failure (temp cleaned up first).
+     */
+    private function writeAtomicallyFromStream(string $targetPath, $source, string $sourcePath, string $itemId): void
+    {
+        $tempPath = $targetPath . '.phlix-tmp-' . getmypid() . '-' . uniqid('', true);
+
+        $temp = @fopen($tempPath, 'wb');
+        if ($temp === false) {
+            throw new RuntimeException(sprintf(
+                'SidecarWriter: could not open temp sidecar for item %s [%s]',
+                $itemId,
+                $targetPath,
+            ));
+        }
+
+        if (@stream_copy_to_stream($source, $temp, self::MAX_SIDECAR_IMAGE_BYTES + 1) === false) {
+            fclose($temp);
+            @unlink($tempPath);
+            throw new RuntimeException(sprintf(
+                'SidecarWriter: could not write temp sidecar for item %s [%s]',
+                $itemId,
+                $targetPath,
+            ));
+        }
+
+        fflush($temp);
+        fclose($temp);
+
+        $copied = @filesize($tempPath);
+        if ($copied === false || $copied > self::MAX_SIDECAR_IMAGE_BYTES) {
+            @unlink($tempPath);
+            throw SidecarNotWritableException::oversizeImageRefused(
+                $itemId,
+                $sourcePath,
+                $copied === false ? self::MAX_SIDECAR_IMAGE_BYTES + 1 : $copied,
+                self::MAX_SIDECAR_IMAGE_BYTES,
+            );
+        }
+
+        // 0644: sidecars are human-visible library files, written by a service
+        // user whose umask must not make them unreadable to the library owner.
+        @chmod($tempPath, 0644);
+
+        if (!rename($tempPath, $targetPath)) {
+            @unlink($tempPath);
+            throw new RuntimeException(sprintf(
+                'SidecarWriter: could not publish sidecar for item %s [%s]',
+                $itemId,
+                $targetPath,
+            ));
+        }
     }
 
     /**

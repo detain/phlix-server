@@ -29,6 +29,10 @@ use Workerman\MySQL\Connection;
  *    test drives the REAL {@see \Phlix\Media\Metadata\Writer\MetadataWriteWorker}
  *    and asserts the warning line + untouched prior on-disk bytes.
  *  - re-callable/idempotence and supports() coverage → their own tests.
+ *  - "oversize source refused with the documented taxonomy, copy goes through
+ *    stream_copy_to (no full slurp)" (S-server-metadata-30, finding
+ *    metadata-046) → the named-refusal leg, the at-cap boundary leg, and the
+ *    source-equality pins on the pump budget + slurp extinction.
  *
  * Every fixture is a REAL artefact written with real PHP primitives (DOM,
  * file_put_contents) into a temp dir and parsed by the real reader — no
@@ -193,6 +197,99 @@ final class SidecarWriterTest extends TestCase
         $backdropNames = array_column($images['backdrops'] ?? [], 'filename');
         $this->assertContains('poster.jpg', $posterNames);
         $this->assertContains('fanart.jpg', $backdropNames);
+    }
+
+    public function test_oversize_image_source_is_refused_through_the_named_taxonomy(): void
+    {
+        // S-server-metadata-30 (finding metadata-046): a poster/fanart source
+        // over SidecarWriter::MAX_SIDECAR_IMAGE_BYTES must REFUSE loudly
+        // through the writer's named exception vocabulary (mirroring how
+        // EmbeddedMetadataWriter refuses a symlinked media file) — the worker's
+        // per-writer catch turns the throw into the operator-visible warning.
+        // Removal-red: delete the stat guard and this leg silently copies the
+        // pathologically sized file (or slurped it whole, the old shape).
+        $dir = $this->tempDir('oversize');
+        $item = $this->movieItem($dir);
+
+        // Sparse file: the stat reports cap+1 bytes without allocating them.
+        $huge = $dir . '/huge-poster.jpg';
+        $handle = fopen($huge, 'wb');
+        self::assertIsResource($handle);
+        self::assertTrue(ftruncate($handle, SidecarWriter::MAX_SIDECAR_IMAGE_BYTES + 1));
+        fclose($handle);
+
+        $meta = $this->canonicalMovieMetadata();
+        $meta['poster_path'] = $huge;
+
+        try {
+            (new SidecarWriter())->write($item, $meta, $dir);
+            $this->fail('an oversize image source must throw the named refusal');
+        } catch (SidecarNotWritableException $e) {
+            $this->assertSame($item->id, $e->itemId);
+            $this->assertSame($huge, $e->targetDir); // the refused path rides the path slot
+            $this->assertStringContainsString((string) (SidecarWriter::MAX_SIDECAR_IMAGE_BYTES + 1), $e->getMessage());
+            $this->assertStringContainsString((string) SidecarWriter::MAX_SIDECAR_IMAGE_BYTES, $e->getMessage());
+            $this->assertStringContainsString('exceeding the', $e->getMessage());
+        }
+
+        // The NFO shipped BEFORE the image stage (the refusal is not an
+        // all-or-nothing abort of the whole write — it is the sidecar copy
+        // that is refused); the refused sidecar does not exist, and the
+        // interface contract keeps prior bytes + zero temp residue.
+        $this->assertFileExists($dir . '/Inception (2010).nfo');
+        $this->assertFileDoesNotExist($dir . '/poster.jpg');
+        $this->assertSame([], glob($dir . '/*.phlix-tmp*'));
+    }
+
+    public function test_image_source_exactly_at_the_cap_is_accepted_and_fully_copied(): void
+    {
+        // Inclusive-boundary pin (the estate's at-cap leg): a `>` flipped to
+        // `>=` reddens HERE — the refusal leg above stays green either way,
+        // but this source is exactly MAX_SIDECAR_IMAGE_BYTES, fully within the
+        // law, and must stream through to a byte-complete poster.jpg.
+        $dir = $this->tempDir('atcap');
+        $item = $this->movieItem($dir);
+
+        $exact = $dir . '/exact-poster.jpg';
+        $handle = fopen($exact, 'wb');
+        self::assertIsResource($handle);
+        self::assertTrue(ftruncate($handle, SidecarWriter::MAX_SIDECAR_IMAGE_BYTES));
+        fclose($handle);
+
+        $meta = $this->canonicalMovieMetadata();
+        $meta['poster_path'] = $exact;
+
+        (new SidecarWriter())->write($item, $meta, $dir);
+
+        $this->assertFileExists($dir . '/poster.jpg');
+        $this->assertSame(SidecarWriter::MAX_SIDECAR_IMAGE_BYTES, (int) filesize($dir . '/poster.jpg'));
+        $this->assertSame([], glob($dir . '/*.phlix-tmp*'));
+    }
+
+    public function test_image_copy_streams_the_source_and_carries_the_cap_pump_budget(): void
+    {
+        // Source-equality pins (the estate's MAX_PACKAGE_BYTES + 1 pump
+        // argument in HttpInstallerBoundedDownloadTest): the memory behavior
+        // the finding is about is invisible to every small-fixture leg, so the
+        // contract is pinned against the class source. (1) The pump's third
+        // argument is one byte past the image cap — a re-cut to an unbounded
+        // or fatter literal reddens here without needing a hostile fixture;
+        // (2) the slurp is extinct — the class carries NO file_get_contents
+        // call site, so a reintroduced full read cannot silently return.
+        $file = (new \ReflectionClass(SidecarWriter::class))->getFileName();
+        self::assertIsString($file);
+        $source = (string) file_get_contents($file);
+
+        $this->assertSame(
+            1,
+            preg_match('/stream_copy_to_stream\(\$source, \$temp, self::MAX_SIDECAR_IMAGE_BYTES \+ 1\)/', $source),
+            'the sidecar image pump must carry the MAX_SIDECAR_IMAGE_BYTES + 1 byte budget',
+        );
+        $this->assertSame(
+            0,
+            preg_match('/\bfile_get_contents\s*\(/', $source),
+            'the sidecar writer must never read a source image fully into memory',
+        );
     }
 
     public function test_remote_artwork_paths_are_never_written_and_never_throw(): void

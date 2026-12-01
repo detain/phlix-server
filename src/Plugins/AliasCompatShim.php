@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Phlix media server component: =>.
+ * Phlix media server component: Plugins Compat Aliases.
  *
  * @copyright 2026 Joe Huss <detain@interserver.net>
  * @license   MPL-2.0

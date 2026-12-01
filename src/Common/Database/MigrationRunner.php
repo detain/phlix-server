@@ -236,8 +236,10 @@ final class MigrationRunner
      *     with the expected definition, which this runner deliberately does not
      *     do. The cost of leaving them out is known and accepted: a genuinely
      *     replayed `ALTER TABLE … ADD CONSTRAINT` exits 1. No file in
-     *     `migrations/` does that today (the full 100-file replay exits 0), and
-     *     a migration author must guard the `ADD CONSTRAINT` — check
+     *     `migrations/` does that today — re-confirmed 2026-12-01 on the full
+     *     130-file set (ledger-wiped replay against a migrated schema: exit 0,
+     *     zero warnings; the earlier 100-file-era measurement likewise exited
+     *     0) — and a migration author must guard the `ADD CONSTRAINT` — check
      *     `information_schema`, or `DROP … IF EXISTS` first.
      *
      * Other replay shapes outside this set — `1051` unknown table on a bare
@@ -528,8 +530,10 @@ final class MigrationRunner
      * ⚠ The obvious guard — "say it only when `applied` is empty" — does NOT
      * work, and measuring beats assuming: `applied` lists files whose
      * statements were ATTEMPTED, and the connection is resolved lazily per
-     * statement, so `DB_PORT=33999` against the real migration set produces
-     * `229 error(s) in 100 file(s) attempted`, not zero. The empty case is
+     * statement, so `DB_PORT=33999` against the migration set produces error
+     * counts, not zero — `442 error(s) in 130 file(s) attempted` on the
+     * 130-file set (re-measured 2026-12-01), `229 error(s) in 100 file(s)
+     * attempted` on the earlier 100-file-era set. The empty case is
      * still special-cased (it is unambiguous), but for everything else this
      * method states only what it can verify and then tells the operator how to
      * tell the two situations apart, rather than picking one for them.
@@ -747,8 +751,12 @@ final class MigrationRunner
      *     than assumed: `Connection::query()` does `$query = trim($query)` and
      *     assigns that to `$lastSql`, and {@see splitStatements()} already
      *     `trim()`s every statement it yields, so the two are byte-identical.
-     *     Confirmed by execution over the real 100-file migration set (all 99
-     *     idempotent notes took this route; the fallback fired 0 times).
+     *     Confirmed by execution over the real migration set: the 100-file-era
+     *     measurement saw all 99 idempotent notes take this route with the
+     *     fallback firing 0 times; on 2026-12-01 the full 130-file replay
+     *     classified all 114 idempotent notes correctly (exit 0, zero
+     *     warnings — a misclassification would have surfaced as an error and
+     *     exit 1).
      *     Everything after the prefix is the driver's own text — no delimiter
      *     is left for a payload to forge.
      *  2. **Fallback: last `SQLSTATE[`.** Used when no statement was supplied,

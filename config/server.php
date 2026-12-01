@@ -314,7 +314,7 @@ return [
 
     // SV-4.15 (HIGH fix): trusted-proxy set used to derive the REAL client IP for
     // rate-limit keys from X-Forwarded-For / X-Real-IP. The shipped nginx +
-    // HAProxy front Phlix over loopback (nginx -> 127.0.0.1:8080, HAProxy ->
+    // HAProxy front Phlix over loopback (nginx -> 127.0.0.1:8096, HAProxy ->
     // 127.0.0.1:8097) and APPEND the connecting address to XFF, so the DEFAULT
     // trusted set is LOOPBACK ONLY: TrustedProxyResolver then walks XFF
     // right-to-left past the loopback hop and returns the first untrusted entry

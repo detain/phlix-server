@@ -561,7 +561,15 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // — the real-MySQL both-arms (legacy vs row-alias) parity leg that gates the
     // shared UpsertSyntax kernel adoption; it declares `use UsesScratchDatabase;`.
     // Measured from the phpunit red (85), not predicted.
-    private const EXPECTED_ADOPTERS = 85;
+    // 85→86 by the audiobook progress transactional merge (S-server-library-16,
+    // 2026-12-01, this commit): +tests/Integration/Media/Library/
+    // AudiobookProgressStoreLockRaceRealDbTest.php — the real-MySQL two-connection
+    // blocking proof for the phlix-server-library-032 cure (the second mark
+    // stalls with 1205 on the FOR UPDATE row lock, and both completions survive
+    // the interleave) over throwaway phlix_srvlib16_* databases; it declares
+    // `use UsesScratchDatabase;`.
+    // Measured from the phpunit red (86), not predicted.
+    private const EXPECTED_ADOPTERS = 86;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

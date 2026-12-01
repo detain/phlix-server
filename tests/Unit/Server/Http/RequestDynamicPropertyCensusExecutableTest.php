@@ -1476,7 +1476,25 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   the three lost SH-007-era guard rows, two of which cite pre-existing
     //   tests). File-count only (2209 → 2210, measured red-first in
     //   FORKINV-census-red.log, sole failure; zero $request-> line moved).
-    private const EXPECTED_PHP_FILES = 2210;
+    // Staircase continued -- S-server-library-16 (2026-12-01). +1 mine:
+    //   tests/Integration/Media/Library/AudiobookProgressStoreLockRaceRealDbTest.php
+    //   (two-connection real-MySQL proof that the FOR UPDATE row lock
+    //   serializes concurrent-device audiobook chapter completions;
+    //   srvlib16 scratch DBs). +5 attributed foreign delta, landed after
+    //   W3-FORKINVENTORY without a rotation: a8c7167f ProtocolSyncFrameRate-
+    //   Test, 6d7840dc FuzzyMatcherTest, 6622b68e ProfileTagServiceWrite-
+    //   ResultTest, f6b55ff8 ArtworkProviderPathGuardTest, 5a396c76
+    //   WebAuthnChallengeStoreTest -- the file-count leg was already red at
+    //   this lane's arrival (2218 disk-walk vs 2210, sole failure; reads/
+    //   writes legs held). Pinned to the TRACKED-set count at this commit
+    //   (git ls-files '*.php' = 2215 now; +1 mine = 2216; a clean CI
+    //   checkout enumerates exactly this). The shared working tree's disk
+    //   walk transiently shows 2218: foreign untracked LiveTv WIP
+    //   (src/LiveTv/StreamUrlScrubber.php, tests/Unit/LiveTv/
+    //   StreamUrlScrubberTest.php) -- that inflation is not baked in here
+    //   (SRV-4.1 law). Reads/writes denominators untouched: this commit
+    //   moves no $request-> line (2210 -> 2216).
+    private const EXPECTED_PHP_FILES = 2216;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

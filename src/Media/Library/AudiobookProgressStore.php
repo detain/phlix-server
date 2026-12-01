@@ -13,6 +13,7 @@ namespace Phlix\Media\Library;
 
 use Phlix\Common\Util\RowMap;
 use Phlix\Shared\Database\UpsertSyntax;
+use Throwable;
 use Workerman\MySQL\Connection;
 
 /**
@@ -56,6 +57,44 @@ class AudiobookProgressStore
             [$user_id, $audiobook_id]
         );
 
+        return $this->rowToProgress($result, $user_id, $audiobook_id);
+    }
+
+    /**
+     * Reads the progress row holding a `FOR UPDATE` row lock.
+     *
+     * Part of the estate's concurrent-blob protocol: the caller must already
+     * sit inside a transaction, because the lock's life is the transaction's
+     * — it is what makes the read-merge-write window exclusive. A locked
+     * SELECT that finds no row takes a gap lock, not a row lock, so racing
+     * first-marks of the same fresh key can deadlock (1213); the loser aborts
+     * honestly and retries — the B2 settings-lock posture, documented in
+     * {@see \Phlix\Admin\SettingsRepository}.
+     *
+     * @param string $user_id The user's unique identifier
+     * @param string $audiobook_id The audiobook's unique identifier
+     * @return AudiobookProgress|null Progress instance or null if not found
+     */
+    private function getProgressForUpdate(string $user_id, string $audiobook_id): ?AudiobookProgress
+    {
+        $result = $this->db->query(
+            "SELECT * FROM audiobook_progress WHERE user_id = ? AND audiobook_id = ? FOR UPDATE",
+            [$user_id, $audiobook_id]
+        );
+
+        return $this->rowToProgress($result, $user_id, $audiobook_id);
+    }
+
+    /**
+     * Parses a progress SELECT result into the value object.
+     *
+     * @param mixed $result Raw result of a progress SELECT (locked or plain).
+     * @param string $user_id The user's unique identifier
+     * @param string $audiobook_id The audiobook's unique identifier
+     * @return AudiobookProgress|null Null when the row is absent
+     */
+    private function rowToProgress(mixed $result, string $user_id, string $audiobook_id): ?AudiobookProgress
+    {
         if (!is_array($result) || !isset($result[0]) || !is_array($result[0])) {
             return null;
         }
@@ -138,6 +177,16 @@ class AudiobookProgressStore
     /**
      * Marks a chapter as complete for a user/audiobook.
      *
+     * The completion is a read-modify-write over the completed_chapters blob,
+     * so the merge runs inside the estate's concurrent-blob protocol: BEGIN +
+     * SELECT ... FOR UPDATE serializes two devices finishing different
+     * chapters at the same time (phlix-server-library-032). Without the lock
+     * the last writer's blob clobbered the other device's completion; with it
+     * the second writer blocks at the locked read, re-reads the committed
+     * blob after the first commits, and both completions survive. A failure
+     * anywhere in the window rolls the whole mark back and rethrows — no
+     * half-merged blob is ever left committed.
+     *
      * @param string $user_id The user's unique identifier
      * @param string $audiobook_id The audiobook's unique identifier
      * @param int $chapter_index The chapter index that was completed
@@ -145,25 +194,33 @@ class AudiobookProgressStore
      */
     public function markChapterComplete(string $user_id, string $audiobook_id, int $chapter_index): void
     {
-        $progress = $this->getProgress($user_id, $audiobook_id);
+        $this->db->beginTrans();
 
-        if ($progress === null) {
-            $progress = AudiobookProgress::fresh($audiobook_id, $user_id);
+        try {
+            $progress = $this->getProgressForUpdate($user_id, $audiobook_id);
+
+            if ($progress === null) {
+                $progress = AudiobookProgress::fresh($audiobook_id, $user_id);
+            }
+
+            $completedChapters = $progress->completed_chapters;
+            $completedChapters[$chapter_index] = $progress->position_ms;
+
+            $newProgress = new AudiobookProgress(
+                $progress->audiobook_id,
+                $progress->user_id,
+                $progress->position_ms,
+                $progress->current_chapter_index,
+                $completedChapters,
+                $progress->percent_complete,
+                time()
+            );
+
+            $this->saveProgress($newProgress);
+            $this->db->commitTrans();
+        } catch (Throwable $e) {
+            $this->db->rollBackTrans();
+            throw $e;
         }
-
-        $completedChapters = $progress->completed_chapters;
-        $completedChapters[$chapter_index] = $progress->position_ms;
-
-        $newProgress = new AudiobookProgress(
-            $progress->audiobook_id,
-            $progress->user_id,
-            $progress->position_ms,
-            $progress->current_chapter_index,
-            $completedChapters,
-            $progress->percent_complete,
-            time()
-        );
-
-        $this->saveProgress($newProgress);
     }
 }

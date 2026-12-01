@@ -17,7 +17,9 @@ use Phlix\Theming\ThemeMediaFinder;
  * Covers: local theme hit → stream url; Plex fallback (mocked HTTP 200) → caches
  * + returns url + is idempotent; 404/timeout → null; disabled/off config → null
  * (and no fetch); non-integer tvdb → null with no fetch; movie type never uses
- * the Plex fallback.
+ * the Plex fallback. Plus a docs-truth grep-pin (phlix-server-metadata-045):
+ * the ThemeMusic sources never advertise the forbidden catch-all coroutine
+ * hook mask, and the fetcher cites the curated allowlist as its basis.
  */
 final class ThemeMusicResolverTest extends TestCase
 {
@@ -289,5 +291,40 @@ final class ThemeMusicResolverTest extends TestCase
         );
 
         $this->assertNull($resolver->resolveForItem(['type' => 'series', 'tvdb_id' => 81797]));
+    }
+
+    /**
+     * Docs-truth grep-pin (phlix-server-metadata-045). The coroutine safety of
+     * {@see \Phlix\Media\Metadata\ThemeMusic\StreamThemeMusicFetcher} comes
+     * from {@see \Phlix\Server\Runtime\SwooleRuntime}'s curated network+sleep
+     * hook allowlist — the catch-all mask is deliberately never enabled (it
+     * crashed workers with general-protection faults in swoole.so). This pins
+     * that no ThemeMusic source re-advertises the catch-all mask, and that the
+     * fetcher cites the true allowlist basis.
+     */
+    public function testTheFetcherCitesTheCuratedHookAllowlistNotTheCatchAllMask(): void
+    {
+        $themeMusicDir = dirname(__DIR__, 5) . '/src/Media/Metadata/ThemeMusic';
+        $forbiddenClaim = 'SWOOLE_HOOK_ALL';
+
+        $advertising = [];
+        foreach (glob($themeMusicDir . '/*.php') ?: [] as $source) {
+            if (str_contains((string) file_get_contents($source), $forbiddenClaim)) {
+                $advertising[] = basename($source);
+            }
+        }
+        $this->assertSame(
+            [],
+            $advertising,
+            'ThemeMusic sources must never cite the catch-all coroutine hook mask; '
+            . 'the shipped mask is the curated network+sleep allowlist.'
+        );
+
+        $fetcher = (string) file_get_contents($themeMusicDir . '/StreamThemeMusicFetcher.php');
+        $this->assertStringContainsString(
+            'SAFE_HOOK_NAMES',
+            $fetcher,
+            'the fetcher must cite the curated hook-allowlist basis for its coroutine safety'
+        );
     }
 }

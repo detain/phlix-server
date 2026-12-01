@@ -20,9 +20,16 @@ use Phlix\Common\Logger\StructuredLogger;
  *
  * Mirrors {@see \Phlix\Media\Metadata\MetadataHttpClient}'s outbound approach:
  * a `file_get_contents()` GET over a verified-TLS stream context. Under the
- * server's Swoole runtime the `file_get_contents` call is transparently
- * non-blocking (SWOOLE_HOOK_ALL), so this stays coroutine-friendly without a
- * bespoke async client. The HTTP status line is read from `$http_response_header`
+ * server's Swoole runtime that call is transparently non-blocking — but NOT
+ * because every native call is hooked: the shipped mask is
+ * {@see \Phlix\Server\Runtime\SwooleRuntime}'s curated `SAFE_HOOK_NAMES`
+ * allowlist (network + sleep hooks only; the catch-all mask crashed workers
+ * with general-protection faults in swoole.so and is deliberately never
+ * enabled). The allowlist does carry the TCP, SSL/TLS and stream-function
+ * bits a network GET runs on, so this stays coroutine-friendly without a
+ * bespoke async client — while local file IO stays ordinary blocking I/O by
+ * that same design, and an operator override of `coroutine.hook_flags` can
+ * change the mask. The HTTP status line is read from `$http_response_header`
  * (populated by the stream wrapper) so a `404` / `500` is treated as "no theme"
  * rather than caching an error page.
  *

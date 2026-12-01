@@ -18,15 +18,29 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Input\StreamableInputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Throwable;
 
+use function file_get_contents;
+use function is_file;
+use function is_resource;
+use function is_readable;
+use function is_string;
+use function rtrim;
+use function stream_get_contents;
+
 /**
- * `user:reset-password {user} [--password=]` — reset a user's password.
+ * `user:reset-password {user} [--password= | --password-file=]` — reset a user's password.
  *
  * Resolves the user via {@see UserRepository::findByUsername()}, falling back
  * to {@see UserRepository::findByEmail()}. When `--password` is supplied it is
  * used verbatim; otherwise a strong random password is generated and printed.
+ *
+ * SH-032 parity with {@see UserCreateCommand}: `--password=` stays supported but
+ * lands the plain secret in shell history and every local `ps`/`/proc/<pid>/cmdline`
+ * reader; `--password-file=` (or `--password-file=-` to read a pipe/stdin) keeps
+ * it off argv. An explicit non-empty `--password` wins over the file form.
  * The password is then stored via {@see UserRepository::update()}, which
  * Argon2ID-hashes it and stamps `tokens_not_valid_after` (revoking every live
  * session), and the force-change latch is lifted via
@@ -56,7 +70,8 @@ final class UserResetPasswordCommand extends Command
     }
 
     /**
-     * Declare the required `user` argument and optional `--password` option.
+     * Declare the required `user` argument and the optional `--password` /
+     * `--password-file` options.
      */
     protected function configure(): void
     {
@@ -65,16 +80,26 @@ final class UserResetPasswordCommand extends Command
             'password',
             null,
             InputOption::VALUE_REQUIRED,
-            'The new password (a strong random one is generated and printed when omitted)'
+            'The new password (a strong random one is generated and printed when omitted).'
+            . ' Visible to shell history and ps — prefer --password-file= for anything but'
+            . ' throwaway local accounts'
+        );
+        $this->addOption(
+            'password-file',
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Read the password from this file instead of argv ("-" = stdin). A trailing'
+            . ' newline is trimmed. An explicit non-empty --password wins'
         );
     }
 
     /**
      * Reset the resolved user's password.
      *
-     * @return int {@see Command::SUCCESS} (0) on a successful reset, or
-     *         {@see Command::FAILURE} (1) when the user cannot be found, the
-     *         row lacks a usable id, or the update throws.
+     * @return int {@see Command::INVALID} (2) when `--password-file` cannot be
+     *         read or yields an empty password; {@see Command::SUCCESS} (0) on a
+     *         successful reset; or {@see Command::FAILURE} (1) when the user
+     *         cannot be found, the row lacks a usable id, or the update throws.
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
@@ -102,13 +127,33 @@ final class UserResetPasswordCommand extends Command
                 return Command::FAILURE;
             }
 
-            $passwordOption = $input->getOption('password');
-            if (is_string($passwordOption) && $passwordOption !== '') {
-                $password = $passwordOption;
-                $generated = false;
-            } else {
-                $password = Token::resetToken();
-                $generated = true;
+            // SH-032 parity with user:create: a non-empty explicit --password
+            // wins; otherwise the secret may arrive through the file/stdin seam
+            // so it never touches argv; with neither, a strong password is
+            // generated and printed.
+            $password = self::stringOption($input, 'password');
+            $passwordFile = self::stringOption($input, 'password-file');
+            $generated = false;
+            if ($password === '') {
+                if ($passwordFile === '') {
+                    $password = Token::resetToken();
+                    $generated = true;
+                } else {
+                    $fromFile = self::passwordFromFile($input, $passwordFile);
+                    if ($fromFile === null) {
+                        $output->writeln('<error>Cannot read --password-file: ' . $passwordFile . '</error>');
+
+                        return Command::INVALID;
+                    }
+
+                    if ($fromFile === '') {
+                        $output->writeln('<error>Password from --password-file is empty.</error>');
+
+                        return Command::INVALID;
+                    }
+
+                    $password = $fromFile;
+                }
             }
 
             $repository->update($id, ['password' => $password]);
@@ -131,5 +176,41 @@ final class UserResetPasswordCommand extends Command
         }
 
         return Command::SUCCESS;
+    }
+
+    /**
+     * Read the secret from a file (or stdin for "-"), trimming one trailing
+     * newline pair so a saved `echo >file` password is byte-correct. Null when
+     * the source is unreadable — the caller renders the operator-facing error.
+     */
+    private static function passwordFromFile(InputInterface $input, string $path): ?string
+    {
+        if ($path === '-') {
+            $stream = $input instanceof StreamableInputInterface ? $input->getStream() : null;
+            if (is_resource($stream)) {
+                $data = stream_get_contents($stream);
+
+                return $data === false ? null : rtrim($data, "\r\n");
+            }
+
+            $data = @file_get_contents('php://stdin');
+
+            return $data === false ? null : rtrim($data, "\r\n");
+        }
+
+        if (!is_file($path) || !is_readable($path)) {
+            return null;
+        }
+
+        $data = @file_get_contents($path);
+
+        return $data === false ? null : rtrim($data, "\r\n");
+    }
+
+    private static function stringOption(InputInterface $input, string $name): string
+    {
+        $value = $input->getOption($name);
+
+        return is_string($value) ? $value : '';
     }
 }

@@ -9,6 +9,8 @@ use Phlix\Console\Commands\UserResetPasswordCommand;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Tester\CommandTester;
 
 class UserResetPasswordCommandTest extends TestCase
@@ -184,5 +186,144 @@ class UserResetPasswordCommandTest extends TestCase
 
         $this->assertSame(Command::FAILURE, $exitCode);
         $this->assertStringContainsString('Password reset failed: database is down', $tester->getDisplay());
+    }
+
+    // -----------------------------------------------------------------
+    // SH-032 parity with user:create: --password-file keeps the secret off
+    // argv (shell history and /proc/<pid>/cmdline are world-readable on
+    // shared hosts).
+    // -----------------------------------------------------------------
+
+    public function testPasswordFileIsReadAndTrimmedOfTrailingNewlines(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'phlix-pwfile-');
+        self::assertIsString($path);
+        file_put_contents($path, "s3cret-from-file\r\n");
+
+        try {
+            $repository = $this->createMock(UserRepository::class);
+            $repository->method('findByUsername')->willReturn(['id' => 'user-1', 'username' => 'alice']);
+            $repository->expects($this->once())
+                ->method('update')
+                ->with('user-1', ['password' => 's3cret-from-file']);
+            $repository->expects($this->once())
+                ->method('setMustChangePassword')
+                ->with('user-1', false);
+
+            $tester = $this->tester($repository);
+            $exitCode = $tester->execute(['user' => 'alice', '--password-file' => $path]);
+
+            $this->assertSame(Command::SUCCESS, $exitCode);
+            $display = $tester->getDisplay();
+            $this->assertStringContainsString('Password reset for user "alice".', $display);
+            // The secret never echoes back (and the generated form stays silent).
+            $this->assertStringNotContainsString('s3cret-from-file', $display);
+            $this->assertStringNotContainsString('Generated password:', $display);
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function testPasswordFileDashReadsStdinStream(): void
+    {
+        // CommandTester builds its own ArrayInput internally and cannot
+        // pre-seed the input stream, so this leg drives the command directly
+        // with a StreamableInputInterface (the real bin/phlix posture: stdin).
+        $stream = fopen('php://temp', 'r+');
+        self::assertIsResource($stream);
+        fwrite($stream, "stream-s3cret\n");
+        rewind($stream);
+
+        $repository = $this->createMock(UserRepository::class);
+        $repository->method('findByUsername')->willReturn(['id' => 'user-2', 'username' => 'bob']);
+        $repository->expects($this->once())
+            ->method('update')
+            ->with('user-2', ['password' => 'stream-s3cret']);
+        $repository->expects($this->once())
+            ->method('setMustChangePassword')
+            ->with('user-2', false);
+
+        $application = new Application();
+        $application->add(new UserResetPasswordCommand(static fn(): UserRepository => $repository));
+        $input = new ArrayInput(['user' => 'bob', '--password-file' => '-']);
+        $input->setStream($stream);
+
+        $exitCode = $application->find('user:reset-password')->run($input, new BufferedOutput());
+
+        $this->assertSame(Command::SUCCESS, $exitCode);
+        fclose($stream);
+    }
+
+    public function testExplicitPasswordWinsOverPasswordFile(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'phlix-pwfile-');
+        self::assertIsString($path);
+        file_put_contents($path, "ignored-from-file\n");
+
+        try {
+            $repository = $this->createMock(UserRepository::class);
+            $repository->method('findByUsername')->willReturn(['id' => 'user-3']);
+            $repository->expects($this->once())
+                ->method('update')
+                ->with('user-3', ['password' => 'Passw0rd!']);
+            $repository->expects($this->once())
+                ->method('setMustChangePassword')
+                ->with('user-3', false);
+
+            $tester = $this->tester($repository);
+            $exitCode = $tester->execute([
+                'user' => 'carol',
+                '--password' => 'Passw0rd!',
+                '--password-file' => $path,
+            ]);
+
+            $this->assertSame(Command::SUCCESS, $exitCode);
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function testUnreadablePasswordFileIsInvalid(): void
+    {
+        $repository = $this->createMock(UserRepository::class);
+        $repository->method('findByUsername')->willReturn(['id' => 'user-4']);
+        $repository->expects($this->never())->method('update');
+        $repository->expects($this->never())->method('setMustChangePassword');
+
+        $tester = $this->tester($repository);
+        $exitCode = $tester->execute([
+            'user' => 'dave',
+            '--password-file' => '/definitely/not/a/real/phlix-password-file',
+        ]);
+
+        $this->assertSame(Command::INVALID, $exitCode);
+        $display = $tester->getDisplay();
+        $this->assertStringContainsString('Cannot read --password-file', $display);
+        // The refusal must not fall through to the generated-password path.
+        $this->assertStringNotContainsString('Generated password:', $display);
+    }
+
+    public function testEmptyPasswordFileIsInvalid(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'phlix-pwfile-');
+        self::assertIsString($path);
+        file_put_contents($path, "\n");
+
+        try {
+            $repository = $this->createMock(UserRepository::class);
+            $repository->method('findByUsername')->willReturn(['id' => 'user-5']);
+            $repository->expects($this->never())->method('update');
+            $repository->expects($this->never())->method('setMustChangePassword');
+
+            $tester = $this->tester($repository);
+            $exitCode = $tester->execute(['user' => 'erin', '--password-file' => $path]);
+
+            $this->assertSame(Command::INVALID, $exitCode);
+            $display = $tester->getDisplay();
+            $this->assertStringContainsString('Password from --password-file is empty.', $display);
+            $this->assertStringNotContainsString('Generated password:', $display);
+        } finally {
+            @unlink($path);
+        }
     }
 }

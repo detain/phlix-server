@@ -1899,7 +1899,7 @@ User commands accept a username or an email wherever `<user>` appears.
 | `user:list` | `--status=pending\|active\|disabled`, `--json` | List accounts, optionally one status cohort |
 | `user:create` | `<username>`; `--email=`, a password via `--password=` or `--password-file=` (`-` = stdin; one is required), `--display-name=`, `--json` | Create an account (username 3–50 chars; password Argon2ID-hashed at rest). Prefer `--password-file=-` — an explicit `--password=` lands in shell history and `/proc/<pid>/cmdline`; a non-empty `--password=` wins over the file form. There is no admin flag — promote afterwards |
 | `user:promote` | `<user>`; `--revoke`, `--json` | Toggle the admin flag (`--revoke` demotes; the last admin cannot be demoted) |
-| `user:reset-password` | `<user>`; `--password=` | Reset an account's password; prints a strong generated one when `--password` is omitted. Writes the password **hash**, stamps `tokens_not_valid_after` (every live session's tokens are revoked with the write), and clears `must_change_password` — one run is the full escape hatch from the admin force-change (see *Locked by the admin `reset-password` endpoint* below) |
+| `user:reset-password` | `<user>`; a password via `--password=` or `--password-file=` (`-` = stdin) | Reset an account's password; prints a strong generated one when neither flag supplies it. Prefer `--password-file=-` — an explicit `--password=` lands in shell history and `/proc/<pid>/cmdline`; a non-empty `--password=` wins over the file form. Writes the password **hash**, stamps `tokens_not_valid_after` (every live session's tokens are revoked with the write), and clears `must_change_password` — one run is the full escape hatch from the admin force-change (see *Locked by the admin `reset-password` endpoint* below) |
 | `user:approve` | `<user>`; `--json` | Move a pending account to `active` |
 | `user:reject` | `<user>`; `--json` | Reject a still-pending signup (hard delete) |
 | `user:disable` | `<user>`; `--json` | Disable an account (last admin is protected) |
@@ -1925,11 +1925,12 @@ talks to the database directly, so it works when web login does not.
 ```bash
 php bin/phlix user:reset-password admin            # generates and prints a new password
 php bin/phlix user:reset-password admin --password='pick-one'
+echo 'pick-one' | php bin/phlix user:reset-password admin --password-file=-
 ```
 
-Prefer the generated form. An explicit `--password='…'` lands in shell history and is
-readable by every local `/proc/<pid>/cmdline` reader until the process exits — the same
-reason `user:create` accepts `--password-file=-` (stdin).
+Prefer the generated form or `--password-file=-` (stdin). An explicit `--password='…'`
+lands in shell history and is readable by every local `/proc/<pid>/cmdline` reader until
+the process exits — the same reason `user:create` accepts `--password-file=-`.
 
 The reset re-hashes through the same `UserRepository` write path the HTTP admin surface
 uses — and, like every password write on that path, it stamps `tokens_not_valid_after`, so the

@@ -581,6 +581,10 @@ class AvTransport
 
     /**
      * Get the SCPD (Service Description) for AVTransport service.
+     *
+     * Every state variable carries sendEvents="no": GENA eventing is not
+     * implemented (DlnaRoutes::NO_EVENTING advertises an empty eventSubURL),
+     * so the SCPD must not promise NOTIFY pushes that can never arrive.
      */
     public function getScpdXml(): string
     {
@@ -913,7 +917,7 @@ class AvTransport
         </action>
     </actionList>
     <serviceStateTable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>TransportState</name>
             <dataType>string</dataType>
             <allowedValueList>
@@ -926,7 +930,7 @@ class AvTransport
                 <allowedValue>NO_MEDIA_PRESENT</allowedValue>
             </allowedValueList>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>TransportStatus</name>
             <dataType>string</dataType>
             <allowedValueList>
@@ -934,7 +938,7 @@ class AvTransport
                 <allowedValue>ERROR</allowedValue>
             </allowedValueList>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>PlaybackStorageMedium</name>
             <dataType>string</dataType>
             <allowedValueList>
@@ -943,7 +947,7 @@ class AvTransport
                 <allowedValue>USB</allowedValue>
             </allowedValueList>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>CurrentPlayMode</name>
             <dataType>string</dataType>
             <allowedValueList>
@@ -955,7 +959,7 @@ class AvTransport
                 <allowedValue>DIRECT_1</allowedValue>
             </allowedValueList>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>CurrentSpeed</name>
             <dataType>string</dataType>
         </stateVariable>
@@ -975,19 +979,19 @@ class AvTransport
             <name>CurrentTrackMetaData</name>
             <dataType>string</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>AVTransportURI</name>
             <dataType>string</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>AVTransportURIMetaData</name>
             <dataType>string</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>NextAVTransportURI</name>
             <dataType>string</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>NextAVTransportURIMetaData</name>
             <dataType>string</dataType>
         </stateVariable>
@@ -995,11 +999,11 @@ class AvTransport
             <name>NumberOfTracks</name>
             <dataType>ui4</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>RelativeTimePosition</name>
             <dataType>string</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>AbsoluteTimePosition</name>
             <dataType>string</dataType>
         </stateVariable>
@@ -1011,7 +1015,7 @@ class AvTransport
             <name>AbsoluteCounterPosition</name>
             <dataType>i4</dataType>
         </stateVariable>
-        <stateVariable sendEvents="yes">
+        <stateVariable sendEvents="no">
             <name>CurrentTransportActions</name>
             <dataType>string</dataType>
         </stateVariable>

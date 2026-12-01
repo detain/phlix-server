@@ -262,6 +262,18 @@ class AvTransportTest extends TestCase
         $this->assertStringContainsString('Seek', $scpd);
     }
 
+    public function testScpdStateVariablesDoNotAdvertiseEventing(): void
+    {
+        $scpd = $this->avTransport->getScpdXml();
+
+        // GENA eventing is not implemented anywhere (DlnaRoutes::NO_EVENTING
+        // advertises an empty eventSubURL), so no state variable may claim
+        // sendEvents="yes" — a control point that subscribed on the strength
+        // of the SCPD would wait forever for the first NOTIFY.
+        $this->assertStringNotContainsString('sendEvents="yes"', $scpd);
+        $this->assertStringContainsString('<stateVariable sendEvents="no">', $scpd);
+    }
+
     public function testPlaySpeed(): void
     {
         $this->avTransport->setAvTransportUri(0, 'http://example.com/media.mp4');

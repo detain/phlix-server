@@ -154,19 +154,24 @@ class DlnaDevice
                 'DirectContentAccess' => true,
             ];
         } elseif ($this->deviceType === self::TYPE_RENDERER) {
+            // Eventing follows the same honest signal as the ContentDirectory
+            // side above (see DlnaRoutes::NO_EVENTING): GENA is not
+            // implemented, so these advertise an empty <eventSubURL> rather
+            // than the former event paths — dead routes that would only
+            // invite SUBSCRIBE attempts that fail.
             $this->services = [
                 self::SERVICE_AV_TRANSPORT => [
                     'serviceType' => 'urn:schemas-upnp-org:service:AVTransport:1',
                     'serviceId' => 'urn:upnp-org:serviceId:AVTransport',
                     'controlUrl' => '/ctl/AVTransport',
-                    'eventSubUrl' => '/evt/AVTransport',
+                    'eventSubUrl' => DlnaRoutes::NO_EVENTING,
                     'SCPDURL' => '/scpd/AVTransport.xml',
                 ],
                 self::SERVICE_CONNECTION_MANAGER => [
                     'serviceType' => 'urn:schemas-upnp-org:service:ConnectionManager:1',
                     'serviceId' => 'urn:upnp-org:serviceId:ConnectionManager',
                     'controlUrl' => '/ctl/ConnectionManager',
-                    'eventSubUrl' => '/evt/ConnectionManager',
+                    'eventSubUrl' => DlnaRoutes::NO_EVENTING,
                     'SCPDURL' => '/scpd/ConnectionManager.xml',
                 ],
             ];

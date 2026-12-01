@@ -42,6 +42,19 @@ final class DlnaDescriptionRoutesTest extends TestCase
         return $device->toDeviceDescriptionXml();
     }
 
+    private function rendererDescriptionXml(): string
+    {
+        $device = new DlnaDevice(
+            udn: 'uuid:phlix-renderer-test',
+            deviceType: DlnaDevice::TYPE_RENDERER,
+            friendlyName: 'Phlix Test Renderer',
+            baseUrl: '192.168.1.50',
+            port: 8096,
+        );
+
+        return $device->toDeviceDescriptionXml();
+    }
+
     /**
      * @return list<string>
      */
@@ -125,16 +138,51 @@ final class DlnaDescriptionRoutesTest extends TestCase
      * GENA eventing is not implemented. Advertising `/evt/ContentDirectory`
      * invites every control point to SUBSCRIBE against a route that does not
      * exist; UPnP provides an empty `eventSubURL` to mean "no events", which is
-     * the honest signal.
+     * the honest signal. Covers BOTH device types — the MediaRenderer service
+     * template used to advertise `/evt/AVTransport` and `/evt/ConnectionManager`
+     * (both dead paths), which the server-side-only check could not see.
      */
     public function test_eventing_is_advertised_as_unavailable(): void
     {
-        foreach ($this->tagValues($this->serverDescriptionXml(), 'eventSubURL') as $url) {
-            self::assertSame(
-                '',
-                $url,
-                'Eventing is not implemented, so eventSubURL must be empty rather than a dead path.'
-            );
+        $descriptions = [
+            'MediaServer' => $this->serverDescriptionXml(),
+            'MediaRenderer' => $this->rendererDescriptionXml(),
+        ];
+
+        foreach ($descriptions as $label => $xml) {
+            $urls = $this->tagValues($xml, 'eventSubURL');
+            self::assertNotEmpty($urls, sprintf('%s description must advertise services.', $label));
+
+            foreach ($urls as $url) {
+                self::assertSame(
+                    '',
+                    $url,
+                    sprintf(
+                        '%s: eventing is not implemented, so eventSubURL must be empty rather than a dead path.',
+                        $label
+                    )
+                );
+            }
         }
+    }
+
+    /**
+     * The renderer descriptor fixture shows the empty <eventSubURL> for both
+     * of its services, and no dead `/evt/` path survives anywhere in it.
+     *
+     * Mutation-verified: restoring `'eventSubUrl' => '/evt/AVTransport'` (or
+     * the ConnectionManager twin) in DlnaDevice::initializeServices() fails
+     * both the count pin and the not-contains pin.
+     */
+    public function test_renderer_descriptor_fixture_shows_empty_event_sub_url_for_both_services(): void
+    {
+        $xml = $this->rendererDescriptionXml();
+
+        self::assertSame(
+            2,
+            substr_count($xml, '<eventSubURL></eventSubURL>'),
+            'Both renderer services (AVTransport, ConnectionManager) must carry an empty <eventSubURL>.'
+        );
+        self::assertStringNotContainsString('/evt/', $xml);
     }
 }

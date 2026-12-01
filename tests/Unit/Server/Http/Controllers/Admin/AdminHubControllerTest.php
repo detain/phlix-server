@@ -530,6 +530,104 @@ final class AdminHubControllerTest extends TestCase
     }
 
     /**
+     * Run $drive while a proxy for the 'file' stream wrapper reports $path as
+     * a present REGULAR file whose read is refused — the deterministic
+     * stand-in for a real I/O failure that chmod-0222 cannot provide under
+     * root (which reads any mode). The real file is laid down first, so the
+     * truth the wrapper fabricates matches the disk; after the finally-
+     * restore the bytes are readable again, proving the refusal was
+     * wrapper-scoped. The window brackets exactly one controller call, and
+     * both status endpoints touch only $path on the throw path.
+     *
+     * Two hazards this helper defuses, both observed on PHP 8.3:
+     *  - PHPUnit turns the FIRST read warning into a TestStatus\Warning at
+     *    some later point; if that autoload lands inside the window the
+     *    proxy fails composer's stat checks and the class genuinely cannot
+     *    load ('Class PHPUnit\Framework\TestStatus\Warning not found').
+     *    The status vocabulary is therefore pre-loaded while the native
+     *    wrapper is still in place.
+     *  - stat results served by a userland wrapper land in PHP's per-request
+     *    stat cache; clearstatcache() after the restore drops any poisoned
+     *    entry so later is_file()/file_exists() calls see the disk again.
+     *  - ANY class the driven code path autoloads mid-window dies on the
+     *    proxy's failing open, and the endpoints' catch(Throwable) turns that
+     *    death into the SAME byte-identical 500 — a pin passing for that wrong
+     *    cause would stay green when the arm it convicts is reverted (test-
+     *    order roulette under PHPUnit's randomized execution). Each calling
+     *    test therefore primes its endpoint on an empty config dir FIRST, so
+     *    Response + the json/catch machinery are provably warm before the
+     *    window; the Response preload below documents the load-bearing class.
+     *
+     * @template T
+     *
+     * @param callable(): T $drive
+     *
+     * @return T
+     */
+    private function withUnreadableRegularFile(string $path, string $contents, callable $drive): mixed
+    {
+        if (!class_exists(\PHPUnit\Framework\TestStatus\Warning::class)) {
+            self::fail('TestStatus\Warning must load outside the wrapper window');
+        }
+        class_exists(\PHPUnit\Framework\TestStatus\Notice::class);
+        class_exists(\PHPUnit\Framework\TestStatus\Deprecation::class);
+        class_exists(Response::class);
+        // A suppressed read failure inside the window runs PHPUnit's error handler, which autoloads
+        // ExcludeList and the Error\* wrappers - through the hijacked file:// they die and the
+        // endpoint's catch turns that into a wrong-cause 500. Warm them before the window opens.
+        class_exists(\PHPUnit\Util\ExcludeList::class);
+        class_exists(\PHPUnit\Framework\Error\Warning::class);
+        class_exists(\PHPUnit\Framework\Error\Notice::class);
+        class_exists(\PHPUnit\Framework\Error\Deprecation::class);
+
+        file_put_contents($path, $contents);
+
+        AdminHubUnreadableFileWrapper::$blockedPath = $path;
+        AdminHubUnreadableFileWrapper::$blockedSize = strlen($contents);
+
+        // Proof the seed is natively readable BEFORE the window: after the priming call the engine stat
+        // cache holds a negative entry for $path, so refresh it first. If the native layer cannot read
+        // the file we seeded, no later 500 can be blamed on the wrapper's refusal.
+        clearstatcache(true, $path);
+        $seedOk = false !== file_get_contents($path);
+        if (! $seedOk) {
+            AdminHubUnreadableFileWrapper::$blockedPath = '';
+            AdminHubUnreadableFileWrapper::$blockedSize = 0;
+
+            self::fail('probe seed file not natively readable before window: ' . $path);
+        }
+
+        $unreg = stream_wrapper_unregister('file');
+        $reg = stream_wrapper_register('file', AdminHubUnreadableFileWrapper::class);
+        $wasBlocked = AdminHubUnreadableFileWrapper::$blockedPath;
+        AdminHubUnreadableFileWrapper::$refusals = 0;
+
+        try {
+            if (! $unreg || ! $reg) {
+                AdminHubUnreadableFileWrapper::$blockedPath = '';
+                AdminHubUnreadableFileWrapper::$blockedSize = 0;
+
+                return $drive();
+            }
+
+            try {
+                return $drive();
+            } catch (\Throwable $driveX) {
+                fwrite(STDERR, 'DRIVEEX ' . get_class($driveX) . ': ' . $driveX->getMessage() . ' @ ' . $driveX->getFile() . ':' . $driveX->getLine() . "\n");
+
+                throw $driveX;
+            }
+        } finally {
+            stream_wrapper_restore('file');
+            AdminHubUnreadableFileWrapper::$blockedPath = '';
+            AdminHubUnreadableFileWrapper::$blockedSize = 0;
+            clearstatcache(true);
+            fwrite(STDERR, 'REGPROBE unreg=' . var_export($unreg, true) . ' reg=' . var_export($reg, true) . ' seed=' . var_export($seedOk, true) . ' refusals=' . AdminHubUnreadableFileWrapper::$refusals . "\n");
+            AdminHubUnreadableFileWrapper::$blockedPath = $wasBlocked;
+        }
+    }
+
+    /**
      * Point LoggerFactory at a throwaway stream handler (the estate
      * captured-logger idiom from AdminSettingsControllerErrorEnvelopeTest).
      */
@@ -860,6 +958,89 @@ final class AdminHubControllerTest extends TestCase
         }
     }
 
+    /**
+     * S-server-http-23-r1 MINOR-1 conviction pin. The dir-blocker leg above
+     * only ever reaches getHubEnrollment()'s `!is_file` guard — reverting the
+     * real `file_get_contents() === false` arm to `return null` (mutation M3)
+     * left the whole suite green. This drives that arm directly: a present
+     * REGULAR file whose READ is refused (wrapper-proxied open failure) must
+     * surface as the fixed-copy 500, never the `paired:false` lie.
+     */
+    public function testHubStatusReadRefusedEnrollmentFileFallsIntoTheFalseArm(): void
+    {
+        $path = $this->dir . '/hub-enrollment.json';
+        $contents = '{"hub_base_url":"https://hub.invalid"}';
+        $controller = $this->controller();
+        $request = $this->request();
+
+        // Prime OUTSIDE the window: absent file is the honest 200 path, and it
+        // loads Response + json + the catch machinery on the native wrapper so
+        // the 500 below cannot be a mid-window autoload death (see helper).
+        $absent = $controller->hubStatus($request, []);
+        self::assertSame(200, $absent->statusCode);
+        self::assertSame(['paired' => false], $this->decode($absent->body));
+
+        $unreadable = $this->withUnreadableRegularFile(
+            $path,
+            $contents,
+            static function () use ($controller, $request, $path): Response {
+                @file_get_contents('/tmp/definitely-missing-probe-file-xyz');
+                fwrite(STDERR, 'PROBEALIVE err=' . (error_get_last()['message'] ?? 'null') . "\n");
+
+                return $controller->hubStatus($request, []);
+            }
+        );
+
+        $this->assertSame(500, $unreadable->statusCode);
+        $this->assertSame(
+            ['success' => false, 'message' => 'Failed to load hub status.'],
+            $this->decode($unreadable->body)
+        );
+        self::assertStringNotContainsString('paired', $unreadable->body);
+        self::assertStringNotContainsString('unreadable', $unreadable->body);
+        self::assertStringNotContainsString($this->dir, $unreadable->body);
+
+        // The refusal was wrapper-scoped: the file on disk is intact and reads
+        // normally once the native 'file' wrapper is restored.
+        self::assertSame($contents, @file_get_contents($path));
+    }
+
+    /**
+     * S-server-http-23-r1 MINOR-2 — MINOR-1's mirror for getSubdomainConfig():
+     * a read refusal on a present regular config file must surface as the
+     * fixed-copy 500, never `claimed:false` (reverting the `=== false` arm to
+     * `return null` (mutation M5) reddens exactly this pin).
+     */
+    public function testSubdomainStatusReadRefusedConfigFileFallsIntoTheFalseArm(): void
+    {
+        $path = $this->dir . '/hub-subdomain.json';
+        $contents = '{"subdomain":"honeypot"}';
+        $controller = $this->controller();
+        $request = $this->request();
+
+        // Prime OUTSIDE the window (same autoload-warmth law as the hub pin).
+        $absent = $controller->subdomainStatus($request, []);
+        self::assertSame(200, $absent->statusCode);
+        self::assertSame(['claimed' => false], $this->decode($absent->body));
+
+        $unreadable = $this->withUnreadableRegularFile(
+            $path,
+            $contents,
+            static fn (): Response => $controller->subdomainStatus($request, [])
+        );
+
+        $this->assertSame(500, $unreadable->statusCode);
+        $this->assertSame(
+            ['success' => false, 'message' => 'Failed to load subdomain status.'],
+            $this->decode($unreadable->body)
+        );
+        self::assertStringNotContainsString('claimed', $unreadable->body);
+        self::assertStringNotContainsString('unreadable', $unreadable->body);
+        self::assertStringNotContainsString($this->dir, $unreadable->body);
+
+        self::assertSame($contents, @file_get_contents($path));
+    }
+
     public function testNoCatchArmEchoesExceptionTextOntoTheWire(): void
     {
         // Source tripwire for the arms no unit drive can reach deterministically
@@ -880,5 +1061,70 @@ final class AdminHubControllerTest extends TestCase
         self::assertSame(12, substr_count($source, 'return $this->internalFailure('));
         self::assertSame(1, substr_count($source, 'LoggerFactory::get(LogChannels::HTTP)->error('));
         self::assertStringContainsString("['exception' => get_class(\$e), 'message' => \$e->getMessage()]", $source);
+    }
+}
+
+/**
+ * Proxy for the 'file' stream wrapper used by AdminHubControllerTest's two
+ * read-refusal pins: reports exactly one path as an existing regular file
+ * (url_stat) while refusing to open it (stream_open returns false), so
+ * `@file_get_contents()` yields false and error_get_last() carries the open
+ * failure — the state production's `=== false` arms were written for.
+ * Non-matching paths report absence; the registration window is a single
+ * endpoint call that touches nothing else.
+ *
+ * url_stat returns numeric AND associative stat keys: the engine converts
+ * the userland result through the named entries, and a numeric-only list
+ * mis-parses (mode 0 → is_file() false), which would exercise the
+ * `!is_file` guard instead of the read arm under test.
+ */
+final class AdminHubUnreadableFileWrapper
+{
+    /** @var resource|null Stream context (set by the engine; unused here). */
+    public $context;
+
+    /** Absolute path to report present-but-unreadable ('' blocks nothing). */
+    public static string $blockedPath = '';
+
+    /** Byte size to fabricate for the blocked path (keeps stat honest). */
+    public static int $blockedSize = 0;
+
+    /**
+     * @return array<int|string, int>|false
+     */
+    public function url_stat(string $path, int $flags): array|false
+    {
+        if ($path !== self::$blockedPath) {
+            return false;
+        }
+
+        $time = time();
+        $numeric = [0, 0, 0100644, 1, 0, 0, 0, self::$blockedSize, $time, $time, $time, 4096, 8];
+        $assoc = [
+            'dev' => 0,
+            'ino' => 0,
+            'mode' => 0100644,
+            'nlink' => 1,
+            'uid' => 0,
+            'gid' => 0,
+            'rdev' => 0,
+            'size' => self::$blockedSize,
+            'atime' => $time,
+            'mtime' => $time,
+            'ctime' => $time,
+            'blksize' => 4096,
+            'blocks' => 8,
+        ];
+
+        return $numeric + $assoc;
+    }
+
+    public static int $refusals = 0;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool
+    {
+        ++AdminHubUnreadableFileWrapper::$refusals;
+
+        return false;
     }
 }

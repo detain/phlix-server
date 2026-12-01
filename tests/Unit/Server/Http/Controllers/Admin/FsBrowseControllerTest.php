@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Http\Controllers\Admin;
 
+use InvalidArgumentException;
 use Phlix\Server\Http\Controllers\Admin\FsBrowseController;
 use Phlix\Server\Http\Request;
 use PHPUnit\Framework\TestCase;
@@ -16,6 +17,11 @@ use PHPUnit\Framework\TestCase;
  * here we assert the controller's directory-listing behaviour and — most
  * importantly — the path-traversal jail (`../` escape, symlink escape, and
  * non-allowed roots must all be rejected with 403).
+ *
+ * S-http-26 (phlix-server-http-030): listings are capped with a `truncated`
+ * flag — covered here via the ctor cap seam. Cap asserts never pin WHICH
+ * subset is returned (readdir order is unspecified), only count, sortedness,
+ * membership, and the flag.
  *
  * Each test runs against a real sandbox directory tree built under
  * {@see sys_get_temp_dir()} in {@see setUp()} and torn down afterwards.
@@ -66,7 +72,7 @@ final class FsBrowseControllerTest extends TestCase
 
         self::assertSame(200, $response->statusCode);
 
-        /** @var array{success: mixed, data: array{entries: list<array<string, mixed>>, path: mixed, parent: mixed}} $body */
+        /** @var array{success: mixed, data: array{entries: list<array<string, mixed>>, path: mixed, parent: mixed, truncated: mixed}} $body */
         $body = $this->decode($response->body);
         self::assertTrue($body['success']);
 
@@ -74,6 +80,9 @@ final class FsBrowseControllerTest extends TestCase
         self::assertContains('movies', $names);
         self::assertContains('tv', $names);
         self::assertNotContains('note.txt', $names);
+
+        // S-http-26: well under the default cap the listing is not truncated.
+        self::assertFalse($body['data']['truncated']);
     }
 
     public function testEmptyPathReturnsConfiguredRoots(): void
@@ -83,11 +92,14 @@ final class FsBrowseControllerTest extends TestCase
 
         self::assertSame(200, $response->statusCode);
 
-        /** @var array{success: mixed, data: array{entries: list<array<string, mixed>>, path: mixed, parent: mixed}} $body */
+        /** @var array{success: mixed, data: array{entries: list<array<string, mixed>>, path: mixed, parent: mixed, truncated: mixed}} $body */
         $body = $this->decode($response->body);
         self::assertTrue($body['success']);
         self::assertNull($body['data']['path']);
         self::assertNull($body['data']['parent']);
+
+        // S-http-26: the roots arm is construction-bounded, never truncated.
+        self::assertFalse($body['data']['truncated']);
 
         $paths = array_column($body['data']['entries'], 'path');
         self::assertSame([$this->root], $paths);
@@ -216,6 +228,143 @@ final class FsBrowseControllerTest extends TestCase
         // the nested subdir is listed among movies' entries.
         $names = array_column($body['data']['entries'], 'name');
         self::assertContains('marvel', $names);
+    }
+
+    /**
+     * S-http-26 (phlix-server-http-030) cap leg: with the seam cap below the
+     * fixture's directory count, the listing returns exactly the cap entries,
+     * is flagged `truncated`, stays name-sorted, and keeps the entry shape.
+     * readdir order is unspecified, so WHICH entries appear is deliberately
+     * not pinned.
+     */
+    public function testListingIsCappedAndFlagsTruncated(): void
+    {
+        $capped = $this->root . '/capped';
+        mkdir($capped, 0775, true);
+        $dirs = ['alpha', 'bravo', 'charlie', 'delta'];
+        foreach ($dirs as $name) {
+            mkdir($capped . '/' . $name, 0775, true);
+        }
+
+        $controller = new FsBrowseController([$this->root], 3);
+        $response   = $controller->browse($this->makeRequest($capped), []);
+
+        self::assertSame(200, $response->statusCode);
+
+        /** @var array{success: mixed, data: array{entries: list<array{name: string, path: string}>, truncated: mixed, path: mixed, parent: mixed}} $body */
+        $body = $this->decode($response->body);
+        self::assertTrue($body['success']);
+        self::assertCount(3, $body['data']['entries']);
+        self::assertTrue($body['data']['truncated'], 'entries existed past the cap');
+
+        $names = array_column($body['data']['entries'], 'name');
+        $real  = (string) realpath($capped);
+        foreach ($names as $name) {
+            self::assertContains($name, $dirs, 'returned names are the fixture directories');
+        }
+
+        $sorted = $names;
+        sort($sorted);
+        self::assertSame($sorted, $names, 'the capped subset is still name-sorted');
+
+        foreach ($body['data']['entries'] as $entry) {
+            self::assertSame($real . '/' . $entry['name'], $entry['path'], 'entry shape is unchanged by the cap');
+        }
+    }
+
+    /**
+     * S-http-26 exact-cap leg: a listing of exactly `cap` directories with no
+     * entries beyond it is complete — `truncated` must be false (the flag
+     * means "more raw entries existed past the stopping point", not "the
+     * listing happened to be cap-sized").
+     */
+    public function testExactlyCapEntriesIsNotTruncated(): void
+    {
+        $capped = $this->root . '/exact';
+        mkdir($capped, 0775, true);
+        foreach (['one', 'two', 'three'] as $name) {
+            mkdir($capped . '/' . $name, 0775, true);
+        }
+
+        $controller = new FsBrowseController([$this->root], 3);
+        $response   = $controller->browse($this->makeRequest($capped), []);
+
+        self::assertSame(200, $response->statusCode);
+
+        /** @var array{success: mixed, data: array{entries: list<array{name: string, path: string}>, truncated: mixed, path: mixed, parent: mixed}} $body */
+        $body = $this->decode($response->body);
+        self::assertTrue($body['success']);
+        self::assertCount(3, $body['data']['entries']);
+        self::assertFalse($body['data']['truncated']);
+        self::assertSame(['one', 'three', 'two'], array_column($body['data']['entries'], 'name'));
+    }
+
+    /**
+     * Parity pin for the scandir→FilesystemIterator swap: a symlink INSIDE the
+     * jail that points to a directory is listed (the old `is_dir()` arm
+     * followed links; `SplFileInfo::isDir()` does too — probed on PHP 8.3).
+     * Browsing THROUGH it stays 403 (covered by testRejectsSymlinkEscape).
+     */
+    public function testSymlinkedDirectoryIsStillListed(): void
+    {
+        if (!$this->symlinkAvailable) {
+            self::markTestSkipped('symlink() is not available on this platform.');
+        }
+
+        $controller = new FsBrowseController([$this->root]);
+        $response   = $controller->browse($this->makeRequest($this->root), []);
+
+        self::assertSame(200, $response->statusCode);
+
+        /** @var array{success: mixed, data: array{entries: list<array<string, mixed>>, path: mixed, parent: mixed, truncated: mixed}} $body */
+        $body  = $this->decode($response->body);
+        $names = array_column($body['data']['entries'], 'name');
+        self::assertContains('escape', $names, 'the pre-fix is_dir() posture listed the symlinked dir');
+    }
+
+    /**
+     * Parity pin for the `scandir() === false` arm: a directory that passes
+     * realpath/is_dir validation but cannot be OPENED for reading degrades to
+     * an empty 200 listing — it must not escalate to the 500 envelope.
+     */
+    public function testUnreadableDirectoryDegradesToEmptyListing(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('running as root: directory permissions are bypassed.');
+        }
+
+        $locked = $this->root . '/locked';
+        mkdir($locked, 0775, true);
+        mkdir($locked . '/inside', 0775, true);
+        chmod($locked, 0000);
+
+        try {
+            $controller = new FsBrowseController([$this->root]);
+            $response   = $controller->browse($this->makeRequest($locked), []);
+
+            self::assertSame(200, $response->statusCode);
+
+            /** @var array{success: mixed, data: array{entries: list<array<string, mixed>>, path: mixed, parent: mixed, truncated: mixed}} $body */
+            $body = $this->decode($response->body);
+            self::assertTrue($body['success']);
+            self::assertSame([], $body['data']['entries']);
+            self::assertFalse($body['data']['truncated']);
+        } finally {
+            // Restore so tearDown's removeTree() can clean the fixture.
+            chmod($locked, 0755);
+        }
+    }
+
+    /**
+     * Fail-fast seam guard: a non-positive cap is a programming error, not a
+     * "return nothing" mode.
+     */
+    public function testConstructorRejectsNonPositiveCap(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('FsBrowseController listing cap must be >= 1, got 0.');
+
+        new FsBrowseController([$this->root], 0);
     }
 
     /**

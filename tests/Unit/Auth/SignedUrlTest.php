@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Auth;
 
 use Phlix\Auth\SignedUrl;
+use Phlix\Common\Container\Providers\AuthServicesProvider;
 use Phlix\Media\Library\MediaItemShaper;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -26,7 +27,14 @@ final class SignedUrlTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['PHLIX_SIGNED_URL_SECRET', 'JWT_SECRET', 'PHLIX_SIGNED_URL_TTL'] as $key) {
+        $guardKeys = [
+            'PHLIX_SIGNED_URL_SECRET',
+            'JWT_SECRET',
+            'PHLIX_SIGNED_URL_TTL',
+            'PHLIX_SIGNED_URL_ALLOW_DEV_DEFAULT',
+            'PHLIX_ENV',
+        ];
+        foreach ($guardKeys as $key) {
             $this->savedEnv[$key] = getenv($key);
             putenv($key);
         }
@@ -448,6 +456,186 @@ final class SignedUrlTest extends TestCase
 
         SignedUrl::resetSharedForTesting();
         $this->assertNotSame($first, SignedUrl::fromEnv());
+    }
+
+    /**
+     * S-auth-15: the mint-site policy seam is sentinel-scoped as a pure
+     * function. The shipped default sentinel is refused by default and
+     * silenced only by the explicit dev opt-in; real secrets never violate it;
+     * placeholder words are NOT the mint site's tier (that is the boot
+     * guard's law) — the refusal scope is deliberate and pinned here.
+     */
+    public function testMintSecretViolationIsSentinelScoped(): void
+    {
+        $violation = SignedUrl::mintSecretViolation(AuthServicesProvider::DEFAULT_JWT_SECRET);
+        $this->assertIsString($violation);
+        $this->assertStringContainsStringIgnoringCase('default', $violation);
+        $this->assertStringContainsString('forgeable', $violation);
+        $this->assertStringContainsString('PHLIX_SIGNED_URL_SECRET', $violation);
+        $this->assertStringContainsString(SignedUrl::ALLOW_DEV_DEFAULT_ENV, $violation);
+
+        // The opt-in silences exactly the sentinel tier.
+        $this->assertNull(SignedUrl::mintSecretViolation(AuthServicesProvider::DEFAULT_JWT_SECRET, true));
+
+        // Real secrets are never refused, with or without the opt-in.
+        $this->assertNull(SignedUrl::mintSecretViolation('a-real-high-entropy-secret-value'));
+        $this->assertNull(SignedUrl::mintSecretViolation('a-real-high-entropy-secret-value', true));
+
+        // Sentinel scope, not the placeholder family (boot guard owns those tiers).
+        $this->assertNull(SignedUrl::mintSecretViolation('secret'));
+        $this->assertNull(SignedUrl::mintSecretViolation('change_me_' . str_repeat('9', 40)));
+    }
+
+    /**
+     * S-auth-15: under the test harness the historical fallback stays intact —
+     * the suite exports no secrets, so the guard must not fire in-process
+     * (same exemption the boot guard uses; a real process is pinned by the
+     * child-process tests below).
+     */
+    public function testFromEnvKeepsSentinelFallbackUnderTheTestHarness(): void
+    {
+        // setUp cleared every secret: the fallback still mints a signer.
+        $signer = SignedUrl::fromEnv();
+        $this->assertSame(SignedUrl::DEFAULT_TTL, $signer->defaultTtl());
+
+        // Sentinel spelled literally into JWT_SECRET behaves the same in-test.
+        SignedUrl::resetSharedForTesting();
+        putenv('JWT_SECRET=' . AuthServicesProvider::DEFAULT_JWT_SECRET);
+        $this->assertInstanceOf(SignedUrl::class, SignedUrl::fromEnv());
+    }
+
+    /**
+     * S-auth-15, real process: with no dedicated secret and no JWT_SECRET the
+     * fallback lands on the public sentinel — fromEnv() must abort at the mint
+     * site in a non-test child (the unguarded CLI/container-builder surface
+     * the finding names). Strip the guard and this child prints NO_THROW → red.
+     */
+    public function testFromEnvThrowsOnSentinelFallbackInNonTestChildProcess(): void
+    {
+        [$exit, $stdout, $stderr] = $this->runFromEnvChildProcess(['PHLIX_ENV' => 'production']);
+
+        $this->assertSame(7, $exit, 'mint-site guard must abort the real process; stdout=' . $stdout);
+        $this->assertStringNotContainsString('NO_THROW', $stdout);
+        $this->assertStringContainsStringIgnoringCase('default', $stderr);
+        $this->assertStringContainsString('forgeable', $stderr);
+        $this->assertStringContainsString('PHLIX_SIGNED_URL_SECRET', $stderr);
+        $this->assertStringContainsString(SignedUrl::ALLOW_DEV_DEFAULT_ENV, $stderr);
+    }
+
+    /**
+     * S-auth-15, real process: an explicitly exported sentinel JWT_SECRET is
+     * refused too (fallback AND spelled-out literal share one policy).
+     */
+    public function testFromEnvThrowsOnExplicitSentinelJwtSecretInNonTestChildProcess(): void
+    {
+        [$exit, $stdout, $stderr] = $this->runFromEnvChildProcess([
+            'PHLIX_ENV' => 'production',
+            'JWT_SECRET' => AuthServicesProvider::DEFAULT_JWT_SECRET,
+        ]);
+
+        $this->assertSame(7, $exit, 'explicit sentinel must abort at the mint site; stdout=' . $stdout);
+        $this->assertStringNotContainsString('NO_THROW', $stdout);
+        $this->assertStringContainsStringIgnoringCase('sentinel', $stderr);
+    }
+
+    /**
+     * S-auth-15, real process: the explicit dev opt-in is the documented way
+     * knowingly-local tooling keeps minting from the sentinel — it must pass,
+     * and it is the ONLY knob that relaxes the refusal.
+     */
+    public function testFromEnvDevOptInPassesSentinelInNonTestChildProcess(): void
+    {
+        [$exit, $stdout] = $this->runFromEnvChildProcess([
+            'PHLIX_ENV' => 'production',
+            SignedUrl::ALLOW_DEV_DEFAULT_ENV => '1',
+        ]);
+
+        $this->assertSame(0, $exit, 'dev opt-in must let the real process mint; stdout=' . $stdout);
+        $this->assertStringContainsString('NO_THROW', $stdout);
+    }
+
+    /**
+     * S-auth-15, real process: configured secrets never touch the guard —
+     * the dedicated PHLIX_SIGNED_URL_SECRET wins outright (even alongside an
+     * explicitly sentinel JWT_SECRET) and a real JWT_SECRET passes the
+     * derivation path. Discrimination pin: the refusal is sentinel-only.
+     */
+    public function testFromEnvRealSecretsPassInNonTestChildProcess(): void
+    {
+        $cases = [
+            'dedicated secret, sentinel JWT present' => [
+                'PHLIX_SIGNED_URL_SECRET' => 'a-real-high-entropy-secret-value',
+                'JWT_SECRET' => AuthServicesProvider::DEFAULT_JWT_SECRET,
+            ],
+            'real JWT_SECRET, no dedicated secret' => [
+                'JWT_SECRET' => 'a-real-high-entropy-secret-value',
+            ],
+        ];
+
+        foreach ($cases as $label => $env) {
+            [$exit, $stdout] = $this->runFromEnvChildProcess(['PHLIX_ENV' => 'production'] + $env);
+            $this->assertSame(
+                0,
+                $exit,
+                "configured secret must never trip the mint guard ({$label}); stdout=" . $stdout
+            );
+            $this->assertStringContainsString('NO_THROW', $stdout);
+        }
+    }
+
+    /**
+     * Runs SignedUrl::fromEnv() in a child PHP process whose environment is
+     * EXACTLY $env (PHPUnit constants absent → the test-harness exemption does
+     * not apply, which is what makes the real-process guard observable).
+     * Established idiom of AuthServicesProviderSecretGuardTest.
+     *
+     * @param array<string,string> $env Full child environment (plus PATH).
+     *
+     * @return array{0:int,1:string,2:string} exit code, stdout, stderr.
+     */
+    private function runFromEnvChildProcess(array $env): array
+    {
+        $autoload = dirname(__DIR__, 3) . '/vendor/autoload.php';
+        $this->assertFileExists($autoload, 'composer autoloader must exist for the subprocess mint-guard test');
+
+        $script = <<<'PHP'
+<?php
+require %s;
+try {
+    \Phlix\Auth\SignedUrl::fromEnv();
+    echo "NO_THROW";
+    exit(0);
+} catch (\RuntimeException $e) {
+    fwrite(STDERR, $e->getMessage());
+    exit(7);
+}
+PHP;
+        $script = sprintf($script, var_export($autoload, true));
+
+        $tmp = tempnam(sys_get_temp_dir(), 'phlix_sauth15_guard_');
+        $this->assertIsString($tmp);
+        file_put_contents($tmp, $script);
+
+        try {
+            $childEnv = ['PATH' => (string) (getenv('PATH') ?: '/usr/bin:/bin')] + $env;
+
+            $descriptors = [
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ];
+            $proc = proc_open([PHP_BINARY, $tmp], $descriptors, $pipes, null, $childEnv);
+            $this->assertIsResource($proc);
+
+            $stdout = (string) stream_get_contents($pipes[1]);
+            $stderr = (string) stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exit = proc_close($proc);
+
+            return [$exit, $stdout, $stderr];
+        } finally {
+            @unlink($tmp);
+        }
     }
 
     /**

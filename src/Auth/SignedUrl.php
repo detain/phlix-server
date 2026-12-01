@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Auth;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Shared\Security\Base64Url;
 
 /**
@@ -42,6 +43,18 @@ use Phlix\Shared\Security\Base64Url;
  * `JWT_SECRET` via a domain-separated HMAC so a leaked stream token can never be
  * replayed as — or brute-forced against — a real JWT, and vice-versa.
  *
+ * S-auth-15: the JWT-derived fallback now REFUSES the shipped default sentinel
+ * (`AuthServicesProvider::DEFAULT_JWT_SECRET` — a public value) at the mint
+ * site itself, so entry points that never boot the worker (bin/phlix, the
+ * scan/match CLI scripts, container builders) fail loud instead of signing
+ * publicly-forgeable stream URLs. `start.php`'s boot-time
+ * `assertSecretConfigured()` stays the paired serving-process defense. The new
+ * env surface is the explicit dev opt-in `PHLIX_SIGNED_URL_ALLOW_DEV_DEFAULT`
+ * ({@see self::ALLOW_DEV_DEFAULT_ENV}; bool grammar of
+ * {@see \Phlix\Common\Env\EnvConfig::bool()} — unset means default-deny). The
+ * test harness keeps the historical fallback, same exemption the boot guard
+ * uses (see {@see self::isTestEnvironment()}).
+ *
  * @package Phlix\Auth
  * @since 0.44.0
  */
@@ -62,6 +75,14 @@ final class SignedUrl
      * tokens minted for a profile; its value is covered by the HMAC.
      */
     public const PROFILE_PARAM = 'pid';
+
+    /**
+     * Env knob name for the explicit dev opt-in that lets {@see self::fromEnv()}
+     * mint from the shipped default sentinel in a real (non-test) process.
+     * Read with the repo bool grammar (1/true/yes/on); UNSET means refuse —
+     * default-deny. New in S-auth-15.
+     */
+    public const ALLOW_DEV_DEFAULT_ENV = 'PHLIX_SIGNED_URL_ALLOW_DEV_DEFAULT';
 
     /** Process-wide instance built from the environment by {@see self::fromEnv()}. */
     private static ?self $shared = null;
@@ -86,6 +107,12 @@ final class SignedUrl
      * lifetime. Both HTTP entry points and every minting controller share this
      * single instance so signatures verify regardless of which worker/process
      * minted them.
+     *
+     * @throws \RuntimeException in a real (non-test) process when the derived
+     *                           key would come from the shipped default JWT
+     *                           sentinel and no explicit dev opt-in
+     *                           ({@see self::ALLOW_DEV_DEFAULT_ENV}) was given
+     *                           — fail loud at the mint site, S-auth-15.
      */
     public static function fromEnv(): self
     {
@@ -97,6 +124,19 @@ final class SignedUrl
         if ($secret === '') {
             $jwtSecret = (string) (getenv('JWT_SECRET')
                 ?: \Phlix\Common\Container\Providers\AuthServicesProvider::DEFAULT_JWT_SECRET);
+            // S-auth-15 defense-in-depth: refuse the publicly-known sentinel at
+            // the MINT SITE, not only at boot. The unguarded CLI / container-
+            // builder entry points never reach start.php's
+            // assertSecretConfigured() and would otherwise sign stream URLs
+            // with a key anyone can compute. The test harness keeps the
+            // historical fallback — same exemption the boot guard uses.
+            $violation = self::mintSecretViolation(
+                $jwtSecret,
+                EnvConfig::bool(self::ALLOW_DEV_DEFAULT_ENV),
+            );
+            if ($violation !== null && !self::isTestEnvironment()) {
+                throw new \RuntimeException($violation);
+            }
             // Domain-separate from the JWT key: signed-URL tokens and JWTs must
             // never be interchangeable even when only JWT_SECRET is configured.
             $secret = hash_hmac('sha256', self::VERSION, $jwtSecret);
@@ -108,6 +148,57 @@ final class SignedUrl
             : self::DEFAULT_TTL;
 
         return self::$shared = new self($secret, $ttl);
+    }
+
+    /**
+     * The mint-site secret policy as a pure function — the testable seam that
+     * mirrors {@see \Phlix\Common\Container\Providers\AuthServicesProvider::secretViolation()}
+     * for the JWT-derived signing key.
+     *
+     * Scope is deliberately the SENTINEL only (the literal shipped default):
+     * placeholder and length tiers stay the boot guard's law for JWTs, while
+     * the sentinel is the one value from which an unguarded CLI is guaranteed
+     * to derive a publicly-forgeable stream-URL key. The explicit opt-in knob
+     * `PHLIX_SIGNED_URL_ALLOW_DEV_DEFAULT` (bool grammar of
+     * {@see \Phlix\Common\Env\EnvConfig::bool()}) silences the refusal for
+     * knowingly-local tooling.
+     *
+     * @param string $jwtSecret The JWT secret the signing key would derive from.
+     * @param bool   $devOptIn  Whether the explicit dev opt-in knob is truthy.
+     *
+     * @return string|null The refusal message, or null when minting is allowed.
+     */
+    public static function mintSecretViolation(string $jwtSecret, bool $devOptIn = false): ?string
+    {
+        if ($devOptIn) {
+            return null;
+        }
+
+        $sentinel = \Phlix\Common\Container\Providers\AuthServicesProvider::DEFAULT_JWT_SECRET;
+        if ($jwtSecret === $sentinel) {
+            return 'SignedUrl::fromEnv() refuses to derive its HMAC signing key from the shipped '
+                . "default JWT-secret sentinel (\"{$sentinel}\"): the value is public, so every "
+                . 'stream URL minted from it is forgeable by anyone. Set PHLIX_SIGNED_URL_SECRET '
+                . '(preferred) or a real JWT_SECRET; knowingly-local tooling may opt in with '
+                . self::ALLOW_DEV_DEFAULT_ENV . '=1 (accepted truthy spellings: 1/true/yes/on).';
+        }
+
+        return null;
+    }
+
+    /**
+     * Same test-harness detection as the boot secret guard
+     * ({@see \Phlix\Common\Container\Providers\AuthServicesProvider::assertSecretConfigured()}):
+     * under PHPUnit (or PHLIX_ENV=test) the sentinel fallback stays available
+     * so the suite — which exports no secrets at all — keeps running. A real
+     * process (server boot, bin/phlix, scan/match scripts) has none of these
+     * markers and gets the mint-site refusal.
+     */
+    private static function isTestEnvironment(): bool
+    {
+        return getenv('PHLIX_ENV') === 'test'
+            || defined('PHPUNIT_COMPOSER_INSTALL')
+            || defined('__PHPUNIT_PHAR__');
     }
 
     /**

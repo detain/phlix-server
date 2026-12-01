@@ -429,9 +429,10 @@ class LibraryController
      * List all libraries, each enriched with a per-library `item_count`.
      *
      * Mirrors {@see \Phlix\Server\WebPortal\WebPortalRouter::getLibraries()} so
-     * both dispatch surfaces return the SAME shape: the Workerman daemon routes
-     * `GET /api/v1/libraries` here, while the CGI `public/index.php` path routes
-     * it to WebPortalRouter. `item_count` is the number of media items in the
+     * both dispatch surfaces return the SAME shape: the daemon's Application
+     * router registers `GET /api/v1/libraries` here, while the portal surface's
+     * WebPortalRouter registers the same path for its fall-through chain.
+     * `item_count` is the number of media items in the
      * library, counted via the item repository when it is wired; when no
      * {@see ItemRepository} was injected (legacy construction) the field is
      * omitted rather than faked.

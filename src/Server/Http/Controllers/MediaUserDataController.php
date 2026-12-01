@@ -27,9 +27,9 @@ use Phlix\Session\PlaybackController;
  * entry point from the Bearer token / session cookie before dispatch and
  * enforced by AuthMiddleware on the route group), a path `{id}` naming an
  * existing media item, and — for ratings — a JSON body. The handlers are
- * referenced from {@see \Phlix\Server\WebPortal\WebPortalRouter}, which both
- * HTTP entry points (public/index.php and the Workerman daemon's HttpHandler)
- * dispatch `/api/*` to, so a single registration serves both entry points.
+ * referenced from {@see \Phlix\Server\WebPortal\WebPortalRouter}, which the
+ * Workerman daemon's HttpHandler and the relay dispatcher both fall `/api/*`
+ * through to, so a single registration serves both paths.
  *
  * Responses are a flat `{ message }` on success; failures use the same
  * `{ error }` shape as the surrounding web-portal API.

@@ -51,7 +51,8 @@ final class LogController
     private static array $cachedGlobResults = [];
 
     /**
-     * Timestamp when each keyed glob cache entry was loaded.
+     * Monotonic hrtime(true) nanosecond stamp of when each keyed glob cache
+     * entry was loaded (see {@see self::nowNs()}).
      *
      * @var array<string, int>
      */
@@ -59,6 +60,12 @@ final class LogController
 
     /** @var int Cache TTL in seconds (30 seconds - logs can be rotated) */
     private const GLOB_CACHE_TTL = 30;
+
+    /**
+     * {@see self::GLOB_CACHE_TTL} expressed as an hrtime(true) nanosecond
+     * band, the unit the cache stamps are kept in.
+     */
+    private const GLOB_CACHE_TTL_NS = self::GLOB_CACHE_TTL * 1_000_000_000;
 
     /** @var int Hard cap on lines returned by tail(). */
     private const MAX_LINES = 2000;
@@ -69,10 +76,35 @@ final class LogController
     /** @var int Bytes read from the end of the file when tailing (bounds memory). */
     private const TAIL_BYTES = 512 * 1024;
 
-    public function __construct(string $logDir)
+    /**
+     * @param string              $logDir Canonical log directory to browse.
+     * @param callable():int|null $clock  Injectable monotonic nanosecond clock
+     *        for the glob TTL window (tests pin it; production uses
+     *        `hrtime(true)`). NULL is the production shape — also skipped by
+     *        PHP-DI autowiring.
+     */
+    public function __construct(string $logDir, private readonly mixed $clock = null)
     {
         $real = realpath($logDir);
         $this->logDir = ($real !== false && is_dir($real)) ? $real : '';
+    }
+
+    /**
+     * Current monotonic time in nanoseconds. The glob cache measures an
+     * elapsed interval, so it must never follow the wall clock: an NTP step
+     * or a DST change would otherwise shorten or stretch the TTL window
+     * (repo rule, same idiom as SecurityHeadersPolicy::now()).
+     */
+    private function nowNs(): int
+    {
+        if (is_callable($this->clock)) {
+            /** @var int $tick */
+            $tick = ($this->clock)();
+
+            return $tick;
+        }
+
+        return hrtime(true);
     }
 
     /**
@@ -267,7 +299,8 @@ final class LogController
     /**
      * glob() the configured log dir for `*.log` files, using a small
      * per-directory TTL cache so a busy "view logs" admin page doesn't hit
-     * the filesystem on every request.
+     * the filesystem on every request. Freshness is measured on the
+     * monotonic ns clock ({@see self::nowNs()}), never the wall clock.
      *
      * The cache is keyed by {@see self::$logDir} (not a fixed string) so
      * distinct {@see LogController} instances pointed at different
@@ -279,11 +312,11 @@ final class LogController
     private function globLogFiles(): array
     {
         $key = $this->logDir;
-        $now = time();
+        $now = $this->nowNs();
 
         if (
             isset(self::$cachedGlobResults[$key], self::$globCacheTimestamps[$key])
-            && ($now - self::$globCacheTimestamps[$key]) < self::GLOB_CACHE_TTL
+            && ($now - self::$globCacheTimestamps[$key]) < self::GLOB_CACHE_TTL_NS
         ) {
             return self::$cachedGlobResults[$key];
         }

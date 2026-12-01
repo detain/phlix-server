@@ -30,7 +30,7 @@ final class LogControllerTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['app.log', 'error.log', 'notes.txt'] as $f) {
+        foreach (['app.log', 'error.log', 'notes.txt', 'late.log'] as $f) {
             @unlink($this->dir . '/' . $f);
         }
         @unlink(dirname($this->dir) . '/phlix_outside_secret');
@@ -195,5 +195,79 @@ final class LogControllerTest extends TestCase
 
         $this->assertCount(3, $body['lines']);
         $this->assertTrue($body['truncated']);
+    }
+
+    /**
+     * TTL boundary of the glob cache on the monotonic (hrtime(true) ns) clock:
+     * a pinned clock proves the entry stays fresh for strictly less than the
+     * 30 s ns band and re-globs exactly at the band. The cache must never
+     * follow the wall clock (S-server-http-19 / phlix-server-http-038).
+     */
+    public function testGlobCacheTtlBoundaryOnMonotonicClock(): void
+    {
+        $ttlNs = 30 * 1_000_000_000;
+        $nowNs = 0;
+        $clock = static function () use (&$nowNs): int {
+            return $nowNs;
+        };
+
+        $controller = new LogController($this->dir, $clock);
+
+        // Warm the cache at t=0: app.log + error.log.
+        /** @var array{files: array<int, mixed>} $warm */
+        $warm = json_decode($controller->index(new Request(), [])->body, true);
+        $this->assertCount(2, $warm['files']);
+
+        // A new file lands after the cache was stamped.
+        file_put_contents($this->dir . '/late.log', "n\n");
+
+        // One nanosecond short of the band: still served from cache (hidden).
+        $nowNs = $ttlNs - 1;
+        /** @var array{files: array<int, mixed>} $fresh */
+        $fresh = json_decode($controller->index(new Request(), [])->body, true);
+        $this->assertCount(2, $fresh['files']);
+
+        // Exactly at the band: strict-`<` expiry re-globs and late.log shows.
+        $nowNs = $ttlNs;
+        /** @var array{files: array<int, mixed>} $stale */
+        $stale = json_decode($controller->index(new Request(), [])->body, true);
+        $this->assertCount(3, $stale['files']);
+        $names = array_column($stale['files'], 'name');
+        $this->assertContains('late.log', $names);
+    }
+
+    /**
+     * The stamp is forward-only monotonic ns: whatever the wall clock does in
+     * between requests, a re-glob happens only when the pinned ns clock
+     * crosses the TTL band — a 40 s cache can never be stretched or poisoned
+     * by the clock running backwards the way `time()` allowed.
+     */
+    public function testGlobCacheTtlScalesWithMonotonicBand(): void
+    {
+        $nowNs = 1_000 * 1_000_000_000; // an arbitrary large monotonic epoch
+        $clock = static function () use (&$nowNs): int {
+            return $nowNs;
+        };
+
+        $controller = new LogController($this->dir, $clock);
+        /** @var array{files: array<int, mixed>} $warm */
+        $warm = json_decode($controller->index(new Request(), [])->body, true);
+        $this->assertCount(2, $warm['files']);
+
+        file_put_contents($this->dir . '/late.log', "n\n");
+
+        // Still inside the band measured from the stamp: cache serves.
+        $nowNs += 10 * 1_000_000_000;
+        /** @var array{files: array<int, mixed>} $inside */
+        $inside = json_decode($controller->index(new Request(), [])->body, true);
+        $this->assertCount(2, $inside['files']);
+
+        // Past the band: re-glob.
+        $nowNs += 25 * 1_000_000_000;
+        /** @var array{files: array<int, mixed>} $past */
+        $past = json_decode($controller->index(new Request(), [])->body, true);
+        $this->assertCount(3, $past['files']);
+
+        @unlink($this->dir . '/late.log');
     }
 }

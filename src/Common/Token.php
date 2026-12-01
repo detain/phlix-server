@@ -63,6 +63,11 @@ use InvalidArgumentException;
  *   NOT security state — nothing secret is named by it; it lives here so
  *   the one remaining hex-mint family in `src/` is generated from the same
  *   audited entropy policy instead of ad-hoc 4/5/6/8-byte accidents.
+ * - `traceId()` — 6 bytes. Boot-path log correlation trace ids. NOT
+ *   security state (same standing as `BootIdentity`'s process label —
+ *   observability only, gates nothing), but it replaces the last
+ *   `md5(mt_rand() . microtime())` mint in the boot path so even advisory
+ *   ids draw from the CSPRNG under this file's entropy law.
  *
  * ## What deliberately stays outside Token (census-allowlisted, see the
  * guard test's `ALLOWED_RAW_MINT_FILES` rationale per file)
@@ -105,6 +110,9 @@ final readonly class Token
 
     /** Temp-file collision-suffix budget. */
     private const TMP_SUFFIX_BYTES = 8;
+
+    /** Boot log-correlation trace-id budget (12 hex chars — shape of the md5 mint it retires). */
+    private const TRACE_ID_BYTES = 6;
 
     /** Upper bound a caller may request via prefixed() — guards fat-finger sizes. */
     private const MAX_BYTES = 64;
@@ -189,6 +197,17 @@ final readonly class Token
     public static function tmpSuffix(): string
     {
         return self::hex(self::TMP_SUFFIX_BYTES);
+    }
+
+    /**
+     * Correlation trace id for the structured worker-start log lines emitted
+     * from the boot path. Not security state — observability only, gates
+     * nothing; it exists so the boot path's id mint obeys the same CSPRNG
+     * entropy law as every other mint here (12 lowercase hex chars).
+     */
+    public static function traceId(): string
+    {
+        return self::hex(self::TRACE_ID_BYTES);
     }
 
     /**

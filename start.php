@@ -29,6 +29,7 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\RateLimit\RateLimiterInterface;
 use Phlix\Common\RateLimit\RateLimitProfiles;
+use Phlix\Common\Token;
 use Phlix\Config\EffectiveConfig;
 use Phlix\Media\Transcoding\SegmentCacheDirectory;
 use Phlix\Server\Core\Application;
@@ -412,7 +413,7 @@ $httpWorker->onWorkerStart = static function (Worker $w) use ($config, $publicRo
     // coroutine here, so the probe's blocking exec cannot stall the event loop.
 
     // Trace context for the single structured worker-start log emitted below.
-    $workerTraceId = substr(md5((string)mt_rand() . microtime(true)), 0, 12);
+    $workerTraceId = Token::traceId();
     $workerPid = getmypid();
 
     /** @var \Phlix\Media\Transcoding\FfmpegRunner $ffmpegRunner */
@@ -938,8 +939,16 @@ try {
             $wsTouchInterval = max(1, intdiv($wsFlushInterval, 2));
             \Workerman\Timer::add(
                 $wsTouchInterval,
-                static function () use ($wsServer): void {
-                    $wsServer->touchActiveConnections();
+                static function () use ($wsServer, $wsWorkerId): void {
+                    // Timer barrier: log and retry on the next tick.
+                    try {
+                        $wsServer->touchActiveConnections();
+                    } catch (\Throwable $e) {
+                        LoggerFactory::get(LogChannels::APPLICATION)->error(
+                            'Metrics connection-touch tick failed',
+                            ['worker_id' => $wsWorkerId, 'error' => $e->getMessage()],
+                        );
+                    }
                 },
             );
 

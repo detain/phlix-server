@@ -17,10 +17,28 @@ use PHPUnit\Framework\TestCase;
  * `decorate()` actually CONSUMES the policy — the pre-W4 class emitted both
  * values from literals, so a policy threaded but ignored would pass every
  * other test estate-wide. Includes the legacy caller-wins guards and the
- * NONE-sentinel omission.
+ * NONE-sentinel omission — and, since S-http-27 (finding
+ * phlix-server-http-032), the `PHLIX_PUBLIC_SCHEME` gate arms for the HSTS
+ * default: trustworthy `https`, suppressing plain-text `http`, the byte-
+ * identical legacy emission for the undeclared knob, and the junk warning.
  */
 final class SecurityHeadersEmissionTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // The scheme gate reads the env per response — control the knob so
+        // no ambient value can leak into (or out of) these pins.
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
+
+        parent::tearDown();
+    }
+
     public function test_default_construction_reproduces_the_pre_key_headers_byte_identically(): void
     {
         $headers = $this->decorate(new SecurityHeaders());
@@ -85,6 +103,112 @@ final class SecurityHeadersEmissionTest extends TestCase
 
         self::assertSame('deny', $decorated->headers['x-frame-options']);
         self::assertSame('max-age=7', $decorated->headers['strict-transport-security']);
+    }
+
+    // ---- the S-http-27 scheme gate ---------------------------------------------
+
+    public function test_https_declaration_emits_the_hsts_default(): void
+    {
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME . '=https');
+
+        $headers = $this->decorate(new SecurityHeaders());
+
+        self::assertSame(
+            'max-age=31536000; includeSubDomains',
+            $headers['Strict-Transport-Security'],
+            'A TLS-front declaration is the trustworthy signal — the header must '
+            . 'ride with the byte-identical legacy value.',
+        );
+    }
+
+    public function test_plain_http_declaration_suppresses_the_hsts_default(): void
+    {
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME . '=http');
+
+        $headers = $this->decorate(new SecurityHeaders());
+
+        self::assertArrayNotHasKey(
+            'Strict-Transport-Security',
+            $headers,
+            'A positive plain-text front declaration must suppress the HSTS '
+            . 'default (finding phlix-server-http-032).',
+        );
+        // Suppression is HSTS-ONLY — every other security default still rides.
+        self::assertSame('nosniff', $headers['X-Content-Type-Options']);
+        self::assertSame('SAMEORIGIN', $headers['X-Frame-Options']);
+        self::assertArrayHasKey('Content-Security-Policy', $headers);
+
+        // The raw-early-exit path shares the SAME single source, so it must
+        // answer identically (minors M-SERVER-50's one-definition law).
+        self::assertArrayNotHasKey('Strict-Transport-Security', (new SecurityHeaders())->headerValues([]));
+    }
+
+    public function test_plain_http_declaration_leaves_a_caller_supplied_hsts_untouched(): void
+    {
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME . '=http');
+
+        // The gate governs the DECORATOR'S DEFAULT only — a caller that
+        // deliberately owns the header (caller-wins law) is not silenced.
+        $response = (new SecurityHeaders())->decorate(
+            (new Response())->header('strict-transport-security', 'max-age=63072000; preload')
+        );
+
+        self::assertSame(
+            ['strict-transport-security'],
+            array_values(array_filter(
+                array_keys($response->headers),
+                static fn (string $key): bool => strcasecmp($key, 'Strict-Transport-Security') === 0,
+            )),
+        );
+        self::assertSame('max-age=63072000; preload', $response->headers['strict-transport-security']);
+    }
+
+    public function test_declaration_is_trimmed_and_case_folded(): void
+    {
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME . '= HTTPS ');
+
+        self::assertArrayHasKey(
+            'Strict-Transport-Security',
+            $this->decorate(new SecurityHeaders()),
+        );
+    }
+
+    public function test_junk_declaration_warns_and_keeps_the_legacy_emission(): void
+    {
+        $logFile = (string) tempnam(sys_get_temp_dir(), 'sh-junk-scheme-');
+        $previousLog = ini_get('error_log');
+        ini_set('error_log', $logFile);
+        try {
+            putenv(SecurityHeaders::ENV_PUBLIC_SCHEME . '=ftp');
+
+            $headers = $this->decorate(new SecurityHeaders());
+        } finally {
+            ini_set('error_log', is_string($previousLog) ? $previousLog : '');
+            putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
+        }
+
+        self::assertSame(
+            'max-age=31536000; includeSubDomains',
+            $headers['Strict-Transport-Security'],
+            'A typo must never silently change security-header behavior — junk '
+            . 'answers like the undeclared (legacy-emit) case.',
+        );
+        self::assertStringContainsString(
+            'is neither https nor http',
+            (string) file_get_contents($logFile),
+            'The junk value is not swallowed silently (E-04 one-line warning idiom).',
+        );
+        @unlink($logFile);
+    }
+
+    public function test_undeclared_knob_keeps_the_legacy_emission(): void
+    {
+        putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
+
+        // Explicit sibling of test_default_construction_...: suppression needs
+        // a POSITIVE 'http' declaration, so the shipped default stays intact
+        // for every un-migrated deployment.
+        self::assertArrayHasKey('Strict-Transport-Security', $this->decorate(new SecurityHeaders()));
     }
 
     // ---- helpers -------------------------------------------------------------

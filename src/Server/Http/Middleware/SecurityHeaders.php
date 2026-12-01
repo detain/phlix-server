@@ -23,7 +23,10 @@ use Phlix\Server\Http\Response;
  *    this class hardcoded before the key existed; NONE omits the header)
  *  - Strict-Transport-Security with max-age from
  *    {@see SecurityHeadersPolicy::hstsMaxAgeSeconds()} (settings key
- *    `security.hsts_max_age_seconds`, default 1 year + includeSubDomains)
+ *    `security.hsts_max_age_seconds`, default 1 year + includeSubDomains),
+ *    emitted ONLY under a trustworthy public-scheme signal — the deploy knob
+ *    {@see self::ENV_PUBLIC_SCHEME} (S-http-27, finding phlix-server-http-032;
+ *    see {@see self::hstsSignalTrustworthy()} for the arms)
  *  - Content-Security-Policy scoped to the SPA (`script-src 'self'` — never
  *    `'unsafe-inline'`, with an opt-in per-request nonce for the SPA shell's
  *    inline bootstrap block; `style-src 'self' 'unsafe-inline'` — inline STYLE
@@ -47,6 +50,16 @@ use Phlix\Server\Http\Response;
  */
 final class SecurityHeaders
 {
+    /**
+     * Deploy knob declaring this server's PUBLIC URL scheme (S-http-27,
+     * finding phlix-server-http-032): `https` = a TLS front terminates
+     * encryption in front of the workers (the nginx/HAProxy-over-loopback
+     * posture every estate host runs); `http` = a genuinely plain-text
+     * front, which suppresses the Strict-Transport-Security default.
+     * Values are trimmed and case-folded like the other env word knobs.
+     */
+    public const ENV_PUBLIC_SCHEME = 'PHLIX_PUBLIC_SCHEME';
+
     /** @var SecurityHeadersPolicy Per-response effective values (one-second memoised live reads) */
     private SecurityHeadersPolicy $policy;
 
@@ -104,13 +117,18 @@ final class SecurityHeaders
 
         // HSTS: emitted with the policy's clamped max-age + the fixed
         // includeSubDomains suffix (not configurable by design — a shorter
-        // subdomain pin needs its own structured key, not a raw header box).
-        // NOTE (pre-existing, disclosed not introduced): the historical
-        // comment here said "only on secure connections", but this class has
-        // never had request/TLS context and always emitted the header; the
-        // plain-text MITM-injection concern remains a known open item.
-        // max-age=0 is the standard clear-the-pin signal.
-        if (!HeaderMap::has($existing, 'Strict-Transport-Security')) {
+        // subdomain pin needs its own structured key, not a raw header box),
+        // and only when the deployment's public-scheme signal is trustworthy
+        // — S-http-27 replaced the old always-on arm (whose comment falsely
+        // claimed "only on secure connections") with the
+        // {@see self::hstsSignalTrustworthy()} gate. A caller that sets its
+        // own Strict-Transport-Security still wins either way; the gate
+        // governs ONLY the decorator's default. max-age=0 remains the
+        // standard clear-the-pin signal.
+        if (
+            !HeaderMap::has($existing, 'Strict-Transport-Security')
+            && self::hstsSignalTrustworthy()
+        ) {
             $out['Strict-Transport-Security']
                 = 'max-age=' . $this->policy->hstsMaxAgeSeconds() . '; includeSubDomains';
         }
@@ -152,6 +170,62 @@ final class SecurityHeaders
         }
 
         return $response;
+    }
+
+    /**
+     * Whether the deployment's public-scheme signal permits the default
+     * Strict-Transport-Security emission (S-http-27, finding
+     * phlix-server-http-032 — the knob arm; the plan text sanctions picking
+     * the config knob over threading X-Forwarded-Proto through the handler).
+     *
+     * Resolved per response from {@see self::ENV_PUBLIC_SCHEME}:
+     *  - `https` → the operator declares TLS termination in front of the
+     *    workers: emit (the estate posture — HAProxy/nginx over loopback).
+     *  - `http`  → the operator declares a plain-text front: NEVER emit the
+     *    default. RFC 6797-compliant browsers must ignore STS received on a
+     *    non-secure transport, so the header is inert for them — but
+     *    non-compliant embedded clients (LAN media renderers, older TV
+     *    stacks) can pin on plain text, which is the harm the finding names.
+     *  - unset/empty → undeclared deployment keeps the byte-identical legacy
+     *    emission: suppression requires a POSITIVE plain-text declaration,
+     *    so no un-migrated install loses a header it ships today (the
+     *    pre-knob default is pinned independently by
+     *    SecurityHeadersCaseInsensitiveGuardTest and
+     *    HttpHandlerFastPathDecorationTest).
+     *  - anything else → junk: one-line error_log, answered like the unset
+     *    case — a typo must never silently change security-header behavior.
+     *
+     * DISCLOSED RESIDUAL: the finding's stronger per-request shape — honoring
+     * X-Forwarded-Proto only from TRUSTED_PROXIES — cannot reach this class
+     * from inside its locked surface: the decorator is ONE memoised instance
+     * per worker and both entries ({@see self::decorate()},
+     * {@see self::headerValues()}) receive only the response, never the
+     * request. Threading the request-side trust signal through
+     * {@see \Phlix\Server\Workerman\HttpHandler} is a separate locked-file
+     * change; the knob is the arm this step implements.
+     */
+    private static function hstsSignalTrustworthy(): bool
+    {
+        $raw = getenv(self::ENV_PUBLIC_SCHEME);
+        if (!is_string($raw)) {
+            return true;
+        }
+
+        $scheme = strtolower(trim($raw));
+        if ($scheme === '' || $scheme === 'https') {
+            return true;
+        }
+        if ($scheme === 'http') {
+            return false;
+        }
+
+        error_log(sprintf(
+            'SecurityHeaders: %s="%s" is neither https nor http; using the undeclared default (emit)',
+            self::ENV_PUBLIC_SCHEME,
+            str_replace(["\r", "\n"], ' ', $scheme),
+        ));
+
+        return true;
     }
 
     /**

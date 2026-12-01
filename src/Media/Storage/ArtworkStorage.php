@@ -605,11 +605,37 @@ class ArtworkStorage
 
     /**
      * Build a TMDB image URL for a given poster path and size.
+     *
+     * S-LIB-22 defense-in-depth: the fetch gate
+     * {@see ProviderUrlAllowlist::assertFetchable()} pins the scheme, host and
+     * size segment but admits any non-whitespace tail as the path, so a
+     * poisoned metadata value could previously ride a VALID allowlisted URL
+     * out with traversal segments (`../`), query strings (`a?x`) or fragments
+     * (`a#y`) baked into the path. Here the provider path is refused at build
+     * time instead: dot sequences are rejected wholesale and every remaining
+     * character must come from TMDB's actual path vocabulary
+     * ([A-Za-z0-9/._-]). A refused value throws \InvalidArgumentException —
+     * the same typed refusal the callers in LibraryMetadataMatcher already
+     * log-and-skip on — before a temp file, DNS lookup or socket exists.
+     *
+     * @throws \InvalidArgumentException when the path carries dot segments or
+     *                                   characters outside the provider vocabulary.
      */
     private function buildTmdbUrl(string $posterPath, string $size): string
     {
         // Remove leading slash if present
         $cleanPath = ltrim($posterPath, '/');
+
+        if (
+            $cleanPath === ''
+            || str_contains($cleanPath, '..')
+            || preg_match('~[^A-Za-z0-9/._-]~', $cleanPath) === 1
+        ) {
+            throw new \InvalidArgumentException(
+                'Artwork provider path refused: dot segments or characters outside [A-Za-z0-9/._-].',
+            );
+        }
+
         return self::TMDB_IMAGE_BASE . '/' . $size . '/' . $cleanPath;
     }
 

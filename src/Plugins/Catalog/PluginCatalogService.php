@@ -37,7 +37,9 @@ use Phlix\Common\Net\SsrfGuard;
  * {@see CatalogSourceResolver} turns each repository URL into a raw
  * `plugins.json` URL before fetching. Fetch/parse failures raise
  * {@see CatalogFetchException}, which {@see aggregate()} catches per-source so
- * one dead catalog cannot blank the page.
+ * one dead catalog cannot blank the page. The same fault isolation applies
+ * one level down: a single malformed entry inside a live catalog is skipped
+ * and reported by {@see fetchCatalog()}, never fatal.
  *
  * The network fetch is injectable (`$fetcher`) so tests run offline.
  *
@@ -354,9 +356,16 @@ final class PluginCatalogService
     /**
      * Fetch and parse a single catalog.
      *
+     * Parsing is per-entry fault-isolated: an element the entry hydrator
+     * rejects (not an object, missing `name`/`repo`, or a `phlix-plugin-*`
+     * name-pattern violation — the {@see CatalogEntry::fromArray()} throw
+     * site) is recorded in `skipped` and the rest of the document still
+     * parses. One bad entry can never fail a whole catalog — the "one dead
+     * catalog cannot blank the page" law extended one level down.
+     *
      * @param string $source The catalog repository or `plugins.json` URL.
      *
-     * @return array{source: string, name: string, plugins: list<CatalogEntry>}
+     * @return array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>}
      *
      * @throws CatalogFetchException On transport failure, non-JSON body, or a
      *         document missing a `plugins` array.
@@ -402,24 +411,40 @@ final class PluginCatalogService
             ? trim($decoded['name'])
             : $source;
 
+        // Per-entry isolation: one malformed element is a skip-and-report,
+        // never a whole-catalog failure. The valid siblings — before and
+        // after it — are kept.
         $plugins = [];
-        foreach ($decoded['plugins'] as $raw) {
-            $entry = CatalogEntry::fromArray($raw);
-            if ($entry !== null) {
-                $plugins[] = $entry;
+        $skipped = [];
+        foreach (array_values($decoded['plugins']) as $index => $raw) {
+            try {
+                $entry = CatalogEntry::fromArray($raw);
+            } catch (\Throwable $e) {
+                $skipped[] = sprintf('plugins[%d]: %s', $index, $e->getMessage());
+                continue;
             }
+            if ($entry === null) {
+                $skipped[] = sprintf(
+                    'plugins[%d]: entry is not an object or is missing the required "name"/"repo" fields.',
+                    $index,
+                );
+                continue;
+            }
+            $plugins[] = $entry;
         }
 
-        return ['source' => $source, 'name' => $name, 'plugins' => $plugins];
+        return ['source' => $source, 'name' => $name, 'plugins' => $plugins, 'skipped' => $skipped];
     }
 
     /**
      * Fetch every configured catalog, returning the successful catalogs and a
-     * per-source error list (so the caller can render both).
+     * per-source error list (so the caller can render both). Per-entry skips
+     * recorded by {@see fetchCatalog()} surface in that same error channel,
+     * so a partially-broken catalog is visible instead of silently shortened.
      *
      * @return array{
      *     sources: list<string>,
-     *     catalogs: list<array{source: string, name: string, plugins: list<CatalogEntry>}>,
+     *     catalogs: list<array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>}>,
      *     errors: list<array{source: string, error: string}>
      * }
      *
@@ -433,7 +458,11 @@ final class PluginCatalogService
 
         foreach ($sources as $source) {
             try {
-                $catalogs[] = $this->fetchCatalog($source);
+                $catalog = $this->fetchCatalog($source);
+                $catalogs[] = $catalog;
+                foreach ($catalog['skipped'] as $note) {
+                    $errors[] = ['source' => $source, 'error' => 'Skipped catalog entry: ' . $note];
+                }
             } catch (CatalogFetchException $e) {
                 $errors[] = ['source' => $source, 'error' => $e->getMessage()];
             }
@@ -657,6 +686,9 @@ final class PluginCatalogService
      * the network I/O wait. Falls back to a RuntimeException on timeout or
      * connection failure. Refuses HTTP redirects (estate egress law — see
      * {@see defaultFetcher()}); the vendor default would follow up to 5.
+     * Refuses HTTP statuses >= 400 with the exact message shape of
+     * {@see curlFetch()}, so every transport leg treats the same error
+     * response identically.
      *
      * @param \Workerman\Http\Client $client Async HTTP client (lazy-initd by caller).
      * @param string                 $url    Full URL to fetch.
@@ -664,8 +696,8 @@ final class PluginCatalogService
      *
      * @return string Response body.
      *
-     * @throws \RuntimeException On timeout, connection error, or an HTTP
-     *         redirect (3xx) response.
+     * @throws \RuntimeException On timeout, connection error, an HTTP redirect
+     *         (3xx) response, or an HTTP status >= 400.
      */
     private static function asyncFetch(\Workerman\Http\Client $client, string $url, int $timeout): string
     {
@@ -706,6 +738,15 @@ final class PluginCatalogService
 
         if ($state['body'] === null) {
             throw new \RuntimeException('async fetch timed out after ' . $timeout . 's');
+        }
+
+        // Status parity with the curlFetch/streamFetch legs: the vendor
+        // routes 4xx/5xx through the SUCCESS callback (the transport itself
+        // is fine), so without this check the same 429/403 body would parse
+        // differently depending on which transport the worker took. Message
+        // shape is byte-identical to curlFetch's; it names no URL.
+        if (is_int($state['status']) && $state['status'] >= 400) {
+            throw new \RuntimeException('HTTP ' . $state['status']);
         }
 
         return $state['body'];

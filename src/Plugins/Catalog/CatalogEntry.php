@@ -99,6 +99,14 @@ final class CatalogEntry
      * Hydrate one `plugins[]` element, or return `null` when the element is
      * not an array or is missing the required `name`/`repo` fields.
      *
+     * Throw-site contract: an element that is present but carries an invalid
+     * `phlix-plugin-*` name raises {@see CatalogEntryValidationException} —
+     * that is a per-entry signal, not a fatal one. The caller
+     * ({@see PluginCatalogService::fetchCatalog()}) catches it per entry and
+     * records it as a skip, so one bad element can never blank the catalog.
+     * A `null` return follows the same law: the element is malformed and is
+     * dropped (and reported) by the caller's parse loop, by design.
+     *
      * @param mixed $raw A decoded JSON element.
      *
      * @since 0.33.0

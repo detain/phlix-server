@@ -267,6 +267,81 @@ final class PluginCatalogServiceTest extends TestCase
         self::assertSame('phlix-plugin-anidb', $catalog['plugins'][0]->name);
     }
 
+    /**
+     * plugins-021: a malformed entry inside an otherwise-live catalog is
+     * skipped and reported — it must never fail the fetch, and the valid
+     * siblings (before AND after it) must all survive. The mixed fixture
+     * covers every rejection shape: non-object element, missing required
+     * fields, and a name breaking the `phlix-plugin-*` pattern — the
+     * {@see CatalogEntry::fromArray()} throw site.
+     */
+    public function test_fetch_catalog_isolates_malformed_entries_and_keeps_the_valid_ones(): void
+    {
+        $rawUrl = 'https://raw.githubusercontent.com/detain/phlix-plugins/'
+            . \Phlix\Plugins\Catalog\CatalogSourceResolver::OFFICIAL_PINNED_REF . '/plugins.json';
+        $body = json_encode([
+            'name' => 'Mixed',
+            'plugins' => [
+                ['name' => 'phlix-plugin-anidb', 'repo' => 'https://github.com/detain/phlix-plugin-anidb'],
+                'not-an-object',
+                ['title' => 'no name, no repo'],
+                ['name' => 'evil-plugin-name', 'repo' => 'https://github.com/evil/plugin'],
+                ['name' => 'phlix-plugin-trakt', 'repo' => 'https://github.com/detain/phlix-plugin-trakt'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = $this->service($this->settings($store), [$rawUrl => $body]);
+
+        $catalog = $service->fetchCatalog(self::DEFAULT_SOURCE);
+
+        self::assertSame(
+            ['phlix-plugin-anidb', 'phlix-plugin-trakt'],
+            array_map(static fn (CatalogEntry $e): string => $e->name, $catalog['plugins']),
+        );
+        self::assertCount(3, $catalog['skipped']);
+        self::assertStringContainsString('plugins[1]:', $catalog['skipped'][0]);
+        self::assertStringContainsString('plugins[2]:', $catalog['skipped'][1]);
+        self::assertStringContainsString('plugins[3]:', $catalog['skipped'][2]);
+        self::assertStringContainsString(
+            'does not match the required pattern',
+            $catalog['skipped'][2],
+            'the name-pattern throw site must surface its message in the skip note',
+        );
+    }
+
+    /**
+     * plugins-021 acceptance: the same mixed document through aggregate().
+     * The call must complete (an escaping throw is what used to 500 the
+     * page), serve the catalog with its valid entries, and report every skip
+     * in the per-source error channel the admin UI already renders.
+     */
+    public function test_aggregate_survives_a_malformed_entry_and_reports_the_skips(): void
+    {
+        $rawUrl = 'https://raw.githubusercontent.com/detain/phlix-plugins/'
+            . \Phlix\Plugins\Catalog\CatalogSourceResolver::OFFICIAL_PINNED_REF . '/plugins.json';
+        $body = json_encode([
+            'name' => 'Mixed',
+            'plugins' => [
+                ['name' => 'phlix-plugin-anidb', 'repo' => 'https://github.com/detain/phlix-plugin-anidb'],
+                ['name' => 'evil-plugin-name', 'repo' => 'https://github.com/evil/plugin'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = $this->service($this->settings($store), [$rawUrl => $body]);
+
+        $result = $service->aggregate();
+
+        self::assertCount(1, $result['catalogs']);
+        self::assertCount(1, $result['catalogs'][0]['plugins']);
+        self::assertSame('phlix-plugin-anidb', $result['catalogs'][0]['plugins'][0]->name);
+        self::assertCount(1, $result['errors']);
+        self::assertSame(self::DEFAULT_SOURCE, $result['errors'][0]['source']);
+        self::assertStringContainsString('Skipped catalog entry:', $result['errors'][0]['error']);
+        self::assertStringContainsString('does not match the required pattern', $result['errors'][0]['error']);
+    }
+
     public function test_channel_defaults_to_stable(): void
     {
         $store = [];
@@ -602,6 +677,64 @@ final class PluginCatalogServiceTest extends TestCase
             $elapsedMs,
             'a clean in-coroutine timeout must wait the window, not return immediately (the false-timeout bug).',
         );
+    }
+
+    /**
+     * plugins-022: the async leg must refuse HTTP >= 400 with EXACTLY the
+     * curl leg's exception shape (the vendor routes 4xx/5xx to the SUCCESS
+     * callback — the transport is fine, so without the check the status
+     * would never be examined). Asserted two ways: the raw asyncFetch throw
+     * is byte-identical to curlFetch's 'HTTP <status>', and both transports
+     * end up wrapped by fetchCatalog() into the identical admin-visible
+     * CatalogFetchException message, so the same 403/429 body yields an
+     * identical result whichever leg the worker took.
+     */
+    #[RequiresPhpExtension('swoole')]
+    public function test_async_fetch_refuses_error_status_exactly_like_the_curl_leg(): void
+    {
+        if (! \extension_loaded('swoole')) {
+            self::markTestSkipped('Swoole extension required for the coroutine async-fetch test.');
+        }
+
+        $client = $this->createMock(\Workerman\Http\Client::class);
+        $client->method('request')->willReturnCallback(
+            static function (string $url, array $options): void {
+                // A 403 arrives on the SUCCESS channel in the real client;
+                // refusing it is PluginCatalogService's job, not the vendor's.
+                $options['success'](new \Workerman\Psr7\Response(403, [], '{"error":"forbidden"}'));
+            },
+        );
+
+        $asyncError = null;
+        \Swoole\Coroutine\run(static function () use ($client, &$asyncError): void {
+            $method = new \ReflectionMethod(PluginCatalogService::class, 'asyncFetch');
+            try {
+                $method->invoke(null, $client, 'https://example.com/plugins.json', 2);
+            } catch (\Throwable $e) {
+                $asyncError = $e;
+            }
+        });
+
+        self::assertInstanceOf(\RuntimeException::class, $asyncError);
+        // Message is byte-identical to curlFetch's throw at >= 400 — the
+        // parity this cure exists to guarantee (and names no URL, egress
+        // disclosure law).
+        self::assertSame('HTTP 403', $asyncError->getMessage());
+
+        // End-to-end shape: a synchronous-leg throw of the same shape (what
+        // curlFetch raises for the same response) wraps through fetchCatalog
+        // into the exact same CatalogFetchException message.
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            static fn (string $url, int $timeout): string => throw new \RuntimeException('HTTP 403'),
+        );
+        try {
+            $service->fetchCatalog(self::DEFAULT_SOURCE);
+            self::fail('fetchCatalog must refuse the error-status body like both synchronous legs');
+        } catch (CatalogFetchException $wrapped) {
+            self::assertSame('Could not fetch catalog: ' . $asyncError->getMessage(), $wrapped->getMessage());
+        }
     }
 
     /**

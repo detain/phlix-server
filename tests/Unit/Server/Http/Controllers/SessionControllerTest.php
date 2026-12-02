@@ -11,7 +11,11 @@ use Phlix\Media\Markers\MarkerService;
 use Phlix\Media\Markers\MarkerSet;
 use Phlix\Media\Markers\OutroMarker;
 use Phlix\Server\Http\Controllers\SessionController;
+use Phlix\Server\Http\Middleware\AuthMiddleware;
 use Phlix\Server\Http\Request;
+use Phlix\Server\Http\RequestContext;
+use Phlix\Server\Http\Response;
+use Phlix\Server\Http\Router;
 use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
 
@@ -241,10 +245,14 @@ class SessionControllerTest extends TestCase
     }
 
     /**
-     * Test that getProgress returns 401 when user is not authenticated.
-     * Verifies: Negative case - unauthenticated request is rejected.
+     * Test that getProgress answers an anonymous requester with the uniform
+     * Session-not-found 404 (S-http-05). The former name promised 401, but the
+     * handler never returned 401 here — a request without userId fell into the
+     * ownership arm and leaked a 403. That arm now answers byte-identically to
+     * the absent-session 404, so probing cannot tell "not yours" from "not there".
+     * Verifies: Negative case - ownership miss is indistinguishable from absence.
      */
-    public function testGetProgressReturns401WhenUserNotAuthenticated(): void
+    public function testGetProgressAnswersAnonymousRequesterWithTheUniformSessionNotFound404(): void
     {
         $sessionId = 'session-123';
 
@@ -279,7 +287,11 @@ class SessionControllerTest extends TestCase
         // Call getProgress
         $response = $controller->getProgress($request, ['id' => $sessionId]);
 
-        $this->assertEquals(403, $response->statusCode);
+        $this->assertEquals(404, $response->statusCode);
+
+        /** @var array<string, mixed> $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame(['error' => 'Session not found'], $body);
     }
 
     /**
@@ -361,10 +373,13 @@ class SessionControllerTest extends TestCase
     }
 
     /**
-     * Test that getProgress returns 403 when user does not own the session.
-     * Verifies: Negative case - accessing another user's session is forbidden.
+     * Test that getProgress returns the uniform 404 when user does not own the
+     * session (S-http-05): the refusal is byte-identical to the absent-session
+     * answer, so a caller cannot use it to enumerate other users' session ids.
+     * Verifies: Negative case - accessing another user's session is indistinguishable
+     * from accessing a session that does not exist.
      */
-    public function testGetProgressReturns403WhenUserDoesNotOwnSession(): void
+    public function testGetProgressReturns404WhenUserDoesNotOwnSession(): void
     {
         $sessionId = 'session-123';
 
@@ -392,12 +407,15 @@ class SessionControllerTest extends TestCase
         // Call getProgress
         $response = $controller->getProgress($request, ['id' => $sessionId]);
 
-        $this->assertEquals(403, $response->statusCode);
+        $this->assertEquals(404, $response->statusCode);
 
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertArrayHasKey('error', $body);
-        $this->assertEquals('You do not have permission to access this session', $body['error']);
+        $this->assertSame(
+            ['error' => 'Session not found'],
+            $body,
+            'the ownership-miss reply must be the EXACT absent-session body — no 403 oracle'
+        );
     }
 
     public function testCreateSessionDelegatesToManagerAndReturns201WithSessionId(): void
@@ -695,7 +713,7 @@ class SessionControllerTest extends TestCase
         $this->assertSame(404, $response->statusCode);
     }
 
-    public function testCompletePlaybackReturns403WhenUserDoesNotOwnSession(): void
+    public function testCompletePlaybackReturns404WhenUserDoesNotOwnSession(): void
     {
         $sessionId = 'session-123';
 
@@ -722,6 +740,169 @@ class SessionControllerTest extends TestCase
 
         $response = $controller->completePlayback($request, ['id' => $sessionId]);
 
-        $this->assertSame(403, $response->statusCode);
+        // S-http-05: a foreign-owned session answers with the absent-session 404,
+        // never a distinguishable 403.
+        $this->assertSame(404, $response->statusCode);
+
+        /** @var array<string, mixed> $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame(['error' => 'Session not found'], $body);
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function ownershipGuardedHandlerProvider(): array
+    {
+        return [
+            'endSession' => ['endSession'],
+            'reportProgress' => ['reportProgress'],
+            'completePlayback' => ['completePlayback'],
+            'getProgress' => ['getProgress'],
+        ];
+    }
+
+    /**
+     * S-http-05 core law, all four ownership-guarded handlers: an authenticated
+     * requester hitting ANOTHER user's session and one hitting a session that
+     * does not exist must receive the same status and the same body bytes — the
+     * refusal is indistinguishable from absence (no 403 oracle). The mock
+     * never-expectations also prove neither the play/pause nor finalize path
+     * runs after a refused ownership check.
+     *
+     * @dataProvider ownershipGuardedHandlerProvider
+     */
+    public function testOwnershipMissIsIndistinguishableFromAbsentSession(string $handler): void
+    {
+        $sessionId = 'session-123';
+
+        $foreignManager = $this->createMock(SessionManager::class);
+        $foreignManager->method('getSession')->willReturn([
+            'id' => $sessionId,
+            'user_id' => 'other-user-999',
+            'device_id' => 'device-abc',
+        ]);
+        $foreignManager->expects($this->never())->method('endSession');
+
+        $absentManager = $this->createMock(SessionManager::class);
+        $absentManager->method('getSession')->willReturn(null);
+        $absentManager->expects($this->never())->method('endSession');
+
+        $refusedPlayback = function (): PlaybackController {
+            $playbackController = $this->createMock(PlaybackController::class);
+            $playbackController->expects($this->never())->method('reportProgress');
+            $playbackController->expects($this->never())->method('markAsWatched');
+            $playbackController->expects($this->never())->method('clearProgress');
+            return $playbackController;
+        };
+
+        $foreignController = new SessionController(
+            $foreignManager,
+            $refusedPlayback(),
+            $this->createMock(MarkerService::class),
+        );
+        $absentController = new SessionController(
+            $absentManager,
+            $refusedPlayback(),
+            $this->createMock(MarkerService::class),
+        );
+
+        // A fully valid body: if any handler ran past its ownership check, the
+        // never-expectations above convict it.
+        $request = new Request();
+        $request->userId = 'user-456';
+        $request->body = [
+            'media_item_id' => 'media-789',
+            'position_ticks' => 12000000000,
+        ];
+
+        $foreignResponse = $foreignController->$handler($request, ['id' => $sessionId]);
+        $absentResponse = $absentController->$handler($request, ['id' => 'brand-missing-session']);
+
+        $this->assertSame(
+            404,
+            $foreignResponse->statusCode,
+            $handler . ' must refuse a foreign-owned session with 404, never 403 (S-http-05)'
+        );
+        $this->assertSame(
+            $absentResponse->statusCode,
+            $foreignResponse->statusCode,
+            $handler . ': ownership miss and absent id must answer with the same status'
+        );
+        $this->assertSame(
+            $absentResponse->body,
+            $foreignResponse->body,
+            $handler . ': ownership miss and absent id must be byte-indistinguishable'
+        );
+
+        /** @var array<string, mixed> $body */
+        $body = json_decode($foreignResponse->body, true);
+        $this->assertSame(['error' => 'Session not found'], $body);
+    }
+
+    /**
+     * Gate semantics behind the production posture this step installs: a rail
+     * registered in the same [AuthMiddleware] group shape Application.php uses
+     * must 401 (auth.required) an anonymous request BEFORE the handler runs, and
+     * must let an authenticated identity through to the handler. The production
+     * RAIL itself is pinned by ApplicationRouterWirePathGuardTest's manifest and
+     * dispatch tests; this pins the semantics so a silent Router or middleware
+     * change cannot turn those pins vacuous.
+     */
+    public function testAuthMiddlewareGroupRefusesAnonymousBeforeTheHandlerRuns(): void
+    {
+        $handlerCalls = 0;
+        $handler = function (Request $request, array $params) use (&$handlerCalls): Response {
+            $handlerCalls++;
+            return (new Response())->json(['handler_ran' => true]);
+        };
+
+        $router = new Router();
+        $router->group(
+            '',
+            function (Router $r) use ($handler): void {
+                $r->post('/api/v1/sessions/{id}/complete', $handler);
+            },
+            [new AuthMiddleware()]
+        );
+
+        $anonymous = new Request();
+        $anonymous->method = 'POST';
+        $anonymous->path = '/api/v1/sessions/any-session/complete';
+        $anonymous->remoteIp = '127.0.0.1';
+
+        $served = $router->dispatch($anonymous);
+        $this->assertSame(401, $served->statusCode);
+        $this->assertSame(
+            0,
+            $handlerCalls,
+            'the gate must short-circuit before the handler runs — zero invocations'
+        );
+
+        /** @var array<string, mixed> $gateBody */
+        $gateBody = json_decode((string) $served->body, true);
+        $this->assertSame('auth.required', $gateBody['code'] ?? null);
+
+        // The gate republishes context for authenticated legs; reset between
+        // dispatches so each leg enters exactly as a fresh request would.
+        RequestContext::setUserId(null);
+        RequestContext::setProfileId(null);
+
+        $authenticated = new Request();
+        $authenticated->method = 'POST';
+        $authenticated->path = '/api/v1/sessions/any-session/complete';
+        $authenticated->remoteIp = '127.0.0.1';
+        $authenticated->userId = 'user-456';
+
+        $allowed = $router->dispatch($authenticated);
+        $this->assertSame(
+            1,
+            $handlerCalls,
+            'an authenticated identity must reach the handler exactly once'
+        );
+        $this->assertSame(200, $allowed->statusCode);
+
+        RequestContext::setUserId(null);
+        RequestContext::setProfileId(null);
     }
 }

@@ -853,17 +853,28 @@ class Application
             [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
         );
 
-        // Session management endpoints
+        // Session management endpoints — auth-gated rails (S-http-05). The seven
+        // registrations moved from bare into the [AuthMiddleware] group so an
+        // anonymous request is refused at the gate (401 auth.required) instead of
+        // reaching handler-side checks; inside the handlers, an ownership miss now
+        // answers with the uniform 404 an absent session id produces (no 403
+        // oracle — the CollectionController law applied to playback sessions).
         $sessionController = $this->getSessionController();
-        $this->router->post('/api/v1/sessions', [$sessionController, 'createSession']);
-        $this->router->get('/api/v1/sessions/{id}/progress', [$sessionController, 'getProgress']);
-        $this->router->post('/api/v1/sessions/{id}/progress', [$sessionController, 'reportProgress']);
-        // Explicit "playback finished" signal (S30). Finalizes watch-time stats
-        // and removes the item from Continue Watching via markAsWatched/clearProgress.
-        $this->router->post('/api/v1/sessions/{id}/complete', [$sessionController, 'completePlayback']);
-        $this->router->get('/api/v1/me/continue-watching', [$sessionController, 'getContinueWatching']);
-        $this->router->get('/api/v1/me/sessions', [$sessionController, 'listSessions']);
-        $this->router->delete('/api/v1/sessions/{id}', [$sessionController, 'endSession']);
+        $this->router->group(
+            '',
+            function (Router $r) use ($sessionController): void {
+                $r->post('/api/v1/sessions', [$sessionController, 'createSession']);
+                $r->get('/api/v1/sessions/{id}/progress', [$sessionController, 'getProgress']);
+                $r->post('/api/v1/sessions/{id}/progress', [$sessionController, 'reportProgress']);
+                // Explicit "playback finished" signal (S30). Finalizes watch-time stats
+                // and removes the item from Continue Watching via markAsWatched/clearProgress.
+                $r->post('/api/v1/sessions/{id}/complete', [$sessionController, 'completePlayback']);
+                $r->get('/api/v1/me/continue-watching', [$sessionController, 'getContinueWatching']);
+                $r->get('/api/v1/me/sessions', [$sessionController, 'listSessions']);
+                $r->delete('/api/v1/sessions/{id}', [$sessionController, 'endSession']);
+            },
+            [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
+        );
 
         // Watch state endpoints (Step 11.6) — auth-gated, same as session routes.
         if ($this->container !== null) {

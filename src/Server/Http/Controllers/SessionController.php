@@ -24,6 +24,14 @@ use Phlix\Session\PlaybackController;
  * This controller manages playback sessions, progress tracking,
  * and watch history for authenticated users.
  *
+ * All seven session rails are registered inside the `[AuthMiddleware]` group
+ * (S-http-05): anonymous requests are refused at the gate. In-handler, an
+ * ownership miss answers with the byte-identical 404 an unknown session id
+ * produces — the refusal is indistinguishable from absence, so probing cannot
+ * enumerate other users' session ids (the CollectionController no-403-oracle
+ * law, applied to playback sessions). The inline 401s on the id-less `me/*`
+ * and create rails stay as the second fail-closed lock for direct calls.
+ *
  * @author Phlix Media Server Team
  * @version 1.0.0
  * @description Session controller for playback management and progress tracking.
@@ -143,9 +151,7 @@ class SessionController
 
         // Verify ownership
         if ($session['user_id'] !== ($request->userId ?? '')) {
-            return (new Response())->status(403)->json([
-                'error' => 'You do not have permission to access this session',
-            ]);
+            return (new Response())->status(404)->json(['error' => 'Session not found']);
         }
 
         $this->sessionManager->endSession($sessionId, (string) ($request->userId ?? ''));
@@ -172,9 +178,7 @@ class SessionController
         }
 
         if ($session['user_id'] !== ($request->userId ?? '')) {
-            return (new Response())->status(403)->json([
-                'error' => 'You do not have permission to access this session',
-            ]);
+            return (new Response())->status(404)->json(['error' => 'Session not found']);
         }
 
         $data = $request->body;
@@ -240,9 +244,7 @@ class SessionController
         }
 
         if ($session['user_id'] !== ($request->userId ?? '')) {
-            return (new Response())->status(403)->json([
-                'error' => 'You do not have permission to access this session',
-            ]);
+            return (new Response())->status(404)->json(['error' => 'Session not found']);
         }
 
         $data = $request->body;
@@ -289,9 +291,7 @@ class SessionController
         }
 
         if ($session['user_id'] !== ($request->userId ?? '')) {
-            return (new Response())->status(403)->json([
-                'error' => 'You do not have permission to access this session',
-            ]);
+            return (new Response())->status(404)->json(['error' => 'Session not found']);
         }
 
         $state = $this->playbackController->getPlaybackState($sessionId);

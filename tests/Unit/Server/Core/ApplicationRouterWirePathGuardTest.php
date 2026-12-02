@@ -66,8 +66,9 @@ use function DI\factory;
  *   next to a DIFFERENT refusal and next to a success, so "it answered 401" cannot
  *   be confused with "everything answers 401": `/health` → **200**,
  *   `/api/v1/media/most-watched` → **401** (auth gate), `/dash/{job}/manifest` →
- *   **401** (signed-URL gate), `POST /api/v1/sessions/{id}/complete` → **404 with
- *   the HANDLER's own body**, and an unrouted sibling → **404 with the ROUTER's**.
+ *   **401** (signed-URL gate), `POST /api/v1/sessions/{id}/complete` → **401** at
+ *   the auth gate (S-http-05) and, once authenticated, **404 with the HANDLER's
+ *   own body**, and an unrouted sibling → **404 with the ROUTER's**.
  *
  * ## Coverage statement — read this before trusting the file's name
  *
@@ -219,7 +220,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'DELETE /api/v1/profiles/{profileId}/schedules/{scheduleId}'
             . ' -> AccessScheduleController::deleteSchedule [AuthMiddleware]',
         'DELETE /api/v1/profiles/{profileId}/tags/{tagId} -> ProfileTagController::deleteTag [AuthMiddleware]',
-        'DELETE /api/v1/sessions/{id} -> SessionController::endSession []',
+        'DELETE /api/v1/sessions/{id} -> SessionController::endSession [AuthMiddleware]',
         'DELETE /auth/identities/{id} -> AccountLinkController::unlink [AuthMiddleware]',
         'GET /.well-known/jwks.json -> Closure@Application.php []',
         'GET /admin/health/jobs -> Closure@Application.php [AuthMiddleware]',
@@ -347,8 +348,8 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/libraries/{id}/scan-status -> LibraryController::scanStatus []',
         'GET /api/v1/libraries/{id}/theme-media -> ThemeMediaController::getThemeMedia []',
         'GET /api/v1/libraries/{libraryId}/collections -> CollectionController::forLibrary [AuthMiddleware]',
-        'GET /api/v1/me/continue-watching -> SessionController::getContinueWatching []',
-        'GET /api/v1/me/sessions -> SessionController::listSessions []',
+        'GET /api/v1/me/continue-watching -> SessionController::getContinueWatching [AuthMiddleware]',
+        'GET /api/v1/me/sessions -> SessionController::listSessions [AuthMiddleware]',
         'GET /api/v1/me/webauthn/credentials -> WebAuthnController::listCredentials []',
         'GET /api/v1/media/index -> Closure@Application.php [AuthMiddleware]',
         'GET /api/v1/media/most-watched -> MostWatchedController::mostWatched [AuthMiddleware]',
@@ -402,7 +403,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/roku/devices/{id}/status -> RokuController::getStatus [AuthMiddleware,CastingEnabledMiddleware]',
         'GET /api/v1/servers -> Closure@Application.php [AuthMiddleware]',
         'GET /api/v1/servers/{id} -> Closure@Application.php [AuthMiddleware]',
-        'GET /api/v1/sessions/{id}/progress -> SessionController::getProgress []',
+        'GET /api/v1/sessions/{id}/progress -> SessionController::getProgress [AuthMiddleware]',
         'GET /api/v1/shows/{id}/markers/bulk -> MarkerController::getShowMarkers [AuthMiddleware]',
         'GET /api/v1/syncplay/groups -> SyncPlayController::listGroups [AuthMiddleware]',
         'GET /api/v1/syncplay/groups/{id} -> SyncPlayController::getGroup [AuthMiddleware]',
@@ -570,9 +571,9 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'POST /api/v1/roku/devices/{id}/launch/{channelId}'
             . ' -> RokuController::launchChannel [AuthMiddleware,CastingEnabledMiddleware]',
         'POST /api/v1/roku/devices/{id}/send -> RokuController::sendMedia [AuthMiddleware,CastingEnabledMiddleware]',
-        'POST /api/v1/sessions -> SessionController::createSession []',
-        'POST /api/v1/sessions/{id}/complete -> SessionController::completePlayback []',
-        'POST /api/v1/sessions/{id}/progress -> SessionController::reportProgress []',
+        'POST /api/v1/sessions -> SessionController::createSession [AuthMiddleware]',
+        'POST /api/v1/sessions/{id}/complete -> SessionController::completePlayback [AuthMiddleware]',
+        'POST /api/v1/sessions/{id}/progress -> SessionController::reportProgress [AuthMiddleware]',
         'POST /api/v1/shuffle -> MediaItemController::shufflePlay [AuthMiddleware]',
         'POST /api/v1/syncplay/groups -> SyncPlayController::createGroup [AuthMiddleware]',
         'POST /api/v1/syncplay/groups/{id}/join -> SyncPlayController::joinGroup [AuthMiddleware]',
@@ -622,7 +623,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/media/most-watched -> MostWatchedController::mostWatched [AuthMiddleware]',
         'GET /dash/{job_id}/manifest -> DashController::getManifest [SignedUrlMiddleware,StreamLimitMiddleware]',
         'GET /dash/{job_id}/{file} -> DashController::serveFile [SignedUrlMiddleware,StreamLimitMiddleware]',
-        'POST /api/v1/sessions/{id}/complete -> SessionController::completePlayback []',
+        'POST /api/v1/sessions/{id}/complete -> SessionController::completePlayback [AuthMiddleware]',
     ];
 
     private string $tempDir = '';
@@ -1184,28 +1185,67 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
     }
 
     /**
-     * The strongest dispatch control in this file: both replies are 404, and the
-     * BODIES tell them apart. The registered route reaches
-     * `SessionController::completePlayback()`, which answers its own
-     * `{"error":"Session not found"}` for an unknown session; an unregistered
-     * sibling gets the ROUTER's `{"error":"Not Found", "message":…}`. Asserting the
-     * status alone would have been the "a second 404 is not a control" mistake.
+     * Three legs, each killing a different mutation. Anonymous, the rail answers
+     * **401 with code auth.required** — the signature of the route-level auth gate
+     * S-http-05 moved the session rails behind; deleting the registration or
+     * stripping the group's middleware both redden this leg. Authenticated, the
+     * request reaches `SessionController::completePlayback()`, which answers its
+     * own `{"error":"Session not found"}` for an unknown session (the S30
+     * conviction: a deleted registration takes this leg to the ROUTER's miss).
+     * The unrouted sibling, authenticated too, gets the ROUTER's
+     * `{"error":"Not Found", "message":…}` — the BODIES tell the two 404s apart,
+     * which is what makes the middle leg a registration proof rather than a
+     * "second 404 is not a control" mistake.
      */
-    public function testDispatchingTheSessionCompleteWirePathReachesItsHandlerNotTheRouterMiss(): void
+    public function testDispatchingTheSessionCompleteWirePathIsGatedThenReachesItsHandlerNotTheRouterMiss(): void
     {
         $application = $this->application();
 
-        $served = $application->dispatch($this->request('/api/v1/sessions/no-such-session/complete', 'POST'));
+        $anonymous = $application->dispatch(
+            $this->request('/api/v1/sessions/no-such-session/complete', 'POST')
+        );
+        $this->assertSame(
+            401,
+            $anonymous->statusCode,
+            'POST ' . self::SESSION_COMPLETE_PATH . ' must refuse an anonymous request at the '
+            . 'AuthMiddleware gate (S-http-05). A 404 here means the registration was dropped; '
+            . 'a reply that reaches the handler means the group middleware was stripped.'
+        );
+        $this->assertSame('auth.required', $this->body($anonymous)['code'] ?? null);
+
+        // Defensive reset: the refusal leg above publishes nothing (AuthMiddleware
+        // short-circuits before setUserId, and the schedule gate restores the
+        // context it borrowed), but clear it so the next dispatch enters the
+        // global middleware exactly as a fresh request would.
+        RequestContext::setUserId(null);
+        RequestContext::setProfileId(null);
+
+        // A real authenticated session carries its profile on the request (the
+        // token's verified `profile_id` claim, published by RequestAuthenticator);
+        // the global schedule gate reads it before routing. Without it the gate
+        // falls back to an account-wide profile lookup the doubled Connection
+        // cannot answer, and refuses with the 403 `access.scheduled` verdict.
+        $authenticated = $this->request('/api/v1/sessions/no-such-session/complete', 'POST');
+        $authenticated->userId = 'user-456';
+        $authenticated->profileId = 'profile-123';
+        $served = $application->dispatch($authenticated);
         $this->assertSame(404, $served->statusCode);
         $this->assertSame(
             ['error' => 'Session not found'],
             $this->body($served),
-            'POST ' . self::SESSION_COMPLETE_PATH . ' must reach SessionController::completePlayback '
-            . "and get the HANDLER's own miss. The router's own miss has a different body, so this "
-            . 'assertion goes red the moment the registration is deleted (S30).'
+            'POST ' . self::SESSION_COMPLETE_PATH . ' with an authenticated identity must reach '
+            . "SessionController::completePlayback and get the HANDLER's own miss. The router's "
+            . 'own miss has a different body, so this assertion goes red the moment the '
+            . 'registration is deleted (S30).'
         );
 
-        $control = $application->dispatch($this->request('/api/v1/sessions/no-such-session/complete-MUTATED', 'POST'));
+        RequestContext::setUserId(null);
+        RequestContext::setProfileId(null);
+
+        $mutated = $this->request('/api/v1/sessions/no-such-session/complete-MUTATED', 'POST');
+        $mutated->userId = 'user-456';
+        $mutated->profileId = 'profile-123';
+        $control = $application->dispatch($mutated);
         $this->assertSame(404, $control->statusCode);
         $this->assertSame(
             'Not Found',

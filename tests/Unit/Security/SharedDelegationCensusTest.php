@@ -475,6 +475,7 @@ final class SharedDelegationCensusTest extends TestCase
         self::F_DB_UPSERT_SYNTAX => [
             'Common/Database/PhlixMySQLConnection.php' => ['detect'],
             'Admin/SettingsRepository.php' => ['adapt'],
+            'Plugins/Repository/PluginRepository.php' => ['adapt'],
             'Plugins/Repository/PluginSettingsRepository.php' => ['adapt'],
             'Collections/CollectionItemRepository.php' => ['adapt', 'adapt'],
             'Media/CollectionService.php' => ['adapt', 'adapt'],
@@ -490,7 +491,7 @@ final class SharedDelegationCensusTest extends TestCase
             'Session/PlaybackController.php' => ['adapt'],
             'Session/SyncPlay/SyncPlaySnapshotService.php' => ['adapt'],
             'Stats/ClientHeartbeatStore.php' => ['adapt'],
-            'Stats/Metrics/MetricsFlushService.php' => ['adapt'],
+            'Stats/Metrics/MetricsFlushService.php' => ['adapt', 'adapt', 'adapt'],
             'LiveTv/ChannelManager.php' => ['adapt'],
             'LiveTv/GuideManager.php' => ['adapt'],
             'LiveTv/LiveTvManager.php' => ['adapt'],

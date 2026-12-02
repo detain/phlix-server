@@ -821,7 +821,7 @@ final class EpisodeFilenameParser
      * Degradation value when a `/u` preg_* returns NULL on malformed bytes:
      * keep the name (never blank it) but scrub stray bytes to their UTF-8
      * replacement — the repo's canonical idiom (cf. MediaScanner's
-     * normalizeUtf8 and the WebVtt/Audiobook scanners).
+     * toValidUtf8 and the WebVtt/Audiobook scanners).
      */
     private static function rawUtf8Fallback(string $subject): string
     {

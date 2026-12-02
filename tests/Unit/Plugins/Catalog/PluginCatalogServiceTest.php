@@ -11,6 +11,7 @@ use Phlix\Plugins\Catalog\CatalogFetchException;
 use Phlix\Plugins\Catalog\CatalogSourceResolver;
 use Phlix\Plugins\Catalog\PluginCatalogService;
 use Phlix\Plugins\Installer\SourceUrlResolver;
+use Phlix\Plugins\Util\RecursiveDelete;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -949,5 +950,363 @@ final class PluginCatalogServiceTest extends TestCase
         );
         self::assertIsString($direct, "unrecognised archive-URL shape: {$archiveUrl}");
         return $direct;
+    }
+
+    // ------------------------------------------------------------------
+    // S-plugins-03 (phlix-server-plugins-012): bounded catalog responses.
+    //
+    // Every transport used to slurp the whole body before any limit existed
+    // (cURL RETURNTRANSFER, async (string) getBody(), stream
+    // file_get_contents), and the decoded plugins[] list was unbounded — a
+    // hostile or corrupted catalog source could grow the worker's memory and
+    // its parsed-entry list without limit. Pins here lock: the public caps,
+    // the per-transport wire bounds (byte-identical refusal across legs,
+    // plugins-022 parity law), the entry-count cap, and the transport-vs-JSON
+    // error wrapping through fetchCatalog(). Fixture caps are baked as plain
+    // literals, never imported from the class under test (house fixture law).
+    // ------------------------------------------------------------------
+
+    public function test_transport_caps_are_pinned_literals(): void
+    {
+        self::assertSame(
+            2097152,
+            PluginCatalogService::MAX_CATALOG_BYTES,
+            'phlix-server-plugins-012: the 2 MiB catalog budget is load-bearing; rotate deliberately.',
+        );
+        self::assertSame(
+            2000,
+            PluginCatalogService::MAX_CATALOG_ENTRIES,
+            'phlix-server-plugins-012: the entry-count ceiling is load-bearing; rotate deliberately.',
+        );
+    }
+
+    public function test_curl_transport_is_write_function_bounded_and_stream_pump_is_capped(): void
+    {
+        $source = (string) file_get_contents(
+            (new \ReflectionMethod(PluginCatalogService::class, 'curlFetch'))->getFileName(),
+        );
+
+        // Aborting write callback on the cURL leg, one-byte-past pump on the
+        // stream leg — the same source-equality pin family the installer's
+        // HttpInstallerBoundedDownloadTest uses for its pump cap.
+        self::assertMatchesRegularExpression(
+            '/strlen\(\$captured\) \+ strlen\(\$chunk\) > self::MAX_CATALOG_BYTES/',
+            $source,
+            'curlFetch must keep the write callback that aborts one byte past the cap.',
+        );
+        self::assertDoesNotMatchRegularExpression(
+            '/CURLOPT_RETURNTRANSFER/',
+            $source,
+            'RETURNTRANSFER alongside a write callback buffers a second full copy; it must stay gone.',
+        );
+        self::assertMatchesRegularExpression(
+            '/stream_get_contents\(\$stream, self::MAX_CATALOG_BYTES \+ 1\)/',
+            $source,
+            'streamFetch must pump at most one byte past the cap, never the unbounded file_get_contents form.',
+        );
+    }
+
+    public function test_fetch_catalog_refuses_entry_lists_past_the_cap(): void
+    {
+        $entries = [];
+        for ($i = 0; $i < 2001; $i++) {
+            $name = 'phlix-plugin-' . sprintf('%04d', $i);
+            $entries[] = ['name' => $name, 'repo' => 'https://github.com/detain/' . $name];
+        }
+
+        $rawUrl = 'https://raw.githubusercontent.com/detain/phlix-plugins/'
+            . CatalogSourceResolver::OFFICIAL_PINNED_REF . '/plugins.json';
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = $this->service($this->settings($store), [$rawUrl => json_encode([
+            'name' => 'Oversized',
+            'plugins' => $entries,
+        ], JSON_THROW_ON_ERROR)]);
+
+        try {
+            $service->fetchCatalog(self::DEFAULT_SOURCE);
+            self::fail('a 2001-entry catalog must be refused at the cap, not parsed entry-by-entry.');
+        } catch (CatalogFetchException $exception) {
+            self::assertSame(
+                'Catalog declares 2001 plugin entries, which exceeds the 2000-entry catalog limit.',
+                $exception->getMessage(),
+            );
+        }
+    }
+
+    public function test_fetch_catalog_accepts_a_catalog_at_the_entry_cap(): void
+    {
+        $entries = [];
+        for ($i = 0; $i < 2000; $i++) {
+            $name = 'phlix-plugin-' . sprintf('%04d', $i);
+            $entries[] = ['name' => $name, 'repo' => 'https://github.com/detain/' . $name];
+        }
+
+        $rawUrl = 'https://raw.githubusercontent.com/detain/phlix-plugins/'
+            . CatalogSourceResolver::OFFICIAL_PINNED_REF . '/plugins.json';
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = $this->service($this->settings($store), [$rawUrl => json_encode([
+            'name' => 'AtCap',
+            'plugins' => $entries,
+        ], JSON_THROW_ON_ERROR)]);
+
+        $catalog = $service->fetchCatalog(self::DEFAULT_SOURCE);
+
+        // The cap is exclusive past 2000 — an at-cap catalog parses in full.
+        self::assertCount(2000, $catalog['plugins']);
+        self::assertSame([], $catalog['skipped']);
+    }
+
+    public function test_fetch_catalog_wraps_transport_size_refusal_like_other_failures(): void
+    {
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            static fn (string $url, int $timeout): string => throw new \RuntimeException(
+                'catalog response exceeds the 2097152-byte limit',
+            ),
+        );
+
+        try {
+            $service->fetchCatalog(self::DEFAULT_SOURCE);
+            self::fail('a transport size refusal must surface as a CatalogFetchException like any other.');
+        } catch (CatalogFetchException $exception) {
+            // Same wrapping as the plugins-022 status-parity arm; the refusal
+            // names no URL (87616b0f disclosure law) and gains no new code.
+            self::assertSame(
+                'Could not fetch catalog: catalog response exceeds the 2097152-byte limit',
+                $exception->getMessage(),
+            );
+        }
+    }
+
+    #[RequiresPhpExtension('swoole')]
+    public function test_async_fetch_refuses_declared_length_past_the_cap(): void
+    {
+        if (! \extension_loaded('swoole')) {
+            self::markTestSkipped('Swoole extension required for the coroutine async-fetch test.');
+        }
+
+        $client = $this->createMock(\Workerman\Http\Client::class);
+        $client->method('request')->willReturnCallback(
+            static function (string $url, array $options): void {
+                $options['success'](new \Workerman\Psr7\Response(
+                    200,
+                    ['Content-Length' => '99999999'],
+                    'PLUGINS-OK',
+                ));
+            },
+        );
+
+        $error = null;
+        \Swoole\Coroutine\run(static function () use ($client, &$error): void {
+            $method = new \ReflectionMethod(PluginCatalogService::class, 'asyncFetch');
+            try {
+                $method->invoke(null, $client, 'https://example.com/plugins.json', 2);
+            } catch (\Throwable $e) {
+                $error = $e;
+            }
+        });
+
+        self::assertInstanceOf(\RuntimeException::class, $error);
+        // Byte-identical to the synchronous legs' refusal (plugins-022 parity
+        // family) and names no URL.
+        self::assertSame('catalog response exceeds the 2097152-byte limit', $error->getMessage());
+    }
+
+    #[RequiresPhpExtension('swoole')]
+    public function test_async_fetch_refuses_materialized_overflow_when_nothing_was_declared(): void
+    {
+        if (! \extension_loaded('swoole')) {
+            self::markTestSkipped('Swoole extension required for the coroutine async-fetch test.');
+        }
+
+        $client = $this->createMock(\Workerman\Http\Client::class);
+        $client->method('request')->willReturnCallback(
+            static function (string $url, array $options): void {
+                // A lying/chunked host: over-cap body, no Content-Length —
+                // the post-read strlen arm must still refuse it.
+                $options['success'](new \Workerman\Psr7\Response(200, [], str_repeat('A', 2097153)));
+            },
+        );
+
+        $error = null;
+        \Swoole\Coroutine\run(static function () use ($client, &$error): void {
+            $method = new \ReflectionMethod(PluginCatalogService::class, 'asyncFetch');
+            try {
+                $method->invoke(null, $client, 'https://example.com/plugins.json', 2);
+            } catch (\Throwable $e) {
+                $error = $e;
+            }
+        });
+
+        self::assertInstanceOf(\RuntimeException::class, $error);
+        self::assertSame('catalog response exceeds the 2097152-byte limit', $error->getMessage());
+    }
+
+    #[RequiresPhpExtension('swoole')]
+    public function test_async_fetch_accepts_a_declared_size_at_the_cap(): void
+    {
+        if (! \extension_loaded('swoole')) {
+            self::markTestSkipped('Swoole extension required for the coroutine async-fetch test.');
+        }
+
+        $client = $this->createMock(\Workerman\Http\Client::class);
+        $client->method('request')->willReturnCallback(
+            static function (string $url, array $options): void {
+                // Declared exactly 2097152 with a small real body: the cap is
+                // exclusive past it, so this must sail through (vacuity
+                // control for the declared arm).
+                $options['success'](new \Workerman\Psr7\Response(
+                    200,
+                    ['Content-Length' => '2097152'],
+                    'PLUGINS-OK',
+                ));
+            },
+        );
+
+        $body = null;
+        $error = null;
+        \Swoole\Coroutine\run(static function () use ($client, &$body, &$error): void {
+            $method = new \ReflectionMethod(PluginCatalogService::class, 'asyncFetch');
+            try {
+                $body = $method->invoke(null, $client, 'https://example.com/plugins.json', 2);
+            } catch (\Throwable $e) {
+                $error = $e;
+            }
+        });
+
+        self::assertNull($error, 'an at-cap declared size must not trip the refusal arm');
+        self::assertSame('PLUGINS-OK', $body);
+    }
+
+    public function test_curl_and_stream_transports_abort_an_oversize_source_on_the_wire(): void
+    {
+        if (! \function_exists('proc_open')) {
+            self::markTestSkipped('proc_open required for the loopback fixture server.');
+        }
+
+        $root = sys_get_temp_dir() . '/phlix_catalog_bounded_' . uniqid('', true);
+        mkdir($root . '/server', 0775, true);
+        // Caps baked as plain literals (fixture law above). /huge streams
+        // 5 MiB — well past the 2 MiB budget; /at-cap sends exactly 2097152
+        // bytes; /ok is the readiness probe and control payload.
+        file_put_contents($root . '/server/router.php', <<<'PHP'
+<?php
+$uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?? '';
+if ($uri === '/huge') {
+    header('Content-Type: application/json');
+    for ($i = 0; $i < 5; $i++) {
+        echo str_repeat('A', 1048576);
+        flush();
+        if (connection_aborted()) {
+            break;
+        }
+    }
+    exit;
+}
+if ($uri === '/at-cap') {
+    header('Content-Type: application/json');
+    echo str_repeat('C', 2097152);
+    exit;
+}
+echo 'PAYLOAD-OK';
+PHP);
+
+        $proc = null;
+        try {
+            $port = $this->fixture_free_port();
+            // `exec ` reassignment is load-bearing (house S315 law): without
+            // it proc_terminate() would signal the shell while php -S serves on.
+            $cmd = 'exec ' . implode(' ', array_map('escapeshellarg', [
+                PHP_BINARY,
+                '-S',
+                "127.0.0.1:{$port}",
+                $root . '/server/router.php',
+            ]));
+            $proc = proc_open(
+                $cmd,
+                [
+                    0 => ['file', '/dev/null', 'r'],
+                    1 => ['file', $root . '/server.out', 'w'],
+                    2 => ['file', $root . '/server.out', 'a'],
+                ],
+                $pipes,
+            );
+            self::assertIsResource($proc, 'proc_open() refused to start the catalog fixture server');
+
+            $deadline = microtime(true) + 10.0;
+            $ready = false;
+            $context = stream_context_create(['http' => ['timeout' => 1.0, 'ignore_errors' => true]]);
+            while (microtime(true) < $deadline) {
+                if (proc_get_status($proc)['running'] === false) {
+                    break;
+                }
+                if (@file_get_contents("http://127.0.0.1:{$port}/ok", false, $context) === 'PAYLOAD-OK') {
+                    $ready = true;
+                    break;
+                }
+                usleep(100_000);
+            }
+            self::assertTrue($ready, 'the catalog fixture server never became ready.');
+
+            $curlFetch = new \ReflectionMethod(PluginCatalogService::class, 'curlFetch');
+            $streamFetch = new \ReflectionMethod(PluginCatalogService::class, 'streamFetch');
+
+            // The wire-bound conviction on BOTH synchronous legs, with the
+            // byte-identical refusal (plugins-022 parity law).
+            foreach ([['curlFetch', $curlFetch], ['streamFetch', $streamFetch]] as [$leg, $method]) {
+                try {
+                    $method->invoke(null, "http://127.0.0.1:{$port}/huge", 10);
+                    self::fail("{$leg} must refuse an over-cap catalog body.");
+                } catch (\RuntimeException $exception) {
+                    self::assertSame(
+                        'catalog response exceeds the 2097152-byte limit',
+                        $exception->getMessage(),
+                        "{$leg} must carry the shared refusal verbatim.",
+                    );
+                }
+            }
+
+            // Boundary control: exactly 2 MiB is accepted verbatim on both
+            // legs (the cap is exclusive past it) and the small control body
+            // passes through.
+            foreach ([['curlFetch', $curlFetch], ['streamFetch', $streamFetch]] as [$leg, $method]) {
+                self::assertSame(
+                    2097152,
+                    strlen($method->invoke(null, "http://127.0.0.1:{$port}/at-cap", 10)),
+                    "{$leg} must accept an at-cap body untouched.",
+                );
+                self::assertSame('PAYLOAD-OK', $method->invoke(null, "http://127.0.0.1:{$port}/ok", 10));
+            }
+        } finally {
+            if (is_resource($proc)) {
+                $status = proc_get_status($proc);
+                if ($status['running'] === true) {
+                    proc_terminate($proc, SIGTERM);
+                    $stop = microtime(true) + 5.0;
+                    while (microtime(true) < $stop && proc_get_status($proc)['running'] === true) {
+                        usleep(50_000);
+                    }
+                    if (proc_get_status($proc)['running'] === true) {
+                        proc_terminate($proc, SIGKILL);
+                        usleep(200_000);
+                    }
+                }
+                proc_close($proc);
+            }
+            RecursiveDelete::remove($root);
+        }
+    }
+
+    private function fixture_free_port(): int
+    {
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        self::assertIsResource($socket, "could not reserve a port: {$errstr} ({$errno})");
+        $name = (string) stream_socket_get_name($socket, false);
+        fclose($socket);
+        $port = (int) substr($name, (int) strrpos($name, ':') + 1);
+        self::assertGreaterThan(0, $port);
+
+        return $port;
     }
 }

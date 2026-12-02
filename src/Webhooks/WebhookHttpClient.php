@@ -34,6 +34,19 @@ use Workerman\Http\Client;
  * php >= 8.3, platform-pinned 8.3.0), comfortably above the 8.1 flip, so
  * those defaults are load-bearing.
  *
+ * Response-body bound (S-plugins-03 / phlix-server-plugins-013, -014): a
+ * receiver answering a webhook with a gigabyte body used to be fully
+ * materialized into a PHP string and only truncated for display. Both
+ * transports now bound the RESPONSE ITSELF at
+ * {@see MAX_RESPONSE_BODY_LENGTH}: the cURL leg carries an aborting
+ * CURLOPT_WRITEFUNCTION (an over-cap stream never finishes loading into
+ * memory) and the async leg refuses declared-and-actual over-cap bodies
+ * before anything is handed to the delivery-log writer. An over-cap
+ * receiver is a failed delivery — the byte-identical shape is
+ * {@see bodyTooLargeResult()}. The display truncation remains as a final
+ * bound and now cuts on a UTF-8 codepoint boundary so a stored body can
+ * never carry a split scalar into a later json_encode (the 1366 class).
+ *
  * @autowire
  */
 class WebhookHttpClient
@@ -219,7 +232,26 @@ class WebhookHttpClient
         }
 
         $responseCode = $state['response']->getStatusCode();
+
+        // S-plugins-03 (phlix-server-plugins-013): bound the response body,
+        // not just its display. The cURL leg aborts on the wire; this leg
+        // cannot (the vendor buffers the whole PSR-7 body before the
+        // success callback fires), so it refuses a declared Content-Length
+        // past the cap before the body is read, and re-checks the actual
+        // materialized length after — a chunked/lying host that never
+        // declared its size cannot smuggle an over-cap string into the
+        // delivery log either way. Refusal shape is byte-identical on both
+        // arms via bodyTooLargeResult().
+        $declared = self::declaredBodyLength($state['response']);
+        if ($declared !== null && $declared > self::MAX_RESPONSE_BODY_LENGTH) {
+            return self::bodyTooLargeResult();
+        }
+
         $responseBody = (string) $state['response']->getBody();
+
+        if (strlen($responseBody) > self::MAX_RESPONSE_BODY_LENGTH) {
+            return self::bodyTooLargeResult();
+        }
 
         return [
             'success' => $responseCode >= 200 && $responseCode < 300,
@@ -267,7 +299,24 @@ class WebhookHttpClient
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        // S-plugins-03 (phlix-server-plugins-013): wire-bound response. The
+        // write callback accumulates up to MAX_RESPONSE_BODY_LENGTH and
+        // aborts the transfer on the first byte past the cap (returning
+        // fewer bytes than handed in makes cURL fail the transfer with
+        // CURLE_WRITE_ERROR), so a receiver that streams unbounded data can
+        // no longer grow this worker's memory before the body is rejected.
+        // RETURNTRANSFER is deliberately gone: alongside a write callback it
+        // would buffer a second full copy of everything the callback kept.
+        $captured = '';
+        $overflow = false;
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($ch, string $chunk) use (&$captured, &$overflow): int {
+            if (strlen($captured) + strlen($chunk) > self::MAX_RESPONSE_BODY_LENGTH) {
+                $overflow = true;
+                return 0;
+            }
+            $captured .= $chunk;
+            return strlen($chunk);
+        });
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
         // SV-4.4 / S-F10: bound the TCP handshake separately from the total
         // request timeout so an unreachable/black-holed target fails fast
@@ -275,11 +324,18 @@ class WebhookHttpClient
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $this->connectTimeout);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
 
-        $responseBody = curl_exec($ch);
+        $executed = curl_exec($ch);
         $responseCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError = curl_error($ch);
 
-        if ($responseBody === false) {
+        if ($overflow) {
+            // Cap tripped mid-transfer: byte-identical refusal to the async
+            // arm. response_code stays null — the transfer was aborted, the
+            // same shape the existing transport-failure arm already returns.
+            return self::bodyTooLargeResult();
+        }
+
+        if ($executed === false) {
             return [
                 'success' => false,
                 'response_code' => null,
@@ -291,7 +347,7 @@ class WebhookHttpClient
         return [
             'success' => $responseCode >= 200 && $responseCode < 300,
             'response_code' => $responseCode,
-            'response_body' => $this->truncateResponseBody(is_string($responseBody) ? $responseBody : ''),
+            'response_body' => $this->truncateResponseBody($captured),
             'error' => null,
         ];
     }
@@ -318,13 +374,97 @@ class WebhookHttpClient
     }
 
     /**
-     * Truncate response body to maximum allowed length.
+     * Failed-delivery envelope for an over-cap receiver body (S-plugins-03).
+     * Both transports return this byte-identically; it is the existing
+     * transport-failure shape (null code, null body, error text), so no
+     * caller, log writer, or wire contract gains a new arm or code.
+     *
+     * @return array{success: bool, response_code: null, response_body: null, error: string}
+     */
+    private static function bodyTooLargeResult(): array
+    {
+        return [
+            'success' => false,
+            'response_code' => null,
+            'response_body' => null,
+            'error' => 'Webhook response body exceeds the ' . self::MAX_RESPONSE_BODY_LENGTH . '-byte limit',
+        ];
+    }
+
+    /**
+     * Declared body size from Content-Length, or null when the response
+     * declares none (chunked streams fall through to the post-read bound).
+     */
+    private static function declaredBodyLength(ResponseInterface $response): ?int
+    {
+        $header = $response->getHeaderLine('Content-Length');
+
+        return $header !== '' && ctype_digit($header) ? (int) $header : null;
+    }
+
+    /**
+     * Truncate response body to maximum allowed length. With the transport
+     * bounds shipped in S-plugins-03 this is the final display guard; the
+     * byte budget is unchanged from the pre-existing form.
+     *
+     * S-plugins-03 (phlix-server-plugins-014): the cut lands on a UTF-8
+     * codepoint boundary. A raw substr could split a multi-byte scalar, and
+     * the stored body would then be invalid UTF-8 — which detonates the
+     * later json_encode of the delivery record as a MySQL 1366-class write
+     * failure. ASCII-only truncation output is byte-identical to the old
+     * substr form; only a window ending mid-scalar loses the partial tail.
      */
     private function truncateResponseBody(string $body): string
     {
         if (strlen($body) <= self::MAX_RESPONSE_BODY_LENGTH) {
             return $body;
         }
-        return substr($body, 0, self::MAX_RESPONSE_BODY_LENGTH) . '... (truncated)';
+
+        return self::trimToUtf8Boundary(substr($body, 0, self::MAX_RESPONSE_BODY_LENGTH))
+            . '... (truncated)';
+    }
+
+    /**
+     * Drop a trailing partial UTF-8 sequence from a byte window so the
+     * remainder is always well-formed for bodies that were well-formed on
+     * the wire. A split scalar can only be the LAST sequence, so the scan
+     * walks back over continuation bytes (pattern 10xxxxxx) and inspects
+     * the lead byte that starts (or should have started) the tail run.
+     */
+    private static function trimToUtf8Boundary(string $window): string
+    {
+        $length = strlen($window);
+        $run = 0;
+        while ($run < $length && (ord($window[$length - 1 - $run]) & 0xC0) === 0x80) {
+            $run++;
+        }
+
+        if ($run === $length) {
+            // The whole window is continuation bytes: no intact codepoint.
+            return '';
+        }
+
+        $keepThrough = $length - $run - 1;
+        $lead = ord($window[$keepThrough]);
+
+        if (($lead & 0x80) === 0x00) {
+            // ASCII tail byte (run 0) or orphan continuations behind ASCII
+            // (already-malformed input): keep through the ASCII byte.
+            return substr($window, 0, $keepThrough + 1);
+        }
+
+        $sequence = ($lead & 0xF8) === 0xF0
+            ? 4
+            : (($lead & 0xF0) === 0xE0
+                ? 3
+                : (($lead & 0xE0) === 0xC0 ? 2 : 1));
+
+        if ($run >= $sequence - 1) {
+            // Tail sequence complete — keep it whole.
+            return substr($window, 0, $keepThrough + $sequence);
+        }
+
+        // Split by the window edge: drop the lead with its partial tail.
+        return substr($window, 0, $keepThrough);
     }
 }

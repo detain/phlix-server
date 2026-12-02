@@ -90,6 +90,37 @@ final class PluginCatalogService
     private const DEFAULT_TIMEOUT = 10;
 
     /**
+     * Hard ceiling on ONE catalog response body (S-plugins-03 / finding
+     * phlix-server-plugins-012). A `plugins.json` is a listing — legitimate
+     * estate catalogs measure in the hundreds of KB, never megabytes — and
+     * every transport used to slurp the whole response unbounded (cURL
+     * RETURNTRANSFER, async `(string) getBody()`, stream `file_get_contents`
+     * with no read limit), so a hostile or compromised catalog host could
+     * stream unbounded bytes straight into the admin Plugins request path.
+     * Enforced on the wire the same way the installer bounds artifacts
+     * (HttpInstaller::MAX_PACKAGE_BYTES precedent): the cURL leg aborts via
+     * a size-capped WRITEFUNCTION, the curl-less stream leg pumps at most
+     * MAX_CATALOG_BYTES + 1 bytes and refuses on overflow, and the async
+     * leg refuses a declared Content-Length past the cap before the body
+     * is read and re-checks the materialized length after (the vendor
+     * buffers before its callback fires, so it never surfaces the bytes).
+     * All three refusals are byte-identical. Pinned by
+     * PluginCatalogServiceTest.
+     */
+    public const MAX_CATALOG_BYTES = 2097152; // 2 MiB
+
+    /**
+     * Hard ceiling on the decoded `plugins` array size (S-plugins-03 /
+     * finding phlix-server-plugins-012). The body bound alone still admits
+     * thousands of minimal-form entries into per-entry CatalogEntry work,
+     * response serialization, and admin-page render; legitimate catalogs
+     * measure in the low hundreds. A catalog past this ceiling is refused
+     * whole — not silently shortened, per the same visibility law that
+     * makes per-entry skips report instead of vanish.
+     */
+    public const MAX_CATALOG_ENTRIES = 2000;
+
+    /**
      * @var callable(string, int): string
      * A fetcher mapping `(url, timeoutSeconds)` to a response body, throwing
      * {@see \RuntimeException} on transport failure.
@@ -408,6 +439,18 @@ final class PluginCatalogService
             throw new CatalogFetchException($source, 'Catalog JSON is missing a "plugins" array.');
         }
 
+        // S-plugins-03 (finding phlix-server-plugins-012): the entry count is
+        // bounded on top of the transport byte caps — a within-budget body
+        // can still decode to a wall of minimal entries. Refuse whole.
+        $declaredEntries = count($decoded['plugins']);
+        if ($declaredEntries > self::MAX_CATALOG_ENTRIES) {
+            throw new CatalogFetchException($source, sprintf(
+                'Catalog declares %d plugin entries, which exceeds the %d-entry catalog limit.',
+                $declaredEntries,
+                self::MAX_CATALOG_ENTRIES,
+            ));
+        }
+
         $name = isset($decoded['name']) && is_string($decoded['name']) && trim($decoded['name']) !== ''
             ? trim($decoded['name'])
             : $source;
@@ -659,7 +702,23 @@ final class PluginCatalogService
         }
 
         curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        // S-plugins-03 (finding phlix-server-plugins-012): bound the body on
+        // the wire. RETURNTRANSFER used to buffer the entire response —
+        // arbitrarily large — before the caller ever saw it. The write
+        // callback keeps at most MAX_CATALOG_BYTES and aborts the transfer
+        // (a short return is CURLE_WRITE_ERROR) on the first byte past the
+        // cap, mirroring the installer's bounded-download precedent.
+        $captured = '';
+        $overflow = false;
+        curl_setopt($ch, CURLOPT_BUFFERSIZE, 8192);
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($ch, string $chunk) use (&$captured, &$overflow): int {
+            if (strlen($captured) + strlen($chunk) > self::MAX_CATALOG_BYTES) {
+                $overflow = true;
+                return 0;
+            }
+            $captured .= $chunk;
+            return strlen($chunk);
+        });
         curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeout);
         // Estate egress law (4187ff14 / R20-01 family): never follow redirects.
@@ -675,7 +734,7 @@ final class PluginCatalogService
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError = curl_error($ch);
 
-        if ($body === false) {
+        if ($body === false && !$overflow) {
             throw new \RuntimeException('request failed or timed out: ' . ($curlError ?: 'Unknown error'));
         }
 
@@ -689,7 +748,16 @@ final class PluginCatalogService
             throw new \RuntimeException('HTTP ' . $status);
         }
 
-        return is_string($body) ? $body : '';
+        if ($overflow) {
+            // S-plugins-03: the wire cap tripped mid-transfer of an
+            // in-classified status — the over-cap body was never assembled.
+            // Checked after the status taxonomy so every transport
+            // classifies the same terminal response identically
+            // (plugins-022 parity law). Message names no URL.
+            throw new \RuntimeException(self::catalogBodyTooLarge());
+        }
+
+        return $captured;
     }
 
     /**
@@ -715,7 +783,7 @@ final class PluginCatalogService
     private static function asyncFetch(\Workerman\Http\Client $client, string $url, int $timeout): string
     {
         $channel = new \Swoole\Coroutine\Channel(1);
-        $state = ['body' => null, 'error' => null, 'status' => null];
+        $state = ['body' => null, 'error' => null, 'status' => null, 'declared' => null];
 
         $client->request($url, [
             'method'  => 'GET',
@@ -729,6 +797,14 @@ final class PluginCatalogService
             'allow_redirects' => ['max' => 0],
             'success' => static function (\Psr\Http\Message\ResponseInterface $response) use ($channel, &$state): void {
                 $state['status'] = $response->getStatusCode();
+                // S-plugins-03 (finding phlix-server-plugins-012): keep the
+                // declared size — this leg cannot abort mid-transfer (the
+                // vendor buffers the full body before this callback fires),
+                // so an over-cap declared Content-Length is refused before
+                // the body string is assembled, and an undeclared overflow
+                // (chunked / lying host) is caught by the length re-check.
+                $length = $response->getHeaderLine('Content-Length');
+                $state['declared'] = $length !== '' && ctype_digit($length) ? (int) $length : null;
                 $state['body'] = (string) $response->getBody();
                 $channel->push(true);
             },
@@ -760,6 +836,19 @@ final class PluginCatalogService
         // shape is byte-identical to curlFetch's; it names no URL.
         if (is_int($state['status']) && $state['status'] >= 400) {
             throw new \RuntimeException('HTTP ' . $state['status']);
+        }
+
+        // S-plugins-03 (finding phlix-server-plugins-012): the size bound,
+        // checked after the status taxonomy so a 4xx carrying an oversized
+        // body classifies identically on all three transports (parity law).
+        // The declared arm rejects a lying Content-Length; the materialized
+        // arm is the truth bound for chunked streams.
+        if (is_int($state['declared']) && $state['declared'] > self::MAX_CATALOG_BYTES) {
+            throw new \RuntimeException(self::catalogBodyTooLarge());
+        }
+
+        if (is_string($state['body']) && strlen($state['body']) > self::MAX_CATALOG_BYTES) {
+            throw new \RuntimeException(self::catalogBodyTooLarge());
         }
 
         return $state['body'];
@@ -800,7 +889,21 @@ final class PluginCatalogService
         // proven form (get_defined_vars() does NOT surface the magic var —
         // measured). No replacement = transport-layer failure = stays [].
         $http_response_header = [];
-        $body = @file_get_contents($url, false, $context);
+        // S-plugins-03 (finding phlix-server-plugins-012): capped pump in
+        // place of the unbounded file_get_contents slurp — the installer's
+        // stream_copy_to_stream(cap + 1) idiom, string form: read at most
+        // one byte past the ceiling and refuse on overflow. fopen replaces
+        // file_get_contents 1:1 here (same wrapper, same $http_response_header
+        // population, same ignore_errors semantics); on transport failure
+        // or a 4xx with ignore_errors=false the open fails and the status
+        // read below preserves the exact existing message shapes.
+        $stream = @fopen($url, 'rb', false, $context);
+        $body = $stream === false
+            ? false
+            : stream_get_contents($stream, self::MAX_CATALOG_BYTES + 1);
+        if ($stream !== false) {
+            fclose($stream);
+        }
         $status = self::lastHttpStatus($http_response_header === [] ? null : $http_response_header);
 
         if ($body === false) {
@@ -817,7 +920,24 @@ final class PluginCatalogService
             throw new \RuntimeException('HTTP redirect refused (' . $status . ' not followed)');
         }
 
+        // S-plugins-03: size bound after the status taxonomy, exactly as on
+        // the other two legs; byte-identical refusal message.
+        if (strlen($body) > self::MAX_CATALOG_BYTES) {
+            throw new \RuntimeException(self::catalogBodyTooLarge());
+        }
+
         return $body;
+    }
+
+    /**
+     * Byte-identical over-cap refusal shared by every catalog transport
+     * (S-plugins-03 / finding phlix-server-plugins-012). Names no URL
+     * (87616b0f disclosure law); fetchCatalog() surfaces it through the
+     * existing 'Could not fetch catalog: ...' error channel.
+     */
+    private static function catalogBodyTooLarge(): string
+    {
+        return 'catalog response exceeds the ' . self::MAX_CATALOG_BYTES . '-byte limit';
     }
 
     /**

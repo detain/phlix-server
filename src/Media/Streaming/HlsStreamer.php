@@ -20,6 +20,11 @@ use Phlix\Common\Uuid;
  * for adaptive bitrate streaming and variant playlists for individual quality levels.
  * Manages segment file paths and content retrieval for video streaming.
  *
+ * Every public builder that interpolates a job id into a path or URL — the URL
+ * builders, the filesystem builders, and the segment save/read helpers — routes
+ * through the single {@see self::assertCanonicalJobId()} v4 gate (defense
+ * symmetry with {@see self::getJobDirectory()}; step S-server-stream-30).
+ *
  * @author Phlix Media Server Team
  * @version 1.0.0
  * @description HLS playlist generator and segment manager for adaptive bitrate streaming
@@ -157,10 +162,12 @@ class HlsStreamer
      * @param int $segmentNumber Segment number within the variant
      *
      * @return string Full filesystem path to the segment
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function getSegmentPath(string $jobId, int $variantIndex, int $segmentNumber): string
     {
-        return "{$this->segmentDir}/{$jobId}/segment_{$variantIndex}_" . sprintf('%03d', $segmentNumber) . ".ts";
+        return $this->getJobDirectory($jobId) . "/segment_{$variantIndex}_" . sprintf('%03d', $segmentNumber) . ".ts";
     }
 
     /**
@@ -211,9 +218,12 @@ class HlsStreamer
      * @param string $jobId Transcode job identifier
      *
      * @return string Full URL to the master playlist
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function getPlaylistUrl(string $jobId): string
     {
+        $this->assertCanonicalJobId($jobId);
         return "{$this->baseUrl}/hls/{$jobId}/playlist.m3u8";
     }
 
@@ -224,9 +234,12 @@ class HlsStreamer
      * @param int $variantIndex Variant index (0-based)
      *
      * @return string Full URL to the variant playlist
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function getVariantPlaylistUrl(string $jobId, int $variantIndex): string
     {
+        $this->assertCanonicalJobId($jobId);
         return "{$this->baseUrl}/hls/{$jobId}/stream_{$variantIndex}.m3u8";
     }
 
@@ -276,10 +289,12 @@ class HlsStreamer
      * @param int $segmentNumber Segment number
      *
      * @return string Relative URL path to the segment
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function getSegmentUrl(string $jobId, int $variantIndex, int $segmentNumber): string
     {
-        return "{$this->segmentDir}/{$jobId}/segment_{$variantIndex}_" . sprintf('%03d', $segmentNumber) . ".ts";
+        return $this->getSegmentPath($jobId, $variantIndex, $segmentNumber);
     }
 
     /**
@@ -338,10 +353,11 @@ class HlsStreamer
      * @param string $filename Playlist filename (e.g., 'playlist.m3u8', 'stream_0.m3u8')
      *
      * @throws \RuntimeException If directory creation or file write fails
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function savePlaylist(string $jobId, string $content, string $filename): void
     {
-        $dir = "{$this->segmentDir}/{$jobId}";
+        $dir = $this->getJobDirectory($jobId);
         if (!is_dir($dir)) {
             if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
                 throw new \RuntimeException("Failed to create directory: {$dir}");
@@ -361,20 +377,36 @@ class HlsStreamer
      * @param string $jobId Transcode job identifier
      *
      * @return string Full path to the job's segment directory
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function getJobDirectory(string $jobId): string
     {
-        // Fail-loud shape law (2026-11-03 review server__secaudit, Critical):
-        // ids reaching this seam are already gated at the wire (HlsController
-        // refuses non-UUID job ids with the existing 400); this arm makes the
-        // raw-interpolation dangerous-to-misuse for any FUTURE caller instead
-        // of silently inheriting today's hole.
+        $this->assertCanonicalJobId($jobId);
+        return "{$this->segmentDir}/{$jobId}";
+    }
+
+    /**
+     * The single fail-loud v4 gate behind every public builder of this class.
+     *
+     * Fail-loud shape law (2026-11-03 review server__secaudit, Critical;
+     * extended to full defense symmetry by S-server-stream-30 / finding
+     * phlix-server-stream-035): ids reaching this class are already gated at
+     * the wire (HlsController refuses non-UUID job ids with the existing 400;
+     * relay session ids are minted via Uuid::v4()). Every builder that
+     * interpolates a job id into a path or URL — not just the directory seam —
+     * calls this guard, so raw interpolation is dangerous-to-misuse for ANY
+     * future caller instead of silently inheriting the hole on some seams.
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
+     */
+    private function assertCanonicalJobId(string $jobId): void
+    {
         if (!Uuid::isV4($jobId)) {
             throw new \InvalidArgumentException(
                 'Transcode job id must be a canonical UUID v4; got a non-id-shaped value',
             );
         }
-        return "{$this->segmentDir}/{$jobId}";
     }
 
     /**
@@ -394,10 +426,12 @@ class HlsStreamer
      * Safe to call even if directory doesn't exist.
      *
      * @param string $jobId Transcode job identifier
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function cleanupJob(string $jobId): void
     {
-        $dir = "{$this->segmentDir}/{$jobId}";
+        $dir = $this->getJobDirectory($jobId);
         if (!is_dir($dir)) {
             return;
         }
@@ -426,10 +460,11 @@ class HlsStreamer
      * @param string $content Segment content
      *
      * @throws \RuntimeException If file write fails
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function setSegmentContent(string $jobId, int $variantIndex, int $segmentNumber, string $content): void
     {
-        $dir = "{$this->segmentDir}/{$jobId}";
+        $dir = $this->getJobDirectory($jobId);
         if (!is_dir($dir)) {
             if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
                 throw new \RuntimeException("Failed to create directory: {$dir}");
@@ -450,10 +485,12 @@ class HlsStreamer
      * @param int $variantIndex Variant index (0-based)
      *
      * @return int Number of segment files found (0 if none)
+     *
+     * @throws \InvalidArgumentException If $jobId is not a canonical UUID v4
      */
     public function getSegmentCount(string $jobId, int $variantIndex): int
     {
-        $dir = "{$this->segmentDir}/{$jobId}";
+        $dir = $this->getJobDirectory($jobId);
         $pattern = "{$dir}/segment_{$variantIndex}_*.ts";
         $files = glob($pattern);
         return $files === false ? 0 : count($files);

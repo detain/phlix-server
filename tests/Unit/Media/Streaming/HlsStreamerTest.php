@@ -84,7 +84,7 @@ class HlsStreamerTest extends TestCase
 
     public function testSegmentExistsReturnsFalseForNonExistent(): void
     {
-        $exists = $this->hlsStreamer->segmentExists('non-existent-job', 0, 0);
+        $exists = $this->hlsStreamer->segmentExists('7f7a0b52-1c8d-4b0e-9f3a-2d6e5c4b3a19', 0, 0);
 
         $this->assertFalse($exists);
     }
@@ -105,14 +105,14 @@ class HlsStreamerTest extends TestCase
 
     public function testGetSegmentCountReturnsZeroForEmptyJob(): void
     {
-        $count = $this->hlsStreamer->getSegmentCount('empty-job', 0);
+        $count = $this->hlsStreamer->getSegmentCount('3d9c1e77-5a04-4c81-b6f2-08e7d9a24c51', 0);
 
         $this->assertEquals(0, $count);
     }
 
     public function testCleanupJobRemovesDirectory(): void
     {
-        $jobId = 'cleanup-test-job';
+        $jobId = '91ab3f60-27c4-4d5e-8a1b-6f0c2d9e5b73';
         $jobDir = "{$this->segmentDir}/{$jobId}";
         mkdir($jobDir, 0755, true);
         file_put_contents("{$jobDir}/test.ts", 'test content');
@@ -126,7 +126,7 @@ class HlsStreamerTest extends TestCase
 
     public function testSavePlaylistCreatesDirectoryAndFile(): void
     {
-        $jobId = 'save-playlist-job';
+        $jobId = '58c2d9a4-e10b-4f73-9c84-2a6d0f1b7e55';
         $filename = 'playlist.m3u8';
         $content = "#EXTM3U\n#EXT-X-VERSION:3\n";
 
@@ -166,5 +166,69 @@ class HlsStreamerTest extends TestCase
     public function testGetSegmentDirectoryExposesTheTrustedBase(): void
     {
         $this->assertSame($this->segmentDir, $this->hlsStreamer->getSegmentDirectory());
+    }
+
+    /**
+     * Defense symmetry (S-server-stream-30 / finding phlix-server-stream-035):
+     * getJobDirectory's v4 gate is no longer the only door — every public
+     * builder that interpolates a job id into a path or URL (directly or via
+     * delegation) refuses a non-v4 id with the same fail-loud throw.
+     * Mutating any single guard call away reddens exactly this suite.
+     */
+    public function testEveryInterpolatingBuilderRefusesNonUuidJobIds(): void
+    {
+        $seams = [
+            'getSegmentPath' => fn (string $id): string => $this->hlsStreamer->getSegmentPath($id, 0, 1),
+            'segmentExists' => fn (string $id): bool => $this->hlsStreamer->segmentExists($id, 0, 1),
+            'getSegmentContent' => fn (string $id) => $this->hlsStreamer->getSegmentContent($id, 0, 1),
+            'setSegmentContent' => fn (string $id) => $this->hlsStreamer->setSegmentContent($id, 0, 1, 'bytes'),
+            'getSegmentUrl' => fn (string $id): string => $this->hlsStreamer->getSegmentUrl($id, 0, 1),
+            'getPlaylistUrl' => fn (string $id): string => $this->hlsStreamer->getPlaylistUrl($id),
+            'getVariantPlaylistUrl' => fn (string $id): string => $this->hlsStreamer->getVariantPlaylistUrl($id, 0),
+            'getStreamUrl' => fn (string $id): string => $this->hlsStreamer->getStreamUrl(['id' => $id]),
+            'getCastStreamUrl' => fn (string $id): string => $this->hlsStreamer->getCastStreamUrl(['id' => $id]),
+            'getAirPlayStreamUrl' => fn (string $id): string => $this->hlsStreamer->getAirPlayStreamUrl(['id' => $id]),
+            'getJobDirectory' => fn (string $id): string => $this->hlsStreamer->getJobDirectory($id),
+            'savePlaylist' => fn (string $id) => $this->hlsStreamer->savePlaylist($id, "#EXTM3U\n", 'playlist.m3u8'),
+            'cleanupJob' => fn (string $id) => $this->hlsStreamer->cleanupJob($id),
+            'getSegmentCount' => fn (string $id): int => $this->hlsStreamer->getSegmentCount($id, 0),
+        ];
+
+        foreach ($seams as $name => $call) {
+            foreach (['..', '../..', '../../etc/passwd', 'job-1', ''] as $shape) {
+                try {
+                    $call($shape);
+                    $this->fail($name . ' accepted a non-UUID job id: ' . $shape);
+                } catch (\InvalidArgumentException $e) {
+                    $this->assertStringContainsString('canonical UUID', $e->getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * Positive arm of the same law: the guarded delegates (URL trio derived
+     * from getPlaylistUrl, segment readers derived from getSegmentPath) must
+     * keep producing their exact pre-step strings for a canonical v4 id —
+     * the gate must not break the happy path.
+     */
+    public function testDelegatingBuildersStillServeCanonicalUuidJobIds(): void
+    {
+        $jobId = '4535cc6a-0a25-4d69-a0f2-6fdc6804f749';
+
+        $this->assertSame(
+            'http://localhost:8096/hls/' . $jobId . '/playlist.m3u8',
+            $this->hlsStreamer->getStreamUrl(['id' => $jobId]),
+        );
+        $this->assertSame(
+            'http://localhost:8096/hls/' . $jobId . '/playlist.m3u8',
+            $this->hlsStreamer->getCastStreamUrl(['id' => $jobId]),
+        );
+        $this->assertSame(
+            $this->hlsStreamer->getSegmentPath($jobId, 1, 42),
+            $this->hlsStreamer->getSegmentUrl($jobId, 1, 42),
+        );
+        $this->assertNull($this->hlsStreamer->getSegmentContent($jobId, 0, 0));
+        $this->assertFalse($this->hlsStreamer->segmentExists($jobId, 0, 0));
     }
 }

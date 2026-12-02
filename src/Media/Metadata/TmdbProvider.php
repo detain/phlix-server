@@ -119,9 +119,18 @@ class TmdbProvider implements MetadataProviderInterface
         ?\Closure $apiKeyResolver = null
     ) {
         $this->apiKey = $apiKey;
+        // Bearer-capable self-build (S-metadata-05): a TMDB v4 API token (JWT,
+        // 'eyJ…') authenticates via Authorization header with zero credential
+        // in the request target; a legacy v3 key — and the empty key before
+        // lazy recovery — keep the `api_key` query transport unchanged. The
+        // decision is per-request, so refreshApiKeyIfEmpty() handing this
+        // client a v4 token later via setApiKey() adopts bearer immediately.
         $this->http = $http ?? new MetadataHttpClient(
             'https://api.themoviedb.org/3',
-            $apiKey
+            $apiKey,
+            10,
+            null,
+            MetadataHttpClient::AUTH_BEARER_IF_TOKEN
         );
         $this->logger = $logger ?? LoggerFactory::get(LogChannels::MEDIA);
         $this->apiKeyResolver = $apiKeyResolver;

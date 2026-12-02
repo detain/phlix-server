@@ -168,4 +168,27 @@ final class TmdbApiKeyResolverTest extends TestCase
             TmdbApiKeyResolver::resolve(null, '/nonexistent/config/tmdb.php')
         );
     }
+
+    /**
+     * S-metadata-05 contract: the transport decision (Bearer header for TMDB
+     * v4 JWTs vs the legacy `api_key` query param) keys off the exact BYTES of
+     * the resolved string, so every resolution lane must hand the client the
+     * key verbatim — a trimmed padding character or re-encoded segment would
+     * silently demote a working v4 token back onto the URL.
+     */
+    public function testResolvedValuesReachTheTransportVerbatim(): void
+    {
+        $jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwaGxpeCJ9.dGVzdC1zaWduYXR1cmU';
+
+        $fromStore = TmdbApiKeyResolver::resolve($this->settingsWithOverride($jwt), self::CONFIG_FILE);
+        $this->assertSame($jwt, $fromStore, 'a stored v4 token must pass through the store lane untouched');
+        $this->assertTrue(
+            str_starts_with($fromStore, 'eyJ') && substr_count($fromStore, '.') === 2,
+            'the shape the bearer transport recognises must survive resolution'
+        );
+
+        putenv('TMDB_API_KEY=' . $jwt);
+        $fromEnv = TmdbApiKeyResolver::resolve(null, '/nonexistent/config/tmdb.php');
+        $this->assertSame($jwt, $fromEnv, 'the env lane must be equally byte-faithful');
+    }
 }

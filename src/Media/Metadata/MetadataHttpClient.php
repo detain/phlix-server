@@ -51,6 +51,15 @@ use Workerman\Http\Client;
  * Every outcome is also fed to {@see ProviderHealthTracker} so a provider that
  * fails every single call escalates on its own.
  *
+ * **Credential transport & identity:** every egress carries the default
+ * {@see DEFAULT_USER_AGENT} (caller-overridable) so providers see a named
+ * client, and the key itself rides either the legacy `api_key` query param
+ * ({@see AUTH_QUERY_PARAM}, the v3-era default) or — for bearer-capable
+ * clients ({@see AUTH_BEARER_IF_TOKEN}) holding a TMDB v4 JWT — an
+ * `Authorization: Bearer` header, keeping the credential out of the request
+ * target entirely. Query-param emissions stay covered by {@see redactUrl()}
+ * on every log leg.
+ *
  * @author Phlix Development Team
  * @version 1.0.0
  * @description HTTP client for metadata provider API communication with caching
@@ -67,6 +76,9 @@ class MetadataHttpClient
 
     /** @var int Request timeout in seconds */
     private int $timeout;
+
+    /** @var string Transport auth mode, one of self::AUTH_* — set at construction. */
+    private string $authMode;
 
     /** @var \Phlix\Common\Logger\StructuredLogger Structured logger instance */
     private \Phlix\Common\Logger\StructuredLogger $logger;
@@ -153,6 +165,29 @@ class MetadataHttpClient
     /** HTTP status codes that trigger retry with backoff. */
     private const RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504];
 
+    /**
+     * Transport auth modes for {@see getResult()}'s credential handling.
+     *
+     * AUTH_QUERY_PARAM (the default, every pre-existing construction site)
+     * stamps the key onto the query string as `api_key` — the only interface
+     * v3-era providers (fanart, legacy tvdb, omdb) expose.
+     * AUTH_BEARER_IF_TOKEN additionally accepts TMDB v4 API tokens: a
+     * JWT-shaped key rides an `Authorization: Bearer` header and the request
+     * target carries zero credentials, while a legacy v3 key (or an empty
+     * one) keeps the query-param transport unchanged — the mode widens what
+     * can authenticate, it never breaks what already did.
+     */
+    public const AUTH_QUERY_PARAM = 'query_param';
+    public const AUTH_BEARER_IF_TOKEN = 'bearer_if_token';
+
+    /**
+     * Default User-Agent for every metadata egress. Providers (and the CDNs
+     * in front of them) see anonymous traffic from this host otherwise; the
+     * shape mirrors the Trakt client's 'PhlixMediaServer/1.0' identification.
+     * A caller passing any spelling of `User-Agent` in $headers outranks it.
+     */
+    public const DEFAULT_USER_AGENT = 'PhlixServer/1.x (+https://phlix.local)';
+
     /** @var Client|null Async HTTP client instance (lazy initialized). */
     private ?Client $asyncClient = null;
 
@@ -177,16 +212,31 @@ class MetadataHttpClient
      * @param string $apiKey API key for authentication
      * @param int $timeout Request timeout in seconds (default: 10)
      * @param ProviderHealthTracker|null $health Optional health tracker (injected in tests).
+     * @param string $authMode One of self::AUTH_QUERY_PARAM (default, legacy
+     *                         `api_key` query transport) or
+     *                         self::AUTH_BEARER_IF_TOKEN (TMDB v4 JWT keys ride
+     *                         an Authorization header; anything else falls back
+     *                         to the query transport unchanged).
+     *
+     * @throws \InvalidArgumentException on an unknown $authMode — a typo'd mode
+     *         must fail loudly at wiring time, not silently downgrade a
+     *         credential that was meant to leave the request target.
      */
     public function __construct(
         string $baseUrl,
         string $apiKey,
         int $timeout = 10,
-        ?ProviderHealthTracker $health = null
+        ?ProviderHealthTracker $health = null,
+        string $authMode = self::AUTH_QUERY_PARAM
     ) {
+        if ($authMode !== self::AUTH_QUERY_PARAM && $authMode !== self::AUTH_BEARER_IF_TOKEN) {
+            throw new \InvalidArgumentException('Unknown metadata auth mode: ' . $authMode);
+        }
+
         $this->baseUrl = rtrim($baseUrl, '/');
         $this->apiKey = $apiKey;
         $this->timeout = $timeout;
+        $this->authMode = $authMode;
         $this->logger = LoggerFactory::get(LogChannels::MEDIA);
         $this->providerLabel = self::deriveProviderLabel($this->baseUrl);
         $this->health = $health ?? new ProviderHealthTracker($this->logger);
@@ -335,9 +385,6 @@ class MetadataHttpClient
             $this->forgetCacheEntry($cacheKey);
         }
 
-        $params['api_key'] = $this->apiKey;
-        $url = $this->baseUrl . '/' . ltrim($endpoint, '/') . '?' . http_build_query($params);
-
         $requestHeaders = [
             'Accept' => 'application/json',
         ];
@@ -346,6 +393,40 @@ class MetadataHttpClient
             foreach ($headers as $key => $value) {
                 $requestHeaders[$key] = $value;
             }
+        }
+
+        // Every metadata egress identifies itself (phlix-server-metadata-041);
+        // a caller header under ANY spelling of User-Agent outranks the
+        // default, and the case-insensitive scan is what stops the client from
+        // emitting two UA lines when a caller spells it 'user-agent'.
+        $callerSetsUserAgent = false;
+        foreach (array_keys($requestHeaders) as $headerName) {
+            if (strcasecmp((string) $headerName, 'User-Agent') === 0) {
+                $callerSetsUserAgent = true;
+                break;
+            }
+        }
+        if (!$callerSetsUserAgent) {
+            $requestHeaders['User-Agent'] = self::DEFAULT_USER_AGENT;
+        }
+
+        // Credential transport (phlix-server-metadata-020): in bearer mode a
+        // TMDB v4 JWT rides a header and the request target carries zero
+        // credentials; v3 keys, empty keys, and every default-mode client keep
+        // the legacy `api_key` query param exactly as before. The decision is
+        // re-made per request, so a key recovered later via setApiKey() adopts
+        // bearer without rebuilding the client. redactUrl() legs below stay as
+        // the backstop for every query-param emission.
+        if ($this->authMode === self::AUTH_BEARER_IF_TOKEN && self::isBearerToken($this->apiKey)) {
+            $requestHeaders['Authorization'] = 'Bearer ' . $this->apiKey;
+        } else {
+            $params['api_key'] = $this->apiKey;
+        }
+
+        $query = http_build_query($params);
+        $url = $this->baseUrl . '/' . ltrim($endpoint, '/');
+        if ($query !== '') {
+            $url .= '?' . $query;
         }
 
         // SV-3.5: retry loop with jittered exponential backoff for rate-limit
@@ -545,6 +626,21 @@ class MetadataHttpClient
         }
 
         return $normalized;
+    }
+
+    /**
+     * Is this credential a bearer-capable TMDB v4 API token?
+     *
+     * v4 tokens are JWTs — three dot-separated base64url segments whose first
+     * chunk encodes '{"', hence the 'eyJ' prefix — and only that shape is
+     * accepted in an Authorization header. A v3 key (32 hex chars) sent as
+     * Bearer is rejected upstream, so anything not matching keeps the legacy
+     * query-param transport. Pure shape test, no network, no key material in
+     * the outcome.
+     */
+    private static function isBearerToken(string $key): bool
+    {
+        return $key !== '' && str_starts_with($key, 'eyJ') && substr_count($key, '.') === 2;
     }
 
     /**

@@ -42,6 +42,14 @@ use Phlix\Media\Metadata\Dto\MetadataValue;
  * Responses are cached in-memory for the duration of the instance lifecycle.
  * Use MetadataHttpClient for persistent caching across requests.
  *
+ * ## Authentication — deliberate legacy posture (until S-14)
+ * The key rides the `api_key` query param: this client still speaks the v3-era
+ * thetvdb interface, whose token ceremony (v4 Bearer login) is owned by the
+ * pending S-14 work and is out of scope for the bearer-mode client addition.
+ * A URL-visible credential is an accepted trade-off for these lookups —
+ * MetadataHttpClient::redactUrl() strips it from every local log leg, and no
+ * tvdb construction adopts AUTH_BEARER_IF_TOKEN before S-14.
+ *
  * @author Phlix Development Team
  * @version 1.0.0
  * @description TVDB API provider for TV series metadata with episode support

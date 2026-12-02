@@ -9,6 +9,7 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Metadata\MetadataFailureKind;
 use Phlix\Media\Metadata\MetadataHttpClient;
 use Phlix\Media\Metadata\ProviderHealthTracker;
+use Phlix\Media\Metadata\TmdbProvider;
 use Psr\Http\Message\ResponseInterface;
 use ReflectionClassConstant;
 use ReflectionProperty;
@@ -22,10 +23,22 @@ use Workerman\Http\Response;
  * exact layer where an HTTP 401 body was being returned as if it were data.
  * The lower half of the file drives the same production store/eviction path
  * for the cache's dual ceilings (entry count and serialized bytes) and its
- * opportunistic expiry purge.
+ * opportunistic expiry purge, and the final section observes the wire-facing
+ * assembly S-metadata-05 added: the default User-Agent, and the bearer/
+ * query-param credential decision on the request target.
  */
 class MetadataHttpClientStatusTest extends TestCase
 {
+    /**
+     * A syntactically v4-shaped TMDB API token: three base64url segments with
+     * the 'eyJ' prefix a JSON header encodes to — the exact shape the bearer
+     * transport keys on (signature segment needs no padding to be shape-true).
+     */
+    private const V4_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwaGxpeCJ9.dGVzdC1zaWduYXR1cmU';
+
+    /** A 32-hex legacy v3 key — the shape that must never ride a Bearer header. */
+    private const V3_KEY = 'a3f5c9d8e7b6a5c4d3e2f1a0b9c8d7e6';
+
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
@@ -154,7 +167,8 @@ class MetadataHttpClientStatusTest extends TestCase
         $this->assertSame('tvdb', (new MetadataHttpClient('https://api.thetvdb.com', 'k'))->providerLabel());
         $this->assertSame('fanart', (new MetadataHttpClient('https://webservice.fanart.tv/v3', 'k'))->providerLabel());
         // Unknown hosts still get their own bucket rather than a shared one.
-        $this->assertSame('example.invalid', (new MetadataHttpClient('https://example.invalid/v1', 'k'))->providerLabel());
+        $unknownHost = new MetadataHttpClient('https://example.invalid/v1', 'k');
+        $this->assertSame('example.invalid', $unknownHost->providerLabel());
     }
 
     public function testNotFoundIsBenignAndDoesNotCountAgainstHealth(): void
@@ -367,5 +381,189 @@ class MetadataHttpClientStatusTest extends TestCase
         $this->assertArrayNotHasKey($oldestKey, $cache);
         $this->assertCount($max, $cache);
         $this->assertSame($this->sumBytes($cache), $this->cacheBytesOf($client));
+    }
+
+    /**
+     * Build a client whose transport records the exact URL and header map of
+     * every request and answers with a canned empty 200 — the production
+     * assembly path runs untouched, only the socket is observed.
+     *
+     * @param string $apiKey Credential under test.
+     * @param string $authMode One of MetadataHttpClient::AUTH_*.
+     * @param list<array{url: string, headers: array<string, string>}> $seen
+     */
+    private function observingClient(
+        string $apiKey,
+        string $authMode,
+        array &$seen
+    ): MetadataHttpClient {
+        return new class ('https://api.themoviedb.org/3', $apiKey, 10, $authMode, $seen) extends MetadataHttpClient {
+            /** @var list<array{url: string, headers: array<string, string>}> */
+            private array $sink;
+
+            /**
+             * @param list<array{url: string, headers: array<string, string>}> $seen
+             */
+            public function __construct(
+                string $baseUrl,
+                string $apiKey,
+                int $timeout,
+                string $authMode,
+                array &$seen
+            ) {
+                parent::__construct($baseUrl, $apiKey, $timeout, null, $authMode);
+                $this->sink = &$seen;
+            }
+
+            protected function requestCurl(string $url, array $headers): ResponseInterface
+            {
+                // Read-alias, not bare append: the sink property must be observed
+                // on every call, matching the array_shift style of the queue fake
+                // above, and keeping the static analyser's read/write census honest.
+                $sink = &$this->sink;
+                $sink[] = ['url' => $url, 'headers' => $headers];
+
+                return new Response(200, [], '{"results":[]}');
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // S-metadata-05: default User-Agent identity and the bearer/query
+    // credential decision (phlix-server-metadata-041 / -020).
+    // ------------------------------------------------------------------
+
+    public function testEveryRequestCarriesTheDefaultUserAgent(): void
+    {
+        $seen = [];
+        $client = $this->observingClient(self::V3_KEY, MetadataHttpClient::AUTH_QUERY_PARAM, $seen);
+
+        $client->getResult('/search/movie', ['query' => 'ua']);
+
+        $this->assertCount(1, $seen);
+        $this->assertArrayHasKey(
+            'User-Agent',
+            $seen[0]['headers'],
+            'anonymous metadata egress was the defect this pin guards'
+        );
+        $this->assertSame(MetadataHttpClient::DEFAULT_USER_AGENT, $seen[0]['headers']['User-Agent']);
+    }
+
+    public function testCallerUserAgentOvertakesTheDefaultWithoutDuplication(): void
+    {
+        $seen = [];
+        $client = $this->observingClient(self::V3_KEY, MetadataHttpClient::AUTH_QUERY_PARAM, $seen);
+
+        $client->getResult('/search/movie', [], ['user-agent' => 'CustomUA/9.9']);
+
+        $uaKeys = array_values(array_filter(
+            array_keys($seen[0]['headers']),
+            static fn (string|int $name): bool => strcasecmp((string) $name, 'User-Agent') === 0
+        ));
+        $this->assertCount(
+            1,
+            $uaKeys,
+            'a lower-case caller header must not end up beside a second default UA line'
+        );
+        $this->assertSame('CustomUA/9.9', $seen[0]['headers'][$uaKeys[0]]);
+    }
+
+    public function testBearerTokenKeyRidesTheHeaderWithZeroCredentialInTheTarget(): void
+    {
+        $seen = [];
+        $client = $this->observingClient(self::V4_JWT, MetadataHttpClient::AUTH_BEARER_IF_TOKEN, $seen);
+
+        $client->getResult('/movie/27205', ['language' => 'en-US']);
+
+        $this->assertStringNotContainsString(
+            'api_key=',
+            $seen[0]['url'],
+            'a bearer-capable request target must carry no query credential at all'
+        );
+        $this->assertStringNotContainsString(
+            'eyJ',
+            $seen[0]['url'],
+            'the token itself must stay out of the request target too'
+        );
+        $this->assertSame('Bearer ' . self::V4_JWT, $seen[0]['headers']['Authorization']);
+    }
+
+    public function testBearerRequestWithoutParamsCarriesNoStrayQuestionMark(): void
+    {
+        $seen = [];
+        $client = $this->observingClient(self::V4_JWT, MetadataHttpClient::AUTH_BEARER_IF_TOKEN, $seen);
+
+        $client->getResult('/movie/27205');
+
+        $this->assertSame('https://api.themoviedb.org/3/movie/27205', $seen[0]['url']);
+    }
+
+    public function testBearerModeLegacyKeyKeepsTheQueryTransport(): void
+    {
+        $seen = [];
+        $client = $this->observingClient(self::V3_KEY, MetadataHttpClient::AUTH_BEARER_IF_TOKEN, $seen);
+
+        $client->getResult('/search/tv', ['query' => 'Fargo']);
+
+        $this->assertStringContainsString('api_key=' . self::V3_KEY, $seen[0]['url']);
+        $this->assertArrayNotHasKey(
+            'Authorization',
+            $seen[0]['headers'],
+            'a v3 hex key in a Bearer header is rejected upstream — widening must never '
+            . 'strip the transport that already worked for these keys'
+        );
+    }
+
+    public function testDefaultModeJwtKeyStillUsesTheQueryTransport(): void
+    {
+        $seen = [];
+        $client = $this->observingClient(self::V4_JWT, MetadataHttpClient::AUTH_QUERY_PARAM, $seen);
+
+        $client->getResult('/search/movie', ['query' => 'legacy']);
+
+        $this->assertStringContainsString('api_key=' . self::V4_JWT, $seen[0]['url']);
+        $this->assertArrayNotHasKey(
+            'Authorization',
+            $seen[0]['headers'],
+            'bearer transport is opt-in per construction site; every non-TMDB client '
+            . 'keeps the pre-existing query-param posture unchanged'
+        );
+    }
+
+    public function testEmptyKeyBearerModeKeepsTheLegacyEmptyParamShape(): void
+    {
+        $seen = [];
+        $client = $this->observingClient('', MetadataHttpClient::AUTH_BEARER_IF_TOKEN, $seen);
+
+        $client->getResult('/search/movie', ['query' => 'x']);
+
+        $this->assertStringContainsString('api_key=', $seen[0]['url']);
+        $this->assertArrayNotHasKey('Authorization', $seen[0]['headers']);
+    }
+
+    public function testUnknownAuthModeIsRejectedAtConstruction(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new MetadataHttpClient('https://api.themoviedb.org/3', 'k', 10, null, 'bearer_always');
+    }
+
+    public function testTmdbProviderSelfBuiltClientRunsInBearerMode(): void
+    {
+        $provider = new TmdbProvider(self::V3_KEY);
+
+        $http = (new ReflectionProperty(TmdbProvider::class, 'http'))->getValue($provider);
+        $this->assertInstanceOf(MetadataHttpClient::class, $http);
+
+        $this->assertSame(
+            MetadataHttpClient::AUTH_BEARER_IF_TOKEN,
+            (new ReflectionProperty(MetadataHttpClient::class, 'authMode'))->getValue($http),
+            'TMDB detail/search traffic authenticates via header for v4 tokens'
+        );
+        $this->assertSame(
+            self::V3_KEY,
+            (new ReflectionProperty(MetadataHttpClient::class, 'apiKey'))->getValue($http),
+            'the constructor key must reach the client, not stay provider-only'
+        );
     }
 }

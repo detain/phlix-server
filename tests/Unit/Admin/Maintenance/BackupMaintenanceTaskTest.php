@@ -167,7 +167,7 @@ final class BackupMaintenanceTaskTest extends TestCase
 
     public function test_claim_next_skips_reserved_rows_on_the_offset_walk(): void
     {
-        $db = $this->connection(function (string $sql): mixed {
+        $db = $this->connection(function (string $sql, array $bound): mixed {
             if (str_contains($sql, 'SELECT id, task FROM maintenance_jobs')) {
                 if (str_contains($sql, 'OFFSET 0')) {
                     return [['id' => 'b1', 'task' => MaintenanceJobRepository::RESERVED_TASK_CREATE]];
@@ -179,10 +179,19 @@ final class BackupMaintenanceTaskTest extends TestCase
                 return [];
             }
             if (str_starts_with($sql, 'UPDATE maintenance_jobs')) {
+                // Faithful to the fixture: both candidate rows are genuinely
+                // 'queued', so whichever id the conditional UPDATE carries wins.
+                // The conviction lives in the re-read below and the ledger —
+                // a production bug that claimed the reserved head would still
+                // "win" its UPDATE against this fake and then be caught out.
                 return 1;
             }
             if (str_contains($sql, 'SELECT * FROM maintenance_jobs WHERE id = ?')) {
-                return [$this->rawRow('m1', MaintenanceTask::DEDUPE_PATHS, 'running')];
+                // Bound to the claimed id: a fake that answered every re-read
+                // with m1's row would bless a claimer that grabbed b1 anyway.
+                return $bound === ['m1']
+                    ? [$this->rawRow('m1', MaintenanceTask::DEDUPE_PATHS, 'running')]
+                    : [];
             }
 
             return [];
@@ -192,6 +201,24 @@ final class BackupMaintenanceTaskTest extends TestCase
 
         self::assertIsArray($job);
         self::assertSame('m1', $job['id'], 'the reserved head row is walked past, the normal row is claimed');
+
+        // The walk ledger: exactly the two positional probes, then a claim that
+        // binds the SECOND id — the reserved head's id must appear in no binding.
+        $walk = $this->selects();
+        self::assertCount(2, $walk, 'the walk stops at the first claimable row');
+        self::assertStringContainsString('LIMIT 1 OFFSET 0', (string) ($walk[0]['sql'] ?? ''));
+        self::assertStringContainsString('LIMIT 1 OFFSET 1', (string) ($walk[1]['sql'] ?? ''));
+
+        $updates = array_values(array_filter(
+            $this->queries,
+            static fn (array $q): bool => str_starts_with($q['sql'], 'UPDATE maintenance_jobs')
+        ));
+        self::assertCount(1, $updates, 'exactly one conditional claim was attempted');
+        self::assertSame(['m1'], $updates[0]['params'] ?? null, 'the claim binds the walked-past row, never the head');
+
+        foreach ($this->queries as $q) {
+            self::assertNotContains('b1', $q['params'], 'the reserved head is never touched by id');
+        }
     }
 
     public function test_claim_next_still_claims_legacy_rows_that_carry_no_task_column(): void

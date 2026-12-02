@@ -185,14 +185,39 @@ final class SyncPlayBridgeTest extends TestCase
         $this->socketPath = '';
     }
 
-    private function boundListener(): SyncPlayBridgeListener
+    private function boundListener(?callable $monotonicClock = null): SyncPlayBridgeListener
     {
         $this->socketPath = sys_get_temp_dir() . '/s445-test-' . bin2hex(random_bytes(6)) . '.sock';
-        $listener = new SyncPlayBridgeListener($this->socketPath);
+        $listener = new SyncPlayBridgeListener($this->socketPath, null, $monotonicClock);
         $listener->listen();
         $this->listener = $listener;
 
         return $listener;
+    }
+
+    /**
+     * One connected-but-silent peer (connects, writes nothing, stays open).
+     *
+     * @return resource
+     */
+    private function openSilentPeer()
+    {
+        $peer = @stream_socket_client('unix://' . $this->socketPath, $errno, $errstr, 2.0);
+        $this->assertIsResource($peer, "silent peer connect failed: {$errstr}");
+
+        return $peer;
+    }
+
+    /**
+     * A peer was refused/expired exactly when the listener closed its side:
+     * a drained read returns EOF with no bytes. A tracked client stays open.
+     *
+     * @param resource $peer
+     */
+    private function assertPeerClosed($peer, string $message): void
+    {
+        $this->assertSame('', @fread($peer, 1), $message . ' (a tracked client survives one drained read)');
+        $this->assertTrue(stream_get_meta_data($peer)['eof'], $message);
     }
 
     /**
@@ -352,5 +377,284 @@ final class SyncPlayBridgeTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('live listener already owns');
         $secondListener->listen();
+    }
+
+    // -----------------------------------------------------------------
+    // auth-016: connection cap + idle expiry (bounded, self-healing set)
+    // -----------------------------------------------------------------
+
+    /**
+     * The bounds are pinned numbers, not drifting literals: the cap is sized
+     * far above the honest fleet (17 workers, one-shot publishers) and the
+     * horizon reaps a wedged peer well inside a minute.
+     */
+    public function testTheCapAndIdleHorizonAreThePinnedNumbers(): void
+    {
+        $this->assertSame(64, SyncPlayBridgeListener::MAX_CLIENTS);
+        $this->assertSame(30, SyncPlayBridgeListener::IDLE_TIMEOUT_SECONDS);
+    }
+
+    /**
+     * The 65th concurrent peer is refused at the door (closed, never tracked),
+     * and capacity frees again once tracked peers close — a flood can pin the
+     * set, but it can never grow it.
+     */
+    public function testTheSixtyFifthConcurrentPeerIsRefusedAndCapacityFreesAgain(): void
+    {
+        // Frozen clock: nothing here may expire on the idle horizon; only the
+        // cap and EOF paths may act.
+        $listener = $this->boundListener(static fn (): int => 1_000_000);
+        $sink = [];
+        $this->collectFrames($listener, $sink);
+
+        $peers = [];
+        for ($i = 0; $i < SyncPlayBridgeListener::MAX_CLIENTS; $i++) {
+            // Accept after each connect so the kernel backlog never overflows
+            // (a unix listener queues only a handful unaccepted); by the last
+            // iteration every tracked slot is full.
+            $peers[] = $this->openSilentPeer();
+            $listener->poll();
+        }
+
+        $crowd = $this->openSilentPeer(); // 65th: the kernel completes the connect…
+        $listener->poll(); // …but the listener must refuse it at the door
+        $this->assertPeerClosed($crowd, 'the 65th concurrent peer must be refused, not tracked');
+        fclose($crowd);
+
+        // Two tracked peers close → their slots free on the next tick's EOF
+        // detection; a late publisher then crosses the rail through a slot the
+        // flood had occupied (proves the refused peer was never counted and
+        // the tracked set truly shrank).
+        fclose($peers[0]);
+        fclose($peers[1]);
+        $listener->poll();
+
+        $late = $this->openSilentPeer();
+        fwrite($late, SyncPlayBridge::encode(SyncPlayBridge::frame(
+            SyncPlayBridge::OP_GROUP_DELETE,
+            ['group_id' => 'sp_after_cap'],
+            7
+        )));
+        fclose($late);
+
+        $listener->poll();
+        $this->assertCount(1, $sink, 'a healthy publish must land once a slot frees');
+        $this->assertSame('sp_after_cap', $sink[0]['group_id']);
+
+        foreach ($peers as $peer) {
+            if (is_resource($peer)) {
+                fclose($peer);
+            }
+        }
+    }
+
+    /**
+     * A silent peer survives one tick short of the horizon, gets its window
+     * refreshed by traffic, and is dropped by the poll tick once the silence
+     * reaches it — with the slot reusable right after.
+     */
+    public function testASilentPeerIsDroppedOnceTheIdleHorizonPassesWithinAPollTick(): void
+    {
+        $now = 1_000;
+        $clock = static function () use (&$now): int {
+            return $now;
+        };
+        $listener = $this->boundListener($clock);
+        $sink = [];
+        $this->collectFrames($listener, $sink);
+
+        // The advances below are LITERAL seconds (the constant-pinning test
+        // above owns the number): a horizon widened away from 30 must break
+        // these behavioural convictions, never silently re-scale them.
+        $peer = $this->openSilentPeer();
+        $listener->poll(); // accepted at t=1000
+
+        // 29s of silence: still inside the window — must still be live.
+        $now += 29;
+        $listener->poll(); // tick must NOT drop it yet
+        fwrite($peer, SyncPlayBridge::encode(SyncPlayBridge::frame(
+            SyncPlayBridge::OP_GROUP_DELETE,
+            ['group_id' => 'sp_alive_at_29s'],
+            8
+        )));
+        $listener->poll(); // traffic consumes AND restarts the silence window
+        $this->assertCount(1, $sink, 'a peer inside the horizon is fully healthy');
+
+        // 29s more silence: still one tick short.
+        $now += 29;
+        $listener->poll();
+        fwrite($peer, SyncPlayBridge::encode(SyncPlayBridge::frame(
+            SyncPlayBridge::OP_GROUP_DELETE,
+            ['group_id' => 'sp_alive_at_58s'],
+            9
+        )));
+        $listener->poll();
+        $this->assertCount(2, $sink, 'the horizon measures from the LAST byte, not from accept');
+
+        // Exactly 30s of silence: the poll tick itself is the reaper.
+        $now += 30;
+        $listener->poll();
+        $this->assertPeerClosed($peer, 'a peer silent for the horizon must be dropped within the poll tick');
+        fclose($peer);
+
+        // Freed slot, healthy path intact: a one-shot publisher crosses right after.
+        $fresh = $this->openSilentPeer();
+        fwrite($fresh, SyncPlayBridge::encode(SyncPlayBridge::frame(
+            SyncPlayBridge::OP_GROUP_DELETE,
+            ['group_id' => 'sp_after_idle'],
+            10
+        )));
+        fclose($fresh);
+        $listener->poll();
+        $this->assertCount(3, $sink);
+        $this->assertSame('sp_after_idle', $sink[2]['group_id']);
+    }
+
+    /**
+     * The production venue has no poll() driver — attachToLoop must arm its
+     * own sweep tick, that tick must reap silent peers without any poll()
+     * call, and close() must precisely disarm the timer it armed.
+     */
+    public function testAttachToLoopArmsItsOwnIdleSweepTickWhichReapsAndDisarmsOnClose(): void
+    {
+        $now = 1_000;
+        $clock = static function () use (&$now): int {
+            return $now;
+        };
+        $listener = $this->boundListener($clock);
+        $loop = new RecordingBridgeEventLoop();
+
+        $this->assertTrue($listener->attachToLoop($loop));
+        $this->assertSame(1, $loop->repeatCalls, 'attaching must arm exactly one idle sweep tick');
+        $this->assertIsCallable($loop->repeatCallback);
+        $this->assertLessThanOrEqual(
+            SyncPlayBridgeListener::IDLE_TIMEOUT_SECONDS,
+            $loop->repeatInterval,
+            'the sweep must tick well inside the horizon it enforces'
+        );
+        // Re-attaching never double-arms (the worker calls attachToLoop once;
+        // the guard keeps any future re-attach cheap).
+        $this->assertTrue($listener->attachToLoop($loop));
+        $this->assertSame(1, $loop->repeatCalls);
+
+        $peer = $this->openSilentPeer();
+        $listener->poll(); // venue-agnostic accept; the peer becomes tracked
+
+        // Literal past-horizon advance (same anti-vacuity law as the poll-tick
+        // test): only a sweep that honours the pinned 30s may reap at 31s.
+        $now += 31;
+        ($loop->repeatCallback)(); // the LOOP TICK reaps — no poll() involved
+        $this->assertPeerClosed($peer, 'the armed sweep tick must expire silent peers in the loop venue');
+        fclose($peer);
+
+        $listener->close();
+        $this->assertSame(1, $loop->offRepeatCalls, 'close must disarm the sweep timer it armed (precisely, by id)');
+        $this->assertSame(
+            [$loop->lastArmedTimerId],
+            $loop->offRepeatIds,
+            'the cancel must name the exact timer id the sweep armed'
+        );
+    }
+}
+
+/**
+ * File-local double for the listener's loop surface (same co-located-doubles
+ * idiom as TlsRelayConnectionTest's RecordingTlsEventLoop — the tests phpcs
+ * gate allows multiple classes). Records ONLY what SyncPlayBridgeListener
+ * actually touches; nothing here ever runs a real event loop.
+ */
+final class RecordingBridgeEventLoop implements \Workerman\Events\EventInterface
+{
+    public int $repeatCalls = 0;
+    public int $offRepeatCalls = 0;
+
+    /** @var float|null interval of the last armed repeat */
+    public ?float $repeatInterval = null;
+
+    /** @var callable|null the armed sweep callback */
+    public $repeatCallback = null;
+
+    public int $lastArmedTimerId = -1;
+
+    /** @var list<int> ids cancelled via offRepeat */
+    public array $offRepeatIds = [];
+
+    public function delay(float $delay, callable $func, array $args = []): int
+    {
+        return 0;
+    }
+
+    public function offDelay(int $timerId): bool
+    {
+        return true;
+    }
+
+    public function repeat(float $interval, callable $func, array $args = []): int
+    {
+        $this->repeatCalls++;
+        $this->repeatInterval = $interval;
+        $this->repeatCallback = $func;
+        // Mirror Workerman's Events\Event: first id is 0, so any sentinel
+        // arithmetic in code under test is exercised honestly.
+        $this->lastArmedTimerId = $this->repeatCalls - 1;
+
+        return $this->lastArmedTimerId;
+    }
+
+    public function offRepeat(int $timerId): bool
+    {
+        $this->offRepeatCalls++;
+        $this->offRepeatIds[] = $timerId;
+        $this->repeatCallback = null;
+
+        return true;
+    }
+
+    public function onReadable($stream, callable $func): void
+    {
+    }
+
+    public function offReadable($stream): bool
+    {
+        return true;
+    }
+
+    public function onWritable($stream, callable $func): void
+    {
+    }
+
+    public function offWritable($stream): bool
+    {
+        return true;
+    }
+
+    public function onSignal(int $signal, callable $func): void
+    {
+    }
+
+    public function offSignal(int $signal): bool
+    {
+        return true;
+    }
+
+    public function deleteAllTimer(): void
+    {
+    }
+
+    public function run(): void
+    {
+    }
+
+    public function stop(): void
+    {
+    }
+
+    public function getTimerCount(): int
+    {
+        return 0;
+    }
+
+    public function setErrorHandler(callable $errorHandler): void
+    {
     }
 }

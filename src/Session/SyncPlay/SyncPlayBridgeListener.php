@@ -33,11 +33,56 @@ use Workerman\Events\EventInterface;
  * loop (`Worker::getEventLoop()` — verified non-null inside onWorkerStart;
  * the Swoole loop implementation registers arbitrary streams via Swoole\Event).
  *
+ * ## Bounded, self-healing connection set (auth-016)
+ *
+ * The socket is private (0600, same-user), but a same-user process — or a
+ * wedged publisher that connects and never writes — can otherwise pile up
+ * unbounded open streams: `stream_socket_accept` hands one tracked resource +
+ * per-client buffer per connection with no ceiling, and a connection that
+ * never sends a byte is never EOF-detected, so its slot leaks forever. Two
+ * bounds close that:
+ *
+ *  - {@see MAX_CLIENTS}: once that many publishers are tracked, further
+ *    accepted connections are refused at the door (closed immediately, never
+ *    tracked) rather than growing the set — a flood cannot exhaust the worker's
+ *    descriptors. Legitimate publishers are short-lived (connect, one capped
+ *    frame, close), so 64 is far above any real concurrent set.
+ *  - {@see IDLE_TIMEOUT_SECONDS}: a tracked peer that has sent nothing for
+ *    that long is dropped as idle. Because a silent peer emits no readable
+ *    event, expiry is driven by a tick, not by traffic: `poll()` sweeps at the
+ *    top of every call (the loop-attached venue's `poll()` timer), and
+ *    `attachToLoop()` arms its own repeating sweep so the production WS worker
+ *    (which has no `poll()` driver) ages idle peers out too. A lastSeen stamp
+ *    refreshed on accept and on every byte read makes the healthy publisher
+ *    path — writes then closes well inside the window — completely unaffected.
+ *
  * @package Phlix\Session\SyncPlay
  * @since 3.5
  */
 final class SyncPlayBridgeListener
 {
+    /**
+     * Hard ceiling on concurrently tracked publisher connections. The
+     * (MAX_CLIENTS + 1)-th accepted peer is refused at the door. Real
+     * publishers are one-shot (connect → one frame → close), so this is far
+     * above any honest concurrent set; it only bites under a flood or a leak.
+     */
+    public const MAX_CLIENTS = 64;
+
+    /**
+     * Seconds of total silence after which a tracked peer is dropped as idle.
+     * A byte received resets the clock, so a live publisher never trips it.
+     */
+    public const IDLE_TIMEOUT_SECONDS = 30;
+
+    /**
+     * Cadence (seconds) of the idle sweep `attachToLoop()` arms for the
+     * production loop-attached venue (which runs no `poll()` timer). Kept well
+     * under {@see IDLE_TIMEOUT_SECONDS} so an idle peer is reaped close to the
+     * horizon; `poll()` itself sweeps once per call.
+     */
+    private const IDLE_SWEEP_INTERVAL_SECONDS = 5.0;
+
     private string $socketPath;
 
     /** @var resource|null */
@@ -55,14 +100,36 @@ final class SyncPlayBridgeListener
     /** @var array<int, true> streams currently registered on the loop */
     private array $loopRegistered = [];
 
+    /** @var array<int, int> per-client monotonic seconds of last accept/byte-read */
+    private array $lastSeenAt = [];
+
     private ?EventInterface $loop = null;
+
+    /** @var int|null loop timer id for the idle sweep, armed only by attachToLoop() */
+    private ?int $sweepTimerId = null;
 
     private ?StructuredLogger $logger;
 
-    public function __construct(?string $socketPath = null, ?StructuredLogger $logger = null)
-    {
+    /** @var callable():int monotonic seconds source (injectable for tests) */
+    private $monotonicClock;
+
+    /**
+     * @param string|null            $socketPath     Private bridge socket path.
+     * @param StructuredLogger|null  $logger         Channel for drop/refuse warnings.
+     * @param (callable():int)|null  $monotonicClock Seconds source for idle expiry;
+     *                                               defaults to a monotonic clock
+     *                                               (immune to NTP/DST), injectable
+     *                                               so a fake clock can drive the
+     *                                               horizon deterministically.
+     */
+    public function __construct(
+        ?string $socketPath = null,
+        ?StructuredLogger $logger = null,
+        ?callable $monotonicClock = null
+    ) {
         $this->socketPath = $socketPath ?? SyncPlayBridge::defaultSocketPath();
         $this->logger = $logger;
+        $this->monotonicClock = $monotonicClock ?? static fn (): int => intdiv(hrtime(true), 1_000_000_000);
     }
 
     /**
@@ -188,6 +255,10 @@ final class SyncPlayBridgeListener
             return 0;
         }
 
+        // Tick entry: age out silent peers before doing any work, so the
+        // drop cannot be starved by a busy accept/read queue.
+        $this->expireIdleClients();
+
         $applied = 0;
 
         foreach ($this->acceptPending() as $id) {
@@ -240,6 +311,19 @@ final class SyncPlayBridgeListener
             }
         });
 
+        // The loop-attached venue runs no poll() driver, and a silent peer
+        // generates no readable event of its own — idle expiry therefore
+        // needs its own tick. Sweeping on a loop timer (not per event) keeps
+        // the fully-silent flood case reaped even when nothing else moves.
+        if ($this->sweepTimerId === null) {
+            $this->sweepTimerId = $loop->repeat(
+                self::IDLE_SWEEP_INTERVAL_SECONDS,
+                function (): void {
+                    $this->expireIdleClients();
+                }
+            );
+        }
+
         return true;
     }
 
@@ -250,6 +334,13 @@ final class SyncPlayBridgeListener
     {
         foreach (array_keys($this->clients) as $id) {
             $this->dropClient($id);
+        }
+
+        if ($this->loop !== null && $this->sweepTimerId !== null) {
+            // Precise cancel only — the worker's loop hosts unrelated timers;
+            // deleteAllTimer() would be sabotage.
+            $this->loop->offRepeat($this->sweepTimerId);
+            $this->sweepTimerId = null;
         }
 
         $wasBound = $this->server !== null;
@@ -285,14 +376,28 @@ final class SyncPlayBridgeListener
     private function acceptPending(): array
     {
         $accepted = [];
-        if ($this->server === null) {
+        $server = $this->server;
+        if ($server === null) {
             return $accepted;
         }
 
         while (true) {
-            $client = @stream_socket_accept($this->server, 0);
+            // Local handle: the warn() inside the refusal arm would otherwise
+            // invalidate any narrowing on the property mid-loop.
+            $client = @stream_socket_accept($server, 0);
             if ($client === false) {
                 break;
+            }
+
+            // Cap: refuse (close immediately, never track) any peer beyond the
+            // ceiling so a flood cannot grow the descriptor set. Keep draining
+            // the queue so the refused backlog does not linger in the kernel.
+            if (count($this->clients) >= self::MAX_CLIENTS) {
+                $this->warn('refusing bridge connection: client cap reached', [
+                    'cap' => self::MAX_CLIENTS,
+                ]);
+                @fclose($client);
+                continue;
             }
 
             stream_set_blocking($client, false);
@@ -300,6 +405,7 @@ final class SyncPlayBridgeListener
 
             $id = (int) $client;
             $this->clients[$id] = $client;
+            $this->lastSeenAt[$id] = ($this->monotonicClock)();
             $accepted[] = $id;
 
             if ($this->loop !== null) {
@@ -311,6 +417,32 @@ final class SyncPlayBridgeListener
         }
 
         return $accepted;
+    }
+
+    /**
+     * Drop every tracked peer that has been silent for IDLE_TIMEOUT_SECONDS.
+     *
+     * Driven by a tick, not by traffic (a silent peer sends nothing to react
+     * to): called at the top of {@see poll()} and from the loop timer armed in
+     * {@see attachToLoop()}. Iterates the lastSeen map; foreach copies it, so
+     * dropClient()'s unset during iteration is safe.
+     */
+    private function expireIdleClients(): void
+    {
+        if ($this->lastSeenAt === []) {
+            return;
+        }
+
+        $now = ($this->monotonicClock)();
+        foreach ($this->lastSeenAt as $id => $seen) {
+            if ($now - $seen >= self::IDLE_TIMEOUT_SECONDS) {
+                $this->warn('dropping idle bridge client', [
+                    'idle_seconds' => $now - $seen,
+                    'limit' => self::IDLE_TIMEOUT_SECONDS,
+                ]);
+                $this->dropClient($id);
+            }
+        }
     }
 
     /**
@@ -337,6 +469,10 @@ final class SyncPlayBridgeListener
                 }
                 break;
             }
+
+            // Traffic is liveness: a peer that writes stays, however long its
+            // connection lives; the idle horizon only ever measures silence.
+            $this->lastSeenAt[$id] = ($this->monotonicClock)();
 
             if (strlen($this->buffers[$id] ?? '') + strlen($chunk) > SyncPlayBridge::MAX_LINE_BYTES) {
                 $this->warn('dropping oversized bridge stream', ['bytes' => strlen($chunk)]);
@@ -402,7 +538,7 @@ final class SyncPlayBridgeListener
             }
             @fclose($client);
         }
-        unset($this->clients[$id], $this->buffers[$id], $this->loopRegistered[$id]);
+        unset($this->clients[$id], $this->buffers[$id], $this->loopRegistered[$id], $this->lastSeenAt[$id]);
     }
 
     /**

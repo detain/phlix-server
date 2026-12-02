@@ -46,16 +46,35 @@ final class AdminHubController
     private string $configDir;
 
     /**
+     * Port-forward service seam (S-server-devices-15 / outside-group finding R-006
+     * folded here WITH DISCLOSURE): an injected instance wins over the raw-`new`
+     * default built in {@see self::makePortForwardService()}. The http lane's DI
+     * provider wiring for this service had not landed when this step ran, so all
+     * four port-forward endpoints were consolidated into that single seam
+     * instead of each carrying its own `new PortForwardService(...)`; when DI
+     * wiring lands it targets this seam (inject here, delete the raw-new branch).
+     */
+    private ?PortForwardService $injectedPortForwardService;
+
+    /**
      * @param ContainerInterface|null $container PSR-11 container (optional for testing).
      * @param string                  $configDir ABSOLUTE config directory for JSON
      *                                           state files; `''` selects the repo
      *                                           `config/` derived from this file's
      *                                           location (S211). A relative or
      *                                           all-slashes value throws.
+     * @param PortForwardService|null $portForwardService optional service seam for
+     *                                                    tests/DI (R-006); `null`
+     *                                                    keeps the raw-new default
+     *                                                    of {@see self::makePortForwardService()}.
      */
-    public function __construct(?ContainerInterface $container = null, string $configDir = '')
-    {
+    public function __construct(
+        ?ContainerInterface $container = null,
+        string $configDir = '',
+        ?PortForwardService $portForwardService = null
+    ) {
         $this->container = $container;
+        $this->injectedPortForwardService = $portForwardService;
         // S211: this controller is the SOLE writer of the operator relay
         // kill-switch (relay-control.json). A relative dir would @mkdir a stray
         // ./config/ wherever the process started and the relay fork would never
@@ -772,6 +791,11 @@ final class AdminHubController
      *
      * GET /api/v1/admin/remote/portforward/status
      *
+     * Pure persisted-state read (S-server-devices-15): getStatus() only reads the
+     * port-forward.json state file — zero STUN/probe/SSDP work runs on this HTTP
+     * worker (phlix-server-devices-006: a slow or black-holing gateway used to
+     * stall the admin request for the full timeout chain).
+     *
      * @param Request              $request The HTTP request (unused).
      * @param array<string, string> $params  Path parameters (unused).
      *
@@ -780,7 +804,7 @@ final class AdminHubController
     public function portForwardStatus(Request $request, array $params): Response
     {
         try {
-            $service = new PortForwardService(null, null, null, null, 32400, true, $this->configDir);
+            $service = $this->makePortForwardService();
             $status = $service->getStatus();
 
             return (new Response())->json([
@@ -799,30 +823,39 @@ final class AdminHubController
     }
 
     /**
-     * Enables port forwarding.
+     * Queues enabling port forwarding.
      *
      * POST /api/v1/admin/remote/portforward/enable
+     *
+     * OFF-WORKER CHAIN (S-server-devices-15, phlix-server-devices-006): the
+     * blocking STUN + port-probe + UPnP/NAT-PMP mapping sequence must NEVER run
+     * on an HTTP worker; it takes seconds and, under a dead gateway, the full
+     * client timeouts. This endpoint only queues a pending action into the
+     * persisted state (durable handoff file) and returns immediately; the
+     * port-forward maintenance worker (start.php §4f-bis, the Exception-8
+     * blocking-IO home) drains the queue on its tick and runs autoConfigure()
+     * there. The operator sees the outcome via portForwardStatus() on next poll.
      *
      * @param Request              $request The HTTP request (unused).
      * @param array<string, string> $params  Path parameters (unused).
      *
-     * @return Response JSON { success: true }.
+     * @return Response JSON { success: true, queued: true }.
      */
     public function portForwardEnable(Request $request, array $params): Response
     {
         try {
-            $service = new PortForwardService(null, null, null, null, 32400, true, $this->configDir);
-            $result = $service->autoConfigure();
+            $service = $this->makePortForwardService();
 
-            if (!$result['success']) {
+            if (!$service->requestEnable()) {
                 return (new Response())->status(500)->json([
                     'success' => false,
-                    'message' => 'Failed to enable port forwarding: ' . ($result['method'] ?? 'unknown error') . '.',
+                    'message' => 'Failed to enable port forwarding: pending-action state write refused.',
                 ]);
             }
 
             return (new Response())->json([
                 'success' => true,
+                'queued' => true,
             ]);
         } catch (Throwable $e) {
             return $this->internalFailure('port-forward enable', 'Failed to enable port forwarding.', $e);
@@ -830,30 +863,35 @@ final class AdminHubController
     }
 
     /**
-     * Disables port forwarding.
+     * Queues disabling port forwarding.
      *
      * POST /api/v1/admin/remote/portforward/disable
+     *
+     * Same off-worker law as {@see self::portForwardEnable()} (S-server-devices-15):
+     * disable() performs gateway teardown (UPnP removePortMapping and NAT-PMP
+     * requests) which is blocking network I/O — queued here, drained by the
+     * maintenance worker, never inline on this HTTP worker.
      *
      * @param Request              $request The HTTP request (unused).
      * @param array<string, string> $params  Path parameters (unused).
      *
-     * @return Response JSON { success: true }.
+     * @return Response JSON { success: true, queued: true }.
      */
     public function portForwardDisable(Request $request, array $params): Response
     {
         try {
-            $service = new PortForwardService(null, null, null, null, 32400, true, $this->configDir);
-            $disabled = $service->disable();
+            $service = $this->makePortForwardService();
 
-            if ($disabled === false) {
+            if (!$service->requestDisable()) {
                 return (new Response())->status(500)->json([
                     'success' => false,
-                    'message' => 'Failed to disable port forwarding.',
+                    'message' => 'Failed to disable port forwarding: pending-action state write refused.',
                 ]);
             }
 
             return (new Response())->json([
                 'success' => true,
+                'queued' => true,
             ]);
         } catch (Throwable $e) {
             return $this->internalFailure('port-forward disable', 'Failed to disable port forwarding.', $e);
@@ -861,9 +899,17 @@ final class AdminHubController
     }
 
     /**
-     * Returns port-forward hostname candidates.
+     * Returns port-forward hostname candidates from the persisted snapshot.
      *
      * GET /api/v1/admin/remote/portforward/candidates
+     *
+     * Read-from-snapshot + trigger (S-server-devices-15, phlix-server-devices-006):
+     * discoverHostnameCandidates() probes STUN and tests port accessibility —
+     * blocking I/O that used to run inline here. Instead this request reads the
+     * last snapshot the maintenance worker persisted and (best-effort) queues a
+     * refresh for the worker's next drain; a refused queue write is not an error,
+     * it just means the next poll re-queues. The first-ever call returns an empty
+     * list until the worker has produced a snapshot.
      *
      * @param Request              $request The HTTP request (unused).
      * @param array<string, string> $params  Path parameters (unused).
@@ -873,8 +919,11 @@ final class AdminHubController
     public function portForwardCandidates(Request $request, array $params): Response
     {
         try {
-            $service = new PortForwardService(null, null, null, null, 32400, true, $this->configDir);
-            $candidates = $service->discoverHostnameCandidates();
+            $service = $this->makePortForwardService();
+            // Best-effort trigger: mergeState() itself warns on failure and the
+            // return is advisory here — stale snapshot + re-queue next poll.
+            $service->requestCandidateRefresh();
+            $candidates = $service->readPersistedCandidates() ?? [];
 
             $formatted = array_map(function (array $candidate): array {
                 // Extract hostname/IP and port from URL like "http://192.168.1.100:32400"
@@ -904,6 +953,20 @@ final class AdminHubController
     // ─────────────────────────────────────────────────────────────────────────
     // Private helpers
     // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Single seam for the port-forward service (R-006 fold, S-server-devices-15).
+     *
+     * Previously each of the four port-forward endpoints carried its own raw
+     * `new PortForwardService(...)`; consolidating them here gives the http
+     * lane's DI wiring one target: inject via the constructor and this method
+     * returns the injected instance (the raw-new branch then goes away).
+     */
+    private function makePortForwardService(): PortForwardService
+    {
+        return $this->injectedPortForwardService
+            ?? new PortForwardService(null, null, null, null, 32400, true, $this->configDir);
+    }
 
     /**
      * Single-source failure answer for EVERY raw-`Throwable` catch arm in this

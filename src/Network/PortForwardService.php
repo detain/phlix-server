@@ -30,6 +30,27 @@ class PortForwardService
     private const PORT = 32400;
     private const CONFIG_FILE = 'config/port-forward.json';
 
+    /**
+     * Pending-action vocabulary (S-server-devices-15, phlix-server-devices-006).
+     *
+     * The admin port-forward endpoints no longer run the blocking STUN +
+     * port-probe + UPnP/NAT-PMP chain on an HTTP worker; they queue one of
+     * these actions into the persisted state file and the port-forward
+     * maintenance worker (start.php §4f-bis — the Exception-8 blocking-IO
+     * home) drains it on its tick.
+     */
+    public const PENDING_ENABLE = 'enable';
+    public const PENDING_DISABLE = 'disable';
+    public const PENDING_CANDIDATES = 'candidates';
+
+    /** Drain tick for the maintenance worker (seconds). */
+    public const PENDING_ACTION_DRAIN_SECONDS = 5.0;
+
+    private const PENDING_ACTION_KEY = 'pending_action';
+    private const PENDING_ACTION_AT_KEY = 'pending_action_at';
+    private const CANDIDATES_KEY = 'hostname_candidates';
+    private const CANDIDATES_AT_KEY = 'hostname_candidates_at';
+
     private UpnpIgdClient $upnp;
     private StunClient $stun;
     private NatPmpClient $natpmp;
@@ -307,6 +328,193 @@ TEXT;
                     'url' => 'http://' . $externalIp . ':' . $savedPort,
                 ];
             }
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * Queues an enable on the maintenance worker (S-server-devices-15).
+     *
+     * COALESCING LAW: an operator action OVERWRITES any pending action
+     * (including the other operator action) — last operator intent wins; the
+     * drain executes exactly what is stored when it fires.
+     *
+     * CAVEAT: an install with `port-forward.auto = false` spawns no maintenance
+     * worker, so the queue is never drained. On such installs the chain would
+     * short-circuit to method 'disabled' even when run inline, so the operator
+     * outcome is unchanged — only the persistence timing is.
+     *
+     * @return bool true when the pending action was durably stored.
+     */
+    public function requestEnable(): bool
+    {
+        return $this->mergeState([
+            self::PENDING_ACTION_KEY => self::PENDING_ENABLE,
+            self::PENDING_ACTION_AT_KEY => time(),
+        ]);
+    }
+
+    /**
+     * Queues a disable on the maintenance worker. Same law as requestEnable().
+     *
+     * @return bool true when the pending action was durably stored.
+     */
+    public function requestDisable(): bool
+    {
+        return $this->mergeState([
+            self::PENDING_ACTION_KEY => self::PENDING_DISABLE,
+            self::PENDING_ACTION_AT_KEY => time(),
+        ]);
+    }
+
+    /**
+     * Queues a hostname-candidate snapshot refresh (best-effort).
+     *
+     * Never downgrades a queued operator action: if enable/disable is pending,
+     * its drain already refreshes the snapshot, so this returns true without
+     * writing. Repeated candidate refreshes coalesce into the single pending
+     * 'candidates' action.
+     *
+     * @return bool true when a refresh is queued (or an operator action already
+     *              pending, which subsumes it).
+     */
+    public function requestCandidateRefresh(): bool
+    {
+        $config = $this->loadConfig();
+        $pending = $config[self::PENDING_ACTION_KEY] ?? null;
+        if ($pending === self::PENDING_ENABLE || $pending === self::PENDING_DISABLE) {
+            return true;
+        }
+
+        return $this->mergeState([
+            self::PENDING_ACTION_KEY => self::PENDING_CANDIDATES,
+            self::PENDING_ACTION_AT_KEY => time(),
+        ]);
+    }
+
+    /**
+     * Reads the last persisted hostname-candidate snapshot.
+     *
+     * @return list<array{type: string, url: string}>|null null until the worker
+     *         has produced a snapshot (endpoint renders that as an empty list).
+     */
+    public function readPersistedCandidates(): ?array
+    {
+        $config = $this->loadConfig();
+        $stored = $config[self::CANDIDATES_KEY] ?? null;
+        if (!is_array($stored)) {
+            return null;
+        }
+
+        $valid = [];
+        foreach ($stored as $entry) {
+            if (
+                is_array($entry)
+                && isset($entry['type'], $entry['url'])
+                && is_string($entry['type'])
+                && is_string($entry['url'])
+            ) {
+                $valid[] = ['type' => $entry['type'], 'url' => $entry['url']];
+            }
+        }
+
+        return $valid;
+    }
+
+    /**
+     * Drains the pending action — call ONLY from the maintenance worker fork.
+     *
+     * AT-MOST-ONCE: the pending marker is cleared BEFORE the chain executes, so
+     * a crash mid-drain drops that one action (operator re-queues by pressing
+     * the button again) rather than hot-looping a failing chain. The enable/
+     * disable/candidate chains are blocking network I/O — this is their off-HTTP
+     * home (Exception 8: the §4f-bis maintenance worker).
+     *
+     * @return array{action: string, success: bool|null, method: string|null, candidates: int}|null
+     *         null when nothing was queued; otherwise a summary of the drained
+     *         action (safe for the worker's log line — no secrets, only state).
+     */
+    public function runPendingAction(): ?array
+    {
+        $action = $this->consumePendingAction();
+        if ($action === null) {
+            return null;
+        }
+
+        if ($action === self::PENDING_CANDIDATES) {
+            return [
+                'action' => $action,
+                'success' => null,
+                'method' => null,
+                'candidates' => count($this->refreshCandidateSnapshot()),
+            ];
+        }
+
+        if ($action === self::PENDING_ENABLE) {
+            $result = $this->autoConfigure();
+            $snapshot = $this->refreshCandidateSnapshot();
+
+            return [
+                'action' => $action,
+                'success' => (bool) ($result['success'] ?? false),
+                'method' => isset($result['method']) && is_string($result['method']) ? $result['method'] : null,
+                'candidates' => count($snapshot),
+            ];
+        }
+
+        // PENDING_DISABLE — teardown always reports what happened, not a 500:
+        // the worker cannot answer the operator's HTTP request, the state file is
+        // the channel (next status poll shows enabled:false).
+        $this->disable();
+        $snapshot = $this->refreshCandidateSnapshot();
+
+        return [
+            'action' => $action,
+            'success' => true,
+            'method' => null,
+            'candidates' => count($snapshot),
+        ];
+    }
+
+    /**
+     * Reads + validates + CLEARS the pending action (at-most-once law).
+     */
+    private function consumePendingAction(): ?string
+    {
+        $config = $this->loadConfig();
+        $pending = $config[self::PENDING_ACTION_KEY] ?? null;
+        $knownActions = [self::PENDING_ENABLE, self::PENDING_DISABLE, self::PENDING_CANDIDATES];
+        if (!is_string($pending) || !in_array($pending, $knownActions, true)) {
+            return null;
+        }
+
+        // Clear BEFORE executing: a poisoned action can never hot-loop the tick.
+        if (!$this->mergeState([self::PENDING_ACTION_KEY => null, self::PENDING_ACTION_AT_KEY => null])) {
+            $this->logger->warning('Could not clear pending port-forward action; skipping this drain');
+            return null;
+        }
+
+        return $pending;
+    }
+
+    /**
+     * Runs the candidate chain and persists the snapshot for HTTP readers.
+     *
+     * @return list<array{type: string, url: string}>
+     */
+    private function refreshCandidateSnapshot(): array
+    {
+        // array_values: the discovery builds by appends; re-indexing proves the
+        // list shape to the type checker and keeps the persisted JSON a list.
+        $candidates = array_values($this->discoverHostnameCandidates());
+        $persisted = $this->mergeState([
+            self::CANDIDATES_KEY => $candidates,
+            self::CANDIDATES_AT_KEY => time(),
+        ]);
+
+        if (!$persisted) {
+            $this->logger->warning('Port-forward candidate snapshot not persisted (state write refused)');
         }
 
         return $candidates;

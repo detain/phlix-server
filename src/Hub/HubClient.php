@@ -89,6 +89,17 @@ class HubClient
     /** @var int Enrollment JWT lifetime in seconds (7 days). */
     private const ENROLLMENT_TTL = 604800;
 
+    /**
+     * TTL for the memoized hostname-candidate list (S-server-devices-15,
+     * phlix-server-devices-006).
+     *
+     * Heartbeats fire every {@see self::HEARTBEAT_INTERVAL} seconds and the
+     * claim path calls the same getter; recomputing candidates per beat re-ran
+     * the STUN probe chain on every beat. The memo only costs up to this TTL of
+     * staleness in what we advertise to the hub.
+     */
+    private const HOSTNAME_CANDIDATES_TTL_SECONDS = 300.0;
+
     /** @var Ed25519KeyManager Key manager instance. */
     private Ed25519KeyManager $keyManager;
 
@@ -127,6 +138,15 @@ class HubClient
 
     /** @var PortForwardService|null Port forward service for hostname discovery. */
     private ?PortForwardService $portForwardService = null;
+
+    /**
+     * @var array<int, string>|null Memoized candidate list (S-server-devices-15);
+     *                              null until first computation.
+     */
+    private ?array $hostnameCandidatesMemo = null;
+
+    /** @var float|null Monotonic hrtime seconds at the last candidate computation. */
+    private ?float $hostnameCandidatesMemoAt = null;
 
     /** @var string Configured public base URL (scheme+host); '' when no domain is set. */
     private string $publicUrl = '';
@@ -1187,6 +1207,20 @@ class HubClient
      */
     private function getHostnameCandidates(): array
     {
+        // Memoized across beats (S-server-devices-15, phlix-server-devices-006):
+        // heartbeats fire every 60s and the port-forward leg of this list probes
+        // STUN + tests port accessibility — blocking network I/O. Serve the last
+        // computation until its TTL lapses; the hrtime clock is monotonic, so a
+        // wall-clock jump can neither expire the memo early nor keep it fresh.
+        $now = hrtime(true) / 1e9;
+        if (
+            $this->hostnameCandidatesMemo !== null
+            && $this->hostnameCandidatesMemoAt !== null
+            && ($now - $this->hostnameCandidatesMemoAt) < self::HOSTNAME_CANDIDATES_TTL_SECONDS
+        ) {
+            return $this->hostnameCandidatesMemo;
+        }
+
         $candidates = [];
 
         // The configured public URL (from PHLIX_DOMAIN via config/hub.php) is the
@@ -1220,6 +1254,10 @@ class HubClient
         }
 
         // The hub rejects the whole payload on one malformed entry; drop them here.
-        return array_values(array_unique(HostnameCandidateSanitizer::filter($candidates)));
+        $filtered = array_values(array_unique(HostnameCandidateSanitizer::filter($candidates)));
+        $this->hostnameCandidatesMemo = $filtered;
+        $this->hostnameCandidatesMemoAt = $now;
+
+        return $filtered;
     }
 }

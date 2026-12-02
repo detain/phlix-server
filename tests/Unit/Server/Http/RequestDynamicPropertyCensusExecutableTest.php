@@ -1572,7 +1572,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // forward-fix commit discharges it. No other PHP path joins or leaves;
     // reads 517, writes 1385 and both posture zeros re-verified untouched
     // in the confirming green run of this whole file.
-    private const EXPECTED_PHP_FILES = 2244;
+    // S-server-devices-15 (2026-12-02) +4 2244->2248: measured from my own phpunit red
+    // in a CLEAN detached worktree at landing tip f9e240d7 with this step's files on
+    // disk (red: 2248), not predicted. Split: +1 already lived at HEAD — the pristine
+    // worktree measured 2245 against the stale 2244 pin (a foreign unrotated file
+    // seed, same drift class named on the writes leg below; the drift-parent commits
+    // are history and a red-by-design census reddens every later lane — the
+    // W3-FORKINVENTORY lesson, per the S-server-http-09 precedent). This step adds the
+    // remaining +3: PortForwardPendingActionTest.php,
+    // AdminHubControllerPortForwardTest.php, HubClientHostnameCandidatesTest.php.
+    // Reads/writes legs rotated from the same measured run in this same commit.
+    private const EXPECTED_PHP_FILES = 2248;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1739,7 +1749,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (rawBody once, body twice; the src json_decode→Json::decodeInbound swap is read-neutral 1:1).
     // Measured from the phpunit red (517), not predicted; per-delta attribution in
     // /tmp/opencode/refactor-exec-1119/SRV-CENSUS-ROTATE.md.
-    private const EXPECTED_DECLARED_READS = 517;
+    // S-server-devices-15 (2026-12-02) +4 517->521: measured from the phpunit red
+    // (521) in the same CLEAN detached worktree at f9e240d7, not predicted. This
+    // step's own delta is ZERO reads — the +4 all lived at the HEAD baseline (the
+    // pristine worktree measured 521 against the stale 517 pin): foreign
+    // Request-root read seeds landed unrotated after the 517 rotation, the same
+    // drift class as the files leg above. The undeclared/dynamic posture legs
+    // passed unmodified in the confirming run.
+    private const EXPECTED_DECLARED_READS = 521;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2144,7 +2161,15 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests seeding $request writes on Request roots. b10055b5 (once-045) moves no
     // PHP path. Files leg rotated 2235->2240 in this same commit; reads leg 517
     // and both posture zeros re-verified untouched in the confirming run.
-    private const EXPECTED_DECLARED_WRITES = 1385;
+    // S-server-devices-15 (2026-12-02) +5 1385->1390: measured from the phpunit red
+    // (1390) in the same CLEAN detached worktree at f9e240d7, not predicted. Split:
+    // +4 already lived at the HEAD baseline (the pristine worktree measured 1389
+    // against the stale 1385 pin — foreign unrotated Request-root writes, same
+    // drift class as the files leg above). This step adds +1:
+    // AdminHubControllerPortForwardTest.php's request() helper seeds $request->body
+    // once, the same idiom the sibling AdminHubControllerTest has long carried.
+    // Both posture zeros re-verified untouched in the confirming green run.
+    private const EXPECTED_DECLARED_WRITES = 1390;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

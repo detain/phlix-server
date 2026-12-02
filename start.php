@@ -1698,6 +1698,31 @@ try {
                     }
                 }
                 $natpmpWorker->serve($service, $logger);
+                // S-server-devices-15 (phlix-server-devices-006): the admin
+                // port-forward endpoints only QUEUE their action; this fork is
+                // the Exception-8 blocking-IO home where the STUN + probe +
+                // UPnP/NAT-PMP chain actually runs. Drain the durable pending
+                // action every few seconds; never run the chain on an HTTP worker.
+                \Workerman\Timer::add(
+                    \Phlix\Network\PortForwardService::PENDING_ACTION_DRAIN_SECONDS,
+                    static function () use ($service, $logger): void {
+                        try {
+                            $drained = $service->runPendingAction();
+                            if ($drained !== null && $logger !== null) {
+                                $logger->info('Port-forward pending action drained', $drained);
+                            }
+                        } catch (\Throwable $e) {
+                            // A poisoned tick must not kill the worker: the next
+                            // drain simply finds an empty queue (at-most-once law).
+                            if ($logger !== null) {
+                                $logger->warning(
+                                    'Port-forward pending action drain failed',
+                                    ['error' => $e->getMessage()]
+                                );
+                            }
+                        }
+                    }
+                );
             } catch (\Phlix\Server\Runtime\HookDeliveryException $e) {
                 // S433 doctrine: undelivered hook allowlist is NOT best-effort.
                 throw $e;

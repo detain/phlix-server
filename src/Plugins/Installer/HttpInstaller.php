@@ -433,15 +433,31 @@ class HttpInstaller
 
             return [$manifest, $destination];
         } catch (\Throwable $e) {
-            if (is_dir($tempDir)) {
-                RecursiveDelete::remove($tempDir);
-            }
+            // The single failure-restore path (phlix-server-plugins-027):
+            // ANY throw after the stage-aside — placement failure, throwing
+            // seam, logging — brings the previous tree back before the
+            // install error propagates. restoreStagedAside() itself can
+            // never throw, so it runs FIRST: from here on the tree is back
+            // in place whatever else fails below.
             if ($stagedAside) {
-                // The single failure-restore path (phlix-server-plugins-027):
-                // ANY throw after the stage-aside — placement failure,
-                // throwing seam, logging — brings the previous tree back
-                // before the install error propagates.
                 $this->restoreStagedAside($destination, $backup);
+            }
+            // Nothing may escape between catch entry and the typed rethrow
+            // below (phlix-server-plugins-027 r1, MINOR-1): the extraction
+            // path never normalizes stored archive modes, so clearing the
+            // staging directory can meet an entry this process cannot
+            // unlink. A throw there would escape the catch — PHP does not
+            // re-enter it — stranding the previous tree and replacing
+            // install()'s @throws PluginInstallException contract with a
+            // raw RuntimeException. Cleanup is therefore best effort and
+            // logged, in the same shape as dropStagedAside().
+            try {
+                $this->removeTempDirectory($tempDir);
+            } catch (\Throwable $cleanup) {
+                $this->logger()->error('failed to remove plugin staging directory after install failure', [
+                    'temp_directory' => $tempDir,
+                    'detail' => $cleanup->getMessage(),
+                ]);
             }
             if ($e instanceof PluginInstallException) {
                 throw $e;
@@ -1772,6 +1788,25 @@ class HttpInstaller
     protected function attemptAtomicMove(string $tempDir, string $destination): bool
     {
         return @rename($tempDir, $destination);
+    }
+
+    /**
+     * Remove the staging directory of a failed install.
+     *
+     * Protected as a test seam (same idiom as {@see attemptAtomicMove()})
+     * so failure-path tests can drive a throwing cleanup — realistic, since
+     * the extraction path never normalizes stored archive modes and the
+     * staging tree can hold entries this process cannot unlink. May throw;
+     * the outer catch in install() wraps the call so such a throw never
+     * displaces the staged-aside restore or the typed install error.
+     *
+     * @throws \Throwable From RecursiveDelete::remove() when an entry cannot be deleted.
+     */
+    protected function removeTempDirectory(string $tempDir): void
+    {
+        if (is_dir($tempDir)) {
+            RecursiveDelete::remove($tempDir);
+        }
     }
 
     /**

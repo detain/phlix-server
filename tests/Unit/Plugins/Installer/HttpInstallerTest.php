@@ -500,6 +500,56 @@ final class HttpInstallerTest extends TestCase
         $this->assertDirectoryDoesNotExist($existing . '.old');
     }
 
+    public function test_install_restores_tree_when_temp_cleanup_throws(): void
+    {
+        // r1 verdict MINOR-1: the staging cleanup inside the outer catch
+        // must never preempt or escape past the staged-aside restore. The
+        // extraction path does not normalize stored archive modes (and
+        // ZipArchive::extractTo ignores them anyway at this venue, so a
+        // hostile-mode entry cannot be manufactured through a real zip
+        // here); the seam itself throws instead, standing in for an entry
+        // the process cannot unlink. The restore must still happen and the
+        // error must still be a PluginInstallException.
+        $existing = $this->base . '/phlix-plugin-fromdir';
+        mkdir($existing, 0775, true);
+        file_put_contents($existing . '/old-marker.txt', 'old');
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            protected function attemptAtomicMove(string $tempDir, string $destination): bool
+            {
+                return false; // force the copy fallback
+            }
+
+            protected function copyDirectory(string $source, string $destination): void
+            {
+                throw new \RuntimeException('simulated copy failure');
+            }
+
+            protected function removeTempDirectory(string $tempDir): void
+            {
+                // S439 zero-residue: do the disk work, then die reporting.
+                parent::removeTempDirectory($tempDir);
+                throw new \RuntimeException('simulated staging cleanup failure');
+            }
+        };
+
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+
+        try {
+            $installer->install('file://' . $zipPath);
+            $this->fail('expected PluginInstallException when placement fails');
+        } catch (PluginInstallException $e) {
+            // A throwing cleanup must not escape the catch as a raw
+            // RuntimeException, nor mask the placement error.
+            $this->assertStringContainsString('Cannot move staged plugin', $e->getMessage());
+        }
+
+        $this->assertFileExists($existing . '/old-marker.txt');
+        $this->assertSame('old', file_get_contents($existing . '/old-marker.txt'));
+        $this->assertFileDoesNotExist($existing . '/plugin.json');
+        $this->assertDirectoryDoesNotExist($existing . '.old');
+    }
+
     public function test_install_docblock_does_not_promise_signature_verification(): void
     {
         // phlix-server-plugins-028: HttpInstaller performs no signature

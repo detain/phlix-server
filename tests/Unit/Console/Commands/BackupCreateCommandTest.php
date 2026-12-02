@@ -75,4 +75,31 @@ class BackupCreateCommandTest extends TestCase
         $this->assertSame(Command::FAILURE, $exitCode);
         $this->assertStringContainsString('Backup creation failed: mysqldump failed', $tester->getDisplay());
     }
+
+    /**
+     * r1-pin (S-server-platform-01): the console mirror of the wire refusal.
+     * An uncontainable label ('a/b/c' — the manager would silently rename it to
+     * 'c') must be refused BEFORE the manager runs (never() below) with
+     * Command::FAILURE and the dedicated refusal wording. Without the pre-check
+     * arm the drive would reach createBackup (violating never()) and the
+     * printed message would differ, so this pins the arm's exact behavior.
+     */
+    public function testRefusesUncontainableLabelBeforeTouchingTheManager(): void
+    {
+        $manager = $this->createMock(BackupManager::class);
+        $manager->expects($this->never())->method('createBackup');
+
+        $tester = $this->tester($manager);
+        $exitCode = $tester->execute(['--label' => 'a/b/c']);
+
+        $this->assertSame(Command::FAILURE, $exitCode);
+        $display = $tester->getDisplay();
+        $this->assertStringContainsString(
+            'Backup creation failed: the label may only contain letters, digits, spaces, dots, '
+                . 'dashes and underscores, and must carry at least one letter or number.',
+            $display
+        );
+        // The manager's belt wording must NOT be what fired — the console arm is first.
+        $this->assertStringNotContainsString('carries no usable characters', $display);
+    }
 }

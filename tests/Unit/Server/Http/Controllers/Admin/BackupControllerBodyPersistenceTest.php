@@ -395,4 +395,51 @@ final class BackupControllerBodyPersistenceTest extends TestCase
         self::assertSame(12, $afterGood['auto_backup_interval_days'], 'the accepted numeric-string landed in the persisted file');
         self::assertSame(6, $afterGood['retention_count'], 'the accepted numeric-string landed in the persisted file');
     }
+
+    /**
+     * r1-pin (S-server-platform-01): the containment-mismatch arm of create().
+     * A label the manager WOULD have to rewrite (e.g. 'a/b/c' — basename
+     * containment turns it into 'c') is refused at the wire with the 400
+     * `Invalid label` envelope, never silently renamed behind the caller's
+     * back, and never via the catch-all 500. Deleting the pre-check arm would
+     * let these drives reach `createBackup()` — the never-query mock then
+     * reddens the test, and the observable answer would differ (500 with the
+     * generic message, or a success with a rewritten label), so the pin has
+     * teeth without touching src.
+     */
+    public function test_containment_differing_labels_are_refused_with_the_400_envelope(): void
+    {
+        // No query may ever be attempted: refusal happens before the manager runs.
+        $db = $this->createMock(Connection::class);
+        $db->expects(self::never())->method('query');
+        $controller = new BackupController(new BackupManager($db));
+
+        foreach (['a/b/c', '..', 'evil/*.tar.gz'] as $label) {
+            $request = new Request();
+            $request->method = 'POST';
+            $request->body = ['label' => $label];
+
+            $response = $controller->create($request, []);
+
+            self::assertSame(
+                400,
+                $response->statusCode,
+                "label '{$label}' must be refused at the wire, not contained silently"
+            );
+            /** @var array<string, mixed> $envelope */
+            $envelope = json_decode($response->body, true);
+            self::assertFalse($envelope['success']);
+            self::assertSame(
+                'Invalid label',
+                $envelope['error'],
+                'same envelope grammar as the type arm — no new wire codes'
+            );
+            self::assertSame(
+                'Backup label may only contain letters, digits, spaces, dots, dashes and underscores, '
+                    . 'and must carry at least one letter or number.',
+                $envelope['message'],
+                'the containment-mismatch wording is the observable contract; the catch-all 500 message would differ',
+            );
+        }
+    }
 }

@@ -381,6 +381,7 @@ class NewsletterGeneratorTest extends TestCase
      * E-09 cohort 5a (W5): getTopMedia name-predicate call-swap +
      * media_item_id/name/play_count fold legs vs the pre-fold predicate and
      * ternaries (verbatim); poster_url JSON-unwrap leg KEPT and transcribed.
+     * S-once-11 (once-046) adds the poster_initial leg to the expected shape.
      */
     public function test_top_media_row_decode_legs_are_byte_identical_to_legacy_across_vectors(): void
     {
@@ -434,6 +435,17 @@ class NewsletterGeneratorTest extends TestCase
                 [[
                     'media_item_id' => is_string($row['media_item_id']) ? $row['media_item_id'] : '',
                     'name' => (string) $row['name'],
+                    // S-once-11 (once-046): the byte substr/strlen placeholder leg
+                    // is replaced by the character-domain precompute; the oracle
+                    // mirrors the new law in mb form. The '?' arm (names one
+                    // character or shorter) is the old template {else} leg kept
+                    // verbatim. The mojibake legs of the byte era (substr cutting
+                    // mid-sequence) are deliberately NOT reproduced — curing them
+                    // is what this step is; see
+                    // test_the_poster_initial_leg_is_character_typed_for_multibyte_titles.
+                    'poster_initial' => mb_strlen((string) $row['name'], 'UTF-8') > 1
+                        ? mb_strtoupper(mb_substr((string) $row['name'], 0, 1, 'UTF-8'), 'UTF-8')
+                        : '?',
                     'poster_url' => is_string($posterUrl) ? $posterUrl : null,
                     'play_count' => is_numeric($row['play_count']) ? (int) $row['play_count'] : 0,
                 ]],
@@ -441,5 +453,109 @@ class NewsletterGeneratorTest extends TestCase
                 'legs for vector ' . json_encode($row)
             );
         }
+    }
+
+    /**
+     * S-once-11 (review server once-046): the poster initial must be cut in the
+     * character domain. The pre-cure template sliced it with byte strlen/substr
+     * modifiers, so a multibyte title's first character was spliced mid-sequence
+     * and the placeholder cell shipped mojibake. The leg is now precomputed in
+     * NewsletterGenerator::posterInitial() with the house explicit-'UTF-8' mb
+     * discipline; these legs pin it at the generator output and in one render.
+     */
+    public function test_the_poster_initial_leg_is_character_typed_for_multibyte_titles(): void
+    {
+        $method = new ReflectionMethod(NewsletterGenerator::class, 'getTopMedia');
+        $method->setAccessible(true);
+
+        // [name, expected initial] — the '你' leg is the byte-era inversion:
+        // byte strlen said 3 (>1) so the old template printed a spliced
+        // fragment; the character domain says "one character" and prints '?'.
+        $vectors = [
+            ['Élan', 'É'],
+            ['öffnen', 'Ö'],
+            ['日本', '日'],
+            ['«Quoted»', '«'],
+            ['你', '?'],
+            ['X', '?'],
+            ['Un nom', 'U'],
+        ];
+
+        foreach ($vectors as [$name, $expected]) {
+            $db = $this->createMock(Connection::class);
+            $db->method('query')->willReturn([[
+                'media_item_id' => 'm-1',
+                'name' => $name,
+                'poster_url' => null,
+                'play_count' => 1,
+            ]]);
+            $generator = new NewsletterGenerator(
+                $this->createMock(StatsCollector::class),
+                $this->createMock(LibraryManager::class),
+                $db,
+                sys_get_temp_dir() . '/phlix_once11_ng'
+            );
+
+            /** @var array<int, array<string, mixed>> $actual */
+            $actual = $method->invoke(
+                $generator,
+                'user-1',
+                new DateTime('2026-01-01'),
+                new DateTime('2026-01-08')
+            );
+
+            $this->assertSame(
+                $expected,
+                $actual[0]['poster_initial'],
+                'character-domain initial for name ' . bin2hex($name)
+            );
+        }
+
+        // Render integration vs the real output shape: the committed template
+        // consumes the leg verbatim — a misspelled or absent variable would
+        // silently print an empty placeholder cell.
+        $this->db->method('query')->willReturnOnConsecutiveCalls(
+            [['total_seconds' => 0]],
+            [['item_count' => 0]],
+            [[
+                'media_item_id' => 'm-e',
+                'name' => 'Élan',
+                'poster_url' => null,
+                'play_count' => 2,
+            ]],
+        );
+        $generator = new NewsletterGenerator($this->stats, $this->library, $this->db, $this->templateDir);
+        $html = $generator->generateForUser('user-123', new DateTime('2024-01-01'))['html_body'];
+        $cell = preg_replace('/.*media-poster-placeholder">\s*(.*?)\s*<\/div>.*/s', '$1', $html);
+        $this->assertSame('É', is_string($cell) ? trim($cell) : $cell);
+    }
+
+    /**
+     * S-once-11 (review server once-021): every gradient rule in the committed
+     * template must carry a plain background-color declaration immediately
+     * before it — Outlook's Word engine ignores linear-gradient entirely, and a
+     * gradient-only block rendered its white text on white. The once-046
+     * byte-modifier absence is pinned at the shipped bytes from the same read.
+     */
+    public function test_every_gradient_rule_in_the_committed_template_carries_a_background_color_fallback(): void
+    {
+        $source = (string) file_get_contents(dirname(__DIR__, 3) . '/public/templates/emails/newsletter.tpl');
+
+        $gradientCount = preg_match_all('/background:\s*linear-gradient/', $source);
+        $fallbackCount = preg_match_all(
+            '/background-color:\s*#667eea;\s*\n\s*background:\s*linear-gradient/',
+            $source
+        );
+
+        $this->assertSame(3, $gradientCount, 'the template has exactly three gradient blocks');
+        $this->assertSame(
+            $gradientCount,
+            $fallbackCount,
+            'every linear-gradient declaration must be preceded by the #667eea fallback (once-021)'
+        );
+
+        $this->assertStringNotContainsString('|substr', $source);
+        $this->assertStringNotContainsString('|strlen', $source);
+        $this->assertStringContainsString('{$media.poster_initial|escape:\'html\'}', $source);
     }
 }

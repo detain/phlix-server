@@ -46,7 +46,12 @@ final class NewsletterGrammarTruthTest extends TestCase
     }
 
     /**
-     * @param array<int, array{name: string, poster_url: string|null, play_count: int}> $topMedia
+     * @param array<int, array{
+     *     name: string,
+     *     poster_initial: string,
+     *     poster_url: string|null,
+     *     play_count: int
+     * }> $topMedia
      */
     private function render(int $newItemsCount, array $topMedia = [], ?string $linksBase = null): string
     {
@@ -109,6 +114,7 @@ final class NewsletterGrammarTruthTest extends TestCase
     {
         $html = $this->render(0, [[
             'name' => 'Safe Name',
+            'poster_initial' => 'S',
             'poster_url' => 'https://x.test/a.png" onerror="alert(1)',
             'play_count' => 1,
         ]]);
@@ -129,6 +135,7 @@ final class NewsletterGrammarTruthTest extends TestCase
     {
         $html = $this->render(0, [[
             'name' => 'Safe Name',
+            'poster_initial' => 'S',
             'poster_url' => 'https://image.tmdb.org/a.jpg',
             'play_count' => 1,
         ]]);
@@ -183,11 +190,24 @@ final class NewsletterGrammarTruthTest extends TestCase
      * the item name's first character — it was the only media-derived value
      * interpolated raw while its siblings (poster_url, alt, media-name) all
      * carry |escape:'html'.
+     *
+     * S-once-11 (review server once-046): the initial is now precomputed in
+     * PHP (character-domain mb cut) and the cell consumes
+     * $media.poster_initial|escape:'html'. The row legs below mirror exactly
+     * what NewsletterGenerator::getTopMedia() derives for this name, so the
+     * escape law stays pinned at the shipped bytes — harness rows must match
+     * the real generator output shape, and a cell fed a raw angle bracket from
+     * a name-shaped leg would prove the template had regressed to byte-cutting.
      */
     public function test_the_committed_template_escapes_the_poster_placeholder_initial(): void
     {
+        $name = '<b>Angle Bracket';
         $html = $this->render(0, [[
-            'name' => '<b>Angle Bracket',
+            'name' => $name,
+            // Same cut NewsletterGenerator::getTopMedia() performs (S-once-11).
+            'poster_initial' => mb_strlen($name, 'UTF-8') > 1
+                ? mb_strtoupper(mb_substr($name, 0, 1, 'UTF-8'), 'UTF-8')
+                : '?',
             'poster_url' => null,
             'play_count' => 1,
         ]]);
@@ -198,6 +218,38 @@ final class NewsletterGrammarTruthTest extends TestCase
             '&lt;',
             is_string($cell) ? trim($cell) : $cell,
             'the placeholder initial must render escaped, matching every sibling field.'
+        );
+    }
+
+    /**
+     * S-once-11 (review server once-046): the committed template must consume
+     * the precomputed leg, not byte-cut the name. Byte-era modifiers
+     * (|substr, |strlen) are forbidden at the shipped bytes: substr() splices
+     * multibyte titles mid-sequence (mojibake in the placeholder cell); the
+     * generator's mb_-typed poster_initial is the single source. The
+     * character-domain leg itself is pinned against the generator in
+     * NewsletterGeneratorTest.
+     */
+    public function test_the_committed_template_consumes_the_precomputed_initial_not_byte_slicers(): void
+    {
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/public/templates/emails/newsletter.tpl'
+        );
+
+        self::assertStringContainsString(
+            '{$media.poster_initial|escape:\'html\'}',
+            $source,
+            'the placeholder cell must print the escaped precomputed leg.'
+        );
+        self::assertStringNotContainsString(
+            '|substr',
+            $source,
+            'byte-slice modifiers must not return to the template (once-046).'
+        );
+        self::assertStringNotContainsString(
+            '|strlen',
+            $source,
+            'byte-length modifiers must not return to the template (once-046).'
         );
     }
 }

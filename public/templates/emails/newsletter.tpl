@@ -48,6 +48,9 @@
 
         /* Header */
         .email-header {
+            /* once-021: solid fallback before the gradient — Outlook's Word engine
+             * ignores linear-gradient and was rendering this block white-on-white. */
+            background-color: #667eea;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: #ffffff;
             padding: 30px;
@@ -142,6 +145,9 @@
             height: 180px;
             border-radius: 6px;
             margin-bottom: 8px;
+            /* once-021: solid fallback — Word ignores gradients, which left the
+             * white initial on a white block. */
+            background-color: #667eea;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             display: flex;
             align-items: center;
@@ -195,6 +201,9 @@
         .cta-button {
             display: inline-block;
             padding: 14px 32px;
+            /* once-021: solid fallback — Word ignores gradients, which dropped
+             * the button background and rendered the white label unreadable. */
+            background-color: #667eea;
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: #ffffff;
             text-decoration: none;
@@ -295,11 +304,7 @@
                             />
                             {else}
                             <div class="media-poster-placeholder">
-                                {if $media.name|strlen > 1}
-                                {$media.name|substr:0:1|upper|escape:'html'}
-                                {else}
-                                ?
-                                {/if}
+                                {$media.poster_initial|escape:'html'}
                             </div>
                             {/if}
                             <div class="media-name">{$media.name|escape:'html'}</div>

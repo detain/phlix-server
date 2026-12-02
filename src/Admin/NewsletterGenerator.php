@@ -140,7 +140,13 @@ class NewsletterGenerator
      *     plain_text: string,
      *     week_watch_time_minutes: int,
      *     new_items_count: int,
-     *     top_media: array<int, array{media_item_id: string, name: string, poster_url: string|null, play_count: int}>
+     *     top_media: array<int, array{
+     *         media_item_id: string,
+     *         name: string,
+     *         poster_initial: string,
+     *         poster_url: string|null,
+     *         play_count: int
+     *     }>
      * }
      */
     public function generateForUser(string $userId, DateTimeInterface $weekStart): array
@@ -275,7 +281,13 @@ class NewsletterGenerator
      * @param DateTimeInterface $from Start date
      * @param DateTimeInterface $to End date
      *
-     * @return array<int, array{media_item_id: string, name: string, poster_url: string|null, play_count: int}>
+     * @return array<int, array{
+     *     media_item_id: string,
+     *     name: string,
+     *     poster_initial: string,
+     *     poster_url: string|null,
+     *     play_count: int
+     * }>
      */
     private function getTopMedia(
         string $userId,
@@ -326,13 +338,42 @@ class NewsletterGenerator
                 $posterUrl = is_string($decoded) ? $decoded : $posterUrl;
             }
 
+            $name = RowMap::str($row, 'name', '');
+
             return [
                 'media_item_id' => RowMap::str($row, 'media_item_id', ''),
-                'name' => RowMap::str($row, 'name', ''),
+                'name' => $name,
+                // S-once-11 (review server once-046): the template used to cut
+                // the initial with byte substr/strlen, splicing multibyte titles
+                // mid-sequence (mojibake placeholders). The precomputed leg is
+                // mb_-typed; the template consumes it verbatim.
+                'poster_initial' => self::posterInitial($name),
                 'poster_url' => is_string($posterUrl) ? $posterUrl : null,
                 'play_count' => RowMap::intFromNumeric($row, 'play_count', 0),
             ];
         }, $named);
+    }
+
+    /**
+     * First character of a media title for the poster placeholder cell.
+     *
+     * S-once-11 (review server once-046): character-domain cut with the house
+     * explicit-'UTF-8' mb discipline (the MediaScanner::streamLanguage()
+     * pattern) — substr() would return half of a multibyte sequence and MySQL
+     * 1366-class mojibake reached the rendered email. Names one character or
+     * shorter print '?' (the pre-cure template's {else} arm, kept verbatim).
+     *
+     * @param string $name Media item title
+     *
+     * @return string Upper-cased initial, or '?' when the name is empty/single-char
+     */
+    private static function posterInitial(string $name): string
+    {
+        if (mb_strlen($name, 'UTF-8') <= 1) {
+            return '?';
+        }
+
+        return mb_strtoupper(mb_substr($name, 0, 1, 'UTF-8'), 'UTF-8');
     }
 
     /**

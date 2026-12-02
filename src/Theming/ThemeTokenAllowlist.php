@@ -151,6 +151,26 @@ final class ThemeTokenAllowlist
      *    `phlix-ui/src/dev/swatches.html`. (phlix-website reads `--color-*`
      *    names heavily but declares its OWN `:root` palettes per marketing
      *    site — a disjoint namespace, not a consumer of this surface.)
+     *    CORRECTION 2026-12-01 — re-measured across the same surfaces
+     *    (phlix-ui at its `8d952ca5` origin/master tip; server `src/` and
+     *    `web-ui/` incl. the bundled `@phlix/` copies, the four clients and
+     *    phlix-hub re-scanned): the census above has moved and is no longer
+     *    true as written. Ten of the 22 aliases measure zero `var()`
+     *    consumers anywhere today — `--color-surface-hover`,
+     *    `--color-surface-elevated`, `--color-surface-active`,
+     *    `--color-text-subtle`, `--color-primary-hover`,
+     *    `--color-primary-active`, `--color-border-subtle`,
+     *    `--color-success-bg`, `--color-warning-bg`, `--color-info-bg` —
+     *    and the other twelve have live seats in phlix-ui sources. Two
+     *    lines of the 2026-09-05 record are specifically falsified:
+     *    `--color-text-secondary` is NOT zero-consumer (eight live
+     *    phlix-ui reads — SyncPlayPage ×3, ParentalControlsPage ×3,
+     *    admin/UpdateAvailableBanner ×2 — mirrored mechanically into the
+     *    bundled copies), and `--color-primary` is no longer dev-only
+     *    (four readers: the `swatches.html` preview plus three photo-page
+     *    seats phlix-ui's own `src/pages/deadColorTokens.test.ts` pins as
+     *    positive cure shape, S-ui-pages-48). The keep reasons below are
+     *    unaffected. [finding phlix-themes-002 / DOCSYNC R-002]
      *
      *  - WHY THEY STAY ANYWAY. Two measured, mechanical reasons — this is a
      *    deprecation cycle, not a server-side edit:

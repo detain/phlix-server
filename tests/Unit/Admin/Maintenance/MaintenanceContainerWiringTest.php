@@ -13,8 +13,10 @@ use Phlix\Common\Container\ContainerFactory;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Database\ConnectionPool;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Media\Library\LibraryManager;
 use Phlix\Media\Library\PathDeduper;
 use Phlix\Media\Library\ScanJobRepository;
+use Phlix\Media\Subtitles\EmbeddedSubtitleCache;
 use Phlix\Media\Transcoding\TranscodeManager;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\Controllers\Admin\MaintenanceController;
@@ -43,6 +45,12 @@ use function DI\factory;
  *
  *  - {@see MaintenanceTaskRunner}'s `$transcodeManager` — a null one makes
  *    `reap-transcode-jobs` answer "TranscodeManager is unavailable" forever.
+ *  - {@see MaintenanceTaskRunner}'s and {@see LibraryManager}'s
+ *    `$embeddedSubtitleCache` (S-server-stream-32) — a null one on the runner
+ *    makes the VTT sweep throw, and a null one on the manager makes
+ *    `clear_artwork` silently clear artwork ONLY again (the stream-038
+ *    finding returning as invisible theater). Both are named in their
+ *    providers and pinned by the assertions below.
  *
  * {@see MaintenanceController}'s `$adminGuard` used to be the second member of
  * that class — an optional `?AdminMiddleware $adminGuard = null` whose
@@ -352,6 +360,62 @@ final class MaintenanceContainerWiringTest extends TestCase
         self::assertInstanceOf(Connection::class, $this->collaborator($runner, 'db'));
         self::assertInstanceOf(ScanJobRepository::class, $this->collaborator($runner, 'scanJobs'));
         self::assertInstanceOf(PathDeduper::class, $this->collaborator($runner, 'pathDeduper'));
+    }
+
+    /**
+     * 🚨 THE OPTIONAL-PARAMETER TRAP, half three (S-server-stream-32): the
+     * runner's EmbeddedSubtitleCache.
+     *
+     * RED ON REVERT: dropping the `$c->get(EmbeddedSubtitleCache::class)` leg
+     * from AdminServicesProvider's factory leaves the defaulted param null, and
+     * the `sweep-embedded-subtitles` arm throws "EmbeddedSubtitleCache is
+     * unavailable" on every dispatch — the feature ships inert while every
+     * hand-wired unit test passed. That is exactly how r1's MAJOR-1 was caught
+     * by review instead of by this file; pinning it here closes the gap.
+     */
+    public function test_the_container_built_runner_carries_its_subtitle_cache(): void
+    {
+        $runner = $this->container()->get(MaintenanceTaskRunner::class);
+        self::assertInstanceOf(MaintenanceTaskRunner::class, $runner);
+
+        self::assertInstanceOf(
+            EmbeddedSubtitleCache::class,
+            $this->collaborator($runner, 'embeddedSubtitleCache'),
+            'The runner must be handed the EmbeddedSubtitleCache, or the VTT sweep can never work in production.'
+        );
+    }
+
+    /**
+     * 🚨 THE OPTIONAL-PARAMETER TRAP, half four (S-server-stream-32): the
+     * LibraryManager's EmbeddedSubtitleCache beside its artwork storage.
+     *
+     * RED ON REVERT: dropping MediaServicesProvider's
+     * `->constructorParameter('embeddedSubtitleCache', …)` makes autowire()
+     * skip the defaulted param, `clearArtwork()` clears artwork ONLY again and
+     * extracted-subtitle residue accumulates per item forever — the original
+     * stream-038 finding, silently back. The fail-soft hand-wired law test
+     * (`testItemPurgeStaysFailSoftWhenNoSubtitleCacheIsWired`) deliberately
+     * proves a DIFFERENT law (null is tolerated by construction) and cannot
+     * catch this; only the container route can.
+     */
+    public function test_the_container_built_library_manager_carries_its_subtitle_cache(): void
+    {
+        $manager = $this->container()->get(LibraryManager::class);
+        self::assertInstanceOf(LibraryManager::class, $manager);
+
+        self::assertInstanceOf(
+            EmbeddedSubtitleCache::class,
+            $this->collaborator($manager, 'embeddedSubtitleCache'),
+            'The container-built manager must hold the subtitle cache, or the delete-path eviction is inert.'
+        );
+
+        // The artwork precedent named too — the two are cleared side by side,
+        // and a provider edit that broke artwork naming must redden here.
+        self::assertSame(
+            \Phlix\Media\Storage\ArtworkStorage::class,
+            get_class($this->collaborator($manager, 'artworkStorage')),
+            'clear_artwork loses its primary collaborator if this leg is unnamed.'
+        );
     }
 
     // -----------------------------------------------------------------

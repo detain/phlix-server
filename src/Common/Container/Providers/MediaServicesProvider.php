@@ -551,7 +551,13 @@ final class MediaServicesProvider implements ServiceProviderInterface
                 // ops (clear_metadata / clear_artwork / delete_all) would have a
                 // null ItemRepository/ArtworkStorage and throw at runtime.
                 ->constructorParameter('itemRepository', get(ItemRepository::class))
-                ->constructorParameter('artworkStorage', get(ArtworkStorage::class)),
+                ->constructorParameter('artworkStorage', get(ArtworkStorage::class))
+                // S-server-stream-32, same PHP-DI reason as the two above: left
+                // unnamed the fail-soft hook would silently no-op in every
+                // container-built manager and extracted-subtitle residue would
+                // accumulate per item forever — clear_artwork would keep clearing
+                // artwork ONLY, the exact finding this eviction exists to cure.
+                ->constructorParameter('embeddedSubtitleCache', get(EmbeddedSubtitleCache::class)),
 
             // Scan-job data layer (Step 1.1a). Its only ctor dependency is the
             // Workerman MySQL Connection, already resolvable in this provider.

@@ -38,14 +38,16 @@ use Workerman\MySQL\Connection;
  * ## Collaborators are optional, and that is load-bearing
  *
  * {@see TranscodeManager} and {@see EmbeddedSubtitleCache} are the two
- * dependencies that can genuinely fail to build (ffmpeg config and a
- * transcode root; a subtitle storage volume) — each exists to degrade one
- * task, not to take the whole controller down at construction — but note the
- * trap: PHP-DI's `autowire()` silently SKIPS optional constructor parameters,
- * so an optional dependency is exactly the kind that ends up `null` in
- * production while every hand-wired test passes.
+ * optional collaborators — the former is the one dependency that can genuinely
+ * fail to build (it needs ffmpeg config and a writable transcode root), the
+ * latter is defaulted so hand-wired callers keep constructing — and each
+ * exists to degrade one task, not to take the whole controller down at
+ * construction. Note the trap: PHP-DI's `autowire()` silently SKIPS optional
+ * constructor parameters, so an optional dependency is exactly the kind that
+ * ends up `null` in production while every hand-wired test passes — which is
+ * why BOTH are named explicitly in their providers.
  * {@see \Phlix\Tests\Unit\Admin\Maintenance\MaintenanceContainerWiringTest}
- * resolves this class from the real container and asserts the field is set.
+ * resolves this class from the real container and asserts the fields are set.
  *
  * @package Phlix\Admin\Maintenance
  * @since 1.9
@@ -101,12 +103,23 @@ class MaintenanceTaskRunner
      * change-set, and the four-place rollout is exactly what
      * {@see \Phlix\Tests\Unit\Admin\Maintenance\MaintenanceTaskCoverageTest}
      * audits as a unit; half-listing the name there would red the coverage
-     * gate for a quarter-wired feature. What is TRUE today: {@see self::run()}
-     * has the arm, so a `maintenance_jobs` row carrying this name (an operator
-     * insert, or the future vocabulary step) drains through the same single
-     * definition of "what the task does" as every queued task does, and
-     * {@see MaintenanceTask::mode()} already defaults names it does not know
-     * to MODE_QUEUED — the safe side, never the request path.
+     * gate for a quarter-wired feature.
+     *
+     * HONEST LIVENESS (r1 review corrected an overstatement here): what is
+     * TRUE is that {@see self::run()} already carries the arm — the single
+     * definition of "what the task does" exists, so the day a vocabulary step
+     * adds this name to {@see MaintenanceTask::ALL} (plus CATALOGUE, route and
+     * handler) the queued task executes with no runner change. What is NOT
+     * true today is that any row can reach it:
+     * MaintenanceQueueWorker gates every dequeued name through
+     * {@see MaintenanceTask::isValid()} and marks names outside ALL as
+     * "Unknown maintenance task" BEFORE `run()` is called, and the controller
+     * path is equally closed (no route, no handler). An operator-inserted
+     * `maintenance_jobs` row therefore FAILS safely rather than draining —
+     * this arm is latched to the future vocabulary step, not to raw SQL.
+     * ({@see MaintenanceTask::mode()} does default unknown names to
+     * MODE_QUEUED, but mode only picks sync-vs-queued for names that pass the
+     * validity gate; it cannot activate an unknown task.)
      */
     public const SWEEP_EMBEDDED_SUBTITLES = 'sweep-embedded-subtitles';
 

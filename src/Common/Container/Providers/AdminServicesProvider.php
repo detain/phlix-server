@@ -27,6 +27,7 @@ use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Media\Library\DuplicateFinder;
 use Phlix\Media\Library\PathDeduper;
 use Phlix\Media\Library\ScanJobRepository;
+use Phlix\Media\Subtitles\EmbeddedSubtitleCache;
 use Phlix\Media\Transcoding\FfmpegRunner;
 use Phlix\Media\Transcoding\TranscodeManager;
 use Phlix\Media\Library\ItemRepository;
@@ -161,6 +162,15 @@ final class AdminServicesProvider implements ServiceProviderInterface
             // report "TranscodeManager is unavailable" forever, while every
             // hand-wired unit test passed. Resolved explicitly, and a real
             // build failure degrades only that ONE task.
+            //
+            // S-server-stream-32: the `$embeddedSubtitleCache` param is named
+            // for the same PHP-DI reason — autowire()/factory alike, an unnamed
+            // defaulted param arrives null and the `sweep-embedded-subtitles`
+            // arm would answer "unavailable" on every call. Unlike the
+            // TranscodeManager it is a pure path-based factory (its own
+            // definition reads config with an is_string fallback), so there is
+            // no plausible build failure to degrade — a direct get(), not a
+            // try/catch.
             MaintenanceTaskRunner::class => factory(
                 static function (ContainerInterface $c): MaintenanceTaskRunner {
                     $transcodeManager = null;
@@ -177,8 +187,10 @@ final class AdminServicesProvider implements ServiceProviderInterface
                     $scanJobs = $c->get(ScanJobRepository::class);
                     /** @var PathDeduper $pathDeduper */
                     $pathDeduper = $c->get(PathDeduper::class);
+                    /** @var EmbeddedSubtitleCache $subtitleCache */
+                    $subtitleCache = $c->get(EmbeddedSubtitleCache::class);
 
-                    return new MaintenanceTaskRunner($db, $scanJobs, $pathDeduper, $transcodeManager);
+                    return new MaintenanceTaskRunner($db, $scanJobs, $pathDeduper, $transcodeManager, $subtitleCache);
                 }
             ),
 

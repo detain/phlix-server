@@ -19,6 +19,8 @@ require_once $baseDir . '/vendor/autoload.php';
 require_once __DIR__ . '/bootstrap_env.php';
 
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Markers\Detection\BackgroundDetectorWorker;
 use Phlix\Media\Markers\Detection\IntroDetectionJob;
@@ -26,9 +28,6 @@ use Phlix\Media\Markers\Detection\MarkerCandidateRepository;
 use Phlix\Media\Markers\Detection\MarkerCandidateStore;
 use Phlix\Media\Markers\Fingerprinting\ChromaPrintFactory;
 use Phlix\Media\Markers\Fingerprinting\FingerprintRepository;
-use Monolog\Handler\StreamHandler;
-use Monolog\Logger;
-use Monolog\Level;
 
 $config = require $baseDir . '/config/marker_detection.php';
 
@@ -40,8 +39,11 @@ $chromaPrint = ChromaPrintFactory::build('fpcalc');
 $candidateStore = new MarkerCandidateStore($config['job_queue_dir']);
 $candidateRepo = new MarkerCandidateRepository($itemRepo);
 
-$logger = new Logger('marker_detection');
-$logger->pushHandler(new StreamHandler('php://stdout', Level::Debug->value));
+// Bootstrap the logger the same way the other scripts do (run-library-scan-worker.php,
+// sweep-segment-cache.php): handlers come from config/logger.php, and a foreground
+// run sees them on stdout when PHLIX_LOG_STDOUT is set.
+LoggerFactory::init($baseDir . '/config/logger.php');
+$logger = LoggerFactory::get(LogChannels::MEDIA);
 
 $job = new IntroDetectionJob(
     $fingerprintRepo,

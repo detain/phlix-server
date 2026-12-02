@@ -22,13 +22,12 @@ require_once $baseDir . '/vendor/autoload.php';
 require_once __DIR__ . '/bootstrap_env.php';
 
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\SimilarityJobStore;
 use Phlix\Media\SimilarityService;
 use Phlix\Media\SimilarityWorker;
-use Monolog\Handler\StreamHandler;
-use Monolog\Logger;
-use Monolog\Level;
 
 $config = require $baseDir . '/config/similarity_jobs.php';
 
@@ -38,8 +37,11 @@ $itemRepo = new ItemRepository($db);
 $jobStore = new SimilarityJobStore($config['job_queue_dir']);
 $service = new SimilarityService($db, $itemRepo);
 
-$logger = new Logger('similarity_worker');
-$logger->pushHandler(new StreamHandler('php://stdout', Level::Debug->value));
+// Bootstrap the logger the same way the other scripts do (run-library-scan-worker.php,
+// sweep-segment-cache.php): handlers come from config/logger.php, and a foreground
+// run sees them on stdout when PHLIX_LOG_STDOUT is set.
+LoggerFactory::init($baseDir . '/config/logger.php');
+$logger = LoggerFactory::get(LogChannels::MEDIA);
 
 $worker = new SimilarityWorker(
     $jobStore,

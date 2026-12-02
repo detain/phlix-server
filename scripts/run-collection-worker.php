@@ -24,15 +24,14 @@ require_once __DIR__ . '/bootstrap_env.php';
 
 use Phlix\Admin\SettingsRepository;
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\CollectionJobStore;
 use Phlix\Media\CollectionService;
 use Phlix\Media\CollectionWorker;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Metadata\TmdbApiKeyResolver;
 use Phlix\Media\Metadata\TmdbProvider;
-use Monolog\Handler\StreamHandler;
-use Monolog\Logger;
-use Monolog\Level;
 
 $config = require $baseDir . '/config/collection_jobs.php';
 
@@ -50,8 +49,11 @@ $tmdbApiKey = TmdbApiKeyResolver::resolve(
 $jobStore = new CollectionJobStore($config['job_queue_dir']);
 $service = new CollectionService($db, $itemRepo, new TmdbProvider($tmdbApiKey));
 
-$logger = new Logger('collection_worker');
-$logger->pushHandler(new StreamHandler('php://stdout', Level::Debug->value));
+// Bootstrap the logger the same way the other scripts do (run-library-scan-worker.php,
+// sweep-segment-cache.php): handlers come from config/logger.php, and a foreground
+// run sees them on stdout when PHLIX_LOG_STDOUT is set.
+LoggerFactory::init($baseDir . '/config/logger.php');
+$logger = LoggerFactory::get(LogChannels::MEDIA);
 
 $worker = new CollectionWorker(
     $jobStore,

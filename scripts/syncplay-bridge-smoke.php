@@ -124,6 +124,7 @@ if ($pid === 0) {
 
         public function getLastActivity(): int
         {
+            // Wall-clock timestamp is the stub's contract (data, not an interval measurement).
             return time();
         }
 
@@ -212,8 +213,9 @@ if ($pid === 0) {
         return $ids;
     };
 
-    $deadline = microtime(true) + 10.0;
-    while ($servedRoomIds() === [] && microtime(true) < $deadline) {
+    // Monotonic deadlines (hrtime nanoseconds), per the AGENTS.md interval law.
+    $deadline = hrtime(true) + 10_000_000_000;
+    while ($servedRoomIds() === [] && hrtime(true) < $deadline) {
         $listener->poll(64);
         usleep(20_000);
     }
@@ -224,8 +226,8 @@ if ($pid === 0) {
     }
 
     // Now wait for the delete frame to land on the same live manager.
-    $deadline = microtime(true) + 10.0;
-    while (in_array($groupId, $servedRoomIds(), true) && microtime(true) < $deadline) {
+    $deadline = hrtime(true) + 10_000_000_000;
+    while (in_array($groupId, $servedRoomIds(), true) && hrtime(true) < $deadline) {
         $listener->poll(64);
         usleep(20_000);
     }
@@ -242,9 +244,9 @@ if ($pid === 0) {
 }
 
 // ---- PARENT = an HTTP worker: the publisher half of the write-through rail. ----
-// Wait for the child to bind (bounded).
-$deadline = microtime(true) + 10.0;
-while (!file_exists($socket) && microtime(true) < $deadline) {
+// Wait for the child to bind (bounded, monotonic — hrtime nanoseconds).
+$deadline = hrtime(true) + 10_000_000_000;
+while (!file_exists($socket) && hrtime(true) < $deadline) {
     usleep(20_000);
 }
 if (!file_exists($socket)) {
@@ -257,6 +259,7 @@ usleep(200_000);
 $group = GroupState::deserialize([
     'id' => $groupId,
     'name' => 'Two-Process Smoke Room',
+    // joined_at is a wire timestamp field (wall-clock data, not a measured interval).
     'members' => ['u1' => ['name' => 'Solo', 'connection_id' => null, 'joined_at' => time(), 'is_active' => true]],
     'host_id' => 'u1',
 ]);

@@ -72,14 +72,16 @@ if ($all) {
     $libraryIds[] = (string) $libraryId;
 }
 
-$startedAll = time();
+// Monotonic clock for the elapsed-time measurements below: time() can jump
+// (NTP/DST), which would report negative or inflated durations.
+$startedAll = hrtime(true);
 foreach ($libraryIds as $id) {
     echo "[" . date('H:i:s') . "] matching library {$id} ...\n";
-    $started = time();
+    $started = hrtime(true);
     $result = $matcher->matchLibrary($id);
-    $elapsed = time() - $started;
+    $elapsed = number_format((hrtime(true) - $started) / 1_000_000_000, 1);
     echo "[" . date('H:i:s') . "] library {$id}: matched {$result['matched']} of {$result['processed']} "
         . "processed in {$elapsed}s\n";
 }
 
-echo "Done in " . (time() - $startedAll) . "s.\n";
+echo "Done in " . number_format((hrtime(true) - $startedAll) / 1_000_000_000, 1) . "s.\n";

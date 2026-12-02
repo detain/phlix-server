@@ -19,14 +19,13 @@ require_once $baseDir . '/vendor/autoload.php';
 require_once __DIR__ . '/bootstrap_env.php';
 
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\MediaAsset\MediaAssetGenerationJob;
 use Phlix\Media\MediaAsset\MediaAssetJobStore;
 use Phlix\Media\MediaAsset\MediaAssetWorker;
 use Phlix\Media\Transcoding\FfmpegRunner;
-use Monolog\Handler\StreamHandler;
-use Monolog\Logger;
-use Monolog\Level;
 
 $config = require $baseDir . '/config/media_asset_jobs.php';
 
@@ -57,8 +56,11 @@ $ffmpeg = new FfmpegRunner($ffmpegPath, $ffprobePath, $transcodeDir);
 $jobStore = new MediaAssetJobStore($config['job_queue_dir']);
 $jobProcessor = new MediaAssetGenerationJob($ffmpeg, $itemRepo, $db);
 
-$logger = new Logger('media_asset_worker');
-$logger->pushHandler(new StreamHandler('php://stdout', Level::Debug->value));
+// Bootstrap the logger the same way the other scripts do (run-library-scan-worker.php,
+// sweep-segment-cache.php): handlers come from config/logger.php, and a foreground
+// run sees them on stdout when PHLIX_LOG_STDOUT is set.
+LoggerFactory::init($baseDir . '/config/logger.php');
+$logger = LoggerFactory::get(LogChannels::MEDIA);
 
 $worker = new MediaAssetWorker(
     $jobStore,

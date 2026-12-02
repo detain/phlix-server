@@ -33,7 +33,10 @@ use PHPUnit\Framework\TestCase;
  *    falling to silent plaintext at rest (-013);
  *  - fromConfig()'s optional $keyFile leg reads — or first-use atomically
  *    derives — a 0600 at-rest key, preferring encryption-on over silence,
- *    and degrades fail-safe (null, warned once) on file-system trouble.
+ *    and degrades fail-safe (null, warned once) on file-system trouble;
+ *  - first-use publication is an EXCLUSIVE create (link, not rename): a path
+ *    a racing worker already occupies is never clobbered, so every racer
+ *    converges on the winner's bytes or degrades loudly (r1 of -25).
  *
  * @package Phlix\Tests\Unit\Server\Integrations\Trakt
  */
@@ -224,6 +227,92 @@ final class SodiumTokenCipherTest extends TestCase
         // '/dev/null/trakt.key': its "directory" cannot exist as a directory,
         // so the derive path must return null — no throw in a resident worker.
         $this->assertNull(SodiumTokenCipher::fromConfig(null, '/dev/null/trakt.key'));
+    }
+
+    /**
+     * S-server-metadata-25 r1: first-use key publication must be an EXCLUSIVE
+     * create. POSIX rename() silently replaces whatever owns the target path,
+     * so two racing workers could each end up resident with a DIFFERENT key;
+     * link() refuses with EEXIST instead and the leg converges on the winner
+     * (or degrades loudly). A broken symlink is the one single-threaded state
+     * that drives the derivation leg against an already-occupied path:
+     * is_file() reads "no key yet" while the NAME itself is taken.
+     */
+    public function test_first_use_derivation_never_clobbers_an_occupied_key_path(): void
+    {
+        $dir = self::makeScratchDir();
+        $keyFile = $dir . '/trakt.key';
+        $ghost = $dir . '/never-derives-here';
+
+        try {
+            self::assertTrue(symlink($ghost, $keyFile));
+
+            $log = self::capturedErrorLog(function () use ($keyFile): void {
+                $this->assertNull(
+                    SodiumTokenCipher::fromConfig(null, $keyFile),
+                    'a derivation whose path is already taken must degrade to null, never overwrite-and-adopt'
+                );
+            });
+
+            $this->assertSame(
+                1,
+                substr_count($log, 'key could not be moved into place'),
+                'the exclusive-create refusal warns through the existing key-file posture channel'
+            );
+            $this->assertTrue(
+                is_link($keyFile),
+                'the race path must never replace the occupant of the key path'
+            );
+            $this->assertSame(
+                $ghost,
+                readlink($keyFile),
+                'the surviving entry stays the original file, not a freshly derived key'
+            );
+            $this->assertFalse(
+                is_file($keyFile),
+                'no fresh key material may materialize at the occupied name'
+            );
+            $this->assertSame(
+                [],
+                glob($dir . '/trakt-token-key-*') ?: [],
+                'the losing temp candidate is unlinked, never leaked beside the winner'
+            );
+        } finally {
+            self::removeScratchDir($dir);
+        }
+    }
+
+    /**
+     * S-server-metadata-25 r1, the surviving-bytes half of the same law: an
+     * already-published key file is READ, never re-derived over — a second
+     * "boot" onto the occupied path converges on the winner's key.
+     */
+    public function test_first_use_derivation_on_an_existing_key_file_keeps_the_original_bytes(): void
+    {
+        $dir = self::makeScratchDir();
+        $keyFile = $dir . '/trakt.key';
+        $originalKey = base64_encode(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+
+        try {
+            file_put_contents($keyFile, $originalKey);
+            chmod($keyFile, 0600);
+
+            $cipher = SodiumTokenCipher::fromConfig(null, $keyFile);
+
+            $this->assertInstanceOf(SodiumTokenCipher::class, $cipher);
+            $this->assertSame(
+                $originalKey,
+                (string) file_get_contents($keyFile),
+                'the key file bytes survive every derivation leg — no clobber victim'
+            );
+
+            // The resident cipher holds the file's key, not a fresh candidate:
+            // envelopes open under a cipher built directly from the original.
+            $original = new SodiumTokenCipher((string) base64_decode($originalKey, true));
+            $this->assertSame(self::TOKEN, $original->decrypt($cipher->encrypt(self::TOKEN)));
+        } finally {
+            self::removeScratchDir($dir);
+        }
     }
 
     public function test_key_file_failure_is_warned_exactly_once_per_worker(): void

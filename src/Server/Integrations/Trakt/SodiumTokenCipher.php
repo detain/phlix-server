@@ -145,7 +145,7 @@ final class SodiumTokenCipher implements TokenCipher
 
         // tempnam() is 0600-from-birth regardless of umask, so the freshly
         // generated secret is world-readable at no point between creation and
-        // rename (same discipline as Ed25519KeyManager::writePrivateKeyAtomically).
+        // publication (same discipline as Ed25519KeyManager::writePrivateKeyAtomically).
         $tmp = @tempnam($dir, 'trakt-token-key-');
         if ($tmp === false) {
             self::warnKeyFile('temp file could not be created');
@@ -162,7 +162,13 @@ final class SodiumTokenCipher implements TokenCipher
         // guarantee explicit if that ever changes.
         @chmod($tmp, 0600);
 
-        if (!@rename($tmp, $keyFile)) {
+        // EXCLUSIVE create, never clobber: link() fails EEXIST when a racing
+        // worker already published its key at this path, where rename() would
+        // silently REPLACE that winner and leave the racers holding different
+        // resident keys (S-server-metadata-25 r1). The unlink retires our temp
+        // name on either outcome; the read-back below then converges on the
+        // file that actually owns the path.
+        if (!@link($tmp, $keyFile)) {
             @unlink($tmp);
             // A concurrent worker may have won the race — its file is just as
             // good, so fall through to the read path before giving up.
@@ -172,6 +178,7 @@ final class SodiumTokenCipher implements TokenCipher
             self::warnKeyFile('key could not be moved into place');
             return null;
         }
+        @unlink($tmp);
 
         // Read the FINAL bytes back rather than trusting the in-memory
         // candidate: concurrent derivations converge on the file that ends up

@@ -177,6 +177,50 @@ final class MigrationRunner
     public const EXIT_FAILURE = 1;
 
     /**
+     * S-platform-15 (finding phlix-server-platform-024) — MySQL advisory lock
+     * serialising concurrent migration runs.
+     *
+     * Both operator paths (`scripts/run-migrations.php`, invoked by
+     * install.sh / docker-entrypoint / CI steps, and `bin/phlix migrate`)
+     * funnel through this runner, so the lock lives HERE and every caller
+     * inherits it. Without it, two overlapping runs — e.g. an operator typing
+     * `bin/phlix migrate` while a container's entrypoint is mid-apply — read
+     * the ledger before the other has recorded anything, then both replay the
+     * same DDL: the second replay of a non-idempotent statement raises genuine
+     * class-(b) errors, and racing `ALTER`s on one schema can fail half-way in
+     * ways neither run alone would.
+     *
+     * Posture mirrors `scripts/backfill-trickplay.php`'s tryLock (fail-fast,
+     * never wait) and the hub's S-hub-once-26 GET_LOCK discipline
+     * (phlix-hub 398df7b2); the timeout of {@see LOCK_TIMEOUT_SECONDS} means a
+     * second concurrent run REFUSES immediately instead of queueing.
+     *
+     * Session-scoping law: `GET_LOCK()` is per MySQL SESSION. Every real
+     * applier path here is a non-coroutine context (CLI script / console
+     * command), and in that context `PooledMySQLConnection` reuses ONE
+     * dedicated backend session for the whole process — so acquire, apply and
+     * release all run on the session that holds the lock.
+     */
+    public const LOCK_NAME = 'phlix_migrations';
+
+    /**
+     * `GET_LOCK()` timeout in seconds. 0 = do not wait at all: a held lock is
+     * a refusal, not a queue (the tryLock posture this finding prescribes; the
+     * hub's twin waits — see the {@see LOCK_NAME} docblock for the precedent
+     * and the deliberate divergence).
+     */
+    public const LOCK_TIMEOUT_SECONDS = 0;
+
+    /**
+     * The named refusal. Exact text is an operator contract: it surfaces as a
+     * `Warning:` line on both caller paths and is what a confused operator
+     * greps for. Contains the lowercase phrase `another migration is running`
+     * verbatim.
+     */
+    public const LOCK_REFUSAL_MESSAGE = 'Migration run refused: another migration is running '
+        . '(advisory lock phlix_migrations held by another session); no statements were applied.';
+
+    /**
      * MySQL error numbers that a LEGITIMATE REPLAY of an already-applied
      * migration raises — class (a) in the class docblock. Matched on the
      * driver's errno, never on the rendered message (see
@@ -319,6 +363,14 @@ final class MigrationRunner
      * filesystem propagates as an uncaught exception, mirroring the script's
      * fatal-error path.
      *
+     * S-platform-15: once work is found, the run serialises against any other
+     * runner on the same database under the MySQL advisory lock
+     * {@see LOCK_NAME}. A concurrent holder means an immediate refusal
+     * (timeout {@see LOCK_TIMEOUT_SECONDS}): the result reports the single
+     * {@see LOCK_REFUSAL_MESSAGE} error, ZERO statements run, the ledger is
+     * untouched, and exitCodeFor() maps the run to EXIT_FAILURE on both
+     * operator paths. The empty-directory no-work case never opens the lock.
+     *
      * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
      */
     public function run(): array
@@ -348,6 +400,52 @@ final class MigrationRunner
                 'skipped_count' => $skippedCount,
             ];
         }
+
+        // S-platform-15 — serialize against any other runner on this database.
+        // The filesystem discovery above needs no serialization; everything
+        // DB-visible (ledger bootstrap, ledger read, apply, record) runs under
+        // the advisory lock. A held (or unparseable, or erroring) lock means a
+        // fail-fast refusal: zero statements run, the ledger is untouched, and
+        // the named message surfaces through the normal errors[] channel so
+        // both callers print it and exit non-zero via exitCodeFor(). Like the
+        // hub precedent (S-hub-once-26), the empty-directory no-work case
+        // above never opens the lock at all.
+        $refusal = $this->acquireMigrationLock($connection);
+        if ($refusal !== null) {
+            $this->logger?->warning('Migration run refused (advisory lock)', ['reason' => $refusal]);
+
+            return [
+                'applied' => [],
+                'notes' => [],
+                'errors' => [$refusal],
+                'skipped_count' => 0,
+            ];
+        }
+
+        try {
+            return $this->applyMigrations($connection, $files);
+        } finally {
+            $this->releaseMigrationLock($connection);
+        }
+    }
+
+    /**
+     * The DB-visible half of a run, executed under the migration advisory
+     * lock (S-platform-15): ledger bootstrap, ledger read, per-file apply,
+     * ledger recording. Split out of run() so the try/finally around it is
+     * trivially auditable — everything that can touch the schema lives
+     * between the lock acquire and its release.
+     *
+     * @param  list<string>  $files  discovered migration file paths (non-empty)
+     *
+     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     */
+    private function applyMigrations(Connection $connection, array $files): array
+    {
+        $applied = [];
+        $notes = [];
+        $errors = [];
+        $skippedCount = 0;
 
         // SV-4.9 — bootstrap the ledger table before the first read. This is
         // idempotent (`CREATE TABLE IF NOT EXISTS`) and mirrors
@@ -481,6 +579,63 @@ final class MigrationRunner
             'errors' => $errors,
             'skipped_count' => $skippedCount,
         ];
+    }
+
+    /**
+     * Acquire the migration advisory lock (S-platform-15).
+     *
+     * Fail-closed on every non-acquired shape, per the hub precedent
+     * (S-hub-once-26): a held lock (verdict 0 / '0'), a NULL verdict (server
+     * error), an unusable return shape, and a throwing check all refuse the
+     * run with a descriptive message; only an acquired verdict of 1 (int or
+     * string — the result depends on emulated prepares) admits it. The
+     * timeout is {@see LOCK_TIMEOUT_SECONDS} (0 — never wait).
+     *
+     * @return null when the lock is held by THIS session; otherwise the
+     *         refusal message to report through the run() errors[] channel.
+     */
+    private function acquireMigrationLock(Connection $connection): ?string
+    {
+        $sql = sprintf("SELECT GET_LOCK('%s', %d) AS acquired", self::LOCK_NAME, self::LOCK_TIMEOUT_SECONDS);
+
+        try {
+            $result = $connection->query($sql);
+        } catch (Throwable $e) {
+            return self::LOCK_REFUSAL_MESSAGE . ' — the lock check itself failed: ' . $e->getMessage();
+        }
+
+        $row = is_array($result) ? reset($result) : false;
+        if (!is_array($row) || !array_key_exists('acquired', $row)) {
+            return self::LOCK_REFUSAL_MESSAGE . ' — the lock check returned an unusable verdict.';
+        }
+
+        $verdict = $row['acquired'];
+        if ($verdict === 1 || $verdict === '1') {
+            return null;
+        }
+
+        if ($verdict === null) {
+            return self::LOCK_REFUSAL_MESSAGE . ' — the lock check raised a server error (NULL verdict).';
+        }
+
+        return self::LOCK_REFUSAL_MESSAGE;
+    }
+
+    /**
+     * Best-effort release of the migration advisory lock (S-platform-15).
+     *
+     * A failed RELEASE_LOCK never masks the run's outcome: MySQL drops
+     * session-scoped advisory locks at session teardown anyway (the hub
+     * precedent's backstop), and this runs in run()'s finally — throwing
+     * here would replace a genuine migration verdict with lock noise.
+     */
+    private function releaseMigrationLock(Connection $connection): void
+    {
+        try {
+            $connection->query(sprintf("SELECT RELEASE_LOCK('%s')", self::LOCK_NAME));
+        } catch (Throwable) {
+            // Swallowed by design: session teardown is the backstop.
+        }
     }
 
     /**

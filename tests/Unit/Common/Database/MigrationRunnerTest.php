@@ -43,6 +43,25 @@ class MigrationRunnerTest extends TestCase
     }
 
     /**
+     * S-platform-15 — canned answers for the advisory-lock statements the
+     * runner issues around ledger work (GET_LOCK acquires, RELEASE_LOCK
+     * no-ops), so the pre-existing statement-level fixtures never have to
+     * know the lock exists. Returns null for every other statement.
+     */
+    private static function advisoryLockResponse(string $sql): ?array
+    {
+        if (stripos($sql, 'GET_LOCK(') !== false) {
+            return [['acquired' => '1']];
+        }
+
+        if (stripos($sql, 'RELEASE_LOCK(') !== false) {
+            return [];
+        }
+
+        return null;
+    }
+
+    /**
      * Build a mock connection whose SV-4.9 ledger bookkeeping queries (the
      * `schema_migrations` CREATE / SELECT / INSERT the runner now issues) are
      * handled inertly, so a test's `$onStatement` callback only ever sees the
@@ -57,6 +76,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use ($ledgerRows, $onStatement) {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($sql, 'schema_migrations')) {
                     if (stripos(ltrim($sql), 'SELECT') === 0) {
                         return $ledgerRows;
@@ -174,7 +197,15 @@ class MigrationRunnerTest extends TestCase
         $this->writeMigration('001.sql', 'ALTER TABLE x ADD COLUMN y INT;');
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('query')->willThrowException(new RuntimeException($message));
+        $conn->method('query')->willReturnCallback(
+            function (string $sql) use ($message): array {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
+                throw new RuntimeException($message);
+            }
+        );
 
         $runner = new MigrationRunner(fn() => $conn, $this->tmpDir);
         $result = $runner->run();
@@ -221,6 +252,10 @@ class MigrationRunnerTest extends TestCase
 
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(function (string $sql): array {
+            if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                return $lock;
+            }
+
             if (str_contains($sql, 'ADD COLUMN')) {
                 throw new RuntimeException('Duplicate column name "y"');
             }
@@ -410,6 +445,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use (&$recorded): array {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_starts_with(ltrim($sql), 'INSERT INTO schema_migrations')) {
                     $recorded[] = $params;
                     return [];
@@ -446,6 +485,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use (&$recorded): array {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_starts_with(ltrim($sql), 'INSERT INTO schema_migrations')) {
                     $recorded[] = $params;
                     return [];
@@ -556,6 +599,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use (&$recorded, $driverMessage): array {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_starts_with(ltrim($sql), 'INSERT INTO schema_migrations')) {
                     $recorded[] = $params;
                     return [];
@@ -625,6 +672,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use (&$recorded): array {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_starts_with(ltrim($sql), 'INSERT INTO schema_migrations')) {
                     $recorded[] = $params;
                     return [];
@@ -834,6 +885,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $q, $params = null) use (&$ledgerWrites): array {
+                if (($lock = self::advisoryLockResponse($q)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($q, 'schema_migrations')) {
                     if (stripos(ltrim($q), 'INSERT') === 0) {
                         $ledgerWrites[] = $params;
@@ -872,6 +927,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $q, $params = null) use (&$executed, &$ledgerWrites, $checksum) {
+                if (($lock = self::advisoryLockResponse($q)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($q, 'schema_migrations')) {
                     if (stripos(ltrim($q), 'SELECT') === 0) {
                         return [['name' => '001.sql', 'checksum' => $checksum]];
@@ -917,6 +976,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $q, $params = null) use (&$executed, &$ledgerWrites) {
+                if (($lock = self::advisoryLockResponse($q)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($q, 'schema_migrations')) {
                     if (stripos(ltrim($q), 'SELECT') === 0) {
                         // Recorded with a STALE checksum (file edited since).
@@ -964,6 +1027,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $q, $params = null) use (&$ledgerWrites) {
+                if (($lock = self::advisoryLockResponse($q)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($q, 'schema_migrations')) {
                     if (stripos(ltrim($q), 'SELECT') === 0) {
                         return []; // empty ledger — current live state
@@ -1002,6 +1069,10 @@ class MigrationRunnerTest extends TestCase
         $queries = [];
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(function (string $q) use (&$queries): array {
+            if (($lock = self::advisoryLockResponse($q)) !== null) {
+                return $lock;
+            }
+
             $queries[] = $q;
             return [];
         });
@@ -1039,6 +1110,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $q, $params = null) use (&$ledgerWrites) {
+                if (($lock = self::advisoryLockResponse($q)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($q, 'schema_migrations')) {
                     if (stripos(ltrim($q), 'SELECT') === 0) {
                         return []; // un-recorded → apply
@@ -1077,6 +1152,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $q, $params = null) use (&$executed) {
+                if (($lock = self::advisoryLockResponse($q)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($q, 'schema_migrations')) {
                     if (stripos(ltrim($q), 'SELECT') === 0) {
                         // Ledger read blows up (e.g. table missing / DB hiccup).
@@ -1303,6 +1382,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use (&$executed, &$recorded) {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($sql, 'schema_migrations')) {
                     if (stripos(ltrim($sql), 'SELECT') === 0) {
                         return [];
@@ -1398,6 +1481,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use ($versionRows, &$executed, $probeFailure) {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($sql, 'schema_migrations')) {
                     if (stripos(ltrim($sql), 'SELECT') === 0) {
                         return [];
@@ -1556,6 +1643,10 @@ class MigrationRunnerTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             function (string $sql, $params = null) use (&$executed, &$probes) {
+                if (($lock = self::advisoryLockResponse($sql)) !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($sql, 'schema_migrations')) {
                     return [];
                 }

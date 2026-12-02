@@ -42,6 +42,26 @@ class MigrateCommandTest extends TestCase
         file_put_contents($this->tmpDir . '/' . $name, $sql);
     }
 
+    /**
+     * S-platform-15: the runner brackets its ledger work with the
+     * phlix_migrations advisory lock. These console-level pins assert the
+     * RENDERING of run() results, not the lock protocol (that lives in
+     * MigrationRunnerAdvisoryLockTest), so every connection stub answers the
+     * lock queries as acquired/released and keeps its original behaviour for
+     * everything else.
+     */
+    private static function advisoryLockResponse(string $sql): ?array
+    {
+        if (stripos($sql, 'GET_LOCK(') !== false) {
+            return [['acquired' => '1']];
+        }
+        if (stripos($sql, 'RELEASE_LOCK(') !== false) {
+            return [];
+        }
+
+        return null;
+    }
+
     private function tester(MigrationRunner $runner): CommandTester
     {
         $application = new Application();
@@ -56,7 +76,16 @@ class MigrateCommandTest extends TestCase
         $this->writeMigration('002_more.sql', 'CREATE TABLE b (id INT);');
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('query')->willReturn([]);
+        $conn->method('query')->willReturnCallback(
+            static function (string $sql): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
+                return [];
+            }
+        );
 
         $runner = new MigrationRunner(fn() => $conn, $this->tmpDir);
         $tester = $this->tester($runner);
@@ -75,7 +104,16 @@ class MigrateCommandTest extends TestCase
         $this->writeMigration('001.sql', 'ALTER TABLE a ADD COLUMN n INT;');
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('query')->willThrowException(new RuntimeException('Duplicate column name "n"'));
+        $conn->method('query')->willReturnCallback(
+            static function (string $sql): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
+                throw new RuntimeException('Duplicate column name "n"');
+            }
+        );
 
         $runner = new MigrationRunner(fn() => $conn, $this->tmpDir);
         $tester = $this->tester($runner);
@@ -99,6 +137,11 @@ class MigrateCommandTest extends TestCase
 
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(static function (string $sql): array {
+            $lock = self::advisoryLockResponse($sql);
+            if ($lock !== null) {
+                return $lock;
+            }
+
             if (str_contains($sql, 'ADD COLUMN')) {
                 throw new RuntimeException('Duplicate column name "n"');
             }
@@ -125,7 +168,16 @@ class MigrateCommandTest extends TestCase
         $this->writeMigration('001.sql', 'CREATE TABLE a (id INT);');
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('query')->willReturn([]);
+        $conn->method('query')->willReturnCallback(
+            static function (string $sql): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
+                return [];
+            }
+        );
 
         $runner = new MigrationRunner(fn() => $conn, $this->tmpDir);
         $tester = $this->tester($runner);
@@ -141,7 +193,16 @@ class MigrateCommandTest extends TestCase
         $this->writeMigration('001.sql', 'BAD STATEMENT;');
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('query')->willThrowException(new RuntimeException('Syntax error near BAD'));
+        $conn->method('query')->willReturnCallback(
+            static function (string $sql): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
+                throw new RuntimeException('Syntax error near BAD');
+            }
+        );
 
         $runner = new MigrationRunner(fn() => $conn, $this->tmpDir);
         $tester = $this->tester($runner);
@@ -166,7 +227,16 @@ class MigrateCommandTest extends TestCase
         $this->writeMigration('001.sql', 'BAD STATEMENT;');
 
         $conn = $this->createMock(Connection::class);
-        $conn->method('query')->willThrowException(new RuntimeException('Syntax error near BAD'));
+        $conn->method('query')->willReturnCallback(
+            static function (string $sql): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
+                throw new RuntimeException('Syntax error near BAD');
+            }
+        );
 
         $runner = new MigrationRunner(fn() => $conn, $this->tmpDir);
         $tester = $this->tester($runner);
@@ -203,6 +273,11 @@ class MigrateCommandTest extends TestCase
         $conn = $this->createMock(Connection::class);
         $conn->method('query')->willReturnCallback(
             static function (string $sql): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
                 if (str_contains($sql, 'schema_migrations')) {
                     return [];
                 }

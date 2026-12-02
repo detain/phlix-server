@@ -131,10 +131,20 @@ final class MysqlOnlyIndexDialectGateTest extends TestCase
         $this->assertSame([], $first['errors']);
 
         $executed = [];
+        $lockCalls = [];
         $spy = $this->createMock(Connection::class);
         $spy->method('query')->willReturnCallback(
-            function (string $sql, $params = null) use (&$executed) {
-                // Ledger reads are bookkeeping, not migration execution.
+            function (string $sql, $params = null) use (&$executed, &$lockCalls) {
+                // Ledger reads are bookkeeping, not migration execution. The
+                // S-platform-15 advisory-lock pair is bookkeeping too — route
+                // it through the real session (same verdict the runner parses)
+                // and pin it separately below.
+                if (stripos($sql, 'GET_LOCK(') !== false || stripos($sql, 'RELEASE_LOCK(') !== false) {
+                    $lockCalls[] = $sql;
+
+                    return $this->db->query($sql);
+                }
+
                 if (str_contains($sql, 'schema_migrations')) {
                     return stripos(ltrim($sql), 'SELECT') === 0
                         ? $this->db->query($sql)
@@ -150,6 +160,18 @@ final class MysqlOnlyIndexDialectGateTest extends TestCase
         $second = (new MigrationRunner(fn (): Connection => $spy, $this->migrationsDir))->run();
 
         $this->assertSame([], $executed, 'with every file recorded, the directive-laden chain must execute zero migration SQL and issue zero dialect probes');
+        $this->assertSame(
+            [
+                sprintf(
+                    "SELECT GET_LOCK('%s', %d) AS acquired",
+                    MigrationRunner::LOCK_NAME,
+                    MigrationRunner::LOCK_TIMEOUT_SECONDS
+                ),
+                sprintf("SELECT RELEASE_LOCK('%s')", MigrationRunner::LOCK_NAME),
+            ],
+            $lockCalls,
+            'the re-run brackets itself with exactly the acquire/release pair'
+        );
         $this->assertSame([], $second['applied']);
         $this->assertSame([], $second['notes']);
         $this->assertSame([], $second['errors']);

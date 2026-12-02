@@ -569,7 +569,14 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // the interleave) over throwaway phlix_srvlib16_* databases; it declares
     // `use UsesScratchDatabase;`.
     // Measured from the phpunit red (86), not predicted.
-    private const EXPECTED_ADOPTERS = 86;
+    // 86→87 by the S-platform-15 migration advisory lock (2026-12-02, this
+    // commit): +tests/Integration/Common/Database/MigrationRunnerAdvisoryLockRealDbTest.php
+    // — real-MySQL two-session proof that a second MigrationRunner refuses with
+    // the named LOCK_REFUSAL_MESSAGE while another session holds GET_LOCK
+    // (zero ledger work), then applies cleanly once released; it declares
+    // `use UsesScratchDatabase;`.
+    // Measured from the phpunit red (87), not predicted.
+    private const EXPECTED_ADOPTERS = 87;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

@@ -190,6 +190,23 @@ class ComskipEdlParserTest extends TestCase
     }
 
     /**
+     * The other member of the overflow family: a finite float past the
+     * one-year ceiling. Unlike 1e400 above it survives the int cast intact,
+     * so the old unclamped path emitted it as a ~387-day 'Segment' marker —
+     * start 0 < end 40,000,000 passes the reversed-pair check and the huge
+     * length passes the minimum-length check. The clamp must reject it.
+     */
+    public function testParseRejectsFiniteOversizedNumericSeconds(): void
+    {
+        $parser = new ComskipEdlParser(30);
+        $edlContent = "0.0\t40000000.0\t3\n";
+
+        $chapters = $parser->parseString($edlContent);
+
+        $this->assertCount(0, $chapters);
+    }
+
+    /**
      * A HH:MM:SS stamp far past the one-year ceiling must be rejected, not
      * emitted as a marker with a meaningless int value (the old path
      * multiplied unbounded digits into hours*3600 with no range check).

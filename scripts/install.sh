@@ -1831,7 +1831,7 @@ do_update() {
 			info "Snapshot acknowledged (--i-have-taken-a-db-snapshot)."
 			;;
 		prompt)
-			read -r __snapshot_ok -p "Really proceed — a current database snapshot exists? Type 'yes' to continue: " </dev/tty || true
+			read -r -p "Really proceed — a current database snapshot exists? Type 'yes' to continue: " __snapshot_ok </dev/tty || true
 			[ "${__snapshot_ok:-}" = "yes" ] || die "aborted: --update needs the typed 'yes' above, or --i-have-taken-a-db-snapshot if you accept the forward-only migration risk."
 			;;
 		die)

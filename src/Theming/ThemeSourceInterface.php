@@ -64,6 +64,17 @@ namespace Phlix\Theming;
  * return a literal/precomputed array. No network, no filesystem walk, no
  * `sleep()`; the same item-5c3 rule that governs `onEnable()`.
  *
+ * ## Plugin-side mirror (S-themes-13 family law)
+ *
+ * Every theme plugin repo carries `dev-stubs/ThemeSourceInterface.php`: one
+ * md5-identical minimal copy of this contract shared by the whole family,
+ * whose code (comments stripped, whitespace normalized) is byte-for-byte
+ * this file — only the stub preamble prose differs. Each sibling's
+ * `tests/bootstrap.php` re-asserts that parity at suite boot and fails loud
+ * on drift. Changing either method signature here without re-porting the
+ * stub reddens every theme plugin suite in the family until the re-sync
+ * lands; ship host changes and the family re-port in one wave.
+ *
  * @package Phlix\Theming
  * @since 0.44.0
  */

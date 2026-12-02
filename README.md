@@ -241,6 +241,14 @@ Every environment variable the server process reads is inventoried in the defini
 - **JWT-based Authentication**: Stateless auth with access tokens (1 hour TTL) and refresh tokens (7 days TTL)
 - **Signup Approval Queue**: new self-service registrations wait for an admin by default — see [Signup approval gate (adding household users)](#signup-approval-gate-adding-household-users)
 - **External SSO — OIDC, LDAP & GitHub**: Optional external login backends, toggled per-provider from the admin **Integrations → Auth providers** page. Flows, endpoints and config pointers: [External SSO](#external-sso).
+- **Passkeys (WebAuthn)**: passwordless sign-in and enrolment, shipped enabled. The relying-party
+  block is the top-level `webauthn` key of `config/server.php` (`rp_id` / `rp_name` / `rp_origin` /
+  `attestation_required`); no block is shipped, so the defaults apply (`localhost` /
+  `Phlix Media Server` / `https://localhost`). `rp_origin` accepts a single origin string **or a list
+  of exact origins** — every entry is allowed on both ceremonies (type, challenge echo and origin are
+  checked in one shared gate, `WebAuthnSettings::effectiveOrigins()`) and the first entry doubles as
+  the legacy single value — for deploys reachable under more than one origin (LAN hostname plus WAN
+  reverse-proxy alias).
 - **Auth-method lock-out guards**: a settings write or provider disable that would leave every sign-in method off — or an active administrator with no usable factor — is refused with `422` and a machine-readable reason, and nothing is persisted. Rules, reason tokens and recovery: [Auth-method lock-out guards](#auth-method-lock-out-guards).
 - **Secure Password Hashing**: Argon2ID for password storage
 - **Multi-Device Sessions**: Track and manage sessions across devices
@@ -1453,8 +1461,10 @@ request, while the WS-connect path memoizes one resolver per worker
 two per-process memos (`PHLIX_SSRF_ALLOW_CIDRS`, `PHLIX_LIBRARY_ROOTS`) apply on
 the next worker boot rather than the next request.
 
-> **Rate limiting.** The auth surfaces above (`register` / `refresh` / WebAuthn
-> `start`+`finish` / public JWKS / WS-connect on `:8097`) are rate-limited.
+> **Rate limiting.** The rate-limited surfaces are exactly the profiles defined
+> in `src/Common/RateLimit/RateLimitProfiles.php` — one list, in code, so this
+> prose cannot fall behind it (per-surface env knobs: the `RATE_LIMIT_*` row in
+> [Environment variables](#environment-variables)).
 > HTTP surfaces reply `429 Too Many Requests` + `Retry-After` with body
 > `{"error":"Too Many Requests","code":"rate_limited"}`; WS-connect rejects the
 > handshake. `login` keeps its own DB-backed IP limiter (migration 074).
@@ -1621,11 +1631,12 @@ absence; a route missing from `openapi.yaml` turns CI red.
 | GET | `/api/v1/admin/backup/schedule` | Effective schedule — `auto_backup_interval_days` + `retention_count` re-read from `config/backup.php` per request, plus `next_scheduled_backup` (unix, `null` when the interval is <= 0 days; the `enabled` toggle gates the automatic timer separately) and its ISO form — admin-only |
 | PUT | `/api/v1/admin/backup/schedule` | Update schedule — body `{auto_backup_interval_days?: int ≥ 0, retention_count?: int ≥ 1}` (non-numeric/negative/`<1` → `400`); rewrites `config/backup.php` (comments are lost); the running auto-backup timer adopts the new values at its next restart — admin-only |
 
-**Rate limiting.** `POST /auth/register`, `POST /auth/refresh`, the WebAuthn
-login `start`/`finish` endpoints, and the public JWKS endpoint reply
-`429 Too Many Requests` + `Retry-After` (body
+**Rate limiting.** Every rate-limited surface is enumerated in one place — the
+profile map in `src/Common/RateLimit/RateLimitProfiles.php` (tune per surface
+via `RATE_LIMIT_*`; see [Environment variables](#environment-variables)). Limited
+HTTP endpoints reply `429 Too Many Requests` + `Retry-After` (body
 `{"error":"Too Many Requests","code":"rate_limited"}`) when a caller exceeds the
-per-surface limit. Tune via `RATE_LIMIT_*` (see [Environment variables](#environment-variables)).
+per-surface limit.
 
 **Auth-method lock-out guard (`422`).** `PUT /api/v1/admin/settings` (when the write-set
 touches any of the five `auth.<method>.enabled` toggles) and

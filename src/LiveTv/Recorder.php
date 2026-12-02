@@ -103,11 +103,12 @@ class Recorder
     private ?\Phlix\LiveTv\LiveTvManager $liveTvManager = null;
 
     /**
-     * minors M-SERVER-81 (W-min108): when true the recording-start stream
-     * guard additionally demands a DNS-resolved PUBLIC target (the
-     * StreamUrlGuard strict posture — the same flag the IPTV tuner driver
-     * honors); the always-on jail (scheme, metadata endpoint, loopback/
-     * link-local literals) applies either way.
+     * minors M-SERVER-81 (W-min108) + phlix-server-stream-016: when true the
+     * recording-start AND time-shift-start stream guards additionally demand a
+     * DNS-resolved PUBLIC target (the StreamUrlGuard strict posture — the same
+     * flag the IPTV tuner driver honors, and the shipped policy default per
+     * iptv.strict_stream_policy); the always-on jail (scheme, metadata
+     * endpoint, loopback/link-local literals) applies either way.
      */
     private bool $strictStreamPolicy = false;
 
@@ -220,7 +221,7 @@ class Recorder
      * @param ComskipLifecycleManager|null $comskipManager Optional comskip lifecycle manager
      * @param string $ffmpegPath Path to FFmpeg binary for recording spawns
      * @param LiveTvManager|null $liveTvManager Optional LiveTV manager for tuner stream URL resolution
-     * @param bool $strictStreamPolicy minors M-SERVER-81: recording-start guard strictness
+     * @param bool $strictStreamPolicy minors M-SERVER-81: recording-/time-shift-start guard strictness
      */
     public function __construct(
         Connection $db,
@@ -1142,6 +1143,9 @@ class Recorder
      * event loop is never blocked (the PROC hook is excluded by design; §0.3).
      *
      * `protected` so a test double can override it to avoid spawning real ffmpeg.
+     * The caller ({@see startTimeShift()}) re-vets the URL through
+     * StreamUrlGuard at the moment of use (phlix-server-stream-016); this
+     * builder owns the quoting contract only.
      *
      * @param string $streamUrl Tuner source URL to capture
      * @param string $bufferDir Per-session buffer directory (already created)
@@ -1759,6 +1763,16 @@ class Recorder
      * still recorded with a NULL pid and an empty buffer rather than throwing, so
      * the caller gets a consistent response and cross-worker lookup still works.
      *
+     * Refusal (phlix-server-stream-016): the resolved URL is RE-VETTED through
+     * StreamUrlGuard at the moment of spawn, mirroring the recording path
+     * (minors M-SERVER-81). A URL that turns non-tunable between the parse/tune
+     * vet and this spawn (DNS rebind, persisted `file://`/metadata endpoint)
+     * REFUSES the start: nothing spawns, the just-claimed row and buffer dir are
+     * reaped (no ACTIVE-but-dead session survives — {@see getTimeShift()} and
+     * the stream route resolve the session as absent), and the response follows
+     * the existing superseded-session shape. `refusalReason` never throws, so
+     * this adds zero new throw sites and no new wire error codes.
+     *
      * @param string $sessionId The playback session ID
      * @param string $channelId The channel to time-shift
      * @return array{time_shift_id:string, stream_url:string, buffer_start:int, buffer_end:int} Time-shift info
@@ -1835,6 +1849,45 @@ class Recorder
         $streamUrl = $this->resolveTunerStreamUrl($channelId);
         $pid = null;
         if ($streamUrl !== null && $streamUrl !== '') {
+            // phlix-server-stream-016: validate AT THE MOMENT OF USE, mirroring
+            // the recording path (minors M-SERVER-81). The guard vetted this
+            // URL at playlist-parse and tune time, but DNS can rebind between
+            // that pass and this spawn — buildStreamUrlForChannel hands the
+            // capture URL straight to ffmpeg here, so a rebinding hostname or a
+            // persisted `file://`/metadata endpoint would otherwise be dialed
+            // by the time-shift capture unchecked (the same SSRF TOCTOU, a
+            // second door). refusalReason never throws: the always-on jail plus
+            // the optional strict leg return a refusal string, so this file
+            // gains zero new throw sites.
+            $refusal = StreamUrlGuard::refusalReason($streamUrl, $this->strictStreamPolicy);
+            if ($refusal !== null) {
+                $this->logger->warning('Stream URL refused at time-shift start', [
+                    'session_id' => $sessionId,
+                    'channel_id' => $channelId,
+                    'reason' => $refusal,
+                ]);
+
+                // Refuse the start honestly: nothing was spawned, so the
+                // just-claimed row must not survive as an ACTIVE-but-dead
+                // session with an empty buffer. The time-shift store has no
+                // FAILED status (the recording path's SV-3.1a no-fake-PID
+                // analog here is REAPING): release the claim and the buffer
+                // dir through the same failure-safe teardown a normal stop
+                // uses, so getTimeShift() and the stream route resolve the
+                // session as absent. When the claim never persisted (DB error)
+                // only the dir needs removing.
+                if ($persisted) {
+                    $this->stopTimeShift($sessionId);
+                } else {
+                    $this->removeBufferDir($bufferDir);
+                }
+
+                // Existing superseded-response shape: after the reap it
+                // resolves to the session-absent fallback, and the client's
+                // next lookup/stream request 404s honestly (no new envelope).
+                return $this->existingTimeShiftResponse($sessionId, $now);
+            }
+
             $spawned = $this->spawnTimeShiftBuffer($streamUrl, $bufferDir);
             if ($spawned > 0) {
                 $pid = $spawned;

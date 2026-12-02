@@ -25,9 +25,12 @@ use Throwable;
  * on 0 affected rows, but never that a SECOND worker against a LIVE InnoDB row
  * is refused. This file pins exactly that on real MySQL with the production
  * migration 098 DDL (B2 venue shape): two connections racing one queued job
- * yield one winner and zero double-drain, and a second claim WHILE the first
+ * yield one winner and zero double-drain, a second claim WHILE the first
  * claim statement's transaction is still open blocks on the row lock instead
- * of double-claiming.
+ * of double-claiming, and a third arm stages a stale REPEATABLE-READ snapshot
+ * so the refusal must come from the guarded UPDATE's own re-check (and its
+ * affected-rows verdict), not from the candidate SELECT — the shape that
+ * makes the guard itself convictable rather than decorative.
  *
  * Assertions are behavioral (returned rows, affected-row outcomes, stored
  * status/counters), not SQL-text — the S-platform-03 claim reshuffle, when it
@@ -102,8 +105,13 @@ final class MaintenanceJobClaimRaceRealDbTest extends TestCase
 
         // Writer B (separate connection): its guarded claim UPDATE targets the
         // same row and MUST block — proved by the 1-second lock-wait timeout.
-        // A SELECT-then-unconditional UPDATE would have double-claimed here;
-        // the queued-predicate write path cannot even land while A is open.
+        // What this arm pins is row-lock serialization on the queued-predicate
+        // write path, plus — via the M-M2 vacuity probe — the full naive
+        // check-then-act shape: with the candidate SELECT's status filter ALSO
+        // removed, a second claimer slips past and double-claims the moment A
+        // commits. An UPDATE-guard-only weakening (M-M1) is NOT convicted by
+        // this arm (B's fresh-snapshot re-read is what refuses it here); that
+        // shape falls to the stale-snapshot arm below.
         $connB = $this->newScratchConnection();
         $connB->query('SET SESSION innodb_lock_wait_timeout = 1');
         $repoB = new MaintenanceJobRepository($connB);
@@ -140,6 +148,64 @@ final class MaintenanceJobClaimRaceRealDbTest extends TestCase
         $this->assertSame('completed', $final['status']);
         $this->assertSame('{"by":"winner"}', $final['result_json']);
         $this->assertNotNull($final['completed_at']);
+    }
+
+    public function test_claimer_holding_a_stale_read_snapshot_is_refused_by_the_update_guard(): void
+    {
+        $jobId = $this->enqueueOne();
+
+        // Writer B pins a stale REPEATABLE-READ snapshot: BEGIN, then one read
+        // of the candidate list BEFORE anyone claims. This is the view a
+        // resident drainer holds when a sibling worker claims the job between
+        // its SELECT and its UPDATE — the candidate filter cannot save it, the
+        // snapshot still says 'queued'.
+        $connB = $this->newScratchConnection();
+        $connB->query('BEGIN');
+        $staged = $connB->query(
+            "SELECT id FROM maintenance_jobs WHERE status = 'queued' ORDER BY queued_at ASC LIMIT 1",
+        );
+        $this->assertIsArray($staged);
+        $this->assertCount(1, $staged, 'the staged snapshot must see the job as queued');
+        $this->assertIsArray($staged[0]);
+        $this->assertSame($jobId, $staged[0]['id']);
+
+        // Winner A: a full claimNext on a separate (autocommit) session,
+        // committed and visible to every current read from here on.
+        $winner = (new MaintenanceJobRepository($this->newScratchConnection()))->claimNext();
+        $this->assertIsArray($winner);
+        $winnerStamp = $winner['started_at'];
+        $this->assertIsString($winnerStamp, 'the winner must have stamped started_at');
+
+        // Cross the MySQL NOW() second boundary (NOW() is second-granular and
+        // the span here is >= 1.1s, so any rewrite after this point yields a
+        // different started_at — meaning even a same-value status rewrite
+        // CHANGES rows and reports affected=1). SQL-side values only; no PHP
+        // clock is compared against NOW(), keeping this arm structurally
+        // outside the 00:00-04:00Z date-skew flake class.
+        usleep(1_100_000);
+
+        // B claims inside its open stale snapshot. Its candidate SELECT replays
+        // the 'queued' view (no short-circuit), so the refusal can only come
+        // from the guarded UPDATE itself: a locking read sees the LATEST
+        // committed row, the status = 'queued' predicate fails, affected = 0,
+        // and the affected-rows verdict turns the lost race into null. Strip
+        // either half and this pin reddens: M-M1 (guard weakened to WHERE id =
+        // ?) rewrites started_at, reports affected = 1, and hands B the job;
+        // M-M1' (verdict short-circuited) skips the null return and findById
+        // serves B its stale row.
+        $repoB = new MaintenanceJobRepository($connB);
+        $this->assertNull(
+            $repoB->claimNext(),
+            'the UPDATE guard, not the snapshot, must refuse the stale-snapshot claimer',
+        );
+
+        // The refused claim must have changed nothing: the winner's stamp and
+        // status stand, and the row never re-enters the queue.
+        $connB->query('ROLLBACK');
+        $row = $this->storedRow($jobId);
+        $this->assertSame('running', $row['status']);
+        $this->assertSame($winnerStamp, $row['started_at'], 'the winner started_at stamp is untouched');
+        $this->assertSame(0, $this->countWhere("status = 'queued'"));
     }
 
     public function test_drain_loop_over_repeated_claim_calls_yields_exactly_one_winner(): void

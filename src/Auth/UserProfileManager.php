@@ -898,6 +898,12 @@ class UserProfileManager
      * This action cannot be undone. Consider using switchProfile() to
      * deactivate rather than delete if the profile should remain accessible.
      *
+     * Child rows (profile_settings, watch_history, user_item_data,
+     * access_schedules, profile_tags) are removed by the schema's ON DELETE
+     * CASCADE edges — the 002-lineage strategy; migration 129 completes it for
+     * the last two profile tables, so this method's single parent DELETE is
+     * the whole contract (raw-SQL and account-level deletes cascade too).
+     *
      * @param string $profileId The unique profile identifier (UUID format)
      * @param string|null $ownerUserId L-7 defense-in-depth owner predicate —
      *        see {@see update()}. Admin-by-design callers pass null.

@@ -576,7 +576,23 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // (zero ledger work), then applies cleanly once released; it declares
     // `use UsesScratchDatabase;`.
     // Measured from the phpunit red (87), not predicted.
-    private const EXPECTED_ADOPTERS = 87;
+    // 87→88 by the S-server-auth-12 OIDC FOR UPDATE row-lock port (0cf5b684,
+    // 2026-12-02, picked up by this commit): +tests/Integration/Plugins/Oidc/
+    // DbOidcStateStoreRealDbTest.php — that commit added the real-MySQL fetch-
+    // and-delete lock proof carrying `use UsesScratchDatabase;` without
+    // rotating this counter, so the guard's own same-commit law caught it
+    // retroactively (the 83→84 precedent).
+    // Measured from the phpunit red (89 with this step's own file present; 88
+    // at the committed tip), not predicted.
+    // 88→89 by the S-server-auth-18 access_schedules/profile_tags FK cascade
+    // (2026-12-02, this commit): +tests/Integration/Access/
+    // AccessSchedulesProfileTagsFkMigration129RealDbTest.php — real-MySQL proof
+    // that migration 129 prunes the dangling profile edges, names both CASCADE
+    // foreign keys, delivers the cascade THROUGH UserProfileManager::delete()'s
+    // single parent DELETE, rejects new orphans, and replays idempotent (ledger
+    // and unguarded); it declares `use UsesScratchDatabase;`.
+    // Measured from the phpunit red (89), not predicted.
+    private const EXPECTED_ADOPTERS = 89;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

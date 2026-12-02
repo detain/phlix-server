@@ -1025,4 +1025,294 @@ final class HttpInstallerTest extends TestCase
 
         $this->installer()->install('file://' . $zipPath, null, null, true);
     }
+
+    /**
+     * Build a `.tar.gz` from raw ustar member headers so tests control the
+     * exact member names/types the archive carries — gnu `tar` and
+     * `PharData::addFromString` both sanitize or hide hostile names, and the
+     * extraction layer neutralizes them silently (S-server-plugins-04).
+     *
+     * @param list<array{name:string,type:string,content?:string,link?:string}> $members
+     */
+    private function makeRawTarGz(array $members): string
+    {
+        $tar = '';
+        foreach ($members as $member) {
+            $content = $member['content'] ?? '';
+            $header = str_pad(substr($member['name'], 0, 100), 100, "\0");
+            $header .= "0000644\0";
+            $header .= "0000000\0";
+            $header .= "0000000\0";
+            $header .= sprintf("%011o\0", strlen($content));
+            $header .= sprintf("%011o\0", 1700000000);
+            $header .= '        ';
+            $header .= $member['type'];
+            $header .= str_pad(substr($member['link'] ?? '', 0, 100), 100, "\0");
+            $header .= "ustar\000";
+            $header .= '00';
+            $header .= str_repeat("\0", 512 - strlen($header));
+            $checksum = 0;
+            for ($i = 0; $i < 512; $i++) {
+                $checksum += ord($header[$i]);
+            }
+            $header = substr_replace($header, sprintf("%06o\0 ", $checksum), 148, 8);
+            $tar .= $header;
+            if ($content !== '') {
+                $pad = 512 - (strlen($content) % 512);
+                $tar .= $content . str_repeat("\0", $pad % 512);
+            }
+        }
+        $tar .= str_repeat("\0", 1024);
+
+        $path = $this->work . '/raw-' . uniqid('', true) . '.tar.gz';
+        file_put_contents($path, gzencode($tar));
+
+        return $path;
+    }
+
+    public function test_install_refuses_tar_with_parent_traversal_member(): void
+    {
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => '../evil.txt', 'type' => '0', 'content' => 'pwned'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('tar member with parent-traversal name must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_tar_with_absolute_path_member(): void
+    {
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => '/abs.txt', 'type' => '0', 'content' => 'pwned'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('tar member with an absolute name must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('uses an absolute path', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_tar_with_encoded_traversal_member(): void
+    {
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => '%2e%2e/evil-enc.txt', 'type' => '0', 'content' => 'pwned'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('tar member with percent-encoded traversal must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_tar_with_symlink_member(): void
+    {
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => 'link-outside', 'type' => '2', 'link' => '/etc/passwd'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('tar symlink member must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('non-regular file', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_tar_with_hard_link_member(): void
+    {
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => 'dirlink', 'type' => '1', 'link' => 'plugin.json'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('tar hard-link member must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('non-regular file', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_zip_exceeding_byte_extraction_limit(): void
+    {
+        $zip = new \ZipArchive();
+        $zipPath = $this->work . '/bomb.zip';
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE));
+        $zip->addFromString('plugin.json', '{"name":"phlix-plugin-bomb","version":"1.0.0"}');
+        $zip->addFromString('big.bin', str_repeat('x', 4096));
+        $zip->close();
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            /** @return array{bytes:int, entries:int} */
+            protected function extractionBudget(): array
+            {
+                return ['bytes' => 1024, 'entries' => 100];
+            }
+        };
+
+        try {
+            $installer->install('file://' . $zipPath);
+            $this->fail('archive whose members out-declare the extraction budget must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('exceeding the 1024-byte extraction limit', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-bomb');
+    }
+
+    public function test_install_refuses_zip_exceeding_entry_extraction_limit(): void
+    {
+        $zip = new \ZipArchive();
+        $zipPath = $this->work . '/many.zip';
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE));
+        $zip->addFromString('plugin.json', '{"name":"phlix-plugin-many","version":"1.0.0"}');
+        $zip->addFromString('a.txt', 'a');
+        $zip->close();
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            /** @return array{bytes:int, entries:int} */
+            protected function extractionBudget(): array
+            {
+                return ['bytes' => 268435456, 'entries' => 1];
+            }
+        };
+
+        try {
+            $installer->install('file://' . $zipPath);
+            $this->fail('archive exceeding the entry-count budget must be refused.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('extraction limit', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-many');
+    }
+
+    public function test_install_refuses_zip_when_free_space_insufficient(): void
+    {
+        $zip = new \ZipArchive();
+        $zipPath = $this->work . '/tiny.zip';
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE));
+        $zip->addFromString('plugin.json', '{"name":"phlix-plugin-tiny","version":"1.0.0"}');
+        $zip->close();
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            protected function freeDiskSpace(string $path): int
+            {
+                return 1024;
+            }
+        };
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('extraction needs');
+
+        try {
+            $installer->install('file://' . $zipPath);
+        } finally {
+            // The refusal happens after downloadToTemp consumed the temp file
+            // for the fetch; installer cleans its own staging dir.
+        }
+    }
+
+    public function test_install_refuses_zip_when_free_space_unmeasurable(): void
+    {
+        $zip = new \ZipArchive();
+        $zipPath = $this->work . '/tiny2.zip';
+        $this->assertTrue($zip->open($zipPath, \ZipArchive::CREATE));
+        $zip->addFromString('plugin.json', '{"name":"phlix-plugin-tiny2","version":"1.0.0"}');
+        $zip->close();
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            protected function freeDiskSpace(string $path): int|false
+            {
+                return false;
+            }
+        };
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('cannot determine free disk space');
+
+        $installer->install('file://' . $zipPath);
+    }
+
+    public function test_post_extract_sweep_refuses_planted_symlink(): void
+    {
+        $tree = $this->work . '/sweep-' . uniqid('', true);
+        mkdir($tree . '/nested', 0750, true);
+        file_put_contents($tree . '/plugin.json', '{}');
+
+        // Control: a clean tree passes the sweep untouched.
+        $sweep = new \ReflectionMethod(HttpInstaller::class, 'assertNoSymlinkedExtractions');
+        $sweep->setAccessible(true);
+        $sweep->invoke($this->installer(), $tree, 'clean.tar.gz');
+
+        $this->assertTrue(symlink('/etc/passwd', $tree . '/nested/link'));
+        try {
+            $sweep->invoke($this->installer(), $tree, 'planted.tar.gz');
+            $this->fail('post-extract sweep must refuse a symlinked path.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('produced a symlink', $e->getMessage());
+        }
+    }
+
+    public function test_move_contents_refuses_failing_rename(): void
+    {
+        $source = $this->work . '/mv-src';
+        $destination = $this->work . '/mv-dst';
+        mkdir($source, 0750, true);
+        mkdir($destination . '/blocker', 0750, true);
+        file_put_contents($source . '/blocker', 'child');
+
+        $move = new \ReflectionMethod(HttpInstaller::class, 'moveContents');
+        $move->setAccessible(true);
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('Cannot move extracted entry');
+
+        $move->invoke($this->installer(), $source, $destination);
+    }
+
+    public function test_install_from_directory_refuses_symlinked_entries(): void
+    {
+        $source = $this->work . '/linksrc';
+        mkdir($source, 0750, true);
+        file_put_contents($source . '/plugin.json', json_encode($this->validManifest()));
+        $this->assertTrue(symlink('/etc/passwd', $source . '/sneak'));
+
+        try {
+            $this->installer()->installFromDirectory($source);
+            $this->fail('symlinked plugin source entries must be refused, not copied.');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('Refusing symlinked plugin source path', $e->getMessage());
+        }
+
+        $this->assertFileDoesNotExist($this->base . '/phlix-plugin-fromdir/sneak');
+    }
+
+    public function test_extraction_budget_defaults_are_pinned(): void
+    {
+        $this->assertSame(268435456, HttpInstaller::MAX_EXTRACTED_BYTES);
+        $this->assertSame(10000, HttpInstaller::MAX_EXTRACTED_ENTRIES);
+    }
 }

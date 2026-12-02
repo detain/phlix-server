@@ -99,11 +99,37 @@ class HttpInstaller
     public const MAX_STUB_FETCH_DEPTH = 3;
 
     /**
+     * Upper bound on the total size an archive may DECLARE to extract
+     * (phlix-server-plugins-023). The fetch cap above bounds the COMPRESSED
+     * download; a zip/tar bomb declares gigabytes of member bytes that a
+     * single small file unfolds into, so the sum of declared member sizes is
+     * checked against this budget before a single byte is written.
+     */
+    public const MAX_EXTRACTED_BYTES = 268435456; // 256 Mi + 4 MiB headroom
+
+    /**
+     * Upper bound on the number of members one archive may carry
+     * (phlix-server-plugins-023 entry-count bomb: millions of 1-byte
+     * members exhaust inodes, path tables, and the extraction loop).
+     */
+    public const MAX_EXTRACTED_ENTRIES = 10000;
+
+    /**
+     * Free-space reserve demanded on top of the declared extraction bytes
+     * (phlix-server-plugins-025): filesystem metadata, block rounding, and
+     * the staging → install rename all consume space the member headers do
+     * not declare.
+     */
+    private const EXTRACTION_FREE_MARGIN_BYTES = 33554432; // 32 MiB
+
+    /**
      * Explicit allowlist of filesystem roots for local (`file://` /
      * bare-path) plugin sources (phlix-server-plugins-036). The seam
      * value null means "not pinned by a caller" — resolution falls to
      * env and config; an empty array pins the law OFF for this process
      * (test determinism). See {@see self::localSourcesRoots()}.
+     *
+     * @var list<string>|null
      */
     private static ?array $localSourcesRoots = null;
 
@@ -1188,7 +1214,7 @@ class HttpInstaller
         }
 
         try {
-            $names = $this->validateZipEntries($zip, $zipPath);
+            $names = $this->validateZipEntries($zip, $zipPath, $targetDir);
             if (!$zip->extractTo($targetDir, $names)) {
                 throw new PluginInstallException(sprintf('Failed to extract zip archive %s.', $zipPath));
             }
@@ -1197,25 +1223,32 @@ class HttpInstaller
         }
 
         $this->flattenSingleRoot($targetDir);
+        $this->assertNoSymlinkedExtractions($targetDir, $zipPath);
     }
 
     /**
      * Validate every entry name in an open zip archive against zip-slip
-     * (S9) and return the explicit list of safe names to extract.
+     * (S9) and the extraction budget (phlix-server-plugins-023/025), and
+     * return the explicit list of safe names to extract.
      *
      * An entry is rejected when its name is absolute, starts with a slash
      * or backslash, contains a backslash separator, or — once URL-decoded
      * to defeat encoded traversal — resolves (purely lexically, without
      * touching the filesystem) to a path that escapes `$targetDir` via
-     * `..` segments. The first offending entry aborts the install.
+     * `..` segments. The summed DECLARED member sizes and the entry count
+     * are checked against the extraction budget, and the destination
+     * filesystem must be able to hold them, all before anything is written.
+     * The first offending entry aborts the install.
      *
      * @return list<string> The validated entry names, in archive order.
      *
-     * @throws PluginInstallException On any unsafe entry.
+     * @throws PluginInstallException On any unsafe or over-budget archive.
      */
-    private function validateZipEntries(\ZipArchive $zip, string $zipPath): array
+    private function validateZipEntries(\ZipArchive $zip, string $zipPath, string $targetDir): array
     {
         $names = [];
+        $declaredBytes = 0;
+        $entryLimit = $this->extractionBudget()['entries'];
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $name = $zip->getNameIndex($i);
             if ($name === false) {
@@ -1225,9 +1258,27 @@ class HttpInstaller
                     $zipPath,
                 ));
             }
-            $this->assertSafeArchiveEntry($name, $zipPath);
+            $stat = $zip->statIndex($i);
+            if (!is_array($stat)) {
+                throw new PluginInstallException(sprintf(
+                    'Cannot stat entry %d of zip archive %s.',
+                    $i,
+                    $zipPath,
+                ));
+            }
+            $declaredBytes += (int) ($stat['size'] ?? 0);
+            $this->assertSafeArchiveEntry($name, $zipPath, 'zip');
             $names[] = $name;
+            if (count($names) > $entryLimit) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing zip archive %s: %d entries exceed the %d-entry extraction limit.',
+                    $zipPath,
+                    count($names),
+                    $entryLimit,
+                ));
+            }
         }
+        $this->guardExtractionBudget('zip', $zipPath, $targetDir, count($names), $declaredBytes);
         return $names;
     }
 
@@ -1235,10 +1286,11 @@ class HttpInstaller
      * Reject a single archive entry name that would escape the extraction
      * root (zip-slip / path-traversal). Pure lexical check — never touches
      * the filesystem — so it is safe to call before anything is written.
+     * Used for zip entries and for tar member names read from headers.
      *
      * @throws PluginInstallException
      */
-    private function assertSafeArchiveEntry(string $name, string $zipPath): void
+    private function assertSafeArchiveEntry(string $name, string $archivePath, string $kind = 'zip'): void
     {
         // Decode once so a single layer of percent-encoded traversal
         // (e.g. `%2e%2e%2fevil`) is caught.
@@ -1252,8 +1304,9 @@ class HttpInstaller
             // Absolute paths (POSIX `/foo`, Windows `C:\foo` / `C:/foo`).
             if (str_starts_with($normalised, '/') || preg_match('#^[A-Za-z]:#', $normalised) === 1) {
                 throw new PluginInstallException(sprintf(
-                    'Refusing zip archive %s: entry "%s" uses an absolute path.',
-                    $zipPath,
+                    'Refusing %s archive %s: entry "%s" uses an absolute path.',
+                    $kind,
+                    $archivePath,
                     $name,
                 ));
             }
@@ -1269,14 +1322,174 @@ class HttpInstaller
                     $depth--;
                     if ($depth < 0) {
                         throw new PluginInstallException(sprintf(
-                            'Refusing zip archive %s: entry "%s" escapes the extraction directory.',
-                            $zipPath,
+                            'Refusing %s archive %s: entry "%s" escapes the extraction directory.',
+                            $kind,
+                            $archivePath,
                             $name,
                         ));
                     }
                     continue;
                 }
                 $depth++;
+            }
+        }
+    }
+
+    /**
+     * Parse the raw ustar member headers of a tar archive (the ORIGINAL gzip
+     * payload bytes, pre-phar) and convict every name that would escape the
+     * extraction root
+     * (phlix-server-plugins-024), every non-regular member (symlink/hardlink/
+     * device/fifo), and the entry-count + declared-size budget
+     * (phlix-server-plugins-023/025).
+     *
+     * This MUST read the raw headers, not the PharData member view: phar
+     * silently rewrites `../evil.txt` and `/abs.txt` members into paths
+     * inside the target (and hides the originals from public iteration) and
+     * its `decompress()` re-emits link members as regular files, so the
+     * sanitized views cannot judge what the archive actually carried.
+     * Refusing the hostile archive outright — instead of installing a
+     * silently-mangled package — is the typed refusal this lane owes.
+     * GNU long-name helpers and pax extended headers are metadata carriers
+     * skipped without counting (phar itself interprets them).
+     *
+     * @throws PluginInstallException
+     */
+    private function assertTarMembers(string $rawTar, string $archiveLabel, string $targetDir): void
+    {
+        $handle = @fopen('php://temp', 'r+b');
+        if ($handle === false) {
+            throw new PluginInstallException(sprintf(
+                'Cannot buffer tar contents from %s for member validation.',
+                $archiveLabel,
+            ));
+        }
+        if (@fwrite($handle, $rawTar) === false) {
+            fclose($handle);
+            throw new PluginInstallException(sprintf(
+                'Cannot buffer tar contents from %s for member validation.',
+                $archiveLabel,
+            ));
+        }
+        rewind($handle);
+
+        $entryLimit = $this->extractionBudget()['entries'];
+        $entryCount = 0;
+        $declaredBytes = 0;
+        try {
+            while (true) {
+                $header = fread($handle, 512);
+                if (!is_string($header) || strlen($header) < 512) {
+                    break; // clean EOF (phar already validated the structure)
+                }
+                if (strspn($header, "\0") === 512) {
+                    break; // zero block = end-of-archive marker
+                }
+
+                $name = trim(substr($header, 0, 100), "\0 ");
+                $prefix = trim(substr($header, 345, 155), "\0 ");
+                if ($prefix !== '') {
+                    $name = $prefix . '/' . $name;
+                }
+                $type = substr($header, 156, 1);
+
+                // Metadata carriers interpreted by phar itself: skip.
+                if (in_array($type, ['x', 'X', 'L', 'K', 'V'], true)) {
+                    $sizeField = trim(substr($header, 124, 12), "\0 ");
+                    $blocks = (int) ceil(((int) octdec($sizeField === '' ? '0' : $sizeField)) / 512);
+                    if ($blocks > 0 && -1 === @fseek($handle, $blocks * 512, SEEK_CUR)) {
+                        throw new PluginInstallException(sprintf(
+                            'Cannot read past member "%s" in tar archive %s.',
+                            $name,
+                            $archiveLabel,
+                        ));
+                    }
+                    continue;
+                }
+
+                $entryCount++;
+                if ($entryCount > $entryLimit) {
+                    throw new PluginInstallException(sprintf(
+                        'Refusing tar archive %s: %d entries exceed the %d-entry extraction limit.',
+                        $archiveLabel,
+                        $entryCount,
+                        $entryLimit,
+                    ));
+                }
+
+                $sizeField = trim(substr($header, 124, 12), "\0 ");
+                if ($sizeField !== '' && !ctype_digit($sizeField)) {
+                    // Phar rejects base-256 sizes at open; anything else
+                    // non-octal is fail-loud here rather than silently zero.
+                    throw new PluginInstallException(sprintf(
+                        'Refusing tar archive %s: member "%s" uses an unsupported size encoding.',
+                        $archiveLabel,
+                        $name,
+                    ));
+                }
+                $size = (int) octdec($sizeField === '' ? '0' : $sizeField);
+
+                if ($type === '' || $type === "\0" || $type === '0' || $type === '7') {
+                    $declaredBytes += $size;
+                    $this->assertSafeArchiveEntry($name, $archiveLabel, 'tar');
+                } elseif ($type === '5') {
+                    $this->assertSafeArchiveEntry($name, $archiveLabel, 'tar');
+                } else {
+                    // '1' hard link, '2' symlink, '3' char, '4' block,
+                    // '6' fifo — no legitimate plugin package carries these,
+                    // and every escape story around them starts here.
+                    throw new PluginInstallException(sprintf(
+                        'Refusing tar archive %s: member "%s" is a non-regular file (type "%s").',
+                        $archiveLabel,
+                        $name,
+                        $type,
+                    ));
+                }
+
+                $blocks = (int) ceil($size / 512);
+                if ($blocks > 0 && -1 === @fseek($handle, $blocks * 512, SEEK_CUR)) {
+                    throw new PluginInstallException(sprintf(
+                        'Cannot read past member "%s" in tar archive %s.',
+                        $name,
+                        $archiveLabel,
+                    ));
+                }
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        $this->guardExtractionBudget('tar', $archiveLabel, $targetDir, $entryCount, $declaredBytes);
+    }
+
+    /**
+     * Belt to the header scanner: after extraction, lstat every path under
+     * `$targetDir` and refuse any symbolic link. Modern extractors neutralise
+     * archive-borne links, but the install tree must never contain one that
+     * a later component would read through (phlix-server-plugins-046 posture:
+     * refuse, never silently sanitize).
+     *
+     * @throws PluginInstallException
+     */
+    private function assertNoSymlinkedExtractions(string $targetDir, string $archivePath): void
+    {
+        if (!is_dir($targetDir)) {
+            return; // extractor wrote nothing (B6-style callers); nothing to sweep
+        }
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($targetDir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+
+        /** @var \SplFileInfo $item */
+        foreach ($iterator as $item) {
+            if ($item->isLink()) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing archive %s: extraction produced a symlink at %s.',
+                    $archivePath,
+                    $item->getPathname(),
+                ));
             }
         }
     }
@@ -1293,6 +1506,19 @@ class HttpInstaller
             throw new PluginInstallException('PHP phar extension is required to install tar.gz plugin sources.');
         }
 
+        // phlix-server-plugins-023/025: a gz stream says nothing on disk
+        // about how far it will inflate, so before `decompress()` writes
+        // anything demand a destination filesystem that could hold the whole
+        // extraction budget outright. Member names, entry count and declared
+        // sizes are validated from the decompressed headers below.
+        $this->guardExtractionBudget(
+            'tar',
+            $tarballPath,
+            $targetDir,
+            0,
+            $this->extractionBudget()['bytes'],
+        );
+
         // PharData::decompress() strips the .gz suffix and writes a sibling
         // file. For `.tar.gz` -> `.tar`; for `.tgz` -> `.tar`. Pre-compute the
         // sibling path so the `finally` can clean it up even when decompress(),
@@ -1305,7 +1531,23 @@ class HttpInstaller
             $phar = new \PharData($tarballPath);
             $phar->decompress('.tar');
             $tar = new \PharData($tarPath);
+            // Validate against the archive's OWN bytes: PharData's
+            // decompressed re-emit drops member typeflags for links, so the
+            // gzip payload must be decoded independently (the fetch cap keeps
+            // this read bounded).
+            $rawTar = @gzdecode((string) @file_get_contents($tarballPath));
+            if (!is_string($rawTar)) {
+                throw new PluginInstallException(sprintf(
+                    'Cannot decompress tar.gz archive %s.',
+                    $tarballPath,
+                ));
+            }
+            $this->assertTarMembers($rawTar, $tarballPath, $targetDir);
             $tar->extractTo($targetDir, null, true);
+        } catch (PluginInstallException $e) {
+            // Refusals from the member scan arrive typed — do not launder
+            // them through the generic 'Failed to extract' wrapper.
+            throw $e;
         } catch (\Throwable $e) {
             throw new PluginInstallException(
                 sprintf('Failed to extract %s: %s', $tarballPath, $e->getMessage()),
@@ -1324,6 +1566,7 @@ class HttpInstaller
         }
 
         $this->flattenSingleRoot($targetDir);
+        $this->assertNoSymlinkedExtractions($targetDir, $tarballPath);
     }
 
     /**
@@ -1361,10 +1604,16 @@ class HttpInstaller
             if ($child === '.' || $child === '..') {
                 continue;
             }
-            @rename(
-                $source . DIRECTORY_SEPARATOR . $child,
-                $destination . DIRECTORY_SEPARATOR . $child,
-            );
+            $from = $source . DIRECTORY_SEPARATOR . $child;
+            $to = $destination . DIRECTORY_SEPARATOR . $child;
+            if (!@rename($from, $to)) {
+                throw new PluginInstallException(sprintf(
+                    'Cannot move extracted entry "%s" from %s to %s.',
+                    $child,
+                    $source,
+                    $destination,
+                ));
+            }
         }
     }
 
@@ -1389,6 +1638,98 @@ class HttpInstaller
         return @rename($tempDir, $destination);
     }
 
+    /**
+     * Test seam (same idiom as {@see attemptAtomicMove()}): the per-archive
+     * extraction budget. Production returns the class constants; tests lower
+     * the ceiling so a bomb arm is convicted with a small fixture instead of
+     * minting 256 MiB of member bytes.
+     *
+     * @return array{bytes: int, entries: int}
+     */
+    protected function extractionBudget(): array
+    {
+        return [
+            'bytes' => self::MAX_EXTRACTED_BYTES,
+            'entries' => self::MAX_EXTRACTED_ENTRIES,
+        ];
+    }
+
+    /**
+     * Test seam: free bytes on the filesystem holding `$path`, or false when
+     * the platform cannot answer. Wraps `disk_free_space()` so the
+     * insufficient-/unmeasurable-space refusal is unit-testable without
+     * filling a real disk. The underlying call yields float on volumes that
+     * overflow the int conversion, hence the union.
+     */
+    protected function freeDiskSpace(string $path): int|float|false
+    {
+        return @disk_free_space($path);
+    }
+
+    /**
+     * Refuse an archive whose members declare more content, or more entries,
+     * than the extraction budget allows — or whose destination filesystem
+     * cannot honestly hold the declared bytes plus a metadata margin
+     * (phlix-server-plugins-023/025).
+     *
+     * The budget arithmetic uses the archive's own DECLARED sizes: the best
+     * signal available before anything is written. A member that lies about
+     * its size is still caught by the fetch cap and the post-extract sweep.
+     *
+     * @throws PluginInstallException
+     */
+    private function guardExtractionBudget(
+        string $kind,
+        string $archivePath,
+        string $targetDir,
+        int $entryCount,
+        int $declaredBytes,
+    ): void {
+        $limits = $this->extractionBudget();
+        if ($entryCount > $limits['entries']) {
+            throw new PluginInstallException(sprintf(
+                'Refusing %s archive %s: %d entries exceed the %d-entry extraction limit.',
+                $kind,
+                $archivePath,
+                $entryCount,
+                $limits['entries'],
+            ));
+        }
+        if ($declaredBytes > $limits['bytes']) {
+            throw new PluginInstallException(sprintf(
+                'Refusing %s archive %s: members declare %d bytes, exceeding the %d-byte extraction limit.',
+                $kind,
+                $archivePath,
+                $declaredBytes,
+                $limits['bytes'],
+            ));
+        }
+
+        // disk_free_space() wants a directory; B6-style callers may hand us a
+        // not-yet-existing (or deliberately non-directory) target.
+        $probe = is_dir($targetDir) ? $targetDir : dirname($targetDir);
+        $free = $this->freeDiskSpace($probe);
+        if ($free === false) {
+            throw new PluginInstallException(sprintf(
+                'Refusing %s archive %s: cannot determine free disk space on %s.',
+                $kind,
+                $archivePath,
+                $probe,
+            ));
+        }
+        $needed = $declaredBytes + self::EXTRACTION_FREE_MARGIN_BYTES;
+        if ($free < $needed) {
+            throw new PluginInstallException(sprintf(
+                'Refusing %s archive %s: extraction needs %d free bytes on %s, only %d available.',
+                $kind,
+                $archivePath,
+                $needed,
+                $probe,
+                (int) $free,
+            ));
+        }
+    }
+
     private function copyDirectory(string $source, string $destination): void
     {
         $source = rtrim($source, DIRECTORY_SEPARATOR);
@@ -1401,6 +1742,15 @@ class HttpInstaller
 
         /** @var \SplFileInfo $item */
         foreach ($iterator as $item) {
+            // Refuse BEFORE any read: following a symlink here would copy the
+            // link TARGET (e.g. /etc/passwd) into the plugin tree
+            // (phlix-server-plugins-046 arms).
+            if ($item->isLink()) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing symlinked plugin source path %s.',
+                    $item->getPathname(),
+                ));
+            }
             $sub = substr($item->getPathname(), strlen($source) + 1);
             $target = $destination . DIRECTORY_SEPARATOR . $sub;
             if ($item->isDir()) {

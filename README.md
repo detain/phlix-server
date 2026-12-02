@@ -1311,7 +1311,11 @@ exported in the unit + env file). The 8 GiB LRU budget, the 3 h idle TTL and the
 free-space floor govern the chosen directory exactly like the temp default. An
 unusable value (relative, non-writable, or uncreatable) **aborts boot** with an
 actionable message (`SegmentCacheDirectory`) — never a silent fallback, because a
-quietly-broken cache is invisible until playback gets slow.
+quietly-broken cache is invisible until playback gets slow. The container surfaces
+carry the same law since S-server-once-28: every shipped compose file and the Helm
+chart set `PHLIX_SEGMENT_DIR` to a mounted path (`/var/phlix/data/hls` on the
+`phlix_data` volume / data PVC — see `docker/README.md` and `k8s/README.md`), and
+the chart arms `PHLIX_JOB_QUEUE_ROOT` there too.
 
 #### Storage paths
 

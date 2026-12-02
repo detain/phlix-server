@@ -79,6 +79,15 @@ ephemeral repo-relative `var/jobs`, and the server-only example's healthcheck
 carries `start_period: 90s` — a compose `healthcheck` block REPLACES the image
 `HEALTHCHECK` wholesale, silently dropping the Dockerfile's start period.
 
+Since S-server-once-28 every shipped compose file (the root `docker-compose.yml`
+and all three examples) also sets `PHLIX_SEGMENT_DIR=/var/phlix/data/hls`, so the
+HLS segment cache rides the same `phlix_data` volume instead of the container's
+temp dir — the docker analogue of the systemd unit's `PrivateTmp` lesson: a cache
+that dies with the container makes cold first-plays re-pay 3–6.6 s of inline
+transcoding, and the root compose now carries `PHLIX_JOB_QUEUE_ROOT` too. The
+Helm chart arms both variables on the data PVC with the same values
+(`config.segment_dir` / `config.job_queue_root` override only if the volume moves).
+
 ### Debugging and audit-log handling (ops notes)
 
 - Xdebug is not installed in the published images; there is nothing to

@@ -103,6 +103,17 @@ config:
   secret_key: "<set from: openssl rand -hex 64>"
   log_level: info
   hub_url: "https://hub.example.com"
+  # Durable cache/queue paths (S-server-once-28). The chart already sets working
+  # defaults — PHLIX_SEGMENT_DIR=/var/phlix/data/hls and PHLIX_JOB_QUEUE_ROOT=
+  # /var/phlix/data/jobs, both on the data PVC mounted at /var/phlix/data — so
+  # these keys only need setting when the data volume moves elsewhere. Leaving
+  # them unset puts the HLS segment cache and the five file-backed job queues in
+  # the ephemeral container layer (destroyed at every pod recreate). Size the
+  # data PVC for the cache budget too: the server caps the segment cache at
+  # 8 GiB (LRU + 3 h idle TTL), so persistence.data should comfortably exceed
+  # that plus queue and headroom — the example's 20 GiB does.
+  # segment_dir: "/var/phlix/data/hls"
+  # job_queue_root: "/var/phlix/data/jobs"
 
 # Connect to phlix-hub
 hub:

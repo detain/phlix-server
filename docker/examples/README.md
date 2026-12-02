@@ -29,6 +29,10 @@ Minimal setup for local-only access. Includes:
 - phlix-server container
 - MySQL 8.0 database
 - Persistent volumes for config, data, backups
+- `PHLIX_SEGMENT_DIR` + `PHLIX_JOB_QUEUE_ROOT` set on the `phlix_data` volume, so
+  the HLS segment cache and the file-backed job queues survive container
+  recreation (see `docker/README.md`; the systemd unit documents the same lesson
+  under `PrivateTmp`)
 
 ### Server + Hub (`server-hub/`)
 
@@ -179,7 +183,7 @@ All scenarios use a bridge network named `phlix_network` for container communica
 | Volume | Description |
 |--------|-------------|
 | `phlix_config` | Server configuration |
-| `phlix_data` | Server data files |
+| `phlix_data` | Server data files — carries the HLS segment cache (`PHLIX_SEGMENT_DIR`) and job queues (`PHLIX_JOB_QUEUE_ROOT`) so both survive recreation |
 | `phlix_backups` | Backup storage |
 | `phlix_logs` | Log files |
 | `media_library` | Media files (read-only) |

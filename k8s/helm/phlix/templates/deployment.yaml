@@ -100,6 +100,25 @@ spec:
               value: {{ .Values.config.log_level | quote }}
             - name: PHLIX_HUB_URL
               value: {{ default .Values.config.hub_url .Values.hub.url | quote }}
+            # S-server-once-28: durable cache/queue paths. Without these the HLS
+            # segment cache lands in sys_get_temp_dir()/phlix_hls and the five
+            # file-backed job queues (marker, media-asset, collection,
+            # metadata-write, similarity) land in the image's repo-relative
+            # var/jobs — both die with the container at every pod recreate, and in
+            # k8s an uncapped cache additionally pressures ephemeral-storage toward
+            # eviction. The systemd unit documents the same lesson under
+            # PrivateTmp (a wiped cache makes cold first-plays re-pay 3–6.6 s of
+            # inline transcoding); the compose examples carry the SH-024 queue
+            # leg. Both paths sit on the data PVC, mounted at /var/phlix/data
+            # unconditionally below. Defaults are the working values; override
+            # config.segment_dir / config.job_queue_root only if the data
+            # volume moves. (Go-template /* */ comments are deliberately NOT used
+            # here: their chomping splices the following `- name:` onto the
+            # previous line and breaks the render.)
+            - name: PHLIX_SEGMENT_DIR
+              value: {{ .Values.config.segment_dir | default "/var/phlix/data/hls" | quote }}
+            - name: PHLIX_JOB_QUEUE_ROOT
+              value: {{ .Values.config.job_queue_root | default "/var/phlix/data/jobs" | quote }}
             {{- /* R18 (task 8): PHLIX_HUB_ENROLLMENT_JWT removed — zero readers
               in PHP. The relay/heartbeat code loads the enrollment JWT from the
               file-written hub-enrollment.json (scripts/pair-with-hub.php ->

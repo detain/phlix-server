@@ -41,6 +41,14 @@ services:
       - PHLIX_DATABASE_NAME=phlix
       - PHLIX_DATABASE_USER=phlix
       - PHLIX_DATABASE_PASSWORD=phlix_secret
+      # S-server-once-28: HLS segment cache + the file-backed job queues on the
+      # phlix_data volume instead of the container layer. The unset default is
+      # sys_get_temp_dir()/phlix_hls (temp dir wiped at container recreate); the
+      # systemd unit documents the PrivateTmp variant of this lesson — every
+      # restart lost the whole cache and cold first-plays re-paid 3-6.6 s of
+      # inline transcoding. Both paths live under /var/phlix/data (mounted below).
+      - PHLIX_SEGMENT_DIR=/var/phlix/data/hls
+      - PHLIX_JOB_QUEUE_ROOT=/var/phlix/data/jobs
       # Dev stack: strict migrations OFF so a schema hiccup still boots the
       # app with the loud PHLIX-MIGRATION-FAILURE banner (images default to
       # strict; the hardened examples set =1 explicitly).

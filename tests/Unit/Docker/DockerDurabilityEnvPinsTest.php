@@ -37,7 +37,10 @@ use PHPUnit\Framework\Attributes\DataProvider;
  * process. Deleting (or commenting out) any pinned leg reddens exactly its
  * own test method; the 14 legs were each reverted individually in a /tmp
  * clone and convicted exactly one failure apiece (register
- * FIX-server-w17L3-round2.md pin matrix).
+ * FIX-server-w17L3-round2.md pin matrix). S-server-once-28 extended the set
+ * with the durable segment-cache and root-queue legs (compose x4, root
+ * queue-root, chart env x2) — each likewise revert-proven to convict exactly
+ * its own case.
  *
  * @since 1.4.0
  */
@@ -157,6 +160,88 @@ final class DockerDurabilityEnvPinsTest extends TestCase
         );
     }
 
+    /**
+     * S-server-once-28 legs — the chart/compose half of the segment-cache story.
+     * The SH-024 batch armed job queues on the examples but never PHLIX_SEGMENT_DIR
+     * anywhere, and the chart carried neither: the cache landed in the container's
+     * temp dir (the docker/k8s analogue of the systemd PrivateTmp wipe the unit
+     * documents — cold first-plays re-pay 3–6.6 s of inline transcoding, and in k8s
+     * an uncapped cache additionally pressures ephemeral storage toward eviction).
+     * These legs pin the posture in ALL FOUR shipped compose artifacts and in the
+     * chart deployment env, closing the enforcement-less-leg class this file exists
+     * to kill.
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function serverComposeArtifacts(): array
+    {
+        return [
+            'root-compose' => ['docker-compose.yml'],
+            'server-only' => ['docker/examples/server-only/docker-compose.yml'],
+            'server-hub' => ['docker/examples/server-hub/docker-compose.yml'],
+            'full-stack' => ['docker/examples/full-stack/docker-compose.yml'],
+        ];
+    }
+
+    /**
+     * @param string $file repo-relative artifact path
+     */
+    #[DataProvider('serverComposeArtifacts')]
+    public function testEveryServerComposeCarriesTheDurableSegmentCacheDir(string $file): void
+    {
+        $lines = self::directiveLines($file);
+
+        self::assertTrue(
+            self::anyMatches($lines, '/^- PHLIX_SEGMENT_DIR=\/var\/phlix\/data\/hls(\s|$)/'),
+            "$file must set PHLIX_SEGMENT_DIR=/var/phlix/data/hls on the server service: the "
+            . 'unset default is sys_get_temp_dir()/phlix_hls — inside the container layer, which '
+            . 'dies at recreate — while phlix_data:/var/phlix/data is the explicit volume that '
+            . 'makes the cache durable. The systemd unit documents the PrivateTmp variant of '
+            . 'this exact lesson; a container without this line re-pays it on every deploy.'
+        );
+    }
+
+    public function testRootComposeCarriesTheDurableJobQueueRoot(): void
+    {
+        $file = 'docker-compose.yml';
+        $lines = self::directiveLines($file);
+
+        self::assertTrue(
+            self::anyMatches($lines, '/^- PHLIX_JOB_QUEUE_ROOT=\/var\/phlix\/data\/jobs(\s|$)/'),
+            "$file must set PHLIX_JOB_QUEUE_ROOT=/var/phlix/data/jobs: the root compose mounts "
+            . 'phlix_data:/var/phlix/data but shipped without the queue root, so its five '
+            . 'file-backed queues died with the container — the SH-024 defect on the entrypoint '
+            . 'most users copy first (S-server-once-28).'
+        );
+    }
+
+    public function testTheHelmDeploymentCarriesTheDurableSegmentCacheDir(): void
+    {
+        $file = 'k8s/helm/phlix/templates/deployment.yaml';
+        $lines = self::directiveLines($file);
+
+        self::assertTrue(
+            self::anyMatches($lines, '/^- name: PHLIX_SEGMENT_DIR(\s|$)/'),
+            "$file must name PHLIX_SEGMENT_DIR in the server container env: pods mount the data "
+            . 'PVC at /var/phlix/data unconditionally, so omitting the env line parks the HLS '
+            . 'segment cache in the ephemeral container layer (wiped at every recreate; k8s also '
+            . 'counts it against ephemeral-storage pressure toward eviction).'
+        );
+    }
+
+    public function testTheHelmDeploymentCarriesTheDurableJobQueueRoot(): void
+    {
+        $file = 'k8s/helm/phlix/templates/deployment.yaml';
+        $lines = self::directiveLines($file);
+
+        self::assertTrue(
+            self::anyMatches($lines, '/^- name: PHLIX_JOB_QUEUE_ROOT(\s|$)/'),
+            "$file must name PHLIX_JOB_QUEUE_ROOT in the server container env: without it the "
+            . 'five file-backed job queues land in the image var/jobs — deleted on pod recreate, '
+            . 'losing in-flight marker/media-asset/collection/metadata-write/similarity jobs.'
+        );
+    }
+
     public function testTheServerOnlyComposeRestatesTheHealthStartPeriod(): void
     {
         $file = 'docker/examples/server-only/docker-compose.yml';
@@ -187,6 +272,8 @@ final class DockerDurabilityEnvPinsTest extends TestCase
             '  # - PHLIX_LOG_STDOUT=1 and - PHLIX_JOB_QUEUE_ROOT=/var/phlix/data/jobs',
             '# PHLIX_LOG_STDOUT: "1"',
             '# start_period: 90s',
+            '  # - PHLIX_SEGMENT_DIR=/var/phlix/data/hls quoting the compose leg',
+            '  # - name: PHLIX_SEGMENT_DIR and - name: PHLIX_JOB_QUEUE_ROOT quoting the chart legs',
         ]);
 
         foreach (self::allPinPatterns() as $name => $pattern) {
@@ -213,6 +300,9 @@ final class DockerDurabilityEnvPinsTest extends TestCase
             'compose-stdout' => '/^- PHLIX_LOG_STDOUT=1(\s|$)/',
             'compose-queue-root' => '/^- PHLIX_JOB_QUEUE_ROOT=\/var\/phlix\/data\/jobs(\s|$)/',
             'compose-start-period' => '/^start_period:\s*90s(\s|$)/',
+            'compose-segment-dir' => '/^- PHLIX_SEGMENT_DIR=\/var\/phlix\/data\/hls(\s|$)/',
+            'helm-segment-dir' => '/^- name: PHLIX_SEGMENT_DIR(\s|$)/',
+            'helm-queue-root' => '/^- name: PHLIX_JOB_QUEUE_ROOT(\s|$)/',
         ];
     }
 

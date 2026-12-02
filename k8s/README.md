@@ -133,6 +133,8 @@ documented default install was a guaranteed CrashLoopBackOff. Fixed
 | `ingress.enabled` | Enable ingress | `true` |
 | `config.database_password` | Database password | Required |
 | `config.secret_key` | Application secret | Required |
+| `config.segment_dir` | HLS segment cache dir (S-server-once-28; keep it on the data PVC — unset default lands in the ephemeral container temp dir) | `/var/phlix/data/hls` |
+| `config.job_queue_root` | Root for the five file-backed job queues (S-server-once-28; same durability law as `config.segment_dir`) | `/var/phlix/data/jobs` |
 | `persistence.enabled` | Enable persistence | `true` |
 
 ## Uninstalling

@@ -55,6 +55,7 @@ services:
       - PHLIX_LOG_LEVEL=info
       - PHLIX_LOG_STDOUT=1  # SH-024: app records reach `docker logs` (image ENV now also sets it; kept explicit)
       - PHLIX_JOB_QUEUE_ROOT=/var/phlix/data/jobs  # SH-024: transcode/metadata job queues under the phlix_data mount instead of the image layer's repo-relative var/jobs (ephemeral)
+      - PHLIX_SEGMENT_DIR=/var/phlix/data/hls  # S-server-once-28: persistent HLS segment cache on the phlix_data mount; the unset default is the container temp dir, destroyed at recreate (the systemd unit documents the same PrivateTmp wipe lesson — cold first-plays re-pay 3-6.6 s of inline transcoding without it)
       - PHLIX_MIGRATIONS_STRICT=1
     volumes:
       - phlix_config:/var/phlix/config

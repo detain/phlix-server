@@ -105,6 +105,11 @@ final class Plugin implements LifecycleInterface
 
     public function onDisable(): void
     {
+        // S-auth-09: the wrapper static cache holds live LdapRecord connections
+        // (and, since the key-identity fix, their credential digests). Dropping
+        // the plugin must drop them, or a re-enable with rotated credentials
+        // could still ride a cached connection created under the old identity.
+        LdapConnection::clearCache();
     }
 
     /**

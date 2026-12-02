@@ -82,4 +82,51 @@ final class LdapFilterEscapeTest extends TestCase
             $filter
         );
     }
+
+    /**
+     * S-auth-09 / auth-005: the member filter interpolates a DIRECTORY-SUPPLIED
+     * DN (from findUserDn), so a crafted DN used to be able to forge a group
+     * match and flip is_admin at login. Acceptance pin.
+     */
+    public function test_member_filter_escapes_the_acceptance_injection_dn(): void
+    {
+        $conn = $this->makeConnection();
+
+        $filter = $conn->buildMemberFilter('cn=a)(member=cn=x,dc=y');
+
+        // `(` and `)` become \28 / \29; `,` and `=` are NOT RFC 4515 filter
+        // metachars and pass through, so well-formed DNs stay readable.
+        self::assertSame('(member=cn=a\29\28member=cn=x,dc=y)', $filter);
+    }
+
+    public function test_member_filter_neutralises_admin_forge_payload(): void
+    {
+        $conn = $this->makeConnection();
+
+        // The original attack payload: open a union filter matching any member.
+        $filter = $conn->buildMemberFilter('cn=x)(|(member=*');
+
+        self::assertSame('(member=cn=x\29\28|\28member=\2a)', $filter);
+    }
+
+    public function test_member_filter_leaves_well_formed_dn_unchanged(): void
+    {
+        $conn = $this->makeConnection();
+
+        self::assertSame(
+            '(member=uid=alice,ou=people,dc=example,dc=com)',
+            $conn->buildMemberFilter('uid=alice,ou=people,dc=example,dc=com')
+        );
+    }
+
+    public function test_member_filter_escapes_backslash_and_null(): void
+    {
+        $conn = $this->makeConnection();
+
+        $filter = $conn->buildMemberFilter("cn=a\\b\x00,dc=x");
+
+        self::assertStringContainsString('\5c', $filter);
+        self::assertStringContainsString('\00', $filter);
+        self::assertStringNotContainsString("\x00", $filter);
+    }
 }

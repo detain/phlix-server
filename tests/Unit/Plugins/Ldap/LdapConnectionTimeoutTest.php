@@ -219,6 +219,88 @@ final class LdapConnectionTimeoutTest extends TestCase
         $this->assertLessThanOrEqual(30, LdapConnection::NETWORK_TIMEOUT_SECONDS);
     }
 
+    /**
+     * S-auth-09 / auth-046: the per-operation bounds above COMPOUND — the login
+     * path issues up to three operations — so authenticate() additionally shares
+     * ONE DEADLINE_SECONDS budget across them. A single operation's bound can
+     * never exceed the whole-path budget.
+     */
+    public function test_deadline_constant_bounds_the_whole_login_path(): void
+    {
+        $this->assertGreaterThan(0, LdapConnection::DEADLINE_SECONDS);
+        $this->assertLessThanOrEqual(30, LdapConnection::DEADLINE_SECONDS);
+        $this->assertGreaterThanOrEqual(
+            LdapConnection::NETWORK_TIMEOUT_SECONDS,
+            LdapConnection::DEADLINE_SECONDS,
+            'A connect bound larger than the path deadline could never be clamped by it.'
+        );
+        $this->assertGreaterThanOrEqual(
+            LdapConnection::OPERATION_TIMEOUT_SECONDS,
+            LdapConnection::DEADLINE_SECONDS,
+            'An operation bound larger than the path deadline could never be clamped by it.'
+        );
+    }
+
+    public function test_remaining_seconds_measures_the_deadline_monotonically(): void
+    {
+        $method = new ReflectionMethod(LdapConnection::class, 'remainingSeconds');
+
+        $future = hrtime(true) + 10_000_000_000;
+        $this->assertEqualsWithDelta(10.0, $method->invoke(null, $future), 0.5);
+
+        $spent = hrtime(true) - 1_000_000_000;
+        $this->assertLessThan(0.0, $method->invoke(null, $spent));
+    }
+
+    public function test_user_connection_timeouts_are_clamped_to_remaining_budget(): void
+    {
+        // 1.5 s remaining: both bounds must shrink to it (never raised above
+        // their constants, never left at the full constant while the deadline
+        // says otherwise).
+        $ldap = $this->makeConnection();
+
+        $method = new ReflectionMethod(LdapConnection::class, 'createUserConnection');
+        /** @var Connection $userConnection */
+        $userConnection = $method->invoke($ldap, 'uid=alice,dc=example,dc=com', 'user-secret', 1.5);
+
+        $this->assertSame(1.5, $userConnection->getConfiguration()->get('timeout'));
+        $this->assertSame(1.5, $this->optionsOf($userConnection)[LDAP_OPT_TIMEOUT]);
+    }
+
+    public function test_timeout_cap_never_raises_above_the_constants(): void
+    {
+        $ldap = $this->makeConnection();
+
+        $method = new ReflectionMethod(LdapConnection::class, 'createUserConnection');
+        /** @var Connection $userConnection */
+        $userConnection = $method->invoke($ldap, 'uid=alice,dc=example,dc=com', 'user-secret', 20.0);
+
+        // The clamped min may arrive as float 5.0 — the law is that it never
+        // exceeds the constants (the int exactness of the UNCAPTED path is
+        // pinned by test_per_user_bind_connection_carries_both_bounds).
+        $this->assertEquals(
+            LdapConnection::NETWORK_TIMEOUT_SECONDS,
+            $userConnection->getConfiguration()->get('timeout')
+        );
+        $this->assertEquals(
+            LdapConnection::OPERATION_TIMEOUT_SECONDS,
+            $this->optionsOf($userConnection)[LDAP_OPT_TIMEOUT]
+        );
+    }
+
+    public function test_authenticate_reports_honest_false_on_an_unreachable_directory(): void
+    {
+        // Verdict contract (auth-034 shape law): failure must surface as
+        // `false`, never as a thrown exception. ldap.timeout.test does not
+        // resolve, so the DN search fails and the call must short-circuit to
+        // false. (Elapsed time is deliberately NOT asserted: glibc resolver
+        // behaviour is host-bound; the deadline itself is pinned
+        // deterministically by the constant/remaining/clamp tests here.)
+        $ldap = $this->makeConnection();
+
+        $this->assertFalse($ldap->authenticate('alice', 'pw'));
+    }
+
     #[Group('slow')]
     public function test_a_peer_that_never_answers_consumes_the_operation_bound(): void
     {

@@ -273,11 +273,14 @@ final class SharedDelegationCensusTest extends TestCase
      *    forward sites without rotating these denominators (precedent
      *    6ad8f203); WriteResult 19 to 20 - Access/StreamSessionService.php
      *    forwards wroteNothing() (auth-21 4f80b690) un-carried; the census
-     *    import walker now skips class-body trait adaptation consciously
-     *    (auth-14 2ae6bdef) while group-use conviction is preserved for
-     *    backslash-terminated prefixes.
+     *    import walker skips the landed class-body trait adaptation
+     *    consciously (auth-14 2ae6bdef) while r3 convicted EVERY group-use
+     *    shape at the brace by lexer-position discriminator - the r2
+     *    "backslash-terminated prefix" premise is false to the PHP 8
+     *    lexer (a name token never ends with '\'), which had left the
+     *    group-use fail arm dead code.
      *
-     * Total 179 sites / 86 family-carrier rows (70 distinct files) + 1
+     * Total 179 sites / 87 family-carrier rows (71 distinct files) + 1
      * collaborator-carrier row (V059 shape N: TxLease @ PhlixMySQLConnection).
      * Re-pin from measured red only.
      *
@@ -1573,16 +1576,26 @@ final class SharedDelegationCensusTest extends TestCase
             if ($tokens[$j] === '(') {
                 continue; // closure use-binding, not an import
             }
-            // CARRY [S-metadata-11, S-server-auth-14]: a class-body trait
-            // adaptation ('use PluginDbSettings { saveSettings as
-            // persistSettings; }', src/Plugins/Oidc/Plugin.php:38 as landed
-            // in 2ae6bdef) reads to this walker like a group use. Genuine
-            // group imports always carry a trailing-backslash prefix token
-            // immediately before '{'; a trait adaptation carries a plain
-            // name. Fail loudly only for the former; skip the adaptation
-            // body for the latter (namespaced shared traits would still be
-            // collected before their '{' by the qualified-name branch).
+            // CARRY [S-metadata-11, S-server-auth-14] + r3 conviction: a
+            // class-body trait adaptation ('use PluginDbSettings {
+            // saveSettings as persistSettings; }', src/Plugins/Oidc/
+            // Plugin.php:38 as landed in 2ae6bdef) reads to this walker
+            // like a group use. The PHP 8 lexer NEVER ends a name token
+            // with a backslash ('use A\B\{C};' lexes T_NAME_QUALIFIED
+            // 'A\B' + T_NS_SEPARATOR + '{'), so the r2 trailing-backslash
+            // premise made the brace fail arm dead code and a real
+            // delegation behind 'use Phlix\Shared\{Database\UpsertSyntax};'
+            // ran the entire census GREEN (r3 Probe B). The honest
+            // discriminator: the landed adaptation shape is a single
+            // UNQUALIFIED T_STRING name directly before '{' with no
+            // T_NS_SEPARATOR token in between; every group use reaches '{'
+            // after a qualified prefix or a name + separator. Fail loudly
+            // at '{' for every other shape — a namespaced trait
+            // adaptation ('use Phlix\Shared\...\Trait {') is convicted
+            // too and extends this walker consciously when it ever lands.
             $prevName = null;
+            $prevNameIsPlain = false;
+            $separatorSinceName = false;
             for ($k = $j; $k < $count; $k++) {
                 $u = $tokens[$k];
                 if (\is_string($u)) {
@@ -1590,7 +1603,7 @@ final class SharedDelegationCensusTest extends TestCase
                         break;
                     }
                     if ($u === '{') {
-                        if ($prevName !== null && \str_ends_with($prevName, '\\')) {
+                        if (!($prevName !== null && $prevNameIsPlain && !$separatorSinceName)) {
                             $this->fail(
                                 'Group use detected in ' . $relative . ' — extend the census import'
                                 . ' walker consciously; a silently missed import breaks the'
@@ -1601,8 +1614,14 @@ final class SharedDelegationCensusTest extends TestCase
                     }
                     continue;
                 }
+                if ($u[0] === T_NS_SEPARATOR) {
+                    $separatorSinceName = true;
+                    continue;
+                }
                 if (\in_array($u[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
                     $prevName = $u[1];
+                    $prevNameIsPlain = $u[0] === T_STRING;
+                    $separatorSinceName = false;
                 }
                 if (\in_array($u[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
                     $name = ltrim($u[1], '\\');

@@ -43,7 +43,8 @@ use Workerman\Timer;
  *
  * 1. Subscribes in the worker that DISPATCHES the events (the `library-scan`
  *    managed worker — see `start.php`). The handlers do NO I/O: they record the
- *    library id in a small bounded set and return.
+ *    library id in a small bounded set and return. A scan that changed nothing
+ *    (all-zero item deltas) is inert — no revision bump, no enqueue.
  * 2. A re-arming {@see Timer}, armed LAZILY on the first enqueue, drains ONE
  *    library per tick and runs {@see SmartPlaylistRefreshHandler::refreshLibrary()}.
  *    The timer is boot-safe: guarded by `class_exists(Timer)` + try/catch, so it
@@ -73,6 +74,10 @@ use Workerman\Timer;
  * `smart_playlists`, then one indexed `collections` lookup PER PLAYLIST, because
  * {@see SmartPlaylistRefreshHandler::refreshLibrary()} can only rule a link out
  * by querying for it (measured: 5 playlists with zero links issue 6 queries).
+ * The change-fingerprint gate (phlix-server-library-034) floors this at 1 for
+ * repeat drains of an unchanged library: the per-playlist lookups — and the
+ * collection walks behind them — run only when a playlist definition or the
+ * library's content revision actually moved.
  * The ceiling is what the deferral guards, and the subscriber cannot know which
  * case it is holding until it has done the work.
  *
@@ -160,11 +165,21 @@ final class SmartPlaylistRefreshSubscriber
     /**
      * Handle the end of a library scan: enqueue only, never refresh inline.
      *
+     * A scan whose deltas are all zero changed nothing on disk (phlix-server-
+     * library-034), so it neither bumps the handler's content revision nor
+     * enqueues collection work — linked collections stay correctly stale
+     * until a scan that actually adds/updates/removes an item.
+     *
      * @param LibraryScanCompleted $event Completed-scan event.
      * @return void
      */
     public function onLibraryScanCompleted(LibraryScanCompleted $event): void
     {
+        if ($event->itemsAdded + $event->itemsUpdated + $event->itemsRemoved === 0) {
+            return;
+        }
+
+        $this->handler->invalidateLibrary($event->libraryId);
         $this->enqueue($event->libraryId);
     }
 
@@ -176,6 +191,7 @@ final class SmartPlaylistRefreshSubscriber
      */
     public function onLibraryUpdated(LibraryUpdated $event): void
     {
+        $this->handler->invalidateLibrary($event->libraryId);
         $this->enqueue($event->libraryId);
     }
 

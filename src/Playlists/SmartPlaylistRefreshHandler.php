@@ -40,6 +40,38 @@ use Phlix\Common\Events\ListenerRegistry;
 final class SmartPlaylistRefreshHandler
 {
     /**
+     * Bound for the fingerprint map: one entry per smart playlist id ever
+     * seen by this resident worker instance. Overflow clears the map — the
+     * cost of a clear is one full re-evaluation round (fail-open for
+     * correctness, fail-closed for memory), mirroring the subscriber's
+     * bounded pending set.
+     */
+    private const MAX_TRACKED_PLAYLISTS = 10_000;
+
+    /**
+     * Bound for the per-library revision map (distinct libraries per worker);
+     * overflow clears BOTH maps so no stale revision can strand a fingerprint
+     * comparison.
+     */
+    private const MAX_TRACKED_LIBRARIES = 1_024;
+
+    /**
+     * Last-evaluated change fingerprint per smart playlist id.
+     *
+     * @var array<string, array{fp: string, rev: int}>
+     */
+    private array $playlistStates = [];
+
+    /**
+     * Content-change revision per library id, bumped by
+     * {@see self::invalidateLibrary()} — the counter that makes "nothing
+     * changed since the last refresh" decidable without any DB read.
+     *
+     * @var array<string, int>
+     */
+    private array $libraryRevisions = [];
+
+    /**
      * ⚠ Takes NO {@see SmartPlaylistEngine}, deliberately. Evaluating the rules
      * here would be a discarded full-library walk per playlist — see
      * {@see self::refreshLibrary()}; the evaluation that matters happens inside
@@ -69,7 +101,33 @@ final class SmartPlaylistRefreshHandler
      */
     public function onLibraryUpdated(LibraryUpdated $event): void
     {
+        // A folder-watch update IS a content change: bump the revision so the
+        // fingerprint gate below never silences this refresh.
+        $this->invalidateLibrary($event->libraryId);
         $this->refreshLibrary($event->libraryId);
+    }
+
+    /**
+     * Record that a library's content changed: bump its revision so linked
+     * collections are re-evaluated on the next refresh even when every smart
+     * playlist row (rules, limit, sort) is byte-identical.
+     *
+     * Pure in-memory bookkeeping — safe on the event dispatch stack.
+     *
+     * @param string $libraryId Library whose content changed.
+     * @return void
+     */
+    public function invalidateLibrary(string $libraryId): void
+    {
+        if (
+            !array_key_exists($libraryId, $this->libraryRevisions)
+            && count($this->libraryRevisions) >= self::MAX_TRACKED_LIBRARIES
+        ) {
+            $this->libraryRevisions = [];
+            $this->playlistStates = [];
+        }
+
+        $this->libraryRevisions[$libraryId] = ($this->libraryRevisions[$libraryId] ?? 0) + 1;
     }
 
     /**
@@ -93,6 +151,14 @@ final class SmartPlaylistRefreshHandler
      * — it is driven off a timer by {@see SmartPlaylistRefreshSubscriber}, in
      * the library-scan worker only.
      *
+     * The listing and the per-playlist lookups are now gated (phlix-server-
+     * library-034): a playlist whose definition fingerprint and whose
+     * library's content revision both match the last evaluation is skipped
+     * outright, so a re-drain of an unchanged library costs only the one
+     * `smart_playlists` `SELECT` — no per-playlist `collections` lookup, no
+     * collection walk. The FIRST evaluation of a playlist is always cold, so
+     * the `1 + N` floor above still prices the first drain after any change.
+     *
      * @param string $libraryId Library UUID whose smart collections are stale.
      * @return void
      *
@@ -100,6 +166,7 @@ final class SmartPlaylistRefreshHandler
      */
     public function refreshLibrary(string $libraryId): void
     {
+        $revision = $this->libraryRevisions[$libraryId] ?? 0;
         $playlists = $this->repo->findByLibraryId($libraryId);
 
         foreach ($playlists as $playlist) {
@@ -109,7 +176,25 @@ final class SmartPlaylistRefreshHandler
             // (CollectionManager:218) before writing the membership diff — so an
             // evaluation here would be a discarded full-library walk per
             // playlist, on the library-scan worker's event loop.
+            $fingerprint = sha1(
+                $playlist->rulesJson . '|' . $playlist->limit . '|'
+                . $playlist->sortBy . '|' . ($playlist->sortDesc ? '1' : '0') . '|'
+                . $playlist->updatedAt->format('c')
+            );
+            $state = $this->playlistStates[$playlist->id] ?? null;
+            if ($state !== null && $state['fp'] === $fingerprint && $state['rev'] === $revision) {
+                continue;
+            }
+
             $this->refreshCollectionsForPlaylist($playlist->id);
+
+            if (
+                !array_key_exists($playlist->id, $this->playlistStates)
+                && count($this->playlistStates) >= self::MAX_TRACKED_PLAYLISTS
+            ) {
+                $this->playlistStates = [];
+            }
+            $this->playlistStates[$playlist->id] = ['fp' => $fingerprint, 'rev' => $revision];
         }
     }
 

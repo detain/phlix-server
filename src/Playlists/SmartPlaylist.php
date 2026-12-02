@@ -26,7 +26,9 @@ final class SmartPlaylist
      * @param string $name Display name
      * @param string $libraryId Associated library UUID
      * @param string $rulesJson JSON DSL rules
-     * @param int $limit Maximum items (0 = unlimited)
+     * @param int $limit Maximum items (0 = use the engine's bounded scan default,
+     *     {@see SmartPlaylistEngine::DEFAULT_SCAN_LIMIT}; the scan path never
+     *     materialises the whole library)
      * @param string $sortBy Sort field ('addedAt', 'random', etc.)
      * @param bool $sortDesc Sort descending
      * @param \DateTimeImmutable $createdAt Creation timestamp

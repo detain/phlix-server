@@ -202,7 +202,10 @@ class SmartPlaylistEngineTest extends TestCase
 
         $result = $this->engine->evaluateOnScan([], self::LIBRARY_ID, 0, 'addedAt', true);
 
-        $this->assertCount(1500, $result);
+        // phlix-server-library-007: a limit <= 0 scan no longer materialises
+        // the whole library — it falls back to the engine's bounded default,
+        // so of the 1500 hydrated rows only DEFAULT_SCAN_LIMIT survive.
+        $this->assertCount(SmartPlaylistEngine::DEFAULT_SCAN_LIMIT, $result);
     }
 
     public function testEvaluateOnScanWithEmptyLibraryReturnsEmptyArray(): void
@@ -359,7 +362,7 @@ class SmartPlaylistEngineTest extends TestCase
         $this->assertSame('genre', $decoded['rules'][0]['field']);
     }
 
-    public function testEvaluateOnScanWithLargeDataset10500Items(): void
+    public function testEvaluateOnScanWithNoLimitIsBoundedToDefaultScanLimit(): void
     {
         // Simulate 21 batches of 500 items each = 10,500 items total
         // This tests the memory-safe batched reading mechanism
@@ -380,7 +383,11 @@ class SmartPlaylistEngineTest extends TestCase
 
         $result = $this->engine->evaluateOnScan([], self::LIBRARY_ID, 0, 'addedAt', true);
 
-        $this->assertCount(10500, $result);
+        // phlix-server-library-007: this used to assert the full 10,500 rows —
+        // the unbounded `limit <= 0` materialisation is gone by design. The
+        // generator still walks every batch (bounded hydration per page), but
+        // the top-k buffer holds at most DEFAULT_SCAN_LIMIT results.
+        $this->assertCount(SmartPlaylistEngine::DEFAULT_SCAN_LIMIT, $result);
     }
 
     public function testEvaluateOnScanWithLargeDatasetAndLimitReturnsCorrectCount(): void
@@ -672,5 +679,214 @@ class SmartPlaylistEngineTest extends TestCase
         $result = $engine->evaluateOnScan([], self::LIBRARY_ID, $limit, 'sortField', $desc);
 
         return array_map(static fn(array $item): string => (string)$item['id'], $result);
+    }
+
+    /**
+     * phlix-server-library-002 regression: the exact fuzz document that used to
+     * re-feed itself into the not-branch forever (SIGSEGV, exit 139) must now
+     * surface as a fail-closed validation error on the evaluation stack.
+     */
+    public function testEvaluateRejectsNotGroupWithoutRules(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Smart playlist not-group requires a rules list.');
+
+        $this->engine->evaluate(
+            ['logic' => 'not', 'rules' => [['logic' => 'not']]],
+            [$this->createItem(1)]
+        );
+    }
+
+    /**
+     * The same malformed child one level deeper (inside an AND group) is just
+     * as fatal — the guard must bite during the recursive build, not only at
+     * the root.
+     */
+    public function testEvaluateRejectsNestedNotGroupWithoutRules(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Smart playlist not-group requires a rules list.');
+
+        $this->engine->evaluate(
+            ['logic' => 'and', 'rules' => [
+                ['logic' => 'not', 'rules' => [['logic' => 'or']]],
+            ]],
+            [$this->createItem(1)]
+        );
+    }
+
+    /**
+     * A `not` wrapping a bare leaf rule stays LEGAL: it is the legacy
+     * single-rule form and the shape {@see SmartPlaylistEngine::nodeToDsl()}
+     * round-trips. The -002 guard must not widen into rejecting it.
+     */
+    public function testEvaluateAcceptsNotOverBareLeafRule(): void
+    {
+        $item = ['id' => 'a', 'metadata' => ['actors' => ['tom hanks']]];
+
+        $result = $this->engine->evaluate(
+            ['logic' => 'not', 'rules' => [
+                ['field' => 'actors', 'op' => 'contains', 'value' => 'Tom'],
+            ]],
+            [$item]
+        );
+
+        // Case-sensitive PHP `contains` misses 'tom hanks', so the NOT matches.
+        $this->assertCount(1, $result);
+    }
+
+    /**
+     * phlix-server-library-002 companion: unbounded nesting depth is the same
+     * stack-overflow class — an over-deep document throws instead of
+     * crashing the worker.
+     */
+    public function testEvaluateRejectsRulesBeyondMaximumNestingDepth(): void
+    {
+        $node = ['field' => 'sortField', 'op' => 'gt', 'value' => 0];
+        for ($level = 0; $level < 70; $level++) {
+            $node = ['logic' => 'and', 'rules' => [$node]];
+        }
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Smart playlist rules exceed the maximum nesting depth.');
+
+        $this->engine->evaluate($node, [$this->createItem(1)]);
+    }
+
+    /**
+     * phlix-server-library-007: a pure AND chain of pushdown-safe leaves runs
+     * through ItemRepository::queryWithSmartRules instead of walking the
+     * library. The SQL arms are case-INSENSITIVE supersets, so the engine must
+     * re-narrow the complete candidate page with its own case-SENSITIVE PHP
+     * semantics — 'tom hanks' matched by SQL may not survive.
+     */
+    public function testEvaluateOnScanPushesActorContainsToSqlAndReFiltersInPhp(): void
+    {
+        $matchCase = ['id' => 'a', 'metadata' => ['actors' => ['Tom Hanks']]];
+        $sqlOnly = ['id' => 'b', 'metadata' => ['actors' => ['tom hanks']]];
+        $scalarMatch = ['id' => 'c', 'metadata' => ['actors' => 'Tom Hanks']];
+
+        $this->itemRepository
+            ->expects($this->once())
+            ->method('queryWithSmartRules')
+            ->with(
+                $this->equalTo([['type' => 'actor', 'value' => 'Tom']]),
+                $this->equalTo([]),
+                self::LIBRARY_ID
+            )
+            ->willReturn([
+                'items' => [$matchCase, $sqlOnly, $scalarMatch],
+                'total' => 3,
+                'limit' => 100,
+                'offset' => 0,
+            ]);
+
+        // The bounded walk must not happen at all on a complete SQL page.
+        $this->itemRepository
+            ->expects($this->never())
+            ->method('getByLibrary');
+
+        $result = $this->engine->evaluateOnScan(
+            ['logic' => 'and', 'rules' => [
+                ['field' => 'actors', 'op' => 'contains', 'value' => 'Tom'],
+            ]],
+            self::LIBRARY_ID,
+            0,
+            'addedAt',
+            true
+        );
+
+        $this->assertSame(['a', 'c'], array_map(static fn(array $i): string => (string) $i['id'], $result));
+    }
+
+    /**
+     * An INCOMPLETE SQL page (total beyond the fetched page) proves nothing
+     * about ordering or membership — the engine must fall back to the bounded
+     * generator walk instead of trusting a clipped result.
+     */
+    public function testEvaluateOnScanFallsBackToWalkWhenSqlPageIsIncomplete(): void
+    {
+        $matchCase = ['id' => 'a', 'metadata' => ['actors' => ['Tom Hanks'], 'addedAt' => 1]];
+
+        $this->itemRepository
+            ->expects($this->once())
+            ->method('queryWithSmartRules')
+            ->willReturn([
+                'items' => [$matchCase],
+                'total' => 2, // more rows exist than the page carried
+                'limit' => 100,
+                'offset' => 0,
+            ]);
+
+        $this->itemRepository
+            ->method('getByLibrary')
+            ->willReturn([]); // walk finds nothing new in the mock — fallback happened
+
+        $result = $this->engine->evaluateOnScan(
+            ['logic' => 'and', 'rules' => [
+                ['field' => 'actors', 'op' => 'contains', 'value' => 'Tom'],
+            ]],
+            self::LIBRARY_ID,
+            10,
+            'addedAt',
+            true
+        );
+
+        $this->assertCount(0, $result);
+    }
+
+    /**
+     * Rules outside the proven-superset vocabulary (fields the SQL builders
+     * read from a different source, or operators like notEquals that SQL
+     * cannot express here) must NEVER hit queryWithSmartRules — full stop.
+     */
+    public function testEvaluateOnScanNeverPushesNonVocabularyRules(): void
+    {
+        $this->itemRepository
+            ->expects($this->never())
+            ->method('queryWithSmartRules');
+
+        $this->itemRepository
+            ->method('getByLibrary')
+            ->willReturn([]);
+
+        $result = $this->engine->evaluateOnScan(
+            ['logic' => 'and', 'rules' => [
+                ['field' => 'genres', 'op' => 'notEquals', 'value' => 'Drama'],
+            ]],
+            self::LIBRARY_ID,
+            10,
+            'addedAt',
+            true
+        );
+
+        $this->assertCount(0, $result);
+    }
+
+    /**
+     * An OR root cannot be expressed by the AND-only vocabulary either —
+     * same never-push law, asserted on the grouping instead of the leaf.
+     */
+    public function testEvaluateOnScanNeverPushesOrGroups(): void
+    {
+        $this->itemRepository
+            ->expects($this->never())
+            ->method('queryWithSmartRules');
+
+        $this->itemRepository
+            ->method('getByLibrary')
+            ->willReturn([]);
+
+        $result = $this->engine->evaluateOnScan(
+            ['logic' => 'or', 'rules' => [
+                ['field' => 'actors', 'op' => 'contains', 'value' => 'Tom'],
+            ]],
+            self::LIBRARY_ID,
+            10,
+            'addedAt',
+            true
+        );
+
+        $this->assertCount(0, $result);
     }
 }

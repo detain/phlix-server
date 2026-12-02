@@ -454,4 +454,99 @@ final class SmartPlaylistRefreshSubscriberTest extends TestCase
 
         $this->assertSame(0, $sub->pendingCount());
     }
+
+    /**
+     * phlix-server-library-034: a scan that changed NOTHING (all-zero item
+     * deltas) carries no signal for the smart collections — enqueuing it buys
+     * a full 1+N re-evaluation for free. Such completions must stay inert.
+     */
+    public function test_a_zero_delta_scan_stays_inert(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->never())->method('query');
+
+        $manager = $this->createMock(CollectionManager::class);
+        $manager->expects($this->never())->method('refreshSmartCollection');
+
+        $sub = $this->subscriber($db, $manager, new CollectionRepository($db));
+
+        $sub->onLibraryScanCompleted(new LibraryScanCompleted('lib-123', 0, 0, 0, 5));
+
+        $this->assertSame(0, $sub->pendingCount(), 'an unchanged scan must not enqueue work');
+    }
+
+    /**
+     * …but a delta on the OTHER counters still counts as a change: updated or
+     * removed items move rule results exactly like added ones.
+     */
+    public function test_updated_or_removed_deltas_still_enqueue(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->never())->method('query');
+
+        $sub = $this->subscriber($db);
+
+        $sub->onLibraryScanCompleted(new LibraryScanCompleted('lib-123', 0, 1, 0, 5));
+        $this->assertSame(1, $sub->pendingCount(), 'an updated-only delta must enqueue');
+
+        $sub->onLibraryScanCompleted(new LibraryScanCompleted('lib-456', 0, 0, 2, 5));
+        $this->assertSame(2, $sub->pendingCount(), 'a removed-only delta must enqueue');
+    }
+
+    /**
+     * phlix-server-library-034, handler side: repeated refreshes of the same
+     * library with the SAME playlist definitions and NO intervening change
+     * must skip the per-playlist collection work — the listing SELECT stays
+     * (it is the change detector) while the N link lookups and every
+     * collection re-evaluation collapse. An invalidation re-opens the gate.
+     */
+    public function test_repeated_refresh_of_an_unchanged_library_skips_the_collection_work(): void
+    {
+        /** @var list<string> $sqls */
+        $sqls = [];
+
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            /**
+             * @param array<int, mixed>|null $params
+             * @return array<int, array<string, mixed>>
+             */
+            function (string $sql, ?array $params = null) use (&$sqls): array {
+                $sqls[] = $sql;
+
+                if (str_contains($sql, 'FROM smart_playlists')) {
+                    return $this->playlistRows();
+                }
+                if (str_contains($sql, 'FROM collections')) {
+                    return $this->collectionRows();
+                }
+
+                return [];
+            }
+        );
+
+        $manager = $this->createMock(CollectionManager::class);
+        // Cold refresh evaluates, warm repeat is gated out, invalidation
+        // re-opens the gate — two collection refreshes, never three.
+        $manager->expects($this->exactly(2))
+            ->method('refreshSmartCollection')
+            ->with('col-1');
+
+        $handler = new SmartPlaylistRefreshHandler(
+            new SmartPlaylistRepository($db),
+            new ListenerRegistry(),
+            $manager,
+            new CollectionRepository($db)
+        );
+
+        $handler->refreshLibrary('lib-123'); // cold: listing + link lookup
+        $this->assertCount(2, $sqls);
+
+        $handler->refreshLibrary('lib-123'); // unchanged: listing only
+        $this->assertCount(3, $sqls, 'an unchanged repeat must skip the collections lookup');
+
+        $handler->invalidateLibrary('lib-123');
+        $handler->refreshLibrary('lib-123'); // bumped revision: full evaluation again
+        $this->assertCount(5, $sqls);
+    }
 }

@@ -23,6 +23,23 @@ use Phlix\Media\Library\ItemRepository;
  */
 class SmartPlaylistEngine
 {
+    /**
+     * Default cap for {@see self::evaluateOnScan()} when a caller supplies no
+     * positive limit (phlix-server-library-007). Before this cap a limit of
+     * {@code 0} meant "materialise the whole library" — every stored smart
+     * playlist defaults to limit 0, so each post-scan refresh hydrated every
+     * row of the library. Values {@code <= 0} now fall back to this bound.
+     */
+    public const DEFAULT_SCAN_LIMIT = 1000;
+
+    /**
+     * Hard ceiling on DSL group nesting for {@see self::buildNodeFromDsl()}.
+     * A malformed rules document must surface as a validation error, not as
+     * an unbounded recursion that overruns the stack (SIGSEGV) on a resident
+     * worker (phlix-server-library-002).
+     */
+    private const MAX_RULE_DEPTH = 64;
+
     public function __construct(
         private readonly ItemRepository $itemRepository,
     ) {
@@ -91,19 +108,42 @@ class SmartPlaylistEngine
     /**
      * Recursively builds a RuleNode from DSL structure.
      *
+     * Fail-closed on malformed input (phlix-server-library-002): a `not`
+     * whose child is GROUP-shaped (carries a `logic` key) but has no `rules`
+     * list previously re-fed the identical one-element array into this same
+     * branch forever — a stack-overflow (exit 139) on any worker that
+     * evaluates stored rules. Such a document now throws an
+     * {@see \InvalidArgumentException}; the same fuzz class caught by
+     * depth: nesting beyond {@see self::MAX_RULE_DEPTH} throws too. A `not`
+     * wrapping a bare leaf rule stays legal (the legacy single-rule form,
+     * also what {@see self::nodeToDsl()} round-trips).
+     *
      * @param string $logic 'and' | 'or' | 'not'
      * @param array<array<string, mixed>> $rules Array of rule/group definitions
+     * @param int $depth Current nesting level (root call passes 0)
      * @return RuleNode Built rule node tree
+     * @throws \InvalidArgumentException On a malformed or over-deep rules document.
      */
-    private function buildNodeFromDsl(string $logic, array $rules): RuleNode
+    private function buildNodeFromDsl(string $logic, array $rules, int $depth = 0): RuleNode
     {
+        if ($depth > self::MAX_RULE_DEPTH) {
+            throw new \InvalidArgumentException(
+                'Smart playlist rules exceed the maximum nesting depth.'
+            );
+        }
+
         if ($logic === 'not') {
             $firstRule = $rules[0] ?? [];
+            if (is_string($firstRule['logic'] ?? null) && !isset($firstRule['rules'])) {
+                throw new \InvalidArgumentException(
+                    'Smart playlist not-group requires a rules list.'
+                );
+            }
             $childLogic = is_string($firstRule['logic'] ?? null) ? $firstRule['logic'] : 'and';
             $childRules = isset($firstRule['rules'])
                 ? self::normaliseRuleList($firstRule['rules'])
                 : [$firstRule];
-            $child = $this->buildNodeFromDsl($childLogic, $childRules);
+            $child = $this->buildNodeFromDsl($childLogic, $childRules, $depth + 1);
             return new RuleNode(
                 type: RuleNode::TYPE_NOT,
                 children: [$child],
@@ -116,7 +156,8 @@ class SmartPlaylistEngine
                 // Nested group
                 $children[] = $this->buildNodeFromDsl(
                     $rule['logic'],
-                    self::normaliseRuleList($rule['rules'] ?? null)
+                    self::normaliseRuleList($rule['rules'] ?? null),
+                    $depth + 1
                 );
             } else {
                 // Leaf rule
@@ -412,15 +453,22 @@ class SmartPlaylistEngine
     }
 
     /**
-     * Fetches all items for a library and evaluates rules against them.
+     * Fetches items for a library and evaluates rules against them.
      *
-     * Uses a generator pattern to avoid memory explosion with large libraries.
-     * For sorted results with a limit, uses heap-based top-k selection to only
-     * keep the best K items in memory.
+     * Every path is bounded (phlix-server-library-007): a non-positive
+     * `$limit` now falls back to {@see self::DEFAULT_SCAN_LIMIT} instead of
+     * materialising the whole library. Sorted queries stream through
+     * top-K selection, random ones through reservoir sampling, and AND
+     * chains of SQL-pushable leaves (`actors`/`directors` contains) ride
+     * {@see \Phlix\Media\Library\ItemRepository::queryWithSmartRules()} as a
+     * prefilter when its pushdown-superset comes back complete (total fits
+     * the fetched page) — the PHP re-filter keeps the exact case-sensitive
+     * {@see RuleOperators} semantics. Operators the collections vocabulary
+     * cannot express with a provable superset stay on the bounded PHP walk.
      *
      * @param array<string, mixed> $rules Decoded JSON DSL (root group)
      * @param string $libraryId Library to fetch items from
-     * @param int $limit Maximum items to return (0 = unlimited)
+     * @param int $limit Maximum items to return (values <= 0 use {@see self::DEFAULT_SCAN_LIMIT})
      * @param string $sortBy Sort field ('addedAt', 'random', etc.)
      * @param bool $sortDesc Sort descending
      * @return array<int, array<string, mixed>> Filtered media items
@@ -435,33 +483,143 @@ class SmartPlaylistEngine
         bool $sortDesc = true
     ): array {
         $root = empty($rules) ? null : $this->buildFromDsl($rules);
+        $effectiveLimit = $limit > 0 ? $limit : self::DEFAULT_SCAN_LIMIT;
+
+        // SQL pushdown prefilter for pure AND chains of pushable leaves: the
+        // collections vocabulary matches a superset of the PHP semantics, so
+        // when its total fits one fetched page we hold the COMPLETE superset
+        // and PHP narrows it exactly. An incomplete page falls through to
+        // the walk rather than trusting a clipped SQL order (ItemRepository
+        // sorts by title, not by the playlist comparator).
+        if ($root !== null && $sortBy !== 'random') {
+            $pushed = $this->pushdownCandidates($root, $libraryId);
+            if ($pushed !== null) {
+                return $this->boundedResult($root, $pushed, $sortBy, $sortDesc, $effectiveLimit);
+            }
+        }
 
         // Fast path: no rules, no sorting needed, just return items up to limit
-        if ($root === null && $sortBy === 'random' && $limit > 0) {
-            return $this->collectRandomItemsWithLimit($libraryId, $limit);
+        if ($root === null && $sortBy === 'random') {
+            return $this->collectRandomItemsWithLimit($libraryId, $effectiveLimit);
         }
 
-        // For random sort with limit, use reservoir sampling
-        if ($sortBy === 'random' && $limit > 0) {
-            return $this->collectRandomItemsWithLimit($libraryId, $limit, function (array $item) use ($root): bool {
-                return $root === null || $this->evaluateNode($root, $item);
-            });
+        // For random sort, use reservoir sampling
+        if ($sortBy === 'random') {
+            return $this->collectRandomItemsWithLimit(
+                $libraryId,
+                $effectiveLimit,
+                function (array $item) use ($root): bool {
+                    return $root === null || $this->evaluateNode($root, $item);
+                }
+            );
         }
 
-        // For sorted results with a limit, use bounded top-k selection (M4)
-        if ($sortBy !== 'random' && $limit > 0) {
-            return $this->collectTopKSortedItems($libraryId, $limit, $sortBy, $sortDesc, $root);
+        // Sorted results: bounded top-k selection (M4). With the default cap
+        // this is exhaustive — the old unbounded `limit <= 0` fall-through
+        // that materialised every row is gone by design.
+        return $this->collectTopKSortedItems($libraryId, $effectiveLimit, $sortBy, $sortDesc, $root);
+    }
+
+    /**
+     * Maps a pure AND-chain of pushdown-safe leaves onto SQL descriptors and
+     * runs them, returning the candidates only when the SQL superset came
+     * back COMPLETE (its total fits the fetched page).
+     *
+     * The eligible set is deliberately narrow and proven by clause semantics
+     * against {@see RuleOperators}: `actors`/`directors` + `contains` build
+     * case-insensitive substring (plus legacy-shape) JSON_SEARCH arms that
+     * MATCH A SUPERSET of the engine's case-sensitive PHP `contains`. Every
+     * other vocabulary type (decade/rating_range/tmdb_score/studio/network)
+     * either reads a different data source or can round/exact-match rows the
+     * PHP semantics exclude — not a superset, so never pushed down here;
+     * OR/NOT groupings cannot be expressed at all (the vocabulary ANDs
+     * everything). Widening this is S-server-library-12 vocabulary territory.
+     *
+     * @param RuleNode $root Root of the built rule tree
+     * @param string $libraryId Library to query
+     * @return list<array<string, mixed>>|null Complete candidate set, or null
+     *     when the tree is not pushable / the page is incomplete.
+     */
+    private function pushdownCandidates(RuleNode $root, string $libraryId): ?array
+    {
+        $descriptors = $this->pushdownDescriptors($root);
+        if ($descriptors === null) {
+            return null;
         }
 
-        // For unsorted results with limit (random order) or no limit, collect all
-        // but use generator to avoid batch accumulation
-        return $this->evaluate(
-            $rules,
-            iterator_to_array($this->iterateItemsForLibrary($libraryId)),
-            0,
-            $sortBy,
-            $sortDesc
-        );
+        $result = $this->itemRepository->queryWithSmartRules($descriptors, [], $libraryId);
+        // Completeness only: a truncated superset page cannot vouch for the
+        // full match set, so the caller falls back to the bounded walk.
+        if ($result['total'] < 0 || $result['total'] > count($result['items'])) {
+            return null;
+        }
+
+        return $result['items'];
+    }
+
+    /**
+     * Recursive eligibility walk: only TYPE_AND groups of eligible leaves (or
+     * a single eligible leaf chain) map onto SQL descriptors; anything else
+     * — OR, NOT, non-pushing fields/operators — returns null.
+     *
+     * @return list<array{type: string, value: string}>|null
+     */
+    private function pushdownDescriptors(RuleNode $node): ?array
+    {
+        if ($node->isAnd()) {
+            $descriptors = [];
+            foreach ($node->children as $child) {
+                if (!$child instanceof RuleNode) {
+                    return null;
+                }
+                $mapped = $this->pushdownDescriptors($child);
+                if ($mapped === null) {
+                    return null;
+                }
+                foreach ($mapped as $descriptor) {
+                    $descriptors[] = $descriptor;
+                }
+            }
+
+            return $descriptors === [] ? null : $descriptors;
+        }
+
+        if (!$node->isRule() || $node->operator !== 'contains' || !is_string($node->value)) {
+            return null;
+        }
+
+        return match ($node->field) {
+            'actors' => [['type' => 'actor', 'value' => $node->value]],
+            'directors' => [['type' => 'director', 'value' => $node->value]],
+            default => null,
+        };
+    }
+
+    /**
+     * Narrows a complete SQL-superset candidate page to exact PHP semantics
+     * and applies the engine's own sort and bounded limit.
+     *
+     * @param RuleNode $root Built rule tree (PHP re-filter authority)
+     * @param list<array<string, mixed>> $candidates Complete pushdown superset
+     * @return array<int, array<string, mixed>>
+     */
+    private function boundedResult(
+        RuleNode $root,
+        array $candidates,
+        string $sortBy,
+        bool $sortDesc,
+        int $effectiveLimit
+    ): array {
+        $matched = array_values(array_filter(
+            $candidates,
+            function (array $item) use ($root): bool {
+                return $this->evaluateNode($root, $item);
+            }
+        ));
+
+        $matched = $this->sortItems($matched, $sortBy, $sortDesc);
+
+        return array_slice($matched, 0, $effectiveLimit);
     }
 
     /**

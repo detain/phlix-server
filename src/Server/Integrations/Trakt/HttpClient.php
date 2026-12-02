@@ -245,6 +245,11 @@ class HttpClient implements HttpClientInterface
      * responses (401/429/4xx/5xx) arrive via the success callback — only
      * connection/timeout failures hit the error callback (return null).
      *
+     * Protected rather than private to provide a seam: a test can override just
+     * the transport and exercise the real status-handling logic in
+     * {@see self::requestWithHeaders()} — the sibling law already established
+     * by {@see \Phlix\Media\Metadata\MetadataHttpClient::requestCurl()}.
+     *
      * @param string $method HTTP method
      * @param string $url Full URL
      * @param string|null $body Encoded request body (null for GET)
@@ -252,7 +257,7 @@ class HttpClient implements HttpClientInterface
      *
      * @return ResponseInterface|null Response, or null on connection error/timeout
      */
-    private function requestAsync(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
+    protected function requestAsync(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
     {
         $client = $this->getAsyncClient();
 
@@ -300,6 +305,12 @@ class HttpClient implements HttpClientInterface
      * returns a PSR-7 response so the caller's status handling is transport
      * agnostic.
      *
+     * Protected rather than private to provide a seam: a test can override just
+     * the transport and exercise the real status-handling logic in
+     * {@see self::requestWithHeaders()}, which is where the 401/429/5xx mapping
+     * and the Retry-After survival onto the exception live — the same seam law
+     * {@see \Phlix\Media\Metadata\MetadataHttpClient::requestCurl()} documents.
+     *
      * @param string $method HTTP method
      * @param string $url Full URL
      * @param string|null $body Encoded request body (null for GET)
@@ -309,7 +320,7 @@ class HttpClient implements HttpClientInterface
      *
      * @throws TraktApiException On cURL init/transport failure
      */
-    private function requestCurl(string $method, string $url, ?string $body, array $headers): ResponseInterface
+    protected function requestCurl(string $method, string $url, ?string $body, array $headers): ResponseInterface
     {
         if ($url === '') {
             throw new TraktApiException('URL cannot be empty');

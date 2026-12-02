@@ -89,6 +89,7 @@ Regression guard: `tests/Unit/Plugins/Ldap/LdapConnectionTimeoutTest.php`.
 | Why it exists | Client-side TLS under `Workerman\Events\Swoole` stalls after the handshake: the adapter epolls the raw fd and never sees bytes OpenSSL has already buffered, so every async https request dies on a read timeout. |
 | Bound | `CURLOPT_TIMEOUT`, from the client's own `$timeout` (10 s default for `OidcHttpClient`/`OAuth2HttpClient`). `CURLOPT_CONNECTTIMEOUT` is set too but is a narrower duplicate — see below. |
 | Cost | **≤10 s of one of the 14 HTTP workers**, on a control-plane call. Every coroutine on that process is frozen for the duration, not just the caller's connection. |
+| Aggregate bound | `MetadataHttpClient::getResult()` (S-server-metadata-01, findings phlix-server-metadata-001/007) additionally caps the SUM of its retry-loop waits — jittered backoffs plus any provider `Retry-After` credit — at `RETRY_WALL_BUDGET_MS` (30 s): once the next planned wait would cross it, the loop returns the terminal failure without sleeping, so the ≤10 s per-fetch rows above can no longer stack into a worst-case ~62 s stall. |
 
 ### Why the cost is stated as a stall when it currently is not one
 

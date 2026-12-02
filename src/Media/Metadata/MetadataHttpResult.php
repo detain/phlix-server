@@ -59,6 +59,10 @@ final class MetadataHttpResult
      *                                                       failed handle, null when no handle got that far.
      * @param string|null                $curlError          Transport failures only: curl_error() (or
      *                                                       async-client error) reason, redacted and truncated.
+     * @param int|null                   $retryAfterSeconds  Rate-limit/server failures the retry loop
+     *                                                       ended on: the parsed Retry-After delta in
+     *                                                       whole seconds, when the provider sent one
+     *                                                       (finding phlix-server-metadata-007).
      */
     private function __construct(
         public readonly MetadataFailureKind $kind,
@@ -68,6 +72,7 @@ final class MetadataHttpResult
         public readonly ?string $providerMessage,
         public readonly ?int $curlErrno = null,
         public readonly ?string $curlError = null,
+        public readonly ?int $retryAfterSeconds = null,
     ) {
     }
 
@@ -92,20 +97,28 @@ final class MetadataHttpResult
      * post-retry {@see MetadataFailureKind::RateLimited} /
      * {@see MetadataFailureKind::ServerError} verdicts.
      *
-     * @param MetadataFailureKind       $kind       Failure classification.
-     * @param int|null                  $httpStatus HTTP status when one was received.
-     * @param array<string, mixed>|null $body       Decoded body when one was parsed.
+     * @param MetadataFailureKind       $kind               Failure classification.
+     * @param int|null                  $httpStatus         HTTP status when one was received.
+     * @param array<string, mixed>|null $body               Decoded body when one was parsed.
+     * @param int|null                  $retryAfterSeconds  The parsed Retry-After delta (whole
+     *                                                       seconds) when the ending response carried
+     *                                                       one (finding phlix-server-metadata-007).
      *
      * @return self Failure result.
      */
-    public static function failure(MetadataFailureKind $kind, ?int $httpStatus = null, ?array $body = null): self
-    {
+    public static function failure(
+        MetadataFailureKind $kind,
+        ?int $httpStatus = null,
+        ?array $body = null,
+        ?int $retryAfterSeconds = null,
+    ): self {
         return new self(
             $kind,
             $httpStatus,
             $body,
             self::extractProviderStatusCode($body),
             self::extractProviderMessage($body),
+            retryAfterSeconds: $retryAfterSeconds,
         );
     }
 
@@ -293,6 +306,9 @@ final class MetadataHttpResult
         }
         if ($this->curlError !== null) {
             $context['curl_error'] = $this->curlError;
+        }
+        if ($this->retryAfterSeconds !== null) {
+            $context['retry_after_seconds'] = $this->retryAfterSeconds;
         }
 
         return $context;

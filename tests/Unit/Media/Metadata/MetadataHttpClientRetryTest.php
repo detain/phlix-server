@@ -32,6 +32,11 @@ use Workerman\Http\Response;
  * reaching the sleeper, and the cache storing only the final 2xx body after
  * a multi-attempt flow. The recording sleeper is also what keeps the suite
  * honest about wall time: every backoff the loop takes is captured, not slept.
+ * S-server-metadata-01 adds the wall-budget consequence: a fully-throttled
+ * script now terminates at the 30 s credited budget (fifth response, four
+ * sleeps — deterministic, because the attempt-4 band's FLOOR already crosses
+ * what four minimum-sized earlier sleeps leave) instead of running the
+ * count-capped schedule into its sixth call. The pins below name that stop.
  */
 class MetadataHttpClientRetryTest extends TestCase
 {
@@ -209,20 +214,24 @@ class MetadataHttpClientRetryTest extends TestCase
 
         $result = $client->getResult('/search/movie', ['query' => 'throttle-me']);
 
+        // Bounded-loop consequence (S-server-metadata-01): the terminal
+        // verdict arrives from the wall budget at the FIFTH response — the
+        // sixth scripted step is never consumed. The visible provider error
+        // is still the LAST response seen; every other pin below holds.
         $this->assertSame(MetadataFailureKind::RateLimited, $result->kind);
         $this->assertSame(429, $result->httpStatus);
         $this->assertNull($result->body(), 'a throttled error body must not be handed back as data');
         $this->assertSame(
-            'Rate limit exceeded: attempt ' . $attempts,
+            'Rate limit exceeded: attempt ' . $this->maxRetries(),
             $result->providerMessage,
-            'exhaustion surfaces the LAST attempt provider error'
+            'the budget stop surfaces the LAST response seen as the provider error'
         );
         $this->assertSame(8, $result->providerStatusCode);
 
-        $this->assertSame($attempts, $client->transportCalls);
-        $this->assertSame(0, $client->unconsumedSteps());
-        $this->assertCount($this->maxRetries(), $sleeps, 'every retry sleeps; the terminal failure does not');
-        for ($a = 0; $a < $this->maxRetries(); $a++) {
+        $this->assertSame($this->maxRetries(), $client->transportCalls);
+        $this->assertSame(1, $client->unconsumedSteps());
+        $this->assertCount($this->maxRetries() - 1, $sleeps, 'four retries sleep; the guard stop does not');
+        for ($a = 0; $a < $this->maxRetries() - 1; $a++) {
             [$lower, $upper] = $this->bandFor($a);
             $this->assertGreaterThanOrEqual($lower, $sleeps[$a]);
             $this->assertLessThanOrEqual($upper, $sleeps[$a]);
@@ -250,8 +259,8 @@ class MetadataHttpClientRetryTest extends TestCase
 
         $this->assertSame(MetadataFailureKind::ServerError, $result->kind);
         $this->assertSame(500, $result->httpStatus);
-        $this->assertSame($attempts, $client->transportCalls);
-        $this->assertCount($this->maxRetries(), $sleeps);
+        $this->assertSame($this->maxRetries(), $client->transportCalls);
+        $this->assertCount($this->maxRetries() - 1, $sleeps);
         $this->assertSame([], $this->cacheOf($client));
     }
 
@@ -269,9 +278,12 @@ class MetadataHttpClientRetryTest extends TestCase
         $result = $client->getResult('/search/movie', ['query' => 'bound-me']);
 
         $this->assertTrue($result->isFailure());
-        $this->assertSame($attempts, $client->transportCalls);
-        $this->assertSame(0, $client->unconsumedSteps());
-        $this->assertCount($this->maxRetries(), $sleeps);
+        // The wall budget binds BEFORE the count cap now: five calls, four
+        // sleeps, one step unconsumed. The cap itself still holds — the loop
+        // stopped early, which is the assertion this test has always made.
+        $this->assertSame($this->maxRetries(), $client->transportCalls);
+        $this->assertSame(1, $client->unconsumedSteps());
+        $this->assertCount($this->maxRetries() - 1, $sleeps);
     }
 
     public function testBackoffDelayStaysInsideTheJitteredBandPerAttempt(): void

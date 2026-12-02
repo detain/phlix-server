@@ -695,4 +695,173 @@ class MetadataHttpClientStatusTest extends TestCase
         $this->assertStringContainsString('64-byte cap', $result->curlError);
         $this->assertSame(1, $client->attempts, 'cap abort must not enter the retry loop');
     }
+    // ---------------------------------------------------------------
+    // S-server-metadata-01 (findings phlix-server-metadata-001/007):
+    // Retry-After reaches the loop as credited budget, and the total
+    // wait is bounded by RETRY_WALL_BUDGET_MS. Scripted headers ride
+    // the same getHeaderLine seam the real curl path now fills via
+    // CURLOPT_HEADERFUNCTION in requestCurl().
+    // ---------------------------------------------------------------
+
+    private function wallBudgetMs(): int
+    {
+        /** @var mixed $budget */
+        $budget = (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_WALL_BUDGET_MS'))->getValue();
+        if (!is_int($budget)) {
+            $this->fail('RETRY_WALL_BUDGET_MS must stay an int constant for the budget pins');
+        }
+
+        return $budget;
+    }
+
+    /**
+     * Scripted transport whose steps may carry response headers and whose
+     * retry sleeps are recorded, not slept — the credited-budget companion of
+     * RecordingRetryHttpClient in MetadataHttpClientRetryTest.
+     *
+     * The return type is deliberately left open: the pins read the anonymous
+     * class's observation members (transportCalls, unconsumedSteps) and a
+     * narrowed `MetadataHttpClient` annotation would hide them from static
+     * analysis (RetryTest's named double exists for the same reason).
+     *
+     * @param list<array{0: int, 1: string, 2?: array<string, string>}> $script
+     * @param list<float>                                               $sleeps Sink for waited delays.
+     */
+    private function headerScriptClient(array $script, array &$sleeps)
+    {
+        return new class ($script, $sleeps) extends MetadataHttpClient {
+            /** @var list<array{0: int, 1: string, 2?: array<string, string>}> */
+            private array $steps;
+
+            /** @var list<float> */
+            private array $sink;
+
+            /** Transport calls actually made — the loop's attempt count, observed. */
+            public int $transportCalls = 0;
+
+            /**
+             * @param list<array{0: int, 1: string, 2?: array<string, string>}> $steps
+             * @param list<float>                                               $sleeps
+             */
+            public function __construct(array $steps, array &$sleeps)
+            {
+                parent::__construct('https://api.themoviedb.org/3', 'k', 10, null);
+                $this->steps = $steps;
+                $this->sink = &$sleeps;
+            }
+
+            protected function requestCurl(string $url, array $headers): ResponseInterface
+            {
+                $this->transportCalls++;
+                $step = array_shift($this->steps);
+                if ($step === null) {
+                    throw new \LogicException('header script exhausted — the loop out-attempted its steps');
+                }
+
+                return new Response($step[0], $step[2] ?? [], $step[1]);
+            }
+
+            protected function sleepBeforeRetry(float $delayMs): void
+            {
+                $sink = $this->sink;
+                $sink[] = $delayMs;
+                $this->sink = $sink;
+            }
+
+            /** Script steps left unconsumed — pins "the loop stopped here". */
+            public function unconsumedSteps(): int
+            {
+                return count($this->steps);
+            }
+        };
+    }
+
+    public function testWallBudgetIsPinnedAtThirtySeconds(): void
+    {
+        $this->assertSame(
+            30_000,
+            $this->wallBudgetMs(),
+            'finding phlix-server-metadata-001: the total retry stall of one call is bounded at 30 s'
+        );
+    }
+
+    public function testParseRetryAfterSecondsHandlesBothWireFormsAndRefusesNonsense(): void
+    {
+        $this->assertNull(MetadataHttpClient::parseRetryAfterSeconds(null), 'absent header = no instruction');
+        $this->assertNull(MetadataHttpClient::parseRetryAfterSeconds(''), 'empty header = no instruction');
+        $this->assertSame(2, MetadataHttpClient::parseRetryAfterSeconds('2'));
+        $this->assertSame(0, MetadataHttpClient::parseRetryAfterSeconds('0'), 'a zero wait is still an instruction');
+        $this->assertNull(MetadataHttpClient::parseRetryAfterSeconds('abc'));
+        $this->assertNull(
+            MetadataHttpClient::parseRetryAfterSeconds('-5'),
+            'negative credit is nonsense: refused, never silently clamped into a backoff discount'
+        );
+        $this->assertNull(MetadataHttpClient::parseRetryAfterSeconds('+7'), 'a leading plus rides the same refusal');
+
+        $future = gmdate('D, d M Y H:i:s', time() + 30) . ' GMT';
+        $parsed = MetadataHttpClient::parseRetryAfterSeconds($future);
+        $this->assertIsInt($parsed);
+        $this->assertGreaterThanOrEqual(25, $parsed);
+        $this->assertLessThanOrEqual(30, $parsed);
+
+        $past = gmdate('D, d M Y H:i:s', time() - 120) . ' GMT';
+        $this->assertSame(0, MetadataHttpClient::parseRetryAfterSeconds($past), 'a spent HTTP-date waits zero');
+    }
+
+    public function testRetryAfterIsCreditedAsTheFloorOfTheWait(): void
+    {
+        $sleeps = [];
+        $client = $this->headerScriptClient(
+            [[429, '{}', ['Retry-After' => '2']], [200, $this->encodeJson(['results' => ['recovered']])]],
+            $sleeps
+        );
+
+        $result = $client->getResult('/search/movie', ['query' => 'credited']);
+
+        $this->assertTrue($result->isSuccess());
+        $this->assertCount(1, $sleeps, 'one retry means exactly one credited wait');
+        $this->assertGreaterThanOrEqual(
+            2_000.0,
+            $sleeps[0],
+            'the 2 s Retry-After must raise the waited delay to at least the provider instruction'
+        );
+    }
+
+    public function testRetryAfterBeyondTheWallBudgetStopsBeforeAnyWait(): void
+    {
+        $sleeps = [];
+        $client = $this->headerScriptClient(
+            [[429, $this->encodeJson(['status_code' => 8, 'status_message' => 'throttled']), ['Retry-After' => '31']]],
+            $sleeps
+        );
+
+        $result = $client->getResult('/search/movie', ['query' => 'day-off']);
+
+        $this->assertSame(MetadataFailureKind::RateLimited, $result->kind);
+        $this->assertSame([], $sleeps, 'the guard stops BEFORE the first wait: 31 s does not fit in 30 s');
+        $this->assertSame(1, $client->transportCalls);
+        $this->assertSame(31, $result->retryAfterSeconds, 'the refused instruction still surfaces on the failure');
+        $this->assertSame(31, $result->logContext()['retry_after_seconds']);
+    }
+
+    public function testCreditedBackoffsCannotRunPastTheWallBudget(): void
+    {
+        $sleeps = [];
+        $client = $this->headerScriptClient([
+            [503, '{}'],
+            [503, '{}'],
+            [503, '{}'],
+            [503, '{}'],
+            [503, '{}'],
+            [503, '{}'],
+        ], $sleeps);
+
+        $result = $client->getResult('/search/movie', ['query' => 'meltdown']);
+
+        $this->assertSame(MetadataFailureKind::ServerError, $result->kind);
+        $this->assertNotEmpty($sleeps, 'the loop does retry — the budget cuts the schedule, it does not skip it');
+        $this->assertLessThanOrEqual(30_000.0, array_sum($sleeps));
+        $this->assertSame(5, $client->transportCalls, 'the fifth response is the deterministic budget stop');
+        $this->assertSame(1, $client->unconsumedSteps());
+    }
 }

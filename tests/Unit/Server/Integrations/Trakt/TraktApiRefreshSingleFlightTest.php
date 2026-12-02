@@ -14,6 +14,7 @@ namespace Phlix\Tests\Unit\Server\Integrations\Trakt;
 use Phlix\Server\Integrations\Trakt\HttpClientInterface;
 use Phlix\Server\Integrations\Trakt\TraktApi;
 use Phlix\Server\Integrations\Trakt\TraktApiException;
+use Phlix\Server\Integrations\Trakt\TraktRateLimitException;
 use Phlix\Tests\Support\Coroutine\RunsInCoroutine;
 use PHPUnit\Framework\TestCase;
 
@@ -485,6 +486,122 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         $this->assertSame(1, $slowHttp->postCount, 'a concurrent burst must POST exactly once (single-flight)');
         $this->assertSame($collected['holder'], $collected['waiter'], 'the waiter must receive the holder result');
         $this->assertSame('shared-access', $collected['waiter']['access_token']);
+    }
+    /**
+     * S-server-metadata-01 (finding phlix-server-metadata-007): when Trakt
+     * answers 429 with a Retry-After larger than the computed backoff, the
+     * rate-limit catch arms must wait the provider's number, not their own.
+     * The pinned 42 s cannot come from the schedule at any jitter draw at
+     * attempt 0 (band [1 s, 2 s]), so a credited sleep of >= 42 s proves the
+     * header was read — and it is credited, not slept: the seam records.
+     */
+    public function testWatchedHistoryCreditsTheProvidersRetryAfterInstruction(): void
+    {
+        $http = new RetryAfterRateLimitHttpClient();
+        $api = new RecordingRetrySleepTraktApi($http, 'client-id', 'client-secret');
+
+        $result = $api->getWatchedHistory('tester');
+
+        $this->assertSame(['items' => [], 'pageCount' => 0], $result);
+        $this->assertCount(1, $api->sleptSeconds, 'the 429 must produce exactly one credited sleep');
+        $this->assertGreaterThanOrEqual(
+            42.0,
+            $api->sleptSeconds[0],
+            'Retry-After 42 is credited as the floor of the wait'
+        );
+    }
+
+    public function testPlaybackProgressCreditsTheProvidersRetryAfterInstruction(): void
+    {
+        $http = new RetryAfterRateLimitHttpClient();
+        $api = new RecordingRetrySleepTraktApi($http, 'client-id', 'client-secret');
+
+        $result = $api->getPlaybackProgress();
+
+        $this->assertSame([['id' => 1]], $result);
+        $this->assertCount(1, $api->sleptSeconds);
+        $this->assertGreaterThanOrEqual(42.0, $api->sleptSeconds[0]);
+    }
+
+    public function testZeroRetryAfterFallsBackToTheComputedBackoffBand(): void
+    {
+        $http = new RetryAfterRateLimitHttpClient(0);
+        $api = new RecordingRetrySleepTraktApi($http, 'client-id', 'client-secret');
+
+        $api->getPlaybackProgress();
+
+        $this->assertCount(1, $api->sleptSeconds);
+        $this->assertGreaterThanOrEqual(
+            1.0,
+            $api->sleptSeconds[0],
+            'with no instruction the attempt-0 band [1 s, 2 s] still applies'
+        );
+        $this->assertLessThanOrEqual(2.0, $api->sleptSeconds[0]);
+    }
+}
+
+/**
+ * Transport double for the credited-Retry-After pins: the first call per
+ * method throws TraktRateLimitException carrying the pinned retryAfter; the
+ * second answers with the minimal success shape (get -> a one-row playback
+ * list, getWithHeaders -> an empty watched page). In-file fixture per the
+ * tests/ phpcs ruleset, same as the double below.
+ */
+final class RetryAfterRateLimitHttpClient implements HttpClientInterface
+{
+    private int $calls = 0;
+
+    public function __construct(private readonly int $retryAfter = 42)
+    {
+    }
+
+    /**
+     * @param array<mixed> $params
+     * @param array<mixed> $headers
+     * @return array<mixed>
+     */
+    public function get(string $url, array $params = [], array $headers = []): array
+    {
+        if (++$this->calls === 1) {
+            throw new TraktRateLimitException('slow down', $this->retryAfter);
+        }
+
+        return [['id' => 1]];
+    }
+
+    /**
+     * @param array<mixed> $params
+     * @param array<mixed> $headers
+     * @return array<mixed>
+     */
+    public function getWithHeaders(string $url, array $params = [], array $headers = []): array
+    {
+        if (++$this->calls === 1) {
+            throw new TraktRateLimitException('slow down', $this->retryAfter);
+        }
+
+        return ['body' => [], 'headers' => []];
+    }
+
+    public function post(string $url, array $data = [], array $headers = []): array
+    {
+        return [];
+    }
+}
+
+/**
+ * TraktApi double that captures the rate-limit backoff sleeps instead of
+ * waiting them out — the protected seam mirrors the sleepBeforeRetry law in
+ * MetadataHttpClient (S-server-metadata-01).
+ */
+class RecordingRetrySleepTraktApi extends TraktApi
+{
+    /** @var list<float> */
+    public array $sleptSeconds = [];
+
+    protected function coroutineAwareSleep(float $seconds): void
+    {
+        $this->sleptSeconds[] = $seconds;
     }
 }
 

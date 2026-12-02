@@ -42,6 +42,15 @@ use Workerman\Http\Client;
  * results. The delay comes from {@see computeBackoffDelayMs()} and is applied
  * through the {@see sleepBeforeRetry()} seam, so tests can drive multi-attempt
  * flows and observe the backoff without waiting out real wall-clock sleeps.
+ * Every wait the loop takes is credited against {@see RETRY_WALL_BUDGET_MS}
+ * (finding phlix-server-metadata-001): the total stall of one getResult()
+ * call — backoffs plus provider Retry-After credits — is bounded at 30 s.
+ * A Retry-After header raises each wait to the provider's own instruction
+ * (finding phlix-server-metadata-007). The waits yield cooperatively only
+ * because SWOOLE_HOOK_SLEEP is in the curated hook allowlist
+ * (src/Server/Runtime/SwooleRuntime.php SAFE_HOOK_NAMES); the cURL transfer
+ * itself is the registered blocking cost (docs/dev/BLOCKING_IO_EXCEPTIONS.md
+ * Exception 2, at most 10 s per fetch).
  *
  * **Failure visibility:** {@see getResult()} returns a {@see MetadataHttpResult}
  * carrying the HTTP status and any provider-level status code. This exists
@@ -163,6 +172,22 @@ class MetadataHttpClient
 
     /** @var int Maximum delay cap for exponential backoff in milliseconds. */
     private const RETRY_MAX_DELAY_MS = 32_000;
+
+    /**
+     * S-server-metadata-01 (finding phlix-server-metadata-001): the worst-case
+     * jittered backoff schedule above could accumulate ~62 s of sleeps per
+     * call — far past the per-fetch bound this client registers for its cURL
+     * transfers. The retry loop therefore credits every wait (computed backoff
+     * raised by any provider Retry-After) against this total: once the next
+     * planned wait would cross it, the loop stops retrying and returns the
+     * terminal failure WITHOUT sleeping. The waits only yield cooperatively
+     * inside a coroutine because SWOOLE_HOOK_SLEEP sits in the curated hook
+     * allowlist (src/Server/Runtime/SwooleRuntime.php SAFE_HOOK_NAMES);
+     * outside one each sleep freezes the whole worker, which is exactly why
+     * the total must be bounded. Pinned by the budget tests in
+     * MetadataHttpClientStatusTest.
+     */
+    private const RETRY_WALL_BUDGET_MS = 30_000;
 
     /** HTTP status codes that trigger retry with backoff. */
     private const RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504];
@@ -448,6 +473,14 @@ class MetadataHttpClient
         // SV-3.5: retry loop with jittered exponential backoff for rate-limit
         // (429) and server errors (5xx). Loop retries on retryable statuses
         // until success, non-retryable failure, or max retries exhausted.
+        // S-server-metadata-01: the loop also stops at RETRY_WALL_BUDGET_MS
+        // of total credited wait (finding -001), whether the credit came from
+        // its own backoff schedule or a provider Retry-After instruction
+        // (finding -007). The ledger counts PLANNED waits so it is exact in
+        // tests whose sleeper records instead of sleeps; real elapsed time
+        // (transport included) is the other half of the max() below.
+        $loopStartMs = $this->monotonicMs();
+        $creditedWaitMs = 0.0;
         for ($attempt = 0; $attempt <= self::RETRY_MAX_RETRIES; $attempt++) {
             // SV-0.4: the async path waits on a Swoole\Coroutine\Channel, which
             // is only valid inside a coroutine (getCid() > 0). Outside a
@@ -478,6 +511,12 @@ class MetadataHttpClient
             $statusCode = $response->getStatusCode();
             $body = (string) $response->getBody();
 
+            // Finding phlix-server-metadata-007: a Retry-After header must
+            // reach the wait decision and the terminal failure. Absent or
+            // unparseable = null = pure computed backoff (pre-existing
+            // behavior, unchanged for providers that send no instruction).
+            $retryAfterSeconds = self::parseRetryAfterSeconds($response->getHeaderLine('Retry-After'));
+
             // metadata-011: refuse an oversized body outright before any status
             // or decoder handling. The check lives at the transport-neutral
             // choke (not only inside requestCurl) because the async path hands
@@ -499,15 +538,57 @@ class MetadataHttpClient
             // more attempts left, sleep with jittered backoff and retry.
             if (in_array($statusCode, self::RETRYABLE_STATUS_CODES, true)) {
                 if ($attempt < self::RETRY_MAX_RETRIES) {
-                    $delayMs = $this->computeBackoffDelayMs($attempt);
-                    $this->logger->info('Metadata HTTP retrying after rate-limit/server error', [
+                    $backoffMs = $this->computeBackoffDelayMs($attempt);
+                    // A Retry-After instruction outranks the computed backoff
+                    // when it asks for more time (finding -007); it never
+                    // shortens the anti-herd jitter floor.
+                    $delayMs = $retryAfterSeconds === null
+                        ? $backoffMs
+                        : max($backoffMs, (float) $retryAfterSeconds * 1_000);
+
+                    // Wall-budget guard (finding -001): the loop may not cross
+                    // RETRY_WALL_BUDGET_MS in total credited wait. The stop
+                    // reports the CURRENT response as the terminal failure —
+                    // the same shape count-exhaustion produced.
+                    $spentMs = max($creditedWaitMs, (float) ($this->monotonicMs() - $loopStartMs));
+                    if ($spentMs + $delayMs > (float) self::RETRY_WALL_BUDGET_MS) {
+                        $decoded = json_decode($body, true);
+
+                        return $this->finishFailure(
+                            MetadataHttpResult::failure(
+                                $statusCode === 429
+                                    ? MetadataFailureKind::RateLimited
+                                    : MetadataFailureKind::ServerError,
+                                $statusCode,
+                                is_array($decoded) ? self::normalizeKeys($decoded) : null,
+                                $retryAfterSeconds
+                            ),
+                            $endpoint,
+                            $url,
+                            [
+                                'attempts' => $attempt + 1,
+                                'wall_budget_stop' => true,
+                                'credited_wait_ms' => (int) $spentMs,
+                                'planned_delay_ms' => (int) $delayMs,
+                            ]
+                        );
+                    }
+
+                    $creditedWaitMs += $delayMs;
+
+                    $retryLogContext = [
                         'provider' => $this->providerLabel,
                         'endpoint' => $endpoint,
                         'url' => self::redactUrl($url),
                         'status' => $statusCode,
                         'attempt' => $attempt + 1,
                         'delay_ms' => $delayMs,
-                    ]);
+                    ];
+                    if ($retryAfterSeconds !== null) {
+                        $retryLogContext['retry_after_seconds'] = $retryAfterSeconds;
+                    }
+                    $this->logger->info('Metadata HTTP retrying after rate-limit/server error', $retryLogContext);
+
                     // The sleep goes through a seam so tests can record the
                     // backoff and drive multi-attempt flows without wall-clock
                     // waits — same substitution idiom as requestCurl() below.
@@ -515,8 +596,10 @@ class MetadataHttpClient
                     continue;
                 }
 
-                // Exhausted retries. Decode the body if we can so the provider's
-                // own error message survives into the log.
+                // Exhausted retries (reachable only while the wall budget
+                // still fits the schedule; the guard above is the binding
+                // bound for full-throttle runs). Decode the body if we can so
+                // the provider's own error message survives into the log.
                 $decoded = json_decode($body, true);
                 return $this->finishFailure(
                     MetadataHttpResult::failure(
@@ -524,7 +607,8 @@ class MetadataHttpClient
                             ? MetadataFailureKind::RateLimited
                             : MetadataFailureKind::ServerError,
                         $statusCode,
-                        is_array($decoded) ? self::normalizeKeys($decoded) : null
+                        is_array($decoded) ? self::normalizeKeys($decoded) : null,
+                        $retryAfterSeconds
                     ),
                     $endpoint,
                     $url,
@@ -803,6 +887,43 @@ class MetadataHttpClient
     }
 
     /**
+     * Parse a Retry-After header value into whole seconds to wait (RFC 9110
+     * allows delta-seconds and an HTTP-date; finding phlix-server-metadata-007).
+     *
+     * A negative or plus-signed value is refused as null: a provider asking
+     * us to wait minus five seconds is not an instruction, and silently
+     * clamping it would credit a discount against the computed backoff. A
+     * past HTTP-date legitimately parses to zero (the wait already elapsed).
+     * Unparseable values are null = no instruction, pure computed backoff.
+     *
+     * @param string|null $headerValue Raw header value ('' when the header is absent).
+     *
+     * @return int|null Whole seconds to wait, or null when no usable instruction arrived.
+     */
+    public static function parseRetryAfterSeconds(?string $headerValue): ?int
+    {
+        if ($headerValue === null || trim($headerValue) === '') {
+            return null;
+        }
+
+        $value = trim($headerValue);
+        if (str_starts_with($value, '-') || str_starts_with($value, '+')) {
+            return null;
+        }
+
+        if (ctype_digit($value)) {
+            return (int) $value;
+        }
+
+        $timestamp = strtotime($value);
+        if ($timestamp === false) {
+            return null;
+        }
+
+        return max(0, $timestamp - time());
+    }
+
+    /**
      * Sleep the computed backoff before the next retry attempt.
      *
      * Protected to provide a seam: a test can substitute this to record the
@@ -810,9 +931,15 @@ class MetadataHttpClient
      * without the suite paying tens of seconds of wall-clock time per
      * exhausted-retry scenario — the same substitution idiom as
      * {@see \Phlix\Webhooks\WebhookDispatcher::sleepMilliseconds()} and the
-     * {@see requestCurl()} transport seam in this class. In production it
-     * behaves exactly as the inline usleep it replaced: cooperative yield in
-     * coroutine context, blocking elsewhere.
+     * {@see requestCurl()} transport seam in this class. In production the
+     * usleep only yields cooperatively inside a coroutine because
+     * SWOOLE_HOOK_SLEEP is in the curated hook allowlist
+     * (src/Server/Runtime/SwooleRuntime.php SAFE_HOOK_NAMES); outside a
+     * coroutine it is a real freeze of the worker. That posture is exactly
+     * why the loop above credits every wait against RETRY_WALL_BUDGET_MS —
+     * the total stall of one call is bounded at 30 s, not the old worst-case
+     * ~62 s of sleeping. The cURL transfers themselves are the blocking cost
+     * registered in docs/dev/BLOCKING_IO_EXCEPTIONS.md (Exception 2).
      *
      * @param float $delayMs Delay in milliseconds from {@see computeBackoffDelayMs()}.
      */
@@ -986,6 +1113,26 @@ class MetadataHttpClient
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
 
+        // Finding phlix-server-metadata-007: the curl path used to hand back a
+        // Response built with an EMPTY header map, so a provider's Retry-After
+        // was unrecoverable on exactly the transport that serves non-coroutine
+        // workers. Capture response headers the way the Trakt HttpClient
+        // precedent does (CURLOPT_HEADERFUNCTION into a name=>value map).
+        $responseHeaders = [];
+        curl_setopt(
+            $ch,
+            CURLOPT_HEADERFUNCTION,
+            static function ($handle, string $header) use (&$responseHeaders): int {
+                $length = strlen($header);
+                $parts = explode(':', $header, 2);
+                if (count($parts) === 2) {
+                    $responseHeaders[trim($parts[0])] = trim($parts[1]);
+                }
+
+                return $length;
+            }
+        );
+
         // metadata-011: accumulate through a bounded write callback instead of
         // RETURNTRANSFER, so an oversized response aborts mid-transfer (the
         // moment cap+1 bytes would exist) rather than after the whole body is
@@ -1031,7 +1178,7 @@ class MetadataHttpClient
             return null;
         }
 
-        return new \Workerman\Http\Response($statusCode, [], $buffer);
+        return new \Workerman\Http\Response($statusCode, $responseHeaders, $buffer);
     }
 
     /**

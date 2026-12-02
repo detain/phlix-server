@@ -603,11 +603,19 @@ class TraktApi
             } catch (TraktRateLimitException $e) {
                 $lastException = $e;
                 if ($attempt < self::RETRY_MAX_ATTEMPTS) {
-                    $delayMs = $this->computeBackoffDelayMs($attempt);
+                    // Retry-After credited (finding phlix-server-metadata-007):
+                    // the provider's own wait instruction outranks the computed
+                    // backoff when it asks for more — same credited-budget law
+                    // the MetadataHttpClient retry loop applies.
+                    $delayMs = max(
+                        $this->computeBackoffDelayMs($attempt),
+                        $e->retryAfter > 0 ? (float) $e->retryAfter * 1_000 : 0.0
+                    );
                     $this->logger->info('Trakt rate-limited, backing off before retry', [
                         'username' => $username,
                         'attempt' => $attempt + 1,
                         'delay_ms' => $delayMs,
+                        'retry_after_seconds' => $e->retryAfter,
                         'error' => $e->getMessage(),
                     ]);
                     // Coroutine-friendly backoff: coroutineAwareSleep() yields to
@@ -718,10 +726,16 @@ class TraktApi
             } catch (TraktRateLimitException $e) {
                 $lastException = $e;
                 if ($attempt < self::RETRY_MAX_ATTEMPTS) {
-                    $delayMs = $this->computeBackoffDelayMs($attempt);
+                    // Retry-After credited, mirroring getWatchedHistory()
+                    // (finding phlix-server-metadata-007).
+                    $delayMs = max(
+                        $this->computeBackoffDelayMs($attempt),
+                        $e->retryAfter > 0 ? (float) $e->retryAfter * 1_000 : 0.0
+                    );
                     $this->logger->info('Trakt rate-limited on playback, backing off before retry', [
                         'attempt' => $attempt + 1,
                         'delay_ms' => $delayMs,
+                        'retry_after_seconds' => $e->retryAfter,
                         'error' => $e->getMessage(),
                     ]);
                     // Coroutine-friendly backoff mirroring getWatchedHistory():
@@ -875,9 +889,15 @@ class TraktApi
      * actually ran the blocking usleep.
      *
      * @param float $seconds Sleep duration in seconds.
+     * Protected seam (S-server-metadata-01): the credited-Retry-After pins in
+     * TraktApiRefreshSingleFlightTest record the waited seconds without paying
+     * the wall clock — the same substitution law as
+     * MetadataHttpClient::sleepBeforeRetry(). Outside tests this is exactly the
+     * coroutine-or-usleep sleep it has always been.
+     *
      * @return void
      */
-    private function coroutineAwareSleep(float $seconds): void
+    protected function coroutineAwareSleep(float $seconds): void
     {
         if (WorkerContext::inCoroutine()) {
             \Swoole\Coroutine::sleep($seconds);

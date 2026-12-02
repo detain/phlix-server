@@ -56,11 +56,6 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
     }
 
     /**
-     * Normalise the workerman/emulated-prepares row shape: GET_LOCK returns a
-     * single row whose only column is the verdict, as int 1 or string '1'
-     * (both are "acquired"; the same law the runner's own parse accepts).
-     */
-    /**
      * Normalise the workerman/emulated-prepares row shape: GET_LOCK/RELEASE_LOCK
      * return a single row whose only column is the verdict, as int 1 or string
      * '1' (the GET_LOCK probe aliases it `AS acquired`; the release probe keeps

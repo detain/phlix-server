@@ -643,6 +643,13 @@ class TranscodeManager
     public const MPD_FILENAME = 'manifest.mpd';
 
     /**
+     * Byte capacity of the `transcode_jobs.subtitle_tracks` TEXT column — the
+     * ceiling the persisted track-list JSON is fitted under at job creation
+     * (S-server-stream-12; see fitSubtitleTracksIntoColumn()).
+     */
+    private const SUBTITLE_TRACKS_JSON_MAX_BYTES = 65535;
+
+    /**
      * Fallback segment length (seconds) used when a caller supplies a
      * non-positive one.
      *
@@ -1089,7 +1096,20 @@ class TranscodeManager
         // THAT is the point at which this call could be removed/short-circuited —
         // removing it first, without that persistence, would silently drop embedded
         // subtitles for every backfilled item that hits the fresh-metadata path.
-        $tracks = $this->subtitleExtractor->detectTextTracks($probe);
+        // S-server-stream-12: bound the fan-out BEFORE any command is built. The
+        // extractor caps the DETECTED list at its constructor ceiling; the fit
+        // pass below is the backstop that makes the persisted `subtitle_tracks`
+        // JSON provably fit the 64 KiB TEXT column regardless of what detection
+        // returned (long ffprobe title tags can inflate even a capped list past
+        // it). Both shrink from the TAIL, so every retained entry keeps its
+        // 0:s:N index — the 1:1 burn-in law at applySubtitleBurnIn() holds
+        // unchanged — and a dropped tail track simply never gets a sidecar, which
+        // the reader's disk-presence fail-soft already degrades silently. The
+        // extract commands are built from the FINAL fitted list, so what runs on
+        // disk always matches exactly what was persisted.
+        $tracks = $this->fitSubtitleTracksIntoColumn(
+            $this->subtitleExtractor->detectTextTracks($probe)
+        );
         $extractCmds = [];
         foreach ($tracks as $track) {
             $extractCmds[] = $this->subtitleExtractor->buildExtractCommand(
@@ -5503,6 +5523,41 @@ class TranscodeManager
     }
 
     /**
+     * Shrinks a detected subtitle-track list from the tail until its JSON
+     * encoding fits the `transcode_jobs.subtitle_tracks` TEXT column
+     * (self::SUBTITLE_TRACKS_JSON_MAX_BYTES), so a source carrying many/large
+     * ffprobe title tags can never overflow the column — and never gets silently
+     * truncated under a non-strict sql mode either (S-server-stream-12).
+     *
+     * Returns the longest PREFIX that encodes within the ceiling: dropping from
+     * the tail preserves the 0:s:N index coherence of every retained entry (the
+     * 1:1 burn-in/sidecar law is untouched). A list that cannot encode at all
+     * (json_encode() === false — e.g. invalid UTF-8 in a tag) shrinks too, down
+     * to empty; an empty result just means nothing is advertised, the same
+     * fail-soft posture the reader already applies to missing sidecars.
+     *
+     * @param list<array{
+     *     index: int, language: string, label: string, default: bool, codec: string, filename: string
+     * }> $tracks
+     *
+     * @return list<array{
+     *     index: int, language: string, label: string, default: bool, codec: string, filename: string
+     * }>
+     */
+    private function fitSubtitleTracksIntoColumn(array $tracks): array
+    {
+        while ($tracks !== []) {
+            $json = json_encode($tracks);
+            if (is_string($json) && strlen($json) <= self::SUBTITLE_TRACKS_JSON_MAX_BYTES) {
+                return $tracks;
+            }
+            array_pop($tracks);
+        }
+
+        return [];
+    }
+
+    /**
      * Decodes a job row's `subtitle_tracks` JSON into public track descriptors.
      *
      * Subtitle extraction runs detached/async AFTER the encode (and a track may
@@ -5510,6 +5565,12 @@ class TranscodeManager
      * tracks than actually materialized. To guarantee every advertised `url`
      * resolves (no 404s), a track is only returned when its `sub-{index}.vtt`
      * sidecar exists on disk in the job directory at response time.
+     *
+     * Fail-soft also means fail-SAFE: an entry is only honoured when its
+     * `filename` is exactly the canonical `sub-{index}.vtt` shape its own
+     * `index` implies (S-server-stream-12). Every row this code writes satisfies
+     * it; a tampered or legacy row carrying a foreign/traversal filename is
+     * dropped instead of being interpolated into the sidecar path and url.
      *
      * @param string               $jobId Job identifier (for the sidecar URLs).
      * @param array<string, mixed> $row   The transcode_jobs row.
@@ -5539,6 +5600,13 @@ class TranscodeManager
                 : (is_numeric($entry['index'] ?? null) ? (int) $entry['index'] : null);
             $filename = is_string($entry['filename'] ?? null) ? $entry['filename'] : null;
             if ($index === null || $filename === null) {
+                continue;
+            }
+            // Canonical-shape guard (S-server-stream-12): the filename must be
+            // exactly what the index implies before it is used in a filesystem
+            // path or served url. Rows written by this pipeline always satisfy
+            // it; a mismatched/tampered/legacy entry is dropped, fail-soft.
+            if ($filename !== "sub-{$index}.vtt") {
                 continue;
             }
             // Only advertise a track whose .vtt actually exists on disk so the

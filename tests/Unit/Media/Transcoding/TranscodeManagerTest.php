@@ -16,6 +16,7 @@ use Phlix\Media\Transcoding\FfmpegRunner;
 use Phlix\Media\Transcoding\SegmentBusyException;
 use Phlix\Media\Transcoding\SegmentCacheFullException;
 use Phlix\Media\Transcoding\SegmentProcessRegistry;
+use Phlix\Media\Transcoding\Subtitles\SubtitleExtractor;
 use Phlix\Media\Transcoding\TranscodeManager;
 use ReflectionMethod;
 use Workerman\MySQL\Connection;
@@ -6064,5 +6065,201 @@ class TranscodeManagerTest extends TestCase
             ['path' => $dir . '/sub-0.vtt', 'format' => 'vtt'],
             $result['subtitle_burn_in']
         );
+    }
+
+    /**
+     * Builds a probe: one video, one audio, and $subtitleCount subrip text
+     * subtitle streams. When $titleLength > 0 every subtitle carries a title tag
+     * of that many characters (so labels — and the persisted JSON — inflate),
+     * otherwise labels stay at the short language names.
+     *
+     * @return array<string, mixed>
+     */
+    private function probeWithSubtitleTracks(int $subtitleCount, int $titleLength = 0): array
+    {
+        $streams = [
+            ['codec_type' => 'video', 'codec_name' => 'h264', 'width' => 1280, 'height' => 720],
+            ['codec_type' => 'audio', 'codec_name' => 'aac', 'channels' => 2],
+        ];
+        $languages = ['eng', 'fra', 'spa', 'deu', 'jpn', 'por', 'rus', 'ara'];
+        for ($i = 0; $i < $subtitleCount; $i++) {
+            $tags = ['language' => $languages[$i % count($languages)]];
+            if ($titleLength > 0) {
+                $tags['title'] = str_repeat('x', $titleLength);
+            }
+            $streams[] = [
+                'codec_type' => 'subtitle',
+                'codec_name' => 'subrip',
+                'tags' => $tags,
+            ];
+        }
+
+        return ['streams' => $streams, 'format' => ['duration' => '25.0']];
+    }
+
+    /**
+     * Runs the fresh-job creation flow with $probe, capturing the
+     * transcode_jobs INSERT params and the startDetached trailing-command list.
+     *
+     * @param array<string, mixed>        $probe
+     * @param array<int, mixed>           $capturedParams   out: INSERT bind params
+     * @param list<array{0:string,1:string,2:list<string>}> $detached out: each startDetached call
+     */
+    private function runCreationWithProbe(array $probe, array &$capturedParams, array &$detached): TranscodeManager
+    {
+        $captured = [];
+        $db = $this->mockDb([], 0, ['path' => '/m.mkv'], [], $captured);
+
+        $ff = $this->createMock(FfmpegRunner::class);
+        $ff->method('probe')->willReturn($probe);
+        $ff->method('startDetached')->willReturnCallback(
+            function (string $pre, string $outDir, array $cmds) use (&$detached): int {
+                $detached[] = [$pre, $outDir, $cmds];
+                return 0;
+            }
+        );
+
+        $manager = $this->manager($db, $ff);
+        $this->assertFalse($manager->ensureHlsJob('media-1', 'web')['reused']);
+
+        foreach ($captured as [$sql, $params]) {
+            if (str_contains($sql, 'INSERT INTO transcode_jobs')) {
+                $capturedParams = $params;
+                return $manager;
+            }
+        }
+        $this->fail('no transcode_jobs INSERT was captured');
+    }
+
+    /**
+     * Extracts the 0:s ordinal list targeted by a set of extract commands.
+     *
+     * @param list<string> $cmds
+     *
+     * @return list<int>
+     */
+    private function extractMapOrdinals(array $cmds): array
+    {
+        $ordinals = [];
+        foreach ($cmds as $cmd) {
+            $this->assertSame(1, preg_match('/-map 0:s:(\d+)/', $cmd, $m));
+            $ordinals[] = (int) $m[1];
+        }
+        return $ordinals;
+    }
+
+    public function testEnsureHlsJobShrinksSubtitleTracksJsonIntoTheTextColumn(): void
+    {
+        // S-server-stream-12 JSON-fit side: `subtitle_tracks` is a 64K TEXT
+        // column. A cap-full of long-titled tracks serialises WELL over 65535
+        // bytes; the persisted list must be tail-shrunk until the JSON fits —
+        // and the detached extract commands must match the PERSISTED set, never
+        // the pre-fit one, so no orphan sidecar is ever written for a row that
+        // does not advertise it.
+        $probe = $this->probeWithSubtitleTracks(16, 5000);
+
+        // The list the extractor hands over BEFORE fitting (cap 16 keeps all 16).
+        $full = (new SubtitleExtractor())->detectTextTracks($probe);
+        $this->assertCount(16, $full);
+        $this->assertGreaterThan(65535, strlen((string) json_encode($full)));
+
+        // Expected: the longest fitting HEAD (same tail-pop semantics the
+        // manager documents; mutation away from head-preserving is caught by
+        // the exact-equality assert below plus the ordinal match).
+        $expected = $full;
+        while ($expected !== [] && strlen((string) json_encode($expected)) > 65535) {
+            array_pop($expected);
+        }
+        $this->assertNotCount(16, $expected, 'boundary case must actually drop tail entries');
+        $this->assertNotEmpty($expected);
+
+        $capturedParams = [];
+        $detached = [];
+        $this->runCreationWithProbe($probe, $capturedParams, $detached);
+
+        $json = $capturedParams[10] ?? null;
+        $this->assertIsString($json);
+        $this->assertLessThanOrEqual(65535, strlen($json), 'persisted JSON must fit the TEXT column');
+        $decoded = json_decode($json, true);
+        $this->assertIsArray($decoded);
+        $this->assertSame($expected, $decoded, 'persisted list must be the fitting head, tail dropped');
+
+        $this->assertCount(1, $detached);
+        [$pre, $outDir, $cmds] = $detached[0];
+        $this->assertSame('true', $pre);
+        $this->assertSame($capturedParams[4], $outDir, 'extracts land in the job hls_dir');
+        $this->assertCount(count($expected), $cmds, 'extract fan-out must match the PERSISTED set');
+        $this->assertSame(
+            array_column($expected, 'index'),
+            $this->extractMapOrdinals($cmds),
+            'kept 0:s:N ordinals must survive the fit unchanged'
+        );
+    }
+
+    public function testEnsureHlsJobKeepsEveryTrackWhenTheJsonAlreadyFits(): void
+    {
+        // Under-boundary control (both-directions proof): plain short-label
+        // tracks serialise far below 64K — nothing may be dropped, every track
+        // still gets its extract command.
+        $probe = $this->probeWithSubtitleTracks(4);
+
+        $capturedParams = [];
+        $detached = [];
+        $this->runCreationWithProbe($probe, $capturedParams, $detached);
+
+        $json = $capturedParams[10] ?? null;
+        $this->assertIsString($json);
+        $this->assertLessThanOrEqual(65535, strlen($json));
+        $decoded = json_decode($json, true);
+        $this->assertIsArray($decoded);
+        $this->assertCount(4, $decoded);
+        $this->assertSame([0, 1, 2, 3], array_column($decoded, 'index'));
+
+        $this->assertCount(1, $detached);
+        $this->assertCount(4, $detached[0][2]);
+        $this->assertSame([0, 1, 2, 3], $this->extractMapOrdinals($detached[0][2]));
+    }
+
+    public function testSubtitleTracksReaderDropsNonCanonicalFilenames(): void
+    {
+        // S-server-stream-12 reader side: decodeSubtitleTracks() must never place
+        // a persisted `filename` into a served path/url unless it is EXACTLY the
+        // canonical sub-{index}.vtt for its own index. Three rows, all with the
+        // referenced bytes PRESENT on disk so the disk-existence gate alone cannot
+        // save us: the canonical one is advertised; the index/name mismatch and
+        // the '../' traversal are dropped fail-safe.
+        $dir = $this->segmentDir . '/job-shape';
+        mkdir($dir, 0755, true);
+        file_put_contents("{$dir}/sub-0.vtt", "WEBVTT\n");
+        file_put_contents("{$dir}/sub-7.vtt", "WEBVTT\n");
+        file_put_contents("{$this->segmentDir}/evil.vtt", "WEBVTT\n");
+
+        $tracks = json_encode([
+            ['index' => 0, 'language' => 'eng', 'label' => 'English', 'default' => true,
+                'codec' => 'ass', 'filename' => 'sub-0.vtt'],
+            ['index' => 1, 'language' => 'fra', 'label' => 'French', 'default' => false,
+                'codec' => 'ass', 'filename' => 'sub-7.vtt'],
+            ['index' => 2, 'language' => 'spa', 'label' => 'Spanish', 'default' => false,
+                'codec' => 'ass', 'filename' => '../evil.vtt'],
+        ]);
+
+        $captured = [];
+        $db = $this->mockDb(
+            [],
+            0,
+            [],
+            ['hls_dir' => $dir, 'status' => 'completed', 'subtitle_tracks' => $tracks],
+            $captured
+        );
+        $ff = $this->createMock(FfmpegRunner::class);
+
+        $result = $this->manager($db, $ff)->subtitleTracksFor('job-shape');
+
+        $this->assertCount(1, $result);
+        $this->assertSame(0, $result[0]['index']);
+        $this->assertSame('/hls/job-shape/sub-0.vtt', $result[0]['url']);
+        foreach ($result as $track) {
+            $this->assertStringNotContainsString('..', $track['url']);
+        }
     }
 }

@@ -134,4 +134,106 @@ final class SubtitleExtractorTest extends TestCase
         // Wrapped so a failed track never aborts the whole job.
         self::assertStringContainsString('|| true', $cmd);
     }
+
+    /**
+     * Build a probe with one video stream plus $textCount subrip subtitle
+     * streams (all eng, so the disambiguation labelling is exercised too).
+     *
+     * @return array{streams: list<array<string, mixed>>}
+     */
+    private static function probeWithTextTracks(int $textCount): array
+    {
+        $streams = [['index' => 0, 'codec_type' => 'video', 'codec_name' => 'h264']];
+        for ($i = 0; $i < $textCount; $i++) {
+            $streams[] = [
+                'index' => $i + 1,
+                'codec_type' => 'subtitle',
+                'codec_name' => 'subrip',
+                'tags' => ['language' => 'eng'],
+            ];
+        }
+
+        return ['streams' => $streams];
+    }
+
+    public function test_caps_fan_out_at_default_limit(): void
+    {
+        $tracks = (new SubtitleExtractor())->detectTextTracks(self::probeWithTextTracks(116));
+
+        self::assertCount(SubtitleExtractor::DEFAULT_MAX_TEXT_TRACKS, $tracks);
+        // The FIRST tracks in stream order survive; ordinals stay contiguous
+        // from 0 so extract -map 0:s:N and sub-{index}.vtt stay in lock-step.
+        foreach ($tracks as $position => $track) {
+            self::assertSame($position, $track['index']);
+            self::assertSame('sub-' . $position . '.vtt', $track['filename']);
+        }
+        // No source default among the retained set → exactly the first is promoted.
+        $defaults = array_values(array_filter($tracks, static fn (array $t): bool => $t['default']));
+        self::assertCount(1, $defaults);
+        self::assertSame(0, $defaults[0]['index']);
+    }
+
+    public function test_custom_cap_keeps_first_tracks_in_stream_order(): void
+    {
+        $tracks = (new SubtitleExtractor(2))->detectTextTracks(self::probeWithTextTracks(5));
+
+        self::assertCount(2, $tracks);
+        self::assertSame([0, 1], array_column($tracks, 'index'));
+    }
+
+    public function test_lockstep_ordinals_survive_the_cap(): void
+    {
+        $probe = [
+            'streams' => [
+                ['index' => 0, 'codec_type' => 'video', 'codec_name' => 'h264'],
+                ['index' => 1, 'codec_type' => 'subtitle', 'codec_name' => 'hdmv_pgs_subtitle', 'tags' => ['language' => 'eng']],
+                ['index' => 2, 'codec_type' => 'subtitle', 'codec_name' => 'subrip', 'tags' => ['language' => 'eng']],
+                ['index' => 3, 'codec_type' => 'subtitle', 'codec_name' => 'subrip', 'tags' => ['language' => 'fra']],
+                ['index' => 4, 'codec_type' => 'subtitle', 'codec_name' => 'subrip', 'tags' => ['language' => 'spa']],
+            ],
+        ];
+
+        // Bitmap 0:s:0 is skipped (ordinal still consumed); the cap stops after
+        // two text tracks, so 0:s:3 never gets extracted.
+        $tracks = (new SubtitleExtractor(2))->detectTextTracks($probe);
+
+        self::assertSame([1, 2], array_column($tracks, 'index'));
+        self::assertSame(['sub-1.vtt', 'sub-2.vtt'], array_column($tracks, 'filename'));
+        self::assertSame(['English', 'French'], array_column($tracks, 'label'));
+        self::assertTrue($tracks[0]['default']);
+        self::assertFalse($tracks[1]['default']);
+    }
+
+    public function test_default_disposition_beyond_the_cap_degrades_to_first_retained(): void
+    {
+        $probe = self::probeWithTextTracks(17);
+        // Source-default lives on the 17th text stream (0:s:16) — beyond the cap.
+        $probe['streams'][17]['disposition'] = ['default' => 1];
+
+        $tracks = (new SubtitleExtractor(16))->detectTextTracks($probe);
+
+        self::assertCount(16, $tracks);
+        // Exactly one default among the retained set: the first track, promoted.
+        $defaults = array_values(array_filter($tracks, static fn (array $t): bool => $t['default']));
+        self::assertCount(1, $defaults);
+        self::assertSame(0, $defaults[0]['index']);
+    }
+
+    /**
+     * @return list<array{int}>
+     */
+    public static function provideNonPositiveCaps(): array
+    {
+        return [[0], [-1]];
+    }
+
+    /**
+     * @dataProvider provideNonPositiveCaps
+     */
+    public function test_rejects_non_positive_cap(int $cap): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubtitleExtractor($cap);
+    }
 }

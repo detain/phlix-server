@@ -25,6 +25,13 @@ namespace Phlix\Media\Transcoding\Subtitles;
  * copies that markup verbatim into the cue text). The actual command runs in the
  * detached job script so the request thread never blocks on FFmpeg.
  *
+ * The number of DETECTED tracks is capped (self::DEFAULT_MAX_TEXT_TRACKS): a
+ * pathological source carrying hundreds of embedded subtitle streams must not
+ * fan out into hundreds of detached extraction processes at play start
+ * (S-server-stream-12). The cap keeps the FIRST tracks in stream order; the
+ * 0:s:N ordinal still counts every subtitle stream, so retained entries'
+ * `-map 0:s:{index}` selectors stay in lock-step with ffmpeg.
+ *
  * @since 0.25.0
  */
 final class SubtitleExtractor
@@ -38,6 +45,33 @@ final class SubtitleExtractor
     private const TEXT_CODECS = ['ass', 'ssa', 'subrip', 'srt', 'mov_text', 'webvtt', 'vtt', 'text'];
 
     /**
+     * Default ceiling on the number of text tracks detected (and therefore on
+     * the detached extract commands TranscodeManager fans out per job creation).
+     * Real-world items carry a handful of subtitle tracks; this bounds the
+     * pathological case without touching anything legitimate.
+     */
+    public const DEFAULT_MAX_TEXT_TRACKS = 16;
+
+    private int $maxTextTracks;
+
+    /**
+     * @param int $maxTextTracks Ceiling on detected text tracks (≥ 1).
+     *
+     * @throws \InvalidArgumentException On a non-positive cap — a zero/negative
+     *                                   cap would silently advertise nothing and
+     *                                   is always a wiring mistake (fail fast).
+     */
+    public function __construct(int $maxTextTracks = self::DEFAULT_MAX_TEXT_TRACKS)
+    {
+        if ($maxTextTracks < 1) {
+            throw new \InvalidArgumentException(
+                'SubtitleExtractor cap must be >= 1, got ' . $maxTextTracks
+            );
+        }
+        $this->maxTextTracks = $maxTextTracks;
+    }
+
+    /**
      * Builds the selectable WebVTT track descriptors for a probed source.
      *
      * The `index` is the per-type subtitle ordinal (0-based) used by FFmpeg's
@@ -45,6 +79,11 @@ final class SubtitleExtractor
      * absolute stream index. `label` is disambiguated when multiple tracks share
      * a language ("English 1" / "English 2"). Exactly one track is marked
      * `default`: the source's default-disposition text track, else the first.
+     * At most the constructor's cap of tracks are returned, taken in stream
+     * order (S-server-stream-12); language counting and default promotion are
+     * evaluated over the RETAINED list, so a default sitting beyond the cap
+     * degrades to "first retained track is default" rather than advertising
+     * nothing usable.
      *
      * @param array<string, mixed> $probe Raw ffprobe result (with `streams`).
      *
@@ -83,6 +122,15 @@ final class SubtitleExtractor
             $codec = strtolower(is_string($stream['codec_name'] ?? null) ? $stream['codec_name'] : '');
             if (!in_array($codec, self::TEXT_CODECS, true)) {
                 continue; // bitmap (pgs/dvdsub) — not text, cannot become VTT
+            }
+
+            // S-server-stream-12 fan-out cap: keep the first `maxTextTracks` text
+            // streams in order. The ordinal incremented above still counts EVERY
+            // subtitle stream, so retained entries' 0:s:N mapping (and their
+            // sub-{index}.vtt names) stay exactly as ffmpeg would extract them;
+            // only the tail beyond the cap is dropped.
+            if (count($tracks) >= $this->maxTextTracks) {
+                continue;
             }
 
             $tags = is_array($stream['tags'] ?? null) ? $stream['tags'] : [];

@@ -1598,7 +1598,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // sibling http-18 leg; the rebased tree measured this from red (2254), not
     // predicted; the reads/writes legs rotated in this same commit from the same
     // measured run.
-    private const EXPECTED_PHP_FILES = 2254;
+    // S-server-http-01 r2 (2026-12-06) +1 2254->2255: measured-from-red forward-fix
+    // carrying S-server-platform-04's (40a21e5e) unrotated denominator — that commit
+    // added tests/Unit/Admin/BackupManagerRestoreTest.php without rotating this pin
+    // (origin/master was red at 2a758be0 before this commit). The adding commit is
+    // pushed and rewrite-forbidden, so the rotation rides the first lawful carrier.
+    // This r2 commit itself adds and removes no PHP file.
+    private const EXPECTED_PHP_FILES = 2255;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

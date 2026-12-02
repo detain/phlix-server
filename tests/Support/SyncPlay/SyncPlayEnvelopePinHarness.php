@@ -58,10 +58,19 @@ use function DI\factory;
  *  - The three mutation rails (create/join/leave) go through the S445
  *    write-through rail: the CONTROLLER (not the manager — setSnapshotService
  *    still has no caller on the HTTP path) persists the post-mutation state
- *    via the same doubled `Connection` (enumerated upsert/delete pair above)
+ *    via the same doubled `Connection` (enumerated write-through trio below:
+ *    the always-win upsert, the auth-007 CAS update, and the delete)
  *    and, in this venue, publishes nothing (the bridge publisher is null in
  *    the test config; its own transport tests cover it). The group bytes come
  *    straight out of the real in-memory manager, unchanged by S445.
+ *  - Since migration 130 the single-group reads emit
+ *    `SELECT serialized_state, rev FROM syncplay_snapshots`, and the seeded
+ *    rows below answer them with a numeric `rev` so the rails stamp
+ *    provenance exactly as a real post-migration store does; a publish that
+ *    follows such a read takes the CAS `UPDATE ... WHERE rev < ?` arm (won,
+ *    rowCount 1). Returning rev-less rows here would silently keep this venue
+ *    on pre-130 behavior and UNDER-describe the rails — forbidden by design.
+ *    `rev` is internal: it never reaches the wire shape the pin pins.
  *
  * Any OTHER SQL reaching the double throws — an unrecognised query means the
  * dispatch path grew a new DB dependency this venue no longer describes, and
@@ -146,9 +155,12 @@ final class SyncPlayEnvelopePinHarness
                 /**
                  * @param mixed $sql
                  * @param mixed $values
-                 * @return list<array<string, mixed>>
+                 * @return list<array<string, mixed>>|int SELECT/UPSERT arms return
+                 *                  rows (writes answer the empty list); the auth-007
+                 *                  CAS UPDATE arm returns its rowCount int, exactly
+                 *                  as workerman's Connection answers UPDATE.
                  */
-                static function ($sql, $values = []): array {
+                static function ($sql, $values = []): array|int {
                     if (!is_string($sql)) {
                         throw new \RuntimeException('SyncPlayEnvelopePin venue: non-string SQL reached the double.');
                     }
@@ -160,31 +172,49 @@ final class SyncPlayEnvelopePinHarness
                     }
 
                     // S445 write-through: the REST rails now PERSIST before they
-                    // publish, so exactly this upsert/delete pair against
-                    // syncplay_snapshots is enumerated here (return value is
-                    // ignored by the service for writes). Anything else still
-                    // throws — the venue must keep describing production.
+                    // publish, so exactly this upsert / CAS-update / delete trio
+                    // against syncplay_snapshots is enumerated here (the upsert
+                    // and delete return values are ignored by the service; the
+                    // CAS arm answers its rowCount). Anything else still throws
+                    // — the venue must keep describing production.
                     if (
                         str_contains($sql, 'INSERT INTO syncplay_snapshots')
                         && str_contains($sql, 'ON DUPLICATE KEY UPDATE')
                     ) {
                         return [];
                     }
+                    // auth-007: a publish that follows a provenance-bearing read
+                    // takes the CAS arm. Enumerate it as a WIN (rowCount 1) so
+                    // rails that read-then-publish walk the same path production
+                    // walks when no newer write exists.
+                    if (
+                        str_contains($sql, 'UPDATE syncplay_snapshots SET')
+                        && str_contains($sql, 'WHERE group_id = ? AND rev < ?')
+                    ) {
+                        return 1;
+                    }
                     if (str_contains($sql, 'DELETE FROM syncplay_snapshots WHERE group_id = ?')) {
                         return [];
                     }
 
-                    if (str_contains($sql, 'SELECT serialized_state FROM syncplay_snapshots')) {
+                    // Migration 130 shape: both single-group reads carry the
+                    // monotonic rev alongside the blob. The seeded rows answer
+                    // with a NUMERIC rev (post-130 store truth) so the service
+                    // stamps provenance exactly as production does — rev-less
+                    // rows here would quietly pin the pre-130 always-win path.
+                    // rev stays internal: the wire shape the pin pins never
+                    // grows a rev key (getState()/loadSerialized consumers).
+                    if (str_contains($sql, 'SELECT serialized_state, rev FROM syncplay_snapshots')) {
                         $groupId = is_array($values) ? ($values[0] ?? null) : null;
                         if (is_string($groupId) && $groupId === self::SEEDED_GROUP_ID) {
                             $minimal = json_encode(self::serializedState(false), JSON_THROW_ON_ERROR);
 
-                            return [['serialized_state' => $minimal]];
+                            return [['serialized_state' => $minimal, 'rev' => 0]];
                         }
                         if (is_string($groupId) && $groupId === self::SEEDED_FULL_GROUP_ID) {
                             $populated = json_encode(self::serializedState(true), JSON_THROW_ON_ERROR);
 
-                            return [['serialized_state' => $populated]];
+                            return [['serialized_state' => $populated, 'rev' => 0]];
                         }
 
                         return [];
@@ -231,9 +261,9 @@ final class SyncPlayEnvelopePinHarness
                     throw new \RuntimeException(sprintf(
                         "SyncPlayEnvelopePin venue: unexpected SQL reached the Connection double: %s\n"
                         . 'This venue doubles ONLY MySQL and enumerates ONLY the snapshot SELECTs plus the '
-                        . 'S445 write-through upsert/delete pair the rails emit. A new query on the dispatch '
-                        . 'path means the venue no longer describes production — re-measure before trusting '
-                        . 'any pin here.',
+                        . 'S445/auth-007 write-through trio the rails emit (always-win upsert, CAS update, '
+                        . 'delete). A new query on the dispatch path means the venue no longer describes '
+                        . 'production — re-measure before trusting any pin here.',
                         $sql
                     ));
                 }

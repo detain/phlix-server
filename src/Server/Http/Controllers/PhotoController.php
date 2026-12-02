@@ -42,6 +42,18 @@ class PhotoController
     private const THUMBNAIL_CACHE_MAX_ENTRIES = 64;
 
     /**
+     * S-http-06 r1: the thumbnail 200 arm ALWAYS carries a JPEG re-encode
+     * (generateThumbnail()/ImageResizer::renderFitJpeg emit JPEG bytes for any
+     * accepted source type), so the Content-Type is a constant. Declaring the
+     * SOURCE file's mime (the removed getimagesize lookup) mislabeled
+     * PNG/GIF/WebP sources as image/png etc. over FFD8FF bytes — a wire-shape
+     * lie newly observable since the raw-body rewrite dropped text()'s
+     * header-overwrite mask. getFull() legitimately keeps the per-source mime:
+     * it serves the original bytes, not a render.
+     */
+    private const THUMBNAIL_CONTENT_TYPE = 'image/jpeg';
+
+    /**
      * Bounded per-worker LRU of on-demand thumbnail renders, keyed by the full
      * identity of the render — (source path, source mtime, source size, w, h,
      * fit) — so a replaced or re-scanned photo changes the key and fresh bytes
@@ -380,10 +392,6 @@ class PhotoController
             }
         }
 
-        // Get original image type
-        $imageInfo = @getimagesize($path);
-        $mimeType = $imageInfo !== false ? $imageInfo['mime'] : 'image/jpeg';
-
         // S-http-06 (finding phlix-server-http-004): raw JPEG bytes through
         // body(), NOT text(base64_encode(...)). The old chain (a) let text()
         // overwrite the just-set image/jpeg with text/plain; charset=utf-8,
@@ -396,8 +404,16 @@ class PhotoController
         // caller-set Content-Length, the encoder emits exactly one, derived
         // from the raw body. HttpHandler::compressResponse() never touches
         // image/* types, so that length cannot drift post-construction here.
+        //
+        // S-http-06 r1: no per-source getimagesize() on this shared path.
+        // The body above the return is ALWAYS a JPEG render, so the header
+        // is the THUMBNAIL_CONTENT_TYPE constant; the old lookup existed only
+        // to label the body with the source mime (Finding 2) and made every
+        // memo HIT pay an open + header-decode on the source file for a value
+        // that cannot change the bytes served (Finding 4). A memo hit now
+        // does zero source IO beyond the (mtime,size) stat fingerprint above.
         return (new Response())
-            ->header('Content-Type', $mimeType)
+            ->header('Content-Type', self::THUMBNAIL_CONTENT_TYPE)
             ->header('Cache-Control', 'public, max-age=86400')
             ->body($thumbnail);
     }

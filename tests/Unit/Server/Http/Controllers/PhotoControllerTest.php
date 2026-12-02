@@ -396,6 +396,214 @@ class PhotoControllerTest extends TestCase
     }
 
     /**
+     * S-http-06 r1 (Finding 2): the thumbnail render re-encodes EVERY accepted
+     * source type to JPEG (ImageResizer::ACCEPTED_TYPES covers PNG/GIF/WebP),
+     * so the 200 arm must label the wire with the constant image/jpeg — never
+     * the SOURCE file's mime. At e37be341 a PNG source was served as
+     * 'image/png' over FFD8FF bytes (reviewer mime probe: red-first material
+     * lifted into this pin); the mislabel had been masked pre-step by text()
+     * overwriting the header, and the step's raw-body rewrite made it user-
+     * visible. Reverting to the getimagesize-derived label reddens the
+     * Content-Type assert right here while the JPEG fixture above stays green.
+     */
+    public function testGetThumbnailServesNonJpegSourceUnderJpegContentType(): void
+    {
+        $tempDir = sys_get_temp_dir();
+        $testFile = $tempDir . '/test_thumb_png_' . uniqid() . '.png';
+
+        // GD-rendered PNG source: genuinely decodable (ImageResizer accepts
+        // IMAGETYPE_PNG), so the pipeline reaches a real renderFitJpeg.
+        $source = imagecreatetruecolor(8, 8);
+        imagepng($source, $testFile);
+        imagedestroy($source);
+
+        $prevRoots = getenv('PHLIX_LIBRARY_ROOTS');
+        putenv('PHLIX_LIBRARY_ROOTS=' . $tempDir);
+        \Phlix\Common\Fs\LibraryRootGuard::reset();
+
+        try {
+            // Premise: the source file really IS a PNG — the retired
+            // source-mime labelling would have emitted 'image/png' here,
+            // which is exactly what this pin refuses.
+            $sourceInfo = getimagesize($testFile);
+            $this->assertIsArray($sourceInfo);
+            $this->assertSame('image/png', $sourceInfo['mime']);
+
+            $request = new Request();
+            $request->query = ['w' => '100', 'h' => '100'];
+            $params = ['id' => 'photo-123'];
+
+            $this->db->method('query')->willReturn([
+                [
+                    'id' => 'photo-123',
+                    'name' => 'Test',
+                    'type' => 'photo',
+                    'library_id' => 'lib-1',
+                    'path' => $testFile,
+                    'metadata_json' => '{}',
+                ],
+            ]);
+
+            $response = $this->controller->getThumbnail($request, $params);
+
+            $this->assertSame(200, $response->statusCode);
+            $this->assertSame(
+                'image/jpeg',
+                $response->headers['Content-Type'],
+                'the label describes the RENDER (always JPEG), not the source'
+            );
+            $this->assertSame("\xFF\xD8\xFF", substr($response->body, 0, 3));
+            $this->assertStringNotContainsString("\x89PNG", substr($response->body, 0, 8));
+        } finally {
+            if (file_exists($testFile)) {
+                unlink($testFile);
+            }
+            if ($prevRoots === false) {
+                putenv('PHLIX_LIBRARY_ROOTS');
+            } else {
+                putenv('PHLIX_LIBRARY_ROOTS=' . $prevRoots);
+            }
+            \Phlix\Common\Fs\LibraryRootGuard::reset();
+        }
+    }
+
+    /**
+     * S-http-06 r1 (Finding 1): the declared 64-entry ceiling and the LRU
+     * eviction arm must have teeth — the r1 reviewer's M1 (cap → PHP_INT_MAX,
+     * i.e. eviction dead) left the whole suite GREEN, so the bounded-
+     * resident-memory claim was unconvicted. This pin drives the memo PAST the
+     * cap with 65 distinct render keys and asserts, via the counting
+     * renderFitJpeg stub:
+     *   (a) 65 distinct keys are 65 renders (no key collapse; memo value is
+     *       the exact bytes of that key's render);
+     *   (b) the oldest, never-touched key (w=1) was the overflow victim of the
+     *       65th insert and RE-RENDERS when asked again — stripping the cap or
+     *       the unset arm keeps it resident and reddens this leg;
+     *   (c) a recently SERVED key (w=2, memo-hit before the overflow insert)
+     *       survives that re-insert — hit-order conviction for the LRU touch
+     *       (unset+reinsert on hit); dropping the touch evicts w=2 instead and
+     *       reddens this leg, and shrinking the cap to 63 evicts w=2 during
+     *       the initial overflow, reddening it even earlier;
+     *   (d) the cap keeps holding: the next distinct key renders, and the
+     *       just-reinserted w=1 is memoized again (eviction is a stable
+     *       ceiling, not a one-shot).
+     * The 64 below is a declared-ceiling pin mirroring the constant's
+     * docblock sizing; a legitimate cap change rotates this test with it.
+     */
+    public function testGetThumbnailRenderCacheEnforcesBoundAndLruEviction(): void
+    {
+        $cap = 64;
+
+        $tempDir = sys_get_temp_dir();
+        $testFile = $tempDir . '/test_thumb_evict_' . uniqid() . '.jpg';
+
+        $source = imagecreatetruecolor(8, 8);
+        imagejpeg($source, $testFile);
+        imagedestroy($source);
+        // Fixed mtime: the (mtime,size) half of the key never moves, so each
+        // distinct width is exactly one distinct memo key.
+        touch($testFile, time() - 3600);
+
+        $prevRoots = getenv('PHLIX_LIBRARY_ROOTS');
+        putenv('PHLIX_LIBRARY_ROOTS=' . $tempDir);
+        \Phlix\Common\Fs\LibraryRootGuard::reset();
+
+        try {
+            $this->db->method('query')->willReturn([
+                [
+                    'id' => 'photo-123',
+                    'name' => 'Test',
+                    'type' => 'photo',
+                    'library_id' => 'lib-1',
+                    'path' => $testFile,
+                    'metadata_json' => '{}',
+                ],
+            ]);
+
+            $renders = 0;
+            $resizer = $this->createMock(ImageResizer::class);
+            $resizer->method('renderFitJpeg')->willReturnCallback(
+                /** @return array{bytes: string|null, reason: string|null} */
+                function () use (&$renders): array {
+                    $renders++;
+                    return ['bytes' => 'RENDER-' . $renders, 'reason' => null];
+                }
+            );
+            $controller = new PhotoController(
+                $this->itemRepo,
+                $this->photoManager,
+                $this->exifProvider,
+                $resizer
+            );
+
+            /** @param int $w */
+            $thumb = function (int $w) use ($controller): \Phlix\Server\Http\Response {
+                $request = new Request();
+                $request->query = ['w' => (string)$w, 'h' => '100'];
+                return $controller->getThumbnail($request, ['id' => 'photo-123']);
+            };
+
+            // (a) Overflow: cap + 1 distinct widths → cap + 1 renders, each
+            // answer carrying its own render's bytes.
+            for ($w = 1; $w <= $cap + 1; $w++) {
+                $response = $thumb($w);
+                $this->assertSame(200, $response->statusCode);
+                $this->assertSame($w, $renders, "distinct key w={$w} must render");
+                $this->assertSame('RENDER-' . $w, $response->body);
+            }
+
+            // w=2 is resident (the 65th insert's victim was w=1); this memo
+            // hit is also the LRU touch that moves w=2 to the tail.
+            $hit = $thumb(2);
+            $this->assertSame($cap + 1, $renders, 'resident key must serve from memo');
+            $this->assertSame('RENDER-2', $hit->body);
+
+            // (b) Cap observability: the evicted oldest key RE-renders.
+            $evicted = $thumb(1);
+            $this->assertSame(
+                $cap + 2,
+                $renders,
+                'the oldest never-touched key must have been evicted at the cap'
+            );
+            $this->assertSame('RENDER-' . ($cap + 2), $evicted->body);
+
+            // (c) Hit-order conviction: w=1's re-insert evicted the next-
+            // oldest UNTOUCHED key (w=3); the earlier-served w=2 survived.
+            $survivor = $thumb(2);
+            $this->assertSame(
+                $cap + 2,
+                $renders,
+                'a recently served (LRU-touched) key must survive eviction'
+            );
+            $this->assertSame('RENDER-2', $survivor->body);
+
+            // (d) The ceiling holds on the next distinct key...
+            $overflow = $thumb($cap + 2);
+            $this->assertSame(
+                $cap + 3,
+                $renders,
+                'each distinct key beyond the cap renders once, evicting the LRU victim'
+            );
+            $this->assertSame('RENDER-' . ($cap + 3), $overflow->body);
+
+            // ...and the key re-rendered at (b) is memoized again.
+            $again = $thumb(1);
+            $this->assertSame($cap + 3, $renders, 'a reinserted key must be memoized');
+            $this->assertSame('RENDER-' . ($cap + 2), $again->body);
+        } finally {
+            if (file_exists($testFile)) {
+                unlink($testFile);
+            }
+            if ($prevRoots === false) {
+                putenv('PHLIX_LIBRARY_ROOTS');
+            } else {
+                putenv('PHLIX_LIBRARY_ROOTS=' . $prevRoots);
+            }
+            \Phlix\Common\Fs\LibraryRootGuard::reset();
+        }
+    }
+
+    /**
      * S11/C4 path jail: a poisoned $item['path'] pointing OUTSIDE the configured
      * library roots (e.g. /etc/passwd) must yield 404 — never serve the file and
      * never disclose its existence with a 403.

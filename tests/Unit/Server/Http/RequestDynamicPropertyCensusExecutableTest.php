@@ -1517,6 +1517,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   and tracked-set count both measure 2220 at this commit. Re-pinned to
     //   restore guard equality, attributed; the phantom-control-path deletions
     //   are the -5 component and are disclosed in the commit message.
+    // Staircase continued -- S-server-metadata-20 (2026-12-02). -4: 2220 ->
+    //   2216: the four $_SESSION-backed OAuth state files this step deletes
+    //   (src/Server/Integrations/Trakt/SessionTraktOAuthStateStore.php,
+    //   src/Server/Integrations/Lastfm/SessionLastfmOAuthStateStore.php,
+    //   tests/Unit/Server/Integrations/Lastfm/SessionLastfmOAuthStateStoreTest.php,
+    //   tests/Unit/Server/Integrations/Trakt/TraktOAuthStateStoreTest.php).
+    //   Measured via `git ls-files '*.php' | wc -l` = 2216 at tip.
+    //   Reads/writes denominators untouched.
     private const EXPECTED_PHP_FILES = 2216;
 
     /**

@@ -188,6 +188,7 @@ class BookLibraryManager
             // Update existing item
             /** @var string $existingId */
             $existingId = $existing['id'];
+            $this->purgeStaleCover($existing, $metadata);
             $this->itemRepo->update($existingId, $itemData);
             $itemId = $existingId;
         } else {
@@ -196,6 +197,55 @@ class BookLibraryManager
         }
 
         return $this->itemRepo->findById($itemId);
+    }
+
+    /**
+     * Purges the cover file a superseded metadata row pointed at.
+     *
+     * S-library-04 (finding -016): the metadata-write path used to mint a NEW
+     * `sys_get_temp_dir()/phlix_cover_<uniqid>.<ext>` file on every harvest
+     * while the previous one stayed on disk forever — /tmp grew unboundedly
+     * under rescan-after-rescan. This cleanup deletes the old file when an
+     * upsert replaces the reference, recognising only the two safe shapes:
+     * the legacy temp pattern and the {@see BookScanner::COVER_DIR_NAME}
+     * managed directory (whose per-book name changes when a cover extension
+     * changes). Arbitrary database paths are NEVER unlinked.
+     *
+     * Note: {@see rescanLibrary()} deletes the library's rows wholesale before
+     * re-creating them, so {@see upsertBook()} is the only row-level
+     * metadata-write path carrying a superseded reference.
+     *
+     * @param array<string, mixed> $existing     The pre-update hydrated item row.
+     * @param array<string, mixed> $newMetadata  The metadata about to be written.
+     */
+    private function purgeStaleCover(array $existing, array $newMetadata): void
+    {
+        $existingMetadata = $existing['metadata'] ?? null;
+        if (!is_array($existingMetadata)) {
+            return;
+        }
+
+        $old = $existingMetadata['cover_path'] ?? null;
+        if (!is_string($old) || $old === '') {
+            return;
+        }
+
+        $new = $newMetadata['cover_path'] ?? null;
+        if (is_string($new) && $new === $old) {
+            // Reference survived the write (managed name is deterministic per
+            // book+extension); nothing to purge.
+            return;
+        }
+
+        $tempPattern = sys_get_temp_dir() . '/phlix_cover_';
+        $isManaged = basename(dirname($old)) === BookScanner::COVER_DIR_NAME;
+        if (!str_starts_with($old, $tempPattern) && !$isManaged) {
+            return;
+        }
+
+        if (is_file($old) && @unlink($old)) {
+            $this->logger?->debug('Purged stale book cover on metadata write', ['path' => $old]);
+        }
     }
 
     /**

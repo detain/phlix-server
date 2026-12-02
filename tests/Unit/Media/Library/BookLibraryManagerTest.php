@@ -141,6 +141,205 @@ class BookLibraryManagerTest extends TestCase
     }
 
     /**
+     * S-library-04 (finding -016): an upsert that supersedes a legacy
+     * temp-dir cover reference must purge the stale file — the old code
+     * minted a fresh `phlix_cover_<uniqid>` per harvest and deleted nothing,
+     * so /tmp grew unboundedly.
+     */
+    #[Test]
+    public function testUpsertBookPurgesStaleLegacyTempCover(): void
+    {
+        $libraryId = 'test-lib-book-stale1';
+        $tempDir = sys_get_temp_dir() . '/phlix_test_' . uniqid();
+        mkdir($tempDir, 0755, true);
+
+        $epubPath = $tempDir . '/Test Book.epub';
+        file_put_contents($epubPath, $this->createMinimalEpub());
+
+        // A real file at a legacy-pattern path, as old rows recorded them.
+        $staleCover = sys_get_temp_dir() . '/phlix_cover_' . uniqid() . '.jpg';
+        file_put_contents($staleCover, 'legacy bytes');
+
+        try {
+            $this->db->method('query')
+                ->willReturnCallback(function ($sql, $params) use ($libraryId, $staleCover) {
+                    if (strpos($sql, 'SELECT * FROM media_items WHERE library_id = ? AND path_hash = ?') === 0) {
+                        return [[
+                            'id' => 'existing-book-id',
+                            'library_id' => $libraryId,
+                            'name' => 'Test Book',
+                            'type' => 'book',
+                            'path' => 'ignored',
+                            'metadata_json' => json_encode(['title' => 'Test Book', 'cover_path' => $staleCover]),
+                        ]];
+                    }
+                    if (strpos($sql, 'SELECT * FROM media_items WHERE id = ?') === 0) {
+                        return [[
+                            'id' => 'existing-book-id',
+                            'library_id' => $libraryId,
+                            'name' => 'Test Book',
+                            'type' => 'book',
+                            'path' => $params[0] ?? '',
+                            'metadata_json' => '{"title":"Test Book"}',
+                        ]];
+                    }
+                    if (strpos($sql, 'UPDATE media_items') === 0) {
+                        return [];
+                    }
+                    return [];
+                });
+
+            // The fresh harvest (minimal coverless epub) no longer references
+            // the stale cover -> the write path deletes it.
+            $result = $this->manager->upsertBook($libraryId, $epubPath);
+
+            $this->assertIsArray($result);
+            $this->assertFileDoesNotExist($staleCover);
+        } finally {
+            @unlink($staleCover);
+            $this->removeTree($tempDir);
+        }
+    }
+
+    /**
+     * S-library-04: a superseded MANAGED cover (deterministic name changes
+     * when the cover extension changes) is likewise purged; the recognition
+     * pattern is the managed directory name, not the temp prefix.
+     */
+    #[Test]
+    public function testUpsertBookPurgesSupersededManagedCover(): void
+    {
+        $libraryId = 'test-lib-book-stale2';
+        $tempDir = sys_get_temp_dir() . '/phlix_test_' . uniqid();
+        $coverDir = $tempDir . '/' . BookScanner::COVER_DIR_NAME;
+        mkdir($coverDir, 0755, true);
+
+        $epubPath = $tempDir . '/Test Book.epub';
+        file_put_contents($epubPath, $this->createMinimalEpub());
+
+        $staleCover = $coverDir . '/deadbeefdeadbeefdeadbeefdeadbeefdeadbeef.png';
+        file_put_contents($staleCover, 'old cover bytes');
+
+        try {
+            $this->db->method('query')
+                ->willReturnCallback(function ($sql, $params) use ($libraryId, $staleCover) {
+                    if (strpos($sql, 'SELECT * FROM media_items WHERE library_id = ? AND path_hash = ?') === 0) {
+                        return [[
+                            'id' => 'existing-book-id',
+                            'library_id' => $libraryId,
+                            'name' => 'Test Book',
+                            'type' => 'book',
+                            'path' => 'ignored',
+                            'metadata_json' => json_encode(['title' => 'Test Book', 'cover_path' => $staleCover]),
+                        ]];
+                    }
+                    if (strpos($sql, 'SELECT * FROM media_items WHERE id = ?') === 0) {
+                        return [[
+                            'id' => 'existing-book-id',
+                            'library_id' => $libraryId,
+                            'name' => 'Test Book',
+                            'type' => 'book',
+                            'path' => $params[0] ?? '',
+                            'metadata_json' => '{"title":"Test Book"}',
+                        ]];
+                    }
+                    if (strpos($sql, 'UPDATE media_items') === 0) {
+                        return [];
+                    }
+                    return [];
+                });
+
+            $result = $this->manager->upsertBook($libraryId, $epubPath);
+
+            $this->assertIsArray($result);
+            $this->assertFileDoesNotExist($staleCover);
+        } finally {
+            @unlink($staleCover);
+            $this->removeTree($tempDir);
+        }
+    }
+
+    /**
+     * S-library-04 safety boundary: the purge recognises ONLY the legacy
+     * temp pattern and the managed covers directory. An arbitrary path a row
+     * happens to name must survive the write (never unlink untrusted data).
+     */
+    #[Test]
+    public function testUpsertBookNeverPurgesForeignCoverPath(): void
+    {
+        $libraryId = 'test-lib-book-stale3';
+        $tempDir = sys_get_temp_dir() . '/phlix_test_' . uniqid();
+        mkdir($tempDir, 0755, true);
+
+        $epubPath = $tempDir . '/Test Book.epub';
+        file_put_contents($epubPath, $this->createMinimalEpub());
+
+        // Deliberately NOT 'phlix_cover_*' and NOT under the managed dir.
+        $foreign = $tempDir . '/phlix_not_a_cover.jpg';
+        file_put_contents($foreign, 'someone elses file');
+
+        try {
+            $this->db->method('query')
+                ->willReturnCallback(function ($sql, $params) use ($libraryId, $foreign) {
+                    if (strpos($sql, 'SELECT * FROM media_items WHERE library_id = ? AND path_hash = ?') === 0) {
+                        return [[
+                            'id' => 'existing-book-id',
+                            'library_id' => $libraryId,
+                            'name' => 'Test Book',
+                            'type' => 'book',
+                            'path' => 'ignored',
+                            'metadata_json' => json_encode(['title' => 'Test Book', 'cover_path' => $foreign]),
+                        ]];
+                    }
+                    if (strpos($sql, 'SELECT * FROM media_items WHERE id = ?') === 0) {
+                        return [[
+                            'id' => 'existing-book-id',
+                            'library_id' => $libraryId,
+                            'name' => 'Test Book',
+                            'type' => 'book',
+                            'path' => $params[0] ?? '',
+                            'metadata_json' => '{"title":"Test Book"}',
+                        ]];
+                    }
+                    if (strpos($sql, 'UPDATE media_items') === 0) {
+                        return [];
+                    }
+                    return [];
+                });
+
+            $result = $this->manager->upsertBook($libraryId, $epubPath);
+
+            $this->assertIsArray($result);
+            $this->assertFileExists($foreign);
+        } finally {
+            @unlink($foreign);
+            $this->removeTree($tempDir);
+        }
+    }
+
+    /**
+     * Removes a directory tree the test owns (test-managed scratch only).
+     */
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            if ($item->isDir()) {
+                @rmdir($item->getPathname());
+            } else {
+                @unlink($item->getPathname());
+            }
+        }
+        @rmdir($dir);
+    }
+
+    /**
      * Creates a minimal EPUB file for testing.
      */
     private function createMinimalEpub(): string

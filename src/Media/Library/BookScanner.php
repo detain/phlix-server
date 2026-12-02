@@ -38,6 +38,37 @@ class BookScanner extends MediaScanner
         'cbz' => ['cbz'],
     ];
 
+    /**
+     * Managed cover directory inside the library storage root (S-library-04).
+     *
+     * Covers extracted from EPUB/CBZ archives are written to
+     * `<root>/<COVER_DIR_NAME>/<sha1(book path)>.<ext>` — inside the library
+     * jail, so {@see \Phlix\Common\Fs\LibraryRootGuard} containment in
+     * BookController::getCover() passes instead of permanently 404-ing every
+     * extracted cover, and deterministic per book, so a rescan overwrites the
+     * same file instead of leaking a new one per pass (finding -016). Public
+     * so the metadata-write cleanup in {@see BookLibraryManager} can recognise
+     * managed paths without duplicating the name.
+     */
+    public const COVER_DIR_NAME = '.phlix-book-covers';
+
+    /**
+     * @var list<string> Cover extensions the manifest may name (S-library-04).
+     * The EPUB manifest is archive-supplied (hostile) data: the old code pasted
+     * its extension straight into a filename. Only real image extensions are
+     * extracted; anything else leaves the item coverless.
+     */
+    private const COVER_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+
+    /** @var int Read ceiling for META-INF/container.xml (KB-scale by nature; finding -017). */
+    private const MAX_CONTAINER_XML_BYTES = 65536;
+
+    /** @var int Read ceiling for content.opf (finding -017). */
+    private const MAX_METADATA_XML_BYTES = 1048576;
+
+    /** @var int Read ceiling for a cover image member (finding -017). */
+    private const MAX_COVER_BYTES = 5242880;
+
     /** @var StructuredLogger|null Logger instance */
     private ?StructuredLogger $logger = null;
 
@@ -78,6 +109,85 @@ class BookScanner extends MediaScanner
     }
 
     /**
+     * Reads one zip member under an explicit uncompressed-size ceiling.
+     *
+     * S-library-04 (finding -017): all five former `getFromName()` sites read
+     * the WHOLE member into memory. A multi-MB EPUB/CBZ member — the classic
+     * deflate-bomb ratio — exploded the scan process, and the scheduled scan
+     * respawned into the same kill (crash-loop). Two belts here: the central
+     * directory's declared size is checked FIRST (an oversized member is
+     * skipped with a log and never inflated at all), and `getFromName()`'s
+     * own maxlen caps the read in case the directory lies about the size.
+     *
+     * @param \ZipArchive $za        Open archive.
+     * @param string      $entry     Member name.
+     * @param int         $maxBytes  Hard ceiling for the member.
+     * @param string      $context   Log context (which harvest path).
+     * @return string|null Member bytes, or null when absent/oversized/read-failed.
+     */
+    private function readMemberCapped(\ZipArchive $za, string $entry, int $maxBytes, string $context): ?string
+    {
+        $stat = $za->statName($entry);
+        if (!is_array($stat)) {
+            return null;
+        }
+
+        $declared = $stat['size'] ?? null;
+        if (is_int($declared) && $declared > $maxBytes) {
+            $this->logger?->warning('Skipped oversized zip member during book scan', [
+                'entry' => $entry,
+                'declared_size' => $declared,
+                'max_bytes' => $maxBytes,
+                'context' => $context,
+            ]);
+            return null;
+        }
+
+        $data = $za->getFromName($entry, $maxBytes);
+        return is_string($data) ? $data : null;
+    }
+
+    /**
+     * Persists extracted cover bytes into the managed covers directory.
+     *
+     * S-library-04 (finding -016): covers used to land in
+     * `sys_get_temp_dir()/phlix_cover_<uniqid>.<ext>` with that absolute path
+     * persisted in metadata. Two failures at once: the serve-time jail
+     * ({@see \Phlix\Common\Fs\LibraryRootGuard}) rejects every /tmp path, so
+     * book covers 404 PERMANENTLY (and a PrivateTmp restart even unlinks the
+     * files the DB still points at); and nothing ever deleted them, so /tmp
+     * grew unboundedly rescan after rescan. Managed placement fixes both:
+     * deterministic name (overwrite, zero accumulation), under the library
+     * storage root (jail passes), plus the relative key persisted alongside.
+     *
+     * @param string $data       Cover bytes.
+     * @param string $extension  Whitelisted extension (caller has validated).
+     * @param string $scopeRoot  Library storage root the cover lives under.
+     * @param string $bookPath   Absolute path of the book the cover came from.
+     * @return array{path: string, key: string}|null Null when the write failed.
+     */
+    private function storeCover(string $data, string $extension, string $scopeRoot, string $bookPath): ?array
+    {
+        $root = rtrim($scopeRoot, '/');
+        $dir = $root . '/' . self::COVER_DIR_NAME;
+
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            $this->logger?->warning('Could not create managed book-cover directory', ['dir' => $dir]);
+            return null;
+        }
+
+        $key = self::COVER_DIR_NAME . '/' . sha1($bookPath) . '.' . $extension;
+        $absolute = $root . '/' . $key;
+
+        if (@file_put_contents($absolute, $data) === false) {
+            $this->logger?->warning('Could not write managed book cover', ['path' => $absolute]);
+            return null;
+        }
+
+        return ['path' => $absolute, 'key' => $key];
+    }
+
+    /**
      * Checks if an extension represents a book file.
      *
      * @param string $extension File extension (without dot)
@@ -104,7 +214,11 @@ class BookScanner extends MediaScanner
      * language, publication date, and description. Also extracts
      * the cover image if present.
      *
-     * @param string $path Absolute path to the EPUB file
+     * @param string      $path         Absolute path to the EPUB file
+     * @param string|null $libraryRoot  Library storage root to store extracted
+     *                                  covers under (S-library-04); defaults to
+     *                                  the book file's own directory, which is
+     *                                  itself inside the library root.
      * @return array<string, mixed> Extracted metadata:
      *   - title: string|null
      *   - author: string|null
@@ -113,11 +227,12 @@ class BookScanner extends MediaScanner
      *   - language: string|null
      *   - pub_date: string|null (ISO 8601)
      *   - description: string|null
-     *   - cover_url: string|null (extracted cover image path)
+     *   - cover_path: string|null (managed cover file under $libraryRoot)
+     *   - cover_key: string|null (root-relative key mirroring cover_path)
      *
      * @since 0.17.0
      */
-    public function harvestEpub(string $path): array
+    public function harvestEpub(string $path, ?string $libraryRoot = null): array
     {
         if (!file_exists($path) || !is_readable($path)) {
             return [];
@@ -130,27 +245,41 @@ class BookScanner extends MediaScanner
 
         try {
             // Find container.xml to locate content.opf
-            $containerXml = $za->getFromName('META-INF/container.xml');
-            if ($containerXml === false) {
+            $containerXml = $this->readMemberCapped(
+                $za,
+                'META-INF/container.xml',
+                self::MAX_CONTAINER_XML_BYTES,
+                'epub-container'
+            );
+            if ($containerXml === null) {
                 return [];
             }
 
             $container = @simplexml_load_string($containerXml);
-            if ($container === false || !isset($container->rootfile)) {
+            // S-library-04 incidental repair: `rootfile` is nested under
+            // `rootfiles` AND inside container.xml's default namespace. The
+            // old `isset($container->rootfile)` direct-child property lookup
+            // never matched — harvestEpub returned [] for EVERY real EPUB
+            // (the old tests encoded that silence as `assertSame([])`).
+            // XPath unprefixed names resolve against the NULL namespace, so
+            // match on local-name() — same result the registered `dc:` prefix
+            // gives for the opf queries below.
+            $rootfileNodes = $container === false ? false : $container->xpath("//*[local-name()='rootfile']");
+            if (!is_array($rootfileNodes) || count($rootfileNodes) === 0) {
                 return [];
             }
 
             // Get the path to content.opf
             /** @var \SimpleXMLElement $rootfile */
-            $rootfile = $container->rootfile;
+            $rootfile = $rootfileNodes[0];
             $opfPath = (string)($rootfile['full-path'] ?? '');
             if (empty($opfPath)) {
                 return [];
             }
 
             // Parse content.opf
-            $opfXml = $za->getFromName($opfPath);
-            if ($opfXml === false) {
+            $opfXml = $this->readMemberCapped($za, $opfPath, self::MAX_METADATA_XML_BYTES, 'epub-opf');
+            if ($opfXml === null) {
                 return [];
             }
 
@@ -221,8 +350,10 @@ class BookScanner extends MediaScanner
                 $metadata['description'] = trim((string)($descNodes[0]));
             }
 
-            // Try to find cover image
-            $coverMeta = $opf->xpath('//meta[@name="cover"]');
+            // Try to find cover image. S-library-04: local-name() again — the
+            // opf root element carries a default namespace and XPath
+            // unprefixed names do not match it.
+            $coverMeta = $opf->xpath("//*[local-name()='meta'][@name='cover']");
             if (is_array($coverMeta) && count($coverMeta) > 0) {
                 $coverId = (string)($coverMeta[0]['content'] ?? '');
                 if (!empty($coverId)) {
@@ -237,13 +368,36 @@ class BookScanner extends MediaScanner
                             } else {
                                 $coverPath = $coverHref;
                             }
-                            // Extract cover to temp file
-                            $coverData = $za->getFromName($coverPath);
-                            if ($coverData !== false) {
-                                $ext = pathinfo($coverHref, PATHINFO_EXTENSION);
-                                $tempCover = sys_get_temp_dir() . '/phlix_cover_' . uniqid() . '.' . $ext;
-                                file_put_contents($tempCover, $coverData);
-                                $metadata['cover_path'] = $tempCover;
+                            // S-library-04 (findings -016/-017): the extension
+                            // comes from the hostile manifest — whitelist it
+                            // before it names a file; read the member under a
+                            // hard cap; store under the managed covers dir of
+                            // the library root, not the OS temp dir.
+                            $ext = strtolower((string) pathinfo($coverHref, PATHINFO_EXTENSION));
+                            if (!in_array($ext, self::COVER_EXTENSIONS, true)) {
+                                $this->logger?->warning('Skipped EPUB cover with non-image manifest extension', [
+                                    'path' => $path,
+                                    'href' => $coverHref,
+                                ]);
+                            } else {
+                                $coverData = $this->readMemberCapped(
+                                    $za,
+                                    $coverPath,
+                                    self::MAX_COVER_BYTES,
+                                    'epub-cover'
+                                );
+                                if ($coverData !== null) {
+                                    $cover = $this->storeCover(
+                                        $coverData,
+                                        $ext,
+                                        $libraryRoot ?? dirname($path),
+                                        $path
+                                    );
+                                    if ($cover !== null) {
+                                        $metadata['cover_path'] = $cover['path'];
+                                        $metadata['cover_key'] = $cover['key'];
+                                    }
+                                }
                             }
                         }
                     }
@@ -265,19 +419,16 @@ class BookScanner extends MediaScanner
     /**
      * Extracts metadata from a PDF file.
      *
-     * Uses exif_read_data() for XMP/EXIF metadata when available,
-     * and falls back to pure-PHP PDF string parsing for basic fields.
+     * S-library-04 (finding -040): the old `exif_read_data($path, 'PDF')`
+     * branch was DEAD code — PHP's exif extension parses JPEG/TIFF/HEIF
+     * containers only, never PDF — and the `@` hid its always-failure. The
+     * trailer scan below is marked authoritative and is now the single
+     * extraction path.
      *
      * @param string $path Absolute path to the PDF file
      * @return array<string, mixed> Extracted metadata:
-     *   - title: string|null
-     *   - author: string|null
-     *   - subject: string|null
-     *   - keywords: string|null
-     *   - creator: string|null
-     *   - producer: string|null
-     *   - creation_date: string|null
-     *   - page_count: int|null
+     *   - page_count: int|null (from the file trailer: /PageCount or
+     *     /Pages ... /Count within the last 8 KiB)
      *
      * @since 0.17.0
      */
@@ -289,43 +440,9 @@ class BookScanner extends MediaScanner
 
         $metadata = [];
 
-        // Try exif_read_data for XMP metadata
-        try {
-            $exif = @exif_read_data($path, 'PDF', true);
-            if ($exif !== false) {
-                if (!empty($exif['PDF']['Title'])) {
-                    $metadata['title'] = trim($exif['PDF']['Title']);
-                }
-                if (!empty($exif['PDF']['Author'])) {
-                    $metadata['author'] = trim($exif['PDF']['Author']);
-                }
-                if (!empty($exif['PDF']['Subject'])) {
-                    $metadata['subject'] = trim($exif['PDF']['Subject']);
-                }
-                if (!empty($exif['PDF']['Keywords'])) {
-                    $metadata['keywords'] = trim($exif['PDF']['Keywords']);
-                }
-                if (!empty($exif['PDF']['Creator'])) {
-                    $metadata['creator'] = trim($exif['PDF']['Creator']);
-                }
-                if (!empty($exif['PDF']['Producer'])) {
-                    $metadata['producer'] = trim($exif['PDF']['Producer']);
-                }
-                if (!empty($exif['PDF']['CreationDate'])) {
-                    $metadata['creation_date'] = trim($exif['PDF']['CreationDate']);
-                }
-                if (!empty($exif['PDF']['PageCount'])) {
-                    $metadata['page_count'] = (int)$exif['PDF']['PageCount'];
-                }
-            }
-        } catch (\Throwable) {
-            // Fall through to string parsing
-        }
-
-        // If we don't have page count yet, try to extract from PDF
-        if (!isset($metadata['page_count'])) {
-            $metadata['page_count'] = $this->extractPdfPageCount($path);
-        }
+        // Authoritative PDF page-count path (was the fallback for a branch
+        // that could never succeed).
+        $metadata['page_count'] = $this->extractPdfPageCount($path);
 
         return $metadata;
     }
@@ -373,7 +490,10 @@ class BookScanner extends MediaScanner
      * series, volume, and author information. Extracts the first image
      * as the cover.
      *
-     * @param string $path Absolute path to the CBZ file
+     * @param string      $path         Absolute path to the CBZ file
+     * @param string|null $libraryRoot  Library storage root to store extracted
+     *                                  covers under (S-library-04); defaults to
+     *                                  the book file's own directory.
      * @return array<string, mixed> Extracted metadata:
      *   - title: string|null
      *   - series: string|null
@@ -381,11 +501,12 @@ class BookScanner extends MediaScanner
      *   - authors: array<string>|null
      *   - page_count: int|null
      *   - cover_page: int|null (1-based index of cover page)
-     *   - cover_path: string|null (temporary extracted cover image path)
+     *   - cover_path: string|null (managed cover file under $libraryRoot)
+     *   - cover_key: string|null (root-relative key mirroring cover_path)
      *
      * @since 0.17.0
      */
-    public function harvestCbz(string $path): array
+    public function harvestCbz(string $path, ?string $libraryRoot = null): array
     {
         if (!file_exists($path) || !is_readable($path)) {
             return [];
@@ -400,8 +521,13 @@ class BookScanner extends MediaScanner
             $metadata = [];
 
             // Look for ComicInfo.xml
-            $comicInfoXml = $za->getFromName('ComicInfo.xml');
-            if ($comicInfoXml !== false) {
+            $comicInfoXml = $this->readMemberCapped(
+                $za,
+                'ComicInfo.xml',
+                self::MAX_METADATA_XML_BYTES,
+                'cbz-comicinfo'
+            );
+            if ($comicInfoXml !== null) {
                 $comicInfo = @simplexml_load_string($comicInfoXml);
                 if ($comicInfo !== false) {
                     // Register the ComicInfo namespace if present
@@ -459,12 +585,30 @@ class BookScanner extends MediaScanner
 
             if (!empty($imageFiles) && isset($imageFiles[$coverIndex])) {
                 $coverFile = $imageFiles[$coverIndex];
-                $coverData = $za->getFromName($coverFile);
-                if ($coverData !== false) {
-                    $ext = pathinfo($coverFile, PATHINFO_EXTENSION);
-                    $tempCover = sys_get_temp_dir() . '/phlix_cover_' . uniqid() . '.' . $ext;
-                    file_put_contents($tempCover, $coverData);
-                    $metadata['cover_path'] = $tempCover;
+                // S-library-04: whitelist holds (the list above already filters
+                // to image extensions) and the member is read under a hard cap
+                // before the managed store; /tmp minting is gone (findings
+                // -016/-017).
+                $ext = strtolower((string) pathinfo($coverFile, PATHINFO_EXTENSION));
+                if (in_array($ext, self::COVER_EXTENSIONS, true)) {
+                    $coverData = $this->readMemberCapped(
+                        $za,
+                        $coverFile,
+                        self::MAX_COVER_BYTES,
+                        'cbz-cover'
+                    );
+                    if ($coverData !== null) {
+                        $cover = $this->storeCover(
+                            $coverData,
+                            $ext,
+                            $libraryRoot ?? dirname($path),
+                            $path
+                        );
+                        if ($cover !== null) {
+                            $metadata['cover_path'] = $cover['path'];
+                            $metadata['cover_key'] = $cover['key'];
+                        }
+                    }
                 }
             }
 
@@ -538,11 +682,13 @@ class BookScanner extends MediaScanner
                 continue;
             }
 
-            // Harvest metadata based on file type
+            // Harvest metadata based on file type. S-library-04: the library
+            // root is threaded so extracted covers land in its managed covers
+            // directory (inside the serve-time jail), not the OS temp dir.
             $metadata = match ($extension) {
-                'epub' => $this->harvestEpub($file->getPathname()),
+                'epub' => $this->harvestEpub($file->getPathname(), $libraryPath),
                 'pdf' => $this->harvestPdf($file->getPathname()),
-                'cbz' => $this->harvestCbz($file->getPathname()),
+                'cbz' => $this->harvestCbz($file->getPathname(), $libraryPath),
                 default => [],
             };
 

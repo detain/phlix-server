@@ -351,4 +351,53 @@ XML;
 
         $this->assertCount(0, $this->parser->parse($xml));
     }
+
+    public function testNegativeColonTimezoneOffsetIsHonoured(): void
+    {
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240101120000 -05:30">
+    <title>Negative Colon Offset</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(1, $programmes);
+        // 12:00 at UTC-05:30 is 17:30 UTC.
+        $this->assertSame(1704130200, $programmes[0]->startTime);
+    }
+
+    public function testParseRefusesUtf16BePayloadWithInlineEntities(): void
+    {
+        // The inline-entity scan is byte-based; a UTF-16BE document with no
+        // BOM hides '<!ENTITY' (bytes <\x00!\x00E...) from it while libxml
+        // still expands the entities (pre-guard bypass: 600-char title).
+        // The encoding="UTF-16" prolog declaration is the refusal signal.
+        $ascii = '<?xml version="1.0" encoding="UTF-16"?>'
+            . '<!DOCTYPE tv [ <!ENTITY a "' . str_repeat('B', 120) . '"> <!ENTITY b "&a;&a;&a;&a;&a;"> ]>'
+            . '<tv><programme channel="ch1" start="20240101120000" stop="20240101130000">'
+            . '<title>&b;</title></programme></tv>';
+        $utf16be = mb_convert_encoding($ascii, 'UTF-16BE', 'UTF-8');
+
+        $this->assertCount(0, $this->parser->parse($utf16be));
+    }
+
+    public function testParseRefusesUtf16LeBomPayloadWithInlineEntities(): void
+    {
+        // Same attack class carried by a UTF-16LE body behind the FF FE
+        // byte-order mark and a plain prolog (no encoding declaration):
+        // the BOM bytes themselves must trigger the refusal. libxml
+        // auto-detects UTF-16 from the BOM and would expand &b; without
+        // the guard.
+        $ascii = '<?xml version="1.0"?>'
+            . '<!DOCTYPE tv [ <!ENTITY a "' . str_repeat('B', 120) . '"> <!ENTITY b "&a;&a;&a;&a;&a;"> ]>'
+            . '<tv><programme channel="ch1" start="20240101120000" stop="20240101130000">'
+            . '<title>&b;</title></programme></tv>';
+        $utf16le = "\xFF\xFE" . mb_convert_encoding($ascii, 'UTF-16LE', 'UTF-8');
+
+        $this->assertCount(0, $this->parser->parse($utf16le));
+    }
 }

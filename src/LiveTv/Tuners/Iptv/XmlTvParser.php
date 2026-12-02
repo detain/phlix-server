@@ -112,6 +112,15 @@ class XmlTvParser
             return [];
         }
 
+        // The entity scan below reads raw bytes and is only reliable on
+        // ASCII-compatible payloads. A UTF-16/UTF-32 document hides every
+        // '<!ENTITY' pattern from it (<\x00!\x00E...) while libxml expands
+        // the entities anyway, so wide-encoded payloads are gated first.
+        if (self::isUtfWidePayload($xml)) {
+            $this->logger?->warning('XmlTvParser: refusing XMLTV payload in a UTF-16/UTF-32 encoding');
+            return [];
+        }
+
         // Refuse payloads that declare inline entities (billion-laughs /
         // quadratic-expansion class). Entity references are expanded while
         // loadXML parses, so the raw bytes must be checked before loading.
@@ -156,6 +165,40 @@ class XmlTvParser
         $this->logger?->debug('XmlTvParser: parsed programmes', ['count' => count($programmes)]);
 
         return $programmes;
+    }
+
+    /**
+     * Does this payload use a UTF-16 or UTF-32 encoding (byte-order mark,
+     * interleaved NUL bytes, or an XML-prolog declaration of one)?
+     *
+     * XMLTV guides are UTF-8/ASCII in practice, and the inline-entity
+     * guard in parse() is byte-based, so wide-encoded payloads are refused
+     * outright rather than transcoded before the scan — same strict
+     * posture as the entity refusal, and strictly safer than normalizing
+     * untrusted input.
+     */
+    private static function isUtfWidePayload(string $xml): bool
+    {
+        // UTF-32 LE BOM (FF FE 00 00) must be compared before the 2-byte
+        // UTF-16 LE pattern, whose bytes it starts with.
+        $head = substr($xml, 0, 4);
+        if ($head === "\xFF\xFE\x00\x00" || $head === "\x00\x00\xFE\xFF") {
+            return true;
+        }
+        if (substr($xml, 0, 2) === "\xFF\xFE" || substr($xml, 0, 2) === "\xFE\xFF") {
+            return true;
+        }
+        // A raw NUL can never legally appear in UTF-8/ASCII XML, so one in
+        // the leading bytes means a wide encoding: the prolog itself is
+        // NUL-interleaved there, and the entity scan could not see
+        // '<!ENTITY' through the padding even if the document carried a
+        // readable declaration further in.
+        if (str_contains(substr($xml, 0, 1024), "\x00")) {
+            return true;
+        }
+        // ASCII prolog declaring a wide encoding (body NULs may start only
+        // past the scanned head; defence-in-depth on the documented case).
+        return preg_match('/encoding\s*=\s*["\']\s*utf-(?:16|32)/i', substr($xml, 0, 1024)) === 1;
     }
 
     /**

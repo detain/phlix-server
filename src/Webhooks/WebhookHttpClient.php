@@ -29,8 +29,10 @@ use Workerman\Http\Client;
  * target; under the Swoole deploy https deliveries already route to the
  * cURL arm via EventLoopTls, making the context defense-in-depth for other
  * event loops. The blocking cURL leg relies on PHP >= 8.1 shipping
- * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on by default (the estate
- * minimum supported PHP, so those defaults are load-bearing here).
+ * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on by default — guaranteed
+ * here because the estate floor is PHP 8.3 (composer.json requires
+ * php >= 8.3, platform-pinned 8.3.0), comfortably above the 8.1 flip, so
+ * those defaults are load-bearing.
  *
  * @autowire
  */

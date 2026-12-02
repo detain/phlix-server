@@ -1561,7 +1561,18 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // AccountInactiveHttpBoundaryTest.php — git show --name-status). b10055b5
     // (once-045) moves no PHP path, so this commit's value is measured at the
     // final tip too. Reads leg 517 and both posture zeros re-verified untouched.
-    private const EXPECTED_PHP_FILES = 2243;
+    // Staircase continued -- S-server-plugins-02 r1 fix (2026-12-02). +1:
+    // 2243 -> 2244, measured from my own phpunit red in a CLEAN clone at the
+    // landing tip e8cb9340 ("Failed asserting that 2244 is identical to
+    // 2243"), not predicted. The +1 carrier is the class e8cb9340 itself
+    // added: tests/Unit/Plugins/OutboundTlsContextCensusTest.php (git show
+    // --name-status) — the adding commit shipped without the rotation, the
+    // exact silence S431 was spawned to end; the step body's Conflicts row
+    // named this duty ("new class rotates file-count census") and this
+    // forward-fix commit discharges it. No other PHP path joins or leaves;
+    // reads 517, writes 1385 and both posture zeros re-verified untouched
+    // in the confirming green run of this whole file.
+    private const EXPECTED_PHP_FILES = 2244;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

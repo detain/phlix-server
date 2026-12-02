@@ -386,6 +386,27 @@ class ResponseTest extends TestCase
         (new Response())->withHeaders(['X-Test-Header' => "ok\r\nX-Injected: 1"]);
     }
 
+    /**
+     * redirect() is a third public write seam into $headers (it writes
+     * Location). Routing it through header() keeps the boundary law
+     * universal rather than leaving a bypass door that contradicts the
+     * law the withHeaders()/header() pins establish.
+     */
+    public function test_redirect_refuses_location_containing_crlf_injection(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        (new Response())->redirect("http://x\r\nInjected: 1");
+    }
+
+    public function test_redirect_writes_location_through_the_header_guard(): void
+    {
+        $response = (new Response())->redirect('https://example.com/new-location', 301);
+
+        $this->assertSame(301, $response->statusCode);
+        $this->assertSame('https://example.com/new-location', $response->headers['Location']);
+    }
+
     // ------------------------------------------------------------------
     // S-http-07 — compact-by-default JSON wire shape (finding
     // phlix-server-http-033): json() dropped its unconditional

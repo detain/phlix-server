@@ -528,9 +528,16 @@ class Response
     /**
      * Creates a redirect response.
      *
+     * `Location` is written through {@see header()}, so a URL carrying CR,
+     * LF, or NUL fails loud like at every other public write seam into
+     * $headers (S-http-07): byte-identical for every current caller — none
+     * of them carries control bytes — and future callers inherit the law.
+     *
      * @param string $url The URL to redirect to
      * @param int $statusCode The redirect status code (301, 302, 307, 308)
      * @return self For method chaining
+     *
+     * @throws \InvalidArgumentException If the URL carries CR, LF, or NUL
      *
      * @example
      * ```php
@@ -540,7 +547,7 @@ class Response
     public function redirect(string $url, int $statusCode = 302): self
     {
         $this->statusCode = $statusCode;
-        $this->headers['Location'] = $url;
+        $this->header('Location', $url);
         return $this;
     }
 

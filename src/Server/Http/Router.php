@@ -439,8 +439,9 @@ class Router
      *
      * 404s are flagged too, since S113: {@see self::notFound()} routes its response
      * through here, so a `HEAD` to an unregistered path answers with the 404's
-     * `Content-Length` and **no** body instead of shipping the 83-byte JSON envelope
-     * a `HEAD` must not carry (RFC 9110 §9.3.2). Until S113 they were deliberately
+     * `Content-Length` and **no** body instead of shipping the 71-byte JSON
+     * envelope (compact default since S-http-07) a `HEAD` must not carry
+     * (RFC 9110 §9.3.2). Until S113 they were deliberately
      * left unflagged and that body reached the wire.
      *
      * The flag is set via {@see Response::asHeadReply()} rather than by assignment,
@@ -1003,15 +1004,19 @@ class Router
      *
      * ## Why this takes the request (S113)
      *
-     * {@see Response::json()} encodes with `JSON_PRETTY_PRINT`, so this envelope is
-     * an **83-byte** body — and until S113 every one of them reached the wire on a
-     * `HEAD` to an unregistered path, because the three call sites returned the
-     * response directly instead of through {@see self::markHeadOnly()}. RFC 9110
-     * §9.3.2 forbids a body on a `HEAD`: a header-only client leaves those 83 bytes
-     * buffered in the socket, so the NEXT response on a keep-alive connection is
-     * read starting 83 bytes late. Passing the request lets the one flag-writer in
-     * this class suppress the body while keeping `Content-Length: 83` — the length
-     * the equivalent `GET` really would have returned.
+     * {@see Response::json()} encodes COMPACT by default (S-http-07), so this
+     * envelope is a **71-byte** body — and until S113 every one of them reached
+     * the wire on a `HEAD` to an unregistered path, because the three call
+     * sites returned the response directly instead of through
+     * {@see self::markHeadOnly()}. RFC 9110 §9.3.2 forbids a body on a `HEAD`:
+     * a header-only client leaves those 71 bytes buffered in the socket, so the
+     * NEXT response on a keep-alive connection is read starting 71 bytes late.
+     * Passing the request lets the one flag-writer in this class suppress the
+     * body while keeping `Content-Length: 71` — the length the equivalent `GET`
+     * really would have returned (the byte count and the declared length track
+     * the encoder: pretty mode under `PHLIX_JSON_PRETTY=1` inflates this same
+     * envelope to 84 bytes, so the figure is re-measured from the default
+     * compact encode, not transcribed).
      *
      * @param Request $request The request being answered (only `method` is read).
      * @return Response The 404 response, head-only when the request was a `HEAD`.

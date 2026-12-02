@@ -152,11 +152,17 @@ class MusicLibraryService
      * the DB-side bound is a per-album lateral/derived rewrite, not a bigger
      * constant.
      *
-     * NB the KB figure is the wire body: `Response::json()` encodes with
-     * `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES` (`Response.php:135`), which is
-     * ~1.7× a compact encode of the same payload (measured 827 KB compact). An
-     * earlier "~860 KB" here was a compact-encode figure and understated the bytes
-     * that actually cross the relay.
+     * NB the KB figures vs the wire (S-http-07 currency): `Response::json()`
+     * now encodes COMPACT by default — the encode seam is `Response.php:231-235`
+     * (flags built at :231, `json_encode` at :235; pretty only under the
+     * `PHLIX_JSON_PRETTY=1` debug knob). So the bytes that actually cross the
+     * relay are the compact encode: **~827 KB** for the 2,000-row pathological
+     * window. The 1,415.84 KB measured above is a pretty-mode encode of the
+     * same payload (~1.7× the compact size) — it sizes PHP memory and the HMAC
+     * leg truthfully either way, but it is debug-mode wire, not production
+     * wire. An earlier revision of this note had the ratio inverted (when
+     * pretty WAS the production default); post-S-http-07 the smaller compact
+     * figure is the one that crosses the relay.
      */
     public const MAX_EMBEDDED_ROWS = 2000;
 

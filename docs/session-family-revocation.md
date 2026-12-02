@@ -30,7 +30,7 @@ places, and the family — the unit of trust — can be revoked as one row.
 | Grant lifetime + sweep index | migration 128 (`migrations/128_auth_refresh_grants_expiry.sql`) |
 | The store | `src/Auth/TokenSessionRepository.php:60` (`class TokenSessionRepository`) |
 | The ceremony | `src/Auth/AuthManager.php:1662` (`refreshToken`) → `:1854` (`adjudicateRefreshFamily`) |
-| Mint-time registration | `src/Auth/AuthManager.php:2549` (recordGrant call in `buildAuthResponse`) |
+| Mint-time registration | `src/Auth/AuthManager.php:2549` (recordGrant call in `mintAuthResponse`, the one mint seam behind `buildAuthResponse()`) |
 | Family claim on tokens | `src/Auth/JwtHandler.php:104` (`CLAIM_SESSION_ID`, a delegate to phlix-shared's `SessionFamily::CLAIM_SESSION_ID = 'sid'`) |
 | HTTP surface | `src/Server/Core/Application.php:488–489` → `src/Server/Http/Controllers/AuthController.php:693` (`listTokenSessions`), `:738` (`revokeTokenSession`) |
 | Wiring | `src/Common/Container/Providers/AuthServicesProvider.php:633,639` |
@@ -88,8 +88,10 @@ shipped idioms:
 
 1. **Every grant carries its own lifetime claim.** `recordGrant()`
    (src/Auth/TokenSessionRepository.php:253) takes the minted token's OWN baked
-   `exp` — `buildAuthResponse` reads it back off the exact bytes the client
-   received (src/Auth/AuthManager.php:2548) and hands it over; the INSERT
+   `exp` — `mintAuthResponse` (the single mint seam behind
+   `buildAuthResponse()`/`buildAuthResponseForOwnedProfile()`) reads it back off
+   the exact bytes the client received (src/Auth/AuthManager.php:2548) and hands
+   it over; the INSERT
    stamps it with `FROM_UNIXTIME(?)` into the `expires_at` column migration 128
    adds. The store never guesses a TTL from config: config can drift from what
    `JwtHandler` baked, and a grant whose row-lifetime outlives its token is

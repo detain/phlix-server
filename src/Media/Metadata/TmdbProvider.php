@@ -57,7 +57,7 @@ class TmdbProvider implements MetadataProviderInterface
     /** @var MetadataHttpClient HTTP client for TMDB API requests */
     private MetadataHttpClient $http;
 
-    /** @var string TMDB API v3 authentication key (empty when unconfigured). */
+    /** @var string TMDB API key — legacy v3 key or v4 read-access token (JWT); empty when unconfigured. */
     private string $apiKey;
 
     /** @var StructuredLogger Structured logger instance */
@@ -100,7 +100,8 @@ class TmdbProvider implements MetadataProviderInterface
     /**
      * Constructor for TmdbProvider.
      *
-     * @param string                  $apiKey         TMDB API v3 authentication key.
+     * @param string                  $apiKey         TMDB API key — legacy v3 key or v4
+     *                                                read-access token (JWT).
      * @param MetadataHttpClient|null $http           Optional HTTP client (injected in
      *                                                tests); defaults to a real TMDB client.
      * @param StructuredLogger|null   $logger         Optional logger; defaults to MEDIA channel.

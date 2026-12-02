@@ -130,8 +130,16 @@ final class OidcProvider implements ProviderInterface
 
             $externalId = 'oidc.' . $claims->sub;
 
+            // S-server-auth-14 (finding phlix-server-auth-028): the parsed
+            // emailVerified flag was carried but inert — the email attribute
+            // flowed regardless. An EXPLICIT assertion of non-verification
+            // (claim present, not strict true) now blanks the email; an
+            // ABSENT claim is tolerated (many IdPs omit it — verification is
+            // unknown, not denied). Identity anchors on sub either way.
+            $emailDenied = $claims->hasClaim('email_verified') && !$claims->emailVerified;
+
             $attributes = [
-                'email' => $claims->email,
+                'email' => $emailDenied ? null : $claims->email,
                 'name' => $claims->name ?? $userInfo->getDisplayName(),
                 'avatarUrl' => $claims->picture,
                 'provider' => 'oidc',

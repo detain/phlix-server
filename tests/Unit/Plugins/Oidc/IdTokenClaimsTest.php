@@ -125,4 +125,62 @@ final class IdTokenClaimsTest extends TestCase
         $idTokenClaims = IdTokenClaims::fromArray($originalClaims);
         $this->assertSame($originalClaims, $idTokenClaims->rawClaims);
     }
+
+    /**
+     * S-server-auth-14 (finding phlix-server-auth-028): the parsed
+     * emailVerified flag must stay distinguishable between an ABSENT claim
+     * (tolerated — verification unknown) and an EXPLICIT one (asserted).
+     * hasClaim() over rawClaims is the seam consumers use for that split;
+     * OidcProvider blanks the email attribute only on an explicit,
+     * non-true assertion.
+     */
+    public function test_email_verified_absent_claim_is_distinguishable_from_explicit(): void
+    {
+        $absent = IdTokenClaims::fromArray([
+            'sub' => 'user123',
+            'iss' => 'https://example.com',
+            'aud' => 'client-id',
+            'exp' => time() + 3600,
+            'iat' => time(),
+            'email' => 'test@example.com',
+        ]);
+        $this->assertFalse($absent->emailVerified);
+        $this->assertFalse($absent->hasClaim('email_verified'));
+
+        $denied = IdTokenClaims::fromArray([
+            'sub' => 'user123',
+            'iss' => 'https://example.com',
+            'aud' => 'client-id',
+            'exp' => time() + 3600,
+            'iat' => time(),
+            'email' => 'test@example.com',
+            'email_verified' => false,
+        ]);
+        $this->assertFalse($denied->emailVerified);
+        $this->assertTrue($denied->hasClaim('email_verified'));
+
+        $asserted = IdTokenClaims::fromArray([
+            'sub' => 'user123',
+            'iss' => 'https://example.com',
+            'aud' => 'client-id',
+            'exp' => time() + 3600,
+            'iat' => time(),
+            'email' => 'test@example.com',
+            'email_verified' => true,
+        ]);
+        $this->assertTrue($asserted->emailVerified);
+        $this->assertTrue($asserted->hasClaim('email_verified'));
+
+        // A loose 'false' string is not a verification: present, not verified.
+        $stringFalse = IdTokenClaims::fromArray([
+            'sub' => 'user123',
+            'iss' => 'https://example.com',
+            'aud' => 'client-id',
+            'exp' => time() + 3600,
+            'iat' => time(),
+            'email_verified' => 'false',
+        ]);
+        $this->assertFalse($stringFalse->emailVerified);
+        $this->assertTrue($stringFalse->hasClaim('email_verified'));
+    }
 }

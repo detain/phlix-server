@@ -190,13 +190,77 @@ final class DiscoveryDocument
     }
 
     /**
+     * Transport-safety policy for a provider URL (S-server-auth-14, finding
+     * phlix-server-auth-027).
+     *
+     * provider_url is not display metadata: the discovery document, jwks_uri
+     * and token_endpoint are fetched SERVER-SIDE from it on every login, so
+     * an http:// IdP silently downgrades token confidentiality and a
+     * credentials-bearing or malformed URL turns the admin setting into a
+     * server-side fetch target. This is the single strict rule shared by the
+     * plugin save gate ({@see Plugin::saveSettings()}) and the lazy fetch
+     * guard below. It deliberately is stricter than the controller's
+     * dev-exception prefix check (OidcAdminController `str_starts_with(
+     * 'http://localhost')` also over-accepts 'http://localhostevil.test'):
+     * the plain-HTTP allowance is the EXACT host 'localhost' (any port).
+     *
+     * @return string|null Human-readable refusal reason, or null when the
+     *                      URL is transport-acceptable. Callers decide how a
+     *                      refusal surfaces (InvalidArgumentException at
+     *                      save time, RuntimeException at fetch time).
+     */
+    public static function providerUrlRefusal(string $providerUrl): ?string
+    {
+        $parts = parse_url($providerUrl);
+        if ($parts === false) {
+            return 'Provider URL must be a valid URL';
+        }
+
+        if (($parts['user'] ?? '') !== '' || ($parts['pass'] ?? '') !== '') {
+            return 'Provider URL must not include credentials';
+        }
+
+        $host = $parts['host'] ?? '';
+        if ($host === '') {
+            return 'Provider URL must include a host';
+        }
+
+        $scheme = $parts['scheme'] ?? '';
+        if ($scheme === 'https') {
+            return null;
+        }
+
+        if ($scheme === 'http' && $host === 'localhost') {
+            return null;
+        }
+
+        return 'Provider URL must use HTTPS (or localhost for development)';
+    }
+
+    /**
      * Fetch the discovery document from the OIDC provider.
      *
      * @return array<string, mixed> The discovery document
-     * @throws RuntimeException When fetch fails
+     * @throws RuntimeException When fetch fails, or when the provider URL
+     *                          violates the transport policy (S-server-auth-14)
      */
     private function fetchDiscoveryDocument(): array
     {
+        // S-server-auth-14 (finding phlix-server-auth-027): refuse to open a
+        // socket for a transport the save gate would reject — the guard is
+        // LAZY (at fetch, not construction: an unconfigured plugin
+        // legitimately builds this object with '' at onEnable, and cached
+        // documents keep serving) so legacy-imported or directly-seeded
+        // insecure values never reach the HTTP client. The RuntimeException
+        // rides the S-server-auth-05 'oidc_unavailable' failure rail.
+        if ($this->providerUrl === '') {
+            throw new RuntimeException('OIDC discovery fetch refused: Provider URL is not configured');
+        }
+        $refusal = self::providerUrlRefusal($this->providerUrl);
+        if ($refusal !== null) {
+            throw new RuntimeException('OIDC discovery fetch refused: ' . $refusal);
+        }
+
         $url = $this->providerUrl . self::DISCOVERY_PATH;
 
         // Non-blocking: yields to the event loop while in flight instead of

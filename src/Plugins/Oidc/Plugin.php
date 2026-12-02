@@ -16,6 +16,7 @@ use Phlix\Plugins\PluginDbSettings;
 use Phlix\Plugins\Repository\PluginSettingsStore;
 use Phlix\Auth\AuthProviderRegistry;
 use Psr\Container\ContainerInterface;
+use InvalidArgumentException;
 
 /**
  * OIDC/OAuth2 authentication provider plugin entry point.
@@ -34,7 +35,9 @@ use Psr\Container\ContainerInterface;
  */
 final class Plugin implements LifecycleInterface
 {
-    use PluginDbSettings;
+    use PluginDbSettings {
+        saveSettings as persistSettings;
+    }
 
     /** The `plugin_settings.plugin_name` / registry family key. */
     public const string PLUGIN_NAME = 'oidc';
@@ -95,6 +98,40 @@ final class Plugin implements LifecycleInterface
             }
         }
         return $filtered;
+    }
+
+    /**
+     * Persist provider settings behind the OIDC transport gate
+     * (S-server-auth-14, finding phlix-server-auth-027).
+     *
+     * provider_url derives every server-side fetch (discovery, jwks_uri,
+     * token_endpoint), yet the previous writers — the trait's plain copy to
+     * the DB store or the wholesale file-store fallback — persisted ANY
+     * string. Saves naming a transport-unsafe URL (non-HTTPS outside the
+     * exact-host localhost dev allowance, credentials-bearing, hostless or
+     * unparseable) are now refused via
+     * {@see DiscoveryDocument::providerUrlRefusal()} BEFORE anything is
+     * persisted. The admin controller keeps its own 400 arms for the
+     * ordinary POST — envelope unchanged there; this strict backstop catches
+     * the legs its prefix check over-accepts and the no-DB file-store path.
+     * A refusal throws: on the controller's bare save call it surfaces as
+     * the generic machine-envelope 500 with nothing persisted (zero new wire
+     * codes, detail stays server-side).
+     *
+     * @param array<string, mixed> $settings
+     * @throws InvalidArgumentException when provider_url is transport-unsafe
+     */
+    public function saveSettings(array $settings): void
+    {
+        $providerUrl = $settings['provider_url'] ?? null;
+        if (is_string($providerUrl) && $providerUrl !== '') {
+            $refusal = DiscoveryDocument::providerUrlRefusal($providerUrl);
+            if ($refusal !== null) {
+                throw new InvalidArgumentException($refusal);
+            }
+        }
+
+        $this->persistSettings($settings);
     }
 
     public function onEnable(ContainerInterface $container): void

@@ -11,6 +11,11 @@ use Phlix\Plugins\Oidc\IdTokenValidator;
 use Phlix\Plugins\Oidc\OidcHttpClient;
 use Phlix\Plugins\Oidc\OidcProvider;
 use Phlix\Shared\Auth\ProviderInterface;
+use Jose\Component\Core\AlgorithmManager;
+use Jose\Component\KeyManagement\JWKFactory;
+use Jose\Component\Signature\Algorithm\RS256;
+use Jose\Component\Signature\JWSBuilder;
+use Jose\Component\Signature\Serializer\CompactSerializer as JwsCompactSerializer;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use Workerman\Http\Response as WorkermanResponse;
@@ -303,6 +308,120 @@ final class OidcProviderTest extends TestCase
         $log = (string) file_get_contents($logPath);
         $this->assertStringContainsString('OIDC provider authentication failed', $log);
         $this->assertStringContainsString($marker, $log);
+    }
+
+    /**
+     * S-server-auth-14 (finding phlix-server-auth-027) fetch-guard pins: a
+     * transport-unsafe provider URL must be refused BEFORE any socket opens
+     * (the save gate can be bypassed by legacy-imported or directly-seeded
+     * values), and the refusal rides the S-server-auth-05 stable rail —
+     * 'oidc_unavailable' on the wire, the full reason only in the AUTH log.
+     *
+     * @dataProvider transportUnsafeProviderUrlCases
+     */
+    public function test_insecure_provider_url_is_refused_at_fetch_before_network(string $providerUrl): void
+    {
+        $discovery = new DiscoveryDocument($providerUrl, $this->cacheDir);
+        $logPath = $this->captureAuthLog();
+
+        $client = $this->createMock(OidcHttpClient::class);
+        $client->expects(self::never())->method('post');
+        $client->expects(self::never())->method('get');
+
+        $provider = new OidcProvider($discovery, 'client-id', 'client-secret', 'openid profile email', $client);
+        $result = $provider->authenticate(['code' => 'c', 'redirect_uri' => 'https://app.test/cb']);
+
+        $this->assertFalse($result->isSuccess());
+        $this->assertSame('oidc_unavailable', $result->error);
+
+        $log = (string) file_get_contents($logPath);
+        $this->assertStringContainsString('OIDC discovery fetch refused', $log);
+        $this->assertStringContainsString('OIDC provider authentication failed', $log);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function transportUnsafeProviderUrlCases(): array
+    {
+        return [
+            'plain http' => ['http://insecure.auth14.test'],
+            'credentials-bearing https' => ['https://user:pass@auth14.test'],
+            'localhost prefix lookalike' => ['http://localhostevil.auth14.test'],
+            'unconfigured blank' => [''],
+        ];
+    }
+
+    /**
+     * S-server-auth-14 (finding phlix-server-auth-028): the email attribute
+     * flows when email_verified is absent (tolerated — many IdPs omit it) or
+     * strictly true, and is blanked only on an EXPLICIT non-true assertion.
+     * Full RS256 success path: seeded discovery, mocked token exchange and
+     * JWKS — nothing touches real DNS.
+     *
+     * @dataProvider emailVerifiedPolicyCases
+     */
+    public function test_email_attribute_follows_email_verified_claim(
+        bool|string $emailVerifiedClaim,
+        ?string $expectedEmail
+    ): void {
+        $providerUrl = 'https://auth14.example.com';
+        $this->seedS05Discovery($providerUrl, [
+            'issuer' => $providerUrl,
+            'token_endpoint' => $providerUrl . '/token',
+            'jwks_uri' => $providerUrl . '/keys',
+        ]);
+        $discovery = new DiscoveryDocument($providerUrl, $this->cacheDir);
+
+        $claims = [
+            'iss' => $providerUrl,
+            'aud' => 'client-id',
+            'sub' => 'auth14-user',
+            'exp' => time() + 3600,
+            'iat' => time(),
+            'email' => 'user@example.com',
+            'name' => 'Auth Fourteen',
+        ];
+        if ($emailVerifiedClaim !== 'absent') {
+            $claims['email_verified'] = $emailVerifiedClaim;
+        }
+
+        $key = JWKFactory::createRSAKey(2048, ['alg' => 'RS256', 'use' => 'sig', 'kid' => 'auth14-kid']);
+        $jws = (new JWSBuilder(new AlgorithmManager([new RS256()])))
+            ->create()
+            ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR))
+            ->addSignature($key, ['alg' => 'RS256', 'kid' => 'auth14-kid'])
+            ->build();
+        $idToken = (new JwsCompactSerializer())->serialize($jws, 0);
+
+        $jwksJson = json_encode(['keys' => [$key->toPublic()->jsonSerialize()]], JSON_THROW_ON_ERROR);
+        $client = $this->createMock(OidcHttpClient::class);
+        $client->method('post')->willReturn($this->s05Response(json_encode([
+            'id_token' => $idToken,
+            'access_token' => 'at',
+            'token_type' => 'Bearer',
+        ], JSON_THROW_ON_ERROR)));
+        $client->method('get')->willReturn($this->s05Response($jwksJson));
+
+        $provider = new OidcProvider($discovery, 'client-id', 'client-secret', 'openid profile email', $client);
+        $result = $provider->authenticate(['code' => 'c', 'redirect_uri' => 'https://app.test/cb']);
+
+        $this->assertTrue($result->isSuccess());
+        $this->assertSame('oidc.auth14-user', $result->externalId);
+        $this->assertSame($expectedEmail, $result->attributes['email']);
+    }
+
+    /**
+     * @return array<string, array{bool|string, string|null}>
+     */
+    public static function emailVerifiedPolicyCases(): array
+    {
+        return [
+            'absent claim tolerated' => ['absent', 'user@example.com'],
+            'explicit true flows' => [true, 'user@example.com'],
+            'explicit false blanks' => [false, null],
+            'non-strict truthy assertion blanks' => ['true', null],
+        ];
     }
 
     /**

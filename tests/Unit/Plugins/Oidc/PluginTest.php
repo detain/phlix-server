@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Plugins\Oidc;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Plugins\Oidc\Plugin;
+use InvalidArgumentException;
 
 final class PluginTest extends TestCase
 {
@@ -123,5 +124,98 @@ final class PluginTest extends TestCase
         $this->assertSame('https://new-provider.com', $loaded['provider_url']);
         $this->assertSame('new-client', $loaded['client_id']);
         $this->assertSame('original-secret', $loaded['client_secret']);
+    }
+
+    /**
+     * S-server-auth-14 (finding phlix-server-auth-027) save-gate pins: the
+     * plugin is the strict backstop under the admin controller's arms — a
+     * transport-unsafe provider_url must throw BEFORE anything persists,
+     * using the existing validation copy (zero new wire codes).
+     */
+    public function test_save_settings_refuses_http_provider_url_and_persists_nothing(): void
+    {
+        Plugin::setPluginDirectory($this->pluginDir);
+        $plugin = new Plugin();
+        $plugin->saveSettings(['provider_url' => 'https://example.com', 'client_id' => 'good']);
+
+        try {
+            $plugin->saveSettings(['provider_url' => 'http://insecure.example.com', 'client_id' => 'evil']);
+            $this->fail('expected InvalidArgumentException for http:// provider_url');
+        } catch (InvalidArgumentException $e) {
+            $this->assertSame('Provider URL must use HTTPS (or localhost for development)', $e->getMessage());
+        }
+
+        $loaded = $plugin->getSettings();
+        $this->assertSame('https://example.com', $loaded['provider_url']);
+        $this->assertSame('good', $loaded['client_id']);
+    }
+
+    public function test_save_settings_refuses_credentials_in_provider_url(): void
+    {
+        Plugin::setPluginDirectory($this->pluginDir);
+        $plugin = new Plugin();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Provider URL must not include credentials');
+
+        $plugin->saveSettings(['provider_url' => 'https://user:pass@example.com']);
+    }
+
+    public function test_save_settings_refuses_hostless_provider_url(): void
+    {
+        Plugin::setPluginDirectory($this->pluginDir);
+        $plugin = new Plugin();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Provider URL must include a host');
+
+        $plugin->saveSettings(['provider_url' => 'not-a-url']);
+    }
+
+    /**
+     * The strict localhost allowance is the EXACT host (any port) — proof the
+     * gate does not inherit the controller prefix check's over-accept of
+     * 'http://localhostevil.test'.
+     */
+    public function test_save_settings_refuses_localhost_prefix_lookalike(): void
+    {
+        Plugin::setPluginDirectory($this->pluginDir);
+        $plugin = new Plugin();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Provider URL must use HTTPS (or localhost for development)');
+
+        $plugin->saveSettings(['provider_url' => 'http://localhostevil.test']);
+    }
+
+    public function test_save_settings_accepts_https_with_port_and_localhost_dev_urls(): void
+    {
+        Plugin::setPluginDirectory($this->pluginDir);
+        $plugin = new Plugin();
+
+        $plugin->saveSettings(['provider_url' => 'https://idp.example.com:8443', 'client_id' => 'a']);
+        $this->assertSame('https://idp.example.com:8443', $plugin->getSettings()['provider_url']);
+
+        $plugin->saveSettings(['provider_url' => 'http://localhost:8080', 'client_id' => 'b']);
+        $this->assertSame('http://localhost:8080', $plugin->getSettings()['provider_url']);
+    }
+
+    /**
+     * Blank/unset provider_url is the legitimate unconfigured or
+     * partial-update shape (the lazy fetch guard covers accidental use) —
+     * the save gate must not obstruct it.
+     */
+    public function test_save_settings_tolerates_absent_and_blank_provider_url(): void
+    {
+        Plugin::setPluginDirectory($this->pluginDir);
+        $plugin = new Plugin();
+
+        $plugin->saveSettings(['client_id' => 'no-url-yet']);
+        $loaded = $plugin->getSettings();
+        $this->assertSame('no-url-yet', $loaded['client_id']);
+        $this->assertArrayNotHasKey('provider_url', $loaded);
+
+        $plugin->saveSettings(['provider_url' => '', 'client_id' => 'cleared']);
+        $this->assertSame('', $plugin->getSettings()['provider_url']);
     }
 }

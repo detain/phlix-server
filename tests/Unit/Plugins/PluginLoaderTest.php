@@ -1481,6 +1481,93 @@ final class PluginLoaderTest extends TestCase
         }
         $this->assertSame(1, $plugin->fired, 'the newly enabled plugin must receive events in this worker');
     }
+
+    /**
+     * phlix-server-plugins-011 register-before-release: when THIS worker holds
+     * live wiring for a plugin, an over-install must put the new tree's
+     * autoloader on the chain BEFORE the durable row flips. The pin asserts
+     * INSIDE the upsert arm: move the finalizeInstall loadPluginAutoloader
+     * call below the upsert (the half-swap window) and the marker class is
+     * still undefined at flip time — this test reddens (mutation-proven).
+     */
+    public function test_an_update_install_on_a_wired_loader_registers_the_new_tree_before_the_row_flips(): void
+    {
+        $manifest = $this->manifest();
+        $plugin = new FakeLifecyclePlugin();
+        $markerClass = 'PhlixPlugins20MarkerRegisterBeforeRelease';
+
+        $this->expect($this->installer, 'installFromDirectory')
+            ->twice()
+            ->with('/src')
+            ->andReturn([$manifest, $this->stagedDir]);
+        $this->expect($this->verifier, 'verify')
+            ->twice()
+            ->andReturn(SignatureVerifier::RESULT_UNSIGNED);
+        $this->expect($this->composer, 'install')
+            ->twice()
+            ->with($this->stagedDir);
+        $this->expect($this->repository, 'existsByName')
+            ->twice()
+            ->with('phlix-plugin-fixture')
+            ->andReturn(false, true);
+        $this->expect($this->repository, 'findByName')
+            ->andReturn($this->makeInstalled($manifest, enabled: true));
+        $this->expect($this->container, 'get')
+            ->with(FakeLifecyclePlugin::class)
+            ->andReturn($plugin);
+        $this->expect($this->repository, 'setEnabled')
+            ->once()
+            ->with('phlix-plugin-fixture', true);
+        $this->expect($this->repository, 'upsert')
+            ->once()
+            ->with(Mockery::on(fn (Manifest $m): bool => $m === $manifest), false, [], null);
+
+        $loader = $this->makeLoader();
+        $loader->installFromDirectory('/src');
+        $loader->enable('phlix-plugin-fixture');
+
+        // The "new tree": a composer-regenerated autoload.php minted only
+        // now — nothing required it during the first install or enable.
+        mkdir($this->stagedDir . '/vendor', 0775, true);
+        $autoload = "<?php\n"
+            . "class {$markerClass}\n{\n}\n"
+            . "spl_autoload_register(static function (string \$class): void {\n});\n";
+        file_put_contents($this->stagedDir . '/vendor/autoload.php', $autoload);
+
+        $newTreeLiveAtFlip = null;
+        $this->expect($this->repository, 'upsert')
+            ->once()
+            ->with(Mockery::any(), true, [], 'id')
+            ->andReturnUsing(
+                function (
+                    Manifest $m,
+                    bool $enabled,
+                    array $settings,
+                    ?string $id
+                ) use (
+                    $markerClass,
+                    &$newTreeLiveAtFlip
+                ): string {
+                    $newTreeLiveAtFlip = class_exists($markerClass, true);
+
+                    return $id ?? 'id';
+                },
+            );
+
+        $loader->installFromDirectory('/src');
+
+        $this->assertTrue(
+            (bool) $newTreeLiveAtFlip,
+            'the new tree must already be registered when the durable row flips',
+        );
+
+        // Converge the spl chain back: disable() runs the process-local
+        // teardown, including detaching the captured marker autoloader.
+        $this->expect($this->repository, 'setEnabled')
+            ->once()
+            ->with('phlix-plugin-fixture', false);
+        $loader->disable('phlix-plugin-fixture');
+    }
 }
 
 /**

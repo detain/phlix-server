@@ -538,6 +538,64 @@ class SubtitleBurnerTest extends TestCase
     }
 
     /**
+     * S-server-stream-13 r1 fix: ';' separates WHOLE filterchains in the
+     * graph (strictly more powerful than the ',' splice), so an unescaped
+     * semicolon in a sidecar path starts a second chain — the executed r1
+     * proof showed '/tmp/x;negate.vtt' tokenizing as chain1 'subtitles=/tmp/x'
+     * plus chain2 'negate.vtt', never opening the real file. The escape pair
+     * must round-trip to the same 3-backslash shape the comma arm has. VTT is
+     * used (not SRT) so no `:force_style='...'` suffix is appended.
+     */
+    public function test_filtergraph_escaping_semicolon_in_path(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::VTT,
+            path: '/var/subtitles/chain;splice.vtt'
+        );
+
+        $filter = $burner->getBurnInFilter($track);
+
+        // A bare (unescaped) chain separator must not survive in the path.
+        $this->assertStringNotContainsString('chain;splice', $filter);
+        $expectedPath = '/var/subtitles/chain' . str_repeat('\\', 3) . ';splice.vtt';
+        $this->assertSame('subtitles=' . $expectedPath, $filter);
+    }
+
+    /**
+     * S-server-stream-13 r1 fix: '[' / ']' delimit filter link labels, so an
+     * unescaped bracket in a path forges a label and mis-parses the chain
+     * (r1 executed proof: 'a[b]c.vtt' errored 'Trailing garbage after a
+     * filter' — the path NEVER reached the subtitles filter). Both brackets
+     * land in the same 3-backslash double-pass shape as ',' and ';'.
+     */
+    public function test_filtergraph_escaping_link_labels_in_path(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::VTT,
+            path: '/var/subtitles/[in]movie.vtt'
+        );
+
+        $filter = $burner->getBurnInFilter($track);
+
+        // The bare label pair must not survive in the path segment.
+        $this->assertStringNotContainsString('[in]', $filter);
+        $expectedPath = '/var/subtitles/' . str_repeat('\\', 3) . '[in' . str_repeat('\\', 3) . ']movie.vtt';
+        $this->assertSame('subtitles=' . $expectedPath, $filter);
+    }
+
+    /**
      * S-server-stream-13: a hostile style payload (`'`, `,` plus `$(…)` in the
      * font name) is refused at the SubtitleStyleOptions seam inside
      * getBurnInFilter() — the exception propagates before any filtergraph is

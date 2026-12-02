@@ -216,6 +216,129 @@ final class FfmpegRunnerSubtitleBurnInTest extends TestCase
     }
 
     /**
+     * The ffprobe beside the configured ffmpeg, else the one on PATH — the
+     * house availability gate (mirrors SegmentEncodeStallWatchdogRealFfmpegTest):
+     * null means the executed legs below skip instead of assuming /usr/bin.
+     */
+    private function ffmpegPath(): ?string
+    {
+        $path = trim((string) shell_exec('command -v ffmpeg 2>/dev/null'));
+
+        return $path === '' ? null : $path;
+    }
+
+    /**
+     * S-server-stream-13 r1 fix — EXECUTED graph-layer round trip: real
+     * sidecars named with ';' (filterchain separator) and '['/']' (link-label
+     * delimiters) must burn from their TRUE path through the production-built
+     * command. Two-sided conviction, all against the real ffmpeg binary:
+     * (a) the emitted, double-escaped graph exits 0 (and the bare-splice
+     *     error strings are absent);
+     * (b) the pre-fix raw form of the same path is convicted non-zero —
+     *     ';' mis-tokenizes as a second chain ('No such filter'), '[]' as
+     *     'Trailing garbage after a filter' — so this pin has teeth against a
+     *     future strip of the new escape arms.
+     * The video is a 1s lavfi testsrc; commands are executed as shell STRINGS
+     * with the -vf fragment re-parsed through escapeshellarg, the same
+     * composition (and mechanism disclosure) the shell-inertness pin above
+     * demonstrates.
+     */
+    public function testBuildSegmentCommandRealFfmpegOpensSemicolonAndBracketNamedSidecars(): void
+    {
+        $ffmpeg = $this->ffmpegPath();
+        if ($ffmpeg === null) {
+            self::markTestSkipped('ffmpeg is not installed');
+        }
+
+        $dir = sys_get_temp_dir();
+        $video = $dir . '/phlix_burnin_' . uniqid('', true) . '.mp4';
+        exec(
+            escapeshellarg($ffmpeg) . ' -y -hide_banner -loglevel error -f lavfi'
+            . ' -i testsrc=size=160x120:rate=5:duration=1 -c:v libx264 -pix_fmt yuv420p '
+            . escapeshellarg($video) . ' 2>&1',
+            $buildOut,
+            $buildExit
+        );
+        $this->assertSame(0, $buildExit, 'lavfi test video build failed: ' . implode("\n", $buildOut));
+
+        // path => the exact error signature the UNESCAPED (pre-fix) form provokes
+        $cases = [
+            'phlix_chain;negate_' . uniqid('', true) . '.vtt' => 'No such filter',
+            'phlix_[in]link_' . uniqid('', true) . '.vtt' => 'Trailing garbage',
+        ];
+
+        $runner = new FfmpegRunner('/usr/bin/ffmpeg', '/usr/bin/ffprobe', '/tmp');
+        try {
+            foreach ($cases as $name => $rawFailSignature) {
+                $sidecar = $dir . '/' . $name;
+                file_put_contents($sidecar, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n");
+
+                $cmd = $runner->buildSegmentCommand($video, '/tmp/out.ts', 0.0, 1.0, [
+                    'video_codec' => 'libx264',
+                    'subtitle_burn_in' => ['path' => $sidecar, 'format' => 'vtt'],
+                ]);
+
+                // The path's separator must reach ffmpeg only in the escaped
+                // double-pass shape the burner emits — never bare inside -vf.
+                $burner = new \Phlix\Media\Transcoding\Subtitles\SubtitleBurner($runner);
+                $expectedFilter = $burner->getBurnInFilter(new \Phlix\Media\Transcoding\Subtitles\SubtitleTrack(
+                    index: '2',
+                    language: 'eng',
+                    label: 'English',
+                    format: \Phlix\Media\Transcoding\Subtitles\SubtitleFormat::VTT,
+                    path: $sidecar
+                ));
+                $this->assertSame(1, preg_match("/ -vf '[^']*'/", $cmd, $match));
+                $this->assertStringNotContainsString('subtitles=' . $sidecar, $match[0]);
+                $this->assertStringContainsString($expectedFilter, $match[0]);
+
+                // (a) executed post-fix: shell re-parse, then the REAL burn-in
+                // must exit 0 (the genuine sidecar opens and renders).
+                // NOTE the exec() output arrays are RESET each iteration —
+                // reusing them across iterations glues the previous run's
+                // output (no trailing newline) onto this one.
+                $graphOut = [];
+                exec('set -- ' . $match[0] . ' 2>/dev/null; printf %s "$2"', $graphOut);
+                $graph = trim(implode('', $graphOut));
+                $runOut = [];
+                exec(
+                    escapeshellarg($ffmpeg) . ' -y -hide_banner -loglevel error -i ' . escapeshellarg($video)
+                    . ' -vf ' . escapeshellarg($graph) . ' -f null - 2>&1',
+                    $runOut,
+                    $runExit
+                );
+                $this->assertSame(
+                    0,
+                    $runExit,
+                    'escaped graph failed on real ffmpeg for ' . $sidecar . ': ' . implode("\n", $runOut)
+                );
+
+                // (b) executed conviction: the same file addressed by its RAW
+                // (pre-fix) graph text must FAIL at the filtergraph tokenizer.
+                $rawOut = [];
+                exec(
+                    escapeshellarg($ffmpeg) . ' -y -hide_banner -loglevel error -i ' . escapeshellarg($video)
+                    . ' -vf ' . escapeshellarg('subtitles=' . $sidecar) . ' -f null - 2>&1',
+                    $rawOut,
+                    $rawExit
+                );
+                $this->assertNotSame(
+                    0,
+                    $rawExit,
+                    'unescaped graph unexpectedly succeeded for ' . $sidecar . ' — pin is vacuous'
+                );
+                $this->assertStringContainsString($rawFailSignature, implode("\n", $rawOut));
+
+                unlink($sidecar);
+            }
+        } finally {
+            if (is_file($video)) {
+                unlink($video);
+            }
+        }
+    }
+
+    /**
      * S-server-stream-13: a backtick-bearing font name in the burn-in style
      * is rejected at the SubtitleStyleOptions seam before any filtergraph is
      * built — the builder must throw, not splice the payload into `-vf`.

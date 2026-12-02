@@ -163,12 +163,16 @@ class SubtitleBurner
      * injects literal single quotes into the filtergraph, causing FFmpeg to
      * fail parsing.
      *
-     * Per FFmpeg's filtergraph escaping rules, four characters are
+     * Per FFmpeg's filtergraph escaping rules, seven characters are
      * backslash-escaped in this order (order matters — escaping '\' first
      * avoids double-escaping the backslashes just inserted by the later
-     * steps): '\\' itself, then "'", then ':', then ',' (the comma arm added
-     * by S-server-stream-13 — ',' separates filters in the chain, so an
-     * unescaped comma in a path splices a bogus extra filter onto the graph).
+     * steps): '\\' itself, then "'", then ':', then ',', then ';', then '['
+     * and ']' (the comma arm added by S-server-stream-13 — ',' separates
+     * filters in the chain, so an unescaped comma in a path splices a bogus
+     * extra filter onto the graph; the ';', '[' and ']' arms added by its r1
+     * review close the strict superset of that hole-class — ';' separates
+     * WHOLE filterchains and '['/']' delimit link labels, so an unescaped
+     * one splices a new chain or forges a label through the same path).
      *
      * The `subtitles`/`ass` filters specifically parse their `filename`
      * argument TWICE: once by the general filtergraph option-value tokenizer
@@ -207,8 +211,9 @@ class SubtitleBurner
 
     /**
      * A single round of FFmpeg's generic filtergraph value escaping: escape
-     * '\\' then "'" then ':' then ',', in that order (escaping '\' first
-     * avoids double-escaping the backslashes the later steps insert).
+     * '\\' then "'" then ':' then ',' then ';' then '[' then ']', in that
+     * order (escaping '\' first avoids double-escaping the backslashes the
+     * later steps insert).
      *
      * @param string $value The raw value to escape
      *
@@ -228,6 +233,22 @@ class SubtitleBurner
         // historical comma hole; a directory or filename containing a comma,
         // e.g. "movie, final.srt", silently became two bogus filters).
         $value = str_replace(',', '\\,', $value);
+        // ';' separates whole filterchains in the graph — an unescaped
+        // semicolon in the value splices a SECOND chain onto the graph. The
+        // r1 review executed the hole against the real tip: the path
+        // '/tmp/x;negate.vtt' tokenized as chain1 'subtitles=/tmp/x' plus
+        // chain2 'negate.vtt', so the genuine sidecar is never opened (and a
+        // surviving prefix name would silently burn the wrong file). Same
+        // double-pass arithmetic as the comma arm: a raw ';' lands as
+        // '\\\;' in the emitted filter.
+        $value = str_replace(';', '\\;', $value);
+        // '[' / ']' delimit filter link labels ([in]/[out]) — unescaped, a
+        // path can forge a label and re-route the graph topology (the r1
+        // review observed the same mis-tokenization through the bracket
+        // case). Escaped last; none of these arms interacts with another's
+        // inserted backslash inside a single pass.
+        $value = str_replace('[', '\\[', $value);
+        $value = str_replace(']', '\\]', $value);
         return $value;
     }
 

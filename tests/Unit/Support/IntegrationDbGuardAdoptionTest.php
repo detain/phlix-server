@@ -605,7 +605,15 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // rows dangling at a dead id (invisible to every member under the
     // ownership read predicate); it composes `use UsesScratchDatabase;`.
     // Measured from the phpunit red (91), not predicted.
-    private const EXPECTED_ADOPTERS = 91;
+    // 91→93 by S-server-platform-27 (2026-12-02, this commit):
+    // +tests/Integration/Common/RateLimit/DbRateLimiterWindowRaceRealDbTest.php
+    // +tests/Integration/Admin/Maintenance/MaintenanceJobClaimRaceRealDbTest.php
+    // — real-MySQL race proofs for the platform-029/-030 findings: cross-
+    // session window arithmetic and row-lock serialization for DbRateLimiter,
+    // and the maintenance single-claimer (two claimers of one queued job yield
+    // one winner, zero double-drain); both compose `use UsesScratchDatabase;`.
+    // Measured from the phpunit red (93), not predicted.
+    private const EXPECTED_ADOPTERS = 93;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

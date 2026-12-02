@@ -268,7 +268,16 @@ final class SharedDelegationCensusTest extends TestCase
      *    ee9f1c4c acceptance corpus (WebAuthnLegacyDecodeParityTest +
      *    tests/Unit/Auth/WebAuthn/) drives the seam through reflection and
      *    ran UNMODIFIED.
-     * Total 175 sites / 85 family-carrier rows (70 distinct files) + 1
+     *  - S-metadata-11 carry (this lane): UpsertSyntax 36 to 39 - the r2
+     *    metrics cluster (16a24a50, DB-clock batch rewrite) grew the adapt
+     *    forward sites without rotating these denominators (precedent
+     *    6ad8f203); WriteResult 19 to 20 - Access/StreamSessionService.php
+     *    forwards wroteNothing() (auth-21 4f80b690) un-carried; the census
+     *    import walker now skips class-body trait adaptation consciously
+     *    (auth-14 2ae6bdef) while group-use conviction is preserved for
+     *    backslash-terminated prefixes.
+     *
+     * Total 179 sites / 86 family-carrier rows (70 distinct files) + 1
      * collaborator-carrier row (V059 shape N: TxLease @ PhlixMySQLConnection).
      * Re-pin from measured red only.
      *
@@ -302,9 +311,9 @@ final class SharedDelegationCensusTest extends TestCase
         self::F_DB_MYSQL_RETRY_POLICY => 1,
         // V059 row 6: TokenSessionRepository's consume arithmetic folded into
         // GrantConsume::fromWriteVerdict — one WriteResult forward retired here.
-        self::F_DB_WRITE_RESULT => 19,
+        self::F_DB_WRITE_RESULT => 20,
         self::F_DB_UUID => 2,
-        self::F_DB_UPSERT_SYNTAX => 36,
+        self::F_DB_UPSERT_SYNTAX => 39,
         // V059 row 5: the srv RowMap is a thin delegate — one static forward
         // per accessor (16), bound through the `as SharedRowMap` rename.
         self::F_DB_ROW_MAP => 16,
@@ -446,6 +455,7 @@ final class SharedDelegationCensusTest extends TestCase
             'Common/Database/PhlixMySQLConnection.php' => ['classify'],
         ],
         self::F_DB_WRITE_RESULT => [
+            'Access/StreamSessionService.php' => ['wroteNothing'],
             'Admin/NewsletterSender.php' => ['wroteNothing'],
             'Auth/DbLoginRateLimitStore.php' => ['wroteNothing'],
             'Auth/QuickConnectStateStore.php' => ['wroteNothing', 'wroteNothing', 'wroteNothing'],
@@ -1562,6 +1572,16 @@ final class SharedDelegationCensusTest extends TestCase
             if ($tokens[$j] === '(') {
                 continue; // closure use-binding, not an import
             }
+            // CARRY [S-metadata-11, S-server-auth-14]: a class-body trait
+            // adaptation ('use PluginDbSettings { saveSettings as
+            // persistSettings; }', src/Plugins/Oidc/Plugin.php:38 as landed
+            // in 2ae6bdef) reads to this walker like a group use. Genuine
+            // group imports always carry a trailing-backslash prefix token
+            // immediately before '{'; a trait adaptation carries a plain
+            // name. Fail loudly only for the former; skip the adaptation
+            // body for the latter (namespaced shared traits would still be
+            // collected before their '{' by the qualified-name branch).
+            $prevName = null;
             for ($k = $j; $k < $count; $k++) {
                 $u = $tokens[$k];
                 if (\is_string($u)) {
@@ -1569,13 +1589,19 @@ final class SharedDelegationCensusTest extends TestCase
                         break;
                     }
                     if ($u === '{') {
-                        $this->fail(
-                            'Group use detected in ' . $relative . ' — extend the census import'
-                            . ' walker consciously; a silently missed import breaks the'
-                            . ' completeness law.'
-                        );
+                        if ($prevName !== null && \str_ends_with($prevName, '\\')) {
+                            $this->fail(
+                                'Group use detected in ' . $relative . ' — extend the census import'
+                                . ' walker consciously; a silently missed import breaks the'
+                                . ' completeness law.'
+                            );
+                        }
+                        break; // class-body trait adaptation: resume after the block
                     }
                     continue;
+                }
+                if (\in_array($u[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
+                    $prevName = $u[1];
                 }
                 if (\in_array($u[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
                     $name = ltrim($u[1], '\\');

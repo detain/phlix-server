@@ -93,6 +93,32 @@ final class PooledMySQLConnection extends Connection
      */
     private float $acquireTimeout;
 
+    /**
+     * Idle-age probe gate in nanoseconds (S-server-platform-11, from finding
+     * phlix-server-platform-020): a connection popped from the idle channel
+     * whose park duration is BELOW this threshold skips the `SELECT 1`
+     * liveness probe — it was in successful use moments ago, and a death
+     * inside the sub-second park window is recovered transparently by the
+     * lease-level gone-away replay (PhlixMySQLConnection::execute() one-shot
+     * reconnect on 2006/2013) and by the vendor beginTrans() reconnect arm,
+     * so the borrow-time probe would only add a round-trip. Parked at or past
+     * the threshold the probe runs exactly as before (idle-timeout/failover
+     * death detection — S339 eviction, TXMUTEX-A A5/A6). 0 = the historic
+     * always-probe behaviour. Derived from the seconds ctor param.
+     */
+    private int $probeIdleThresholdNs;
+
+    /**
+     * Monotonic hrtime-ns stamp of when each connection entered the idle
+     * channel, keyed by spl_object_id: attached at every push site, consumed
+     * at every pop site ({@see idleConnectionIsFresh()} and the
+     * closeConnection drain). A pop without a stamp is treated as stale
+     * (probe) — the conservative direction.
+     *
+     * @var array<int, int>
+     */
+    private array $idleSinceNs = [];
+
     /** @var \Swoole\Coroutine\Channel|null Idle (released) connections, lazily created in-coroutine. */
     private ?\Swoole\Coroutine\Channel $idle = null;
 
@@ -137,6 +163,13 @@ final class PooledMySQLConnection extends Connection
      * @param float                               $acquireTimeout Seconds to wait for a
      *        connection before throwing "pool exhausted" (clamped to ≥ 0; 0 = fail
      *        immediately). Default 10.0 preserves the historic behaviour.
+     * @param float                               $probeIdleThresholdSeconds Idle-age gate for the
+     *        borrow-time liveness probe (S-server-platform-11): a connection parked in the
+     *        idle channel for LESS than this many seconds skips the probe; older idle
+     *        connections are probed exactly as before. Clamped to ≥ 0; 0.0 restores the
+     *        historic always-probe behaviour. Default 1.0 keeps the probe for the windows
+     *        where DB-side deaths actually accumulate (idle timeout / restart / failover)
+     *        while removing the per-borrow round-trip from tight query loops.
      *
      * @psalm-suppress MissingParentConstructorCall Intentional: the front must
      *        not open a socket of its own; every query is delegated to a lease.
@@ -150,11 +183,13 @@ final class PooledMySQLConnection extends Connection
         int $maxSize = 8,
         string $charset = 'utf8mb4',
         ?callable $rawFactory = null,
-        float $acquireTimeout = 10.0
+        float $acquireTimeout = 10.0,
+        float $probeIdleThresholdSeconds = 1.0
     ) {
         // Deliberately NOT calling parent::__construct() — see class docblock.
         $this->maxSize = max(1, $maxSize);
         $this->acquireTimeout = max(0.0, $acquireTimeout);
+        $this->probeIdleThresholdNs = (int) round(max(0.0, $probeIdleThresholdSeconds) * 1_000_000_000);
         $this->rawFactory = $rawFactory ?? static function () use (
             $host,
             $port,
@@ -304,6 +339,9 @@ final class PooledMySQLConnection extends Connection
             while (!$this->idle->isEmpty()) {
                 $conn = $this->idle->pop(0.001);
                 if ($conn instanceof Connection) {
+                    // S-server-platform-11: consume the idle stamp so the
+                    // bookkeeping stays balanced even on the shutdown drain.
+                    unset($this->idleSinceNs[spl_object_id($conn)]);
                     $conn->closeConnection();
                 }
             }
@@ -376,6 +414,7 @@ final class PooledMySQLConnection extends Connection
                 $returned->closeConnection();
                 $this->created = max(0, $this->created - 1);
             } else {
+                $this->idleSinceNs[spl_object_id($returned)] = hrtime(true);
                 $this->idle->push($returned);
             }
         }
@@ -431,6 +470,7 @@ final class PooledMySQLConnection extends Connection
                         return;
                     }
                 }
+                $this->idleSinceNs[spl_object_id($released)] = hrtime(true);
                 $this->idle->push($released);
             });
         }
@@ -488,7 +528,13 @@ final class PooledMySQLConnection extends Connection
             // exception) and the false path below closes the connection and
             // decrements created, restoring the accounting. Do NOT narrow that
             // catch to dead-connection error types.
-            if (!$this->isConnectionAlive($conn)) {
+            //
+            // S-server-platform-11: a connection returned to idle less than
+            // $probeIdleThresholdSeconds ago was in successful use inside that
+            // window, so the probe round-trip is skipped (fresh arm); stale
+            // pops keep the historic probe. The cancellation-safety note above
+            // is unchanged — it applies whenever the probe does run.
+            if (!$this->idleConnectionIsFresh($conn) && !$this->isConnectionAlive($conn)) {
                 // Dead connection removed from pool — not added back. Close it
                 // first so its (possibly not-fully-dead) socket FD is released
                 // immediately instead of lingering until GC; otherwise a burst
@@ -532,7 +578,14 @@ final class PooledMySQLConnection extends Connection
         // cancellation-safety envelope as the non-blocking arm: the probe
         // catches ALL Throwables, and each retirement frees a created slot,
         // so the recursive acquire is bounded.
-        if (!$this->isConnectionAlive($conn)) {
+        //
+        // S-server-platform-11: same fresh-idle gate as the non-blocking arm.
+        // A parked waiter is resumed by the push itself, so its pop is fresh
+        // by construction and the probe is skipped; the TXMUTEX-A A6 pin keeps
+        // this arm's corpse-retirement behaviour under an explicit always-
+        // probe threshold (0.0), and a stale-blocking wake (scheduler
+        // starvation past the threshold) still probes.
+        if (!$this->idleConnectionIsFresh($conn) && !$this->isConnectionAlive($conn)) {
             $conn->closeConnection();
             $this->created--;
             return $this->acquire();
@@ -566,7 +619,40 @@ final class PooledMySQLConnection extends Connection
     }
 
     /**
+     * S-server-platform-11: consume the idle-park stamp for $conn and report
+     * whether the connection is young enough to skip the borrow-time liveness
+     * probe.
+     *
+     * Every path that takes a connection out of the idle channel runs through
+     * here (both acquire arms), so the stamp bookkeeping stays balanced: the
+     * entry is removed even when the answer is "not fresh". Threshold 0
+     * (explicit legacy parity) never skips; a pop without a stamp is treated
+     * as stale (probe) — stamps are attached at both push sites, so a missing
+     * stamp means the pairing invariant broke and the conservative choice is
+     * the probe.
+     */
+    private function idleConnectionIsFresh(Connection $conn): bool
+    {
+        $id = spl_object_id($conn);
+        $sinceNs = $this->idleSinceNs[$id] ?? null;
+        unset($this->idleSinceNs[$id]);
+
+        if ($this->probeIdleThresholdNs <= 0) {
+            return false;
+        }
+        if ($sinceNs === null) {
+            return false;
+        }
+        return (hrtime(true) - $sinceNs) < $this->probeIdleThresholdNs;
+    }
+
+    /**
      * Quick sanity-check that a pooled connection is still usable.
+     *
+     * S-server-platform-11: the idle arms of acquire() call this only for
+     * connections parked at or past the idle-age threshold; a fresh return
+     * from use skips the probe (the lease-level gone-away replay covers that
+     * window). Every direct call is unaffected.
      *
      * A connection can go dead if the DB server closed it (idle timeout, OOM,
      * failover) while it sat in the idle pool. Returning a dead connection to

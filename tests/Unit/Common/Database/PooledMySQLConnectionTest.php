@@ -196,7 +196,11 @@ final class PooledMySQLConnectionTest extends TestCase
             return $conn;
         };
 
-        $pool = $this->pool($factory, 1);
+        // S-server-platform-11: this pin is about the PROBE arm's eviction, so
+        // it runs under the explicit always-probe threshold (0.0); the
+        // fresh-skip gate itself is pinned in
+        // PooledMySQLConnectionIdleProbeGateTest.
+        $pool = new PooledMySQLConnection('h', 3306, 'u', 'p', 'db', 1, 'utf8mb4', $factory, 10.0, 0.0);
 
         // Coroutine A leases the only connection and immediately ends; its
         // lease is returned to idle via Coroutine::defer.
@@ -452,7 +456,10 @@ final class PooledMySQLConnectionTest extends TestCase
 
         // One slot, generous acquire timeout: B must WAKE from the blocking
         // pop (not time out), so 2.0 s is slack, not a test ceiling.
-        $pool = new PooledMySQLConnection('h', 3306, 'u', 'p', 'db', 1, 'utf8mb4', $factory, 2.0);
+        // S-server-platform-11: explicit always-probe threshold (0.0) — this
+        // pin is the probe arm's corpse retirement; the fresh-skip gate is
+        // pinned in PooledMySQLConnectionIdleProbeGateTest.
+        $pool = new PooledMySQLConnection('h', 3306, 'u', 'p', 'db', 1, 'utf8mb4', $factory, 2.0, 0.0);
         $handoff = new \Swoole\Coroutine\Channel(1);
 
         // A leases the only slot (held until A exits per the deferred release),

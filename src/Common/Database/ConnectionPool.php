@@ -99,6 +99,20 @@ class ConnectionPool
                 // before you tune max_connections down, and never treat
                 // (workers × pool_size) as the only tenant of the connection
                 // budget.
+                // IDLE PROBE GATE (S-server-platform-11, finding phlix-server-
+                // platform-020): the borrow-time SELECT 1 liveness probe fires
+                // only for connections parked in the idle channel at or past
+                // the 1 s default. A connection returned from use moments ago
+                // is probe-skipped — its last statement succeeded, and a death
+                // inside the sub-second park window is recovered transparently
+                // by the lease-level gone-away replay (2006/2013 one-shot
+                // reconnect in PhlixMySQLConnection::execute(); the vendor
+                // beginTrans() carries the matching reconnect arm). Stale
+                // idles keep the full probe, which is where DB-side deaths
+                // (idle timeout, restart, failover) actually accumulate. The
+                // probe round-trip that the earlier review rationale defended
+                // is therefore priced in only where it earns its keep; 0.0 on
+                // the ctor restores the historic always-probe behaviour.
                 self::$connections[$name] = new PooledMySQLConnection(
                     $hostStr,
                     $portInt,

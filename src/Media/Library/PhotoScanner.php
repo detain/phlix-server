@@ -410,6 +410,13 @@ class PhotoScanner extends MediaScanner
                 continue;
             }
 
+            // S-library-03 (-004 shape, photo family): a symlinked photo is
+            // never read — exif/imagenik would decode a file outside the
+            // library root and the row would carry the link path.
+            if (is_link($file->getPathname())) {
+                continue;
+            }
+
             $extension = strtolower($file->getExtension());
             if (!$this->isPhotoExtension($extension)) {
                 continue;

@@ -144,6 +144,176 @@ class MediaScannerTest extends TestCase
         $this->assertSame(['A (2020).mkv', 'B (2021).mkv'], $seen);
     }
 
+    /**
+     * S-library-03 (-004, High): the flat walk must never ingest a symlinked
+     * FILE. Before the containment guard, a link planted inside the library
+     * whose target sat OUTSIDE it was probed (ffprobe/exif reading the target)
+     * and persisted with the LINK path as media_items.path — a jail escape and
+     * a poisoned row the playback layer would then stream from.
+     *
+     * The odd-named REAL file in the same directory is the other half of the
+     * regression: containment keys on the entry being a link, never on the
+     * name shape, so awkward-but-real filenames must still ingest.
+     */
+    public function testFlatScanNeverIngestsASymlinkedFile(): void
+    {
+        $repo = $this->makeFakeRepo();
+        $scanner = new MediaScanner($this->createMock(Connection::class), $repo);
+
+        $this->tmpDir = $this->makeTempDirWith([
+            'Real Movie (2020).mkv',
+            'Odd ,;Name & Co (2021).mkv',
+        ]);
+
+        $external = $this->makeTempDirWith(['Contraband (1999).mkv']);
+        $link = $this->tmpDir . '/Contraband (1999).mkv';
+        if (!@symlink($external . '/Contraband (1999).mkv', $link)) {
+            $this->markTestSkipped('symlink() unavailable on this filesystem.');
+        }
+
+        $seen = [];
+        $added = $scanner->scan('lib-1', $this->tmpDir, 'movie', false, function (string $path) use (&$seen): void {
+            $seen[] = basename($path);
+        });
+        sort($seen);
+
+        // Walk assertion: only the two REAL files are processed — the linked
+        // name never ticks, so nothing was probed through it.
+        $this->assertSame(
+            ['Odd ,;Name & Co (2021).mkv', 'Real Movie (2020).mkv'],
+            $seen,
+            'a symlinked entry must not be walked, and an odd-named real file must be'
+        );
+        $this->assertSame(2, $added);
+
+        // Persistence assertion: zero media_items rows for the link or its target.
+        $paths = array_map(fn ($i) => (string) ($i['path'] ?? ''), $repo->items());
+        $this->assertNotContains($link, $paths, 'a symlink path must never reach media_items');
+        foreach ($paths as $p) {
+            $this->assertStringNotContainsString('Contraband', $p);
+        }
+
+        @unlink($link);
+        $this->removeDir($external);
+    }
+
+    /**
+     * S-library-03 (acceptance leg): a one-level symlinked DIRECTORY is not
+     * ingested by the flat walk either — containment covers files AND dirs at
+     * every depth, one policy.
+     */
+    public function testFlatScanNeverIngestsASymlinkedDirectory(): void
+    {
+        $repo = $this->makeFakeRepo();
+        $scanner = new MediaScanner($this->createMock(Connection::class), $repo);
+
+        $this->tmpDir = $this->makeTempDirWith(['Home Movie (2020).mkv']);
+
+        $external = $this->makeTempDirWith(['Smuggled (2019).mkv']);
+        $link = $this->tmpDir . '/Stash';
+        if (!@symlink($external, $link)) {
+            $this->markTestSkipped('symlink() unavailable on this filesystem.');
+        }
+
+        $seen = [];
+        $added = $scanner->scan('lib-1', $this->tmpDir, 'movie', false, function (string $path) use (&$seen): void {
+            $seen[] = basename($path);
+        });
+
+        $this->assertSame(['Home Movie (2020).mkv'], $seen);
+        $this->assertSame(1, $added);
+
+        $paths = array_map(fn ($i) => (string) ($i['path'] ?? ''), $repo->items());
+        foreach ($paths as $p) {
+            $this->assertStringNotContainsString('Smuggled', $p);
+            $this->assertStringNotContainsString('/Stash', $p);
+        }
+
+        @unlink($link);
+        $this->removeDir($external);
+    }
+
+    /**
+     * S-library-03 (-014, Medium): the series-per-directory walkers iterate a
+     * plain DirectoryIterator, where a symlinked series directory satisfies
+     * isDir() — before the guard its external TARGET tree was indexed one level
+     * under the root (episodes, synthetic series/season rows), a different
+     * breach path than -004 and the reason the guard sits before the isDir
+     * branch. The real sibling series directory is the control.
+     */
+    public function testSeriesPerDirectoryScanNeverIngestsASymlinkedSeriesDir(): void
+    {
+        $repo = $this->makeFakeRepo();
+        $scanner = new MediaScanner($this->createMock(Connection::class), $repo);
+
+        $this->tmpDir = $this->makeTempTree(['Real Show (2001)' => ['Real Show S01E01.mkv']]);
+
+        $external = $this->makeTempTree(['Fake Show (2005)' => ['Fake Show S01E01.mkv']]);
+        $link = $this->tmpDir . '/Linked Show (2010)';
+        if (!@symlink($external . '/Fake Show (2005)', $link)) {
+            $this->markTestSkipped('symlink() unavailable on this filesystem.');
+        }
+
+        $seen = [];
+        $scanner->scan('lib-1', $this->tmpDir, 'series', true, function (string $path) use (&$seen): void {
+            $seen[] = basename($path);
+        });
+
+        // Walk assertion: the real series file processes; nothing under the
+        // link does. Pre-guard, the target's episode ticked through the link.
+        $this->assertSame(['Real Show S01E01.mkv'], $seen);
+
+        // Persistence assertion: zero rows anywhere mention the link or target.
+        $paths = array_map(fn ($i) => (string) ($i['path'] ?? ''), $repo->items());
+        foreach ($paths as $p) {
+            $this->assertStringNotContainsString('Linked Show', $p);
+            $this->assertStringNotContainsString('Fake Show', $p);
+        }
+        $episodeRows = array_filter($repo->items(), fn ($i) => ($i['type'] ?? '') === 'episode');
+        $this->assertCount(1, $episodeRows, 'only the real series contributes an episode');
+
+        @unlink($link);
+        $this->removeDir($external);
+    }
+
+    /**
+     * S-library-03 (-004 denominator leg): countFiles() is the progress total
+     * the UI divides by, and its comment promises it agrees with the walk.
+     * Linked files AND linked dirs must be excluded there too, or a scan of a
+     * library containing links would appear to hang at "N-1 of N".
+     */
+    public function testCountFilesSkipsSymlinkedEntries(): void
+    {
+        $scanner = new MediaScanner($this->createMock(Connection::class), $this->makeFakeRepo());
+
+        $this->tmpDir = $this->makeTempDirWith([
+            'A (2020).mkv',
+            'B (2021).mkv',
+        ]);
+
+        $external = $this->makeTempDirWith(['C (2022).mkv']);
+        mkdir($external . '/nested');
+        file_put_contents($external . '/nested/D (2023).mkv', 'x');
+        $fileLink = $this->tmpDir . '/C (2022).mkv';
+        $dirLink = $this->tmpDir . '/Nested';
+        if (
+            !@symlink($external . '/C (2022).mkv', $fileLink)
+            || !@symlink($external . '/nested', $dirLink)
+        ) {
+            $this->markTestSkipped('symlink() unavailable on this filesystem.');
+        }
+
+        $this->assertSame(
+            2,
+            $scanner->countFiles($this->tmpDir, 'movie'),
+            'linked file and linked dir must both fall out of the denominator'
+        );
+
+        @unlink($fileLink);
+        @unlink($dirLink);
+        $this->removeDir($external);
+    }
+
     public function testSeriesScanBuildsSeriesSeasonEpisodeHierarchy(): void
     {
         $repo = $this->makeFakeRepo();

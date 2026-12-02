@@ -121,6 +121,12 @@ class AudioScanner extends MediaScanner
             if ($file->isDir()) {
                 continue;
             }
+            // S-library-03 (-004 shape, audio family): getID3/ffprobe must
+            // never touch a link target outside the library; linked entries are
+            // skipped at the yield, same policy as the video scanners.
+            if (is_link($file->getPathname())) {
+                continue;
+            }
 
             $extension = strtolower($file->getExtension());
             if (!$this->isSupportedAudioExtension($extension)) {

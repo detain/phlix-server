@@ -835,6 +835,13 @@ class MediaScanner
             if (!$file instanceof SplFileInfo || $file->isDir()) {
                 continue;
             }
+            // S-library-03 (-004): symlinked entries are never counted. The
+            // progress denominator must agree with what scan() actually walks,
+            // and scan() now rejects links at every yield — counting a link
+            // here would inflate the total by entries that never process.
+            if (is_link($file->getPathname())) {
+                continue;
+            }
             if (!in_array(strtolower($file->getExtension()), $extensions, true)) {
                 continue;
             }
@@ -911,6 +918,15 @@ class MediaScanner
                 continue;
             }
             if ($file->isDir()) {
+                continue;
+            }
+
+            // S-library-03 (-004): a symlink to a media file is never ingested.
+            // ffprobe/exif would read OUTSIDE the library root, and the persisted
+            // media_items row would carry a link path the playback layer then
+            // streams from — the exact jail-escape this finding names. Reject the
+            // link itself, not the odd filename it points through.
+            if (is_link($file->getPathname())) {
                 continue;
             }
 
@@ -1254,6 +1270,15 @@ class MediaScanner
                 continue;
             }
 
+            // S-library-03 (-014): reject links BEFORE the isDir() branch. A
+            // symlinked directory satisfies isDir(), and handing its path to
+            // scanSeriesDir()/scanFlat() would index the external target tree
+            // one level under the library root — a walk policy for BOTH files
+            // and dirs, applied at every depth, is the point of this guard.
+            if (is_link($entry->getPathname())) {
+                continue;
+            }
+
             if ($entry->isDir()) {
                 $dirName = $entry->getFilename();
                 if ($this->shouldSkipFile($dirName)) {
@@ -1363,6 +1388,13 @@ class MediaScanner
                 continue;
             }
 
+            // S-library-03 (-014): one containment policy at every depth — a
+            // season/specials subdirectory that is a symlink is not classified
+            // or scanned, so no season walk ever leaves the library root.
+            if (is_link($entry->getPathname())) {
+                continue;
+            }
+
             // Immediate subdirectory → classify as season/specials/loose/skip.
             if ($entry->isDir()) {
                 $subName = $entry->getFilename();
@@ -1456,6 +1488,12 @@ class MediaScanner
             );
             foreach ($iterator as $file) {
                 if (!$file instanceof SplFileInfo || $file->isDir()) {
+                    continue;
+                }
+                // S-library-03: this predicate decides whether a directory is
+                // treated as loose media; a link is never scannable content, so
+                // the same rejection the walk applies must apply here too.
+                if (is_link($file->getPathname())) {
                     continue;
                 }
                 if (!in_array(strtolower($file->getExtension()), $extensions, true)) {
@@ -3681,6 +3719,12 @@ class MediaScanner
 
         foreach ($iterator as $file) {
             if (!$file->isFile()) {
+                continue;
+            }
+
+            // S-library-03: trailer detection must obey the same one policy —
+            // a linked file is not content this scanner may read.
+            if (is_link($file->getPathname())) {
                 continue;
             }
 

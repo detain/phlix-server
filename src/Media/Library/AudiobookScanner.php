@@ -961,6 +961,12 @@ class AudiobookScanner extends BookScanner
             if ($file->isDir()) {
                 continue;
             }
+            // S-library-03 (-004 shape, audiobook family): symlinked entries
+            // are rejected at the yield, same containment policy as every other
+            // walk in the scanner family.
+            if (is_link($file->getPathname())) {
+                continue;
+            }
 
             $extension = strtolower($file->getExtension());
 

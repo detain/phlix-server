@@ -509,6 +509,12 @@ class BookScanner extends MediaScanner
             if ($file->isDir()) {
                 continue;
             }
+            // S-library-03 (-004 shape, book family): a symlinked book file is
+            // skipped at the yield — no read of an out-of-root target, no row
+            // carrying a link path. One policy with the other scanners.
+            if (is_link($file->getPathname())) {
+                continue;
+            }
 
             $extension = strtolower($file->getExtension());
 

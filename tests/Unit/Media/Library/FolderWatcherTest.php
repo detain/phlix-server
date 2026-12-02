@@ -206,6 +206,42 @@ class FolderWatcherTest extends TestCase
     }
 
     /**
+     * S-library-03: creating a symlink inside a watched directory must NOT look
+     * like a change. The checksum walk shares the scanner family's containment
+     * policy (is_link() entries are skipped, files and dirs alike), so neither
+     * the baseline nor the re-check ever consults an out-of-root target — a link
+     * appearing later cannot move the checksum and cannot raise a spurious
+     * LibraryUpdated.
+     */
+    public function testCreatingASymlinkInsideAWatchedPathIsNotAChange(): void
+    {
+        $dir = $this->makeTempDir();
+        file_put_contents($dir . '/a.mkv', 'a');
+
+        $events = [];
+        $watcher = new FolderWatcher(
+            LoggerFactory::get(LogChannels::MEDIA),
+            $this->recordingDispatcher($events)
+        );
+        $watcher->watch('lib-a', [$dir]);
+
+        $external = $this->makeTempDir();
+        file_put_contents($external . '/secret.mkv', 'x');
+        if (!@symlink($external . '/secret.mkv', $dir . '/link.mkv')) {
+            $this->markTestSkipped('symlink() unavailable on this filesystem.');
+        }
+
+        $changes = $watcher->checkForChanges();
+
+        // Drop the link before tearDown: removeTree's is_dir() check follows
+        // links, and recursing through one would walk the external target.
+        @unlink($dir . '/link.mkv');
+
+        $this->assertSame([], $changes, 'a symlink entry must not move the watched checksum');
+        $this->assertSame([], $events);
+    }
+
+    /**
      * Build a dispatcher that appends every LibraryUpdated it receives to $sink.
      *
      * @param list<LibraryUpdated> $sink Captured events, by reference.

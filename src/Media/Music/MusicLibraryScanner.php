@@ -1630,6 +1630,15 @@ class MusicLibraryScanner
                 continue;
             }
 
+            // S-library-03 (-004 shape, music family): a symlinked audio file is
+            // never yielded as in-scope content. (The iterator already refuses to
+            // DESCEND symlinked directories; this guard closes the other half —
+            // linked entries are yielded by the walk, and one policy for files
+            // and dirs at every depth is what containment has to mean.)
+            if (is_link($file->getPathname())) {
+                continue;
+            }
+
             $extension = strtolower($file->getExtension());
             if (!in_array($extension, self::AUDIO_EXTENSIONS, true)) {
                 continue;
@@ -2984,8 +2993,11 @@ class MusicLibraryScanner
         // INVARIANT HYGIENE and not a demonstrated data-loss fix. Measured — mutating it
         // back to `remember($file)` leaves the whole suite GREEN — because the map is
         // only re-consulted for a path the walk reaches TWICE in one scan, and the map is
-        // keyed by verbatim path while `RecursiveDirectoryIterator` does not descend
-        // symlinks, so no walk yields the same key twice. It is passed anyway because
+        // keyed by verbatim path while a single scan yields each real path at most once:
+        // `RecursiveDirectoryIterator` never DESCENDS a symlinked directory, and since
+        // S-library-03 `audioFileIterator()` additionally rejects every symlinked ENTRY
+        // (file or dir) at the yield — so a link cannot reach this map at all, and no
+        // legitimate key repeats. It is passed anyway because
         // "the map agrees with the row" is the property that makes the map safe for the
         // next reader to consult, and a map that silently disagreed would be a trap.
         $skipIndex?->remember($file, $stamp);

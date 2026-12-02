@@ -31,6 +31,17 @@ use Psr\EventDispatcher\EventDispatcherInterface;
  * @see LibraryManager For library management operations
  * @see MediaScanner For media file scanning
  * @see SmartPlaylistRefreshHandler For handling library updates
+ *
+ * Containment (S-library-03): the checksum walk skips symlinked entries — files
+ * AND directories alike — so a link created inside a watched path neither moves
+ * the checksum nor smuggles an out-of-root mtime into it.
+ *
+ * Extras scope (S-library-03, finding library-043): this watcher emits only
+ * LibraryUpdated. There is no extras-change producer anywhere in the estate for
+ * it to signal into, so the previously dead `shouldRescanExtras()` gate helper
+ * was DELETED rather than left as a public surface implying a feature that does
+ * not exist. If an extras-rescan signal is ever introduced, re-add the gate in
+ * the same change that produces the signal — never as a dangling claim again.
  */
 class FolderWatcher
 {
@@ -308,6 +319,14 @@ class FolderWatcher
             if (!$file instanceof \SplFileInfo) {
                 continue;
             }
+            // S-library-03: symlinked entries never enter the checksum — the
+            // baseline walk and the re-check walk share this one link-skipping
+            // policy, so creating or deleting a link inside a watched path
+            // cannot raise a spurious LibraryUpdated, and no link target's
+            // mtime outside the library is ever consulted.
+            if (is_link($file->getPathname())) {
+                continue;
+            }
             if ($file->isFile()) {
                 if (count($files) >= $this->maxWatchedFilesPerPath) {
                     throw new \RuntimeException(sprintf(
@@ -385,40 +404,5 @@ class FolderWatcher
     public function getMaxWatchedFilesPerPath(): int
     {
         return $this->maxWatchedFilesPerPath;
-    }
-
-    /**
-     * Check if a path change should trigger an extras rescan.
-     *
-     * Detects changes in Trailers/ folders or trailer files.
-     *
-     * @param string $changedPath The path that changed
-     *
-     * @return bool True if extras should be rescanned
-     *
-     * @since 0.14.0
-     */
-    public function shouldRescanExtras(string $changedPath): bool
-    {
-        $path = rtrim($changedPath, '/');
-
-        // Check if path is inside a Trailers/ folder
-        if (str_contains($path, '/Trailers/') || str_ends_with($path, '/Trailers')) {
-            return true;
-        }
-
-        // Check if filename has trailer suffix
-        $filename = basename($path);
-        $baseName = pathinfo($filename, PATHINFO_FILENAME);
-        $lowerName = strtolower($baseName);
-
-        $trailerSuffixes = ['-trailer', '-teaser', '-clip', '-featurette', '-behind-the-scenes'];
-        foreach ($trailerSuffixes as $suffix) {
-            if (str_ends_with($lowerName, $suffix)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

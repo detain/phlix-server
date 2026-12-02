@@ -4,7 +4,8 @@ return [
     // Scheme enforcement (matches WorkermanArrTransport exactly): the transport
     // accepts only explicit http/https URLs. https:// always verifies the peer
     // certificate and pins the hostname; http:// is allowed to the literal
-    // loopback hosts (localhost, 127.0.0.0/8, ::1 — the defaults below) and to
+    // loopback hosts the transport recognizes (the name localhost, IPv4
+    // 127.0.0.0/8 addresses, and ::1) and to
     // other hosts ONLY when this flag is the literal true. *arr API keys travel
     // in the query string, so enabling this puts the key on the wire in
     // plaintext — set it only for a trusted private network. Absent, non-true,

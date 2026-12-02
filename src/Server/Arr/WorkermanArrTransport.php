@@ -213,9 +213,10 @@ final class WorkermanArrTransport implements ArrTransportInterface
 
     /**
      * Assembles the {@see \Swoole\Coroutine\Http\Client::set()} settings for a
-     * target. Pure — no I/O — so the TLS posture (peer verification ON, hostname
-     * pinned to the dial target, self-signed rejected, system bundle honored) is
-     * directly testable and mutation-visible.
+     * target. No sockets, no client construction (the only side effect is the
+     * is_file stat on the ca-bundle) — so the TLS posture (peer verification ON,
+     * hostname pinned to the dial target, self-signed rejected, system bundle
+     * honored) is directly testable and mutation-visible.
      *
      * @return array<string, mixed>
      *
@@ -262,7 +263,9 @@ final class WorkermanArrTransport implements ArrTransportInterface
 
     /**
      * True for the literal loopback host forms: `localhost` (any case), any
-     * `127.0.0.0/8` address, and IPv6 `::1` (with or without URL brackets).
+     * `127.0.0.0/8` address — validated as a literal IPv4, so registrable
+     * hostnames that merely begin with the label "127." are NOT exempt — and
+     * IPv6 `::1` (with or without URL brackets).
      * Hostnames that merely resolve to loopback are not detectable here.
      *
      * @since 0.103.0
@@ -276,7 +279,10 @@ final class WorkermanArrTransport implements ArrTransportInterface
 
         return $normalized === 'localhost'
             || $normalized === '::1'
-            || str_starts_with($normalized, '127.');
+            || (
+                filter_var($normalized, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+                && str_starts_with($normalized, '127.')
+            );
     }
 
     /**

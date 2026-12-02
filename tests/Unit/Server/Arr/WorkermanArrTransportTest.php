@@ -214,6 +214,30 @@ class WorkermanArrTransportTest extends TestCase
         }
     }
 
+    /**
+     * The exemption is name-vs-IP bounded: only literal IPv4 addresses inside
+     * 127.0.0.0/8 are loopback. A registrable hostname that merely begins with
+     * the label "127." (e.g. 127.attacker.example.com) is a REMOTE host and
+     * must be refused with the fail-closed flag off — the review r1 MAJOR.
+     */
+    public function testHostnamePrefixed127IsNotLoopbackExempt(): void
+    {
+        $built = [];
+        $transport = new WorkermanArrTransport(
+            allowInsecure: false,
+            clientFactory: $this->recordingFactory($built),
+        );
+
+        try {
+            $transport->request('GET', 'http://127.attacker.example.com:7878/api', ['X-Api-Key: k'], null);
+            $this->fail('expected a plaintext-http refusal for a 127-prefixed hostname');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('refusing plaintext http', $e->getMessage());
+            $this->assertStringContainsString('127.attacker.example.com', $e->getMessage());
+            $this->assertCount(0, $built, 'the guard must run before client construction');
+        }
+    }
+
     // ------------------------------------------------------------------
     // TLS posture pins (finding phlix-server-metadata-027)
     // ------------------------------------------------------------------

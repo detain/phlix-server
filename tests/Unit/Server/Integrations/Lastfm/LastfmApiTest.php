@@ -328,15 +328,29 @@ final class LastfmApiTest extends TestCase
 
     /**
      * metadata-011: an oversized 2xx body is refused as a transport-classified
-     * failure (null) without reaching the JSON decoder or the error-posture
-     * latches — nother throttled nor session-disconnected is inferred from an
-     * upstream that simply talks too loud.
+     * outcome (null) BEFORE the JSON decoder and BEFORE the error-posture
+     * latches. The loud fixture is deliberately a VALID session payload, and a
+     * throttle posture is pre-latched by a first small call: stripping the cap
+     * guard would make getSession() decode the session AND noteBodyOutcome()
+     * clear the latch/tally, reddening every leg below (r1 ISSUE 1 — the
+     * previous key-less body passed identically in both worlds and was
+     * retired for that). An upstream that merely talks too loud must never be
+     * read as success, and never as an API error family either.
      */
     public function testOversizedBodyIsRefusedWithoutDecodingOrPosture(): void
     {
-        // 65-byte valid JSON, cap seam shrunk to 64 so the fixture stays tiny.
-        $http = static function (): array {
-            return ['status' => 200, 'body' => '{"a":"' . str_repeat('x', 58) . '"}'];
+        $small = '{"error":8,"message":"Operation now limit exceeded"}';
+        // A perfectly decodable success body, padded well past the 64-byte
+        // seam. With the guard stripped this is exactly what getSession()
+        // would return — ['session_key' => 'K', 'username' => 'N'] — so the
+        // assertNull below is a real conviction, not a coincidence.
+        $loud = json_encode(['session' => ['key' => 'K', 'name' => 'N', 'u' => str_repeat('x', 60)]]);
+        $this->assertIsString($loud);
+        $this->assertGreaterThan(64, strlen($loud));
+
+        $calls = 0;
+        $http = static function () use (&$calls, $small, $loud): array {
+            return ['status' => 200, 'body' => $calls++ === 0 ? $small : $loud];
         };
 
         $api = new class ('API_KEY', 'SHARED_SECRET', null, $http) extends LastfmApi {
@@ -346,9 +360,20 @@ final class LastfmApiTest extends TestCase
             }
         };
 
-        $this->assertNull($api->getSession('TOKEN'));
-        $this->assertSame([], $api->getErrorCountsByClass(), 'the cap must never reach noteBodyOutcome');
-        $this->assertFalse($api->isThrottled());
+        // Pre-latch the throttle posture on a small in-body error (6/8 family).
+        $this->assertFalse($api->scrobble('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isThrottled());
+
+        // The oversized loud body is refused before decode: no session, and
+        // the latch/tally are left exactly where the throttle call set them.
+        $this->assertNull($api->getSession('TOKEN'), 'an oversized body must never decode into a session');
+        $this->assertTrue($api->isThrottled(), 'the cap refusal must not reach noteBodyOutcome()');
+        $this->assertSame(
+            [LastfmApi::ERROR_CLASS_THROTTLE => 1],
+            $api->getErrorCountsByClass(),
+            'the cap must never reach noteBodyOutcome()'
+        );
         $this->assertFalse($api->isSessionDisconnected());
+        $this->assertSame(2, $calls, 'both legs run through the same transport seam');
     }
 }

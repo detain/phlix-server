@@ -474,7 +474,40 @@ class JwtHandler
     }
 
     /**
+     * Answer the access-type law on an ALREADY-VERIFIED payload.
+     *
+     * Single-verification companion to {@see self::isAccessToken()} for
+     * callers that are going to read the payload anyway: verify once with
+     * {@see self::validateToken()}, then ask the type question here. Pairing
+     * isAccessToken() with a later validateToken() on the same string decodes
+     * and HMAC-verifies the token TWICE per request — the hot-path defect
+     * phlix-server-auth-003 cured at the server's single busiest
+     * authentication site (AuthManager::validateAccessToken()).
+     *
+     * Null-tolerant by shape: a null payload (the verification already
+     * failed) is never an access payload — identical to what isAccessToken()
+     * answered for a rejected token before.
+     *
+     * @param array<string, mixed>|null $payload A payload from
+     *                                           {@see self::validateToken()}
+     *                                           (null pass-through = false).
+     *
+     * @return bool True only when the payload carries the signed
+     *              `type === 'access'` claim.
+     */
+    public static function isAccessPayload(?array $payload): bool
+    {
+        return ($payload['type'] ?? '') === 'access';
+    }
+
+    /**
      * Check if a token is an access token.
+     *
+     * ⚠ HOT-PATH TRAP: this answers by running the COMPLETE
+     * {@see self::validateToken()} internally. A caller that follows it with
+     * its own validateToken() pays the full decode + HMAC verification twice.
+     * Payload-reading callers must verify once and answer the type question
+     * with {@see self::isAccessPayload()} on the result instead.
      *
      * @param string $token JWT token to check
      *
@@ -489,8 +522,7 @@ class JwtHandler
      */
     public function isAccessToken(string $token): bool
     {
-        $payload = $this->validateToken($token);
-        return ($payload['type'] ?? '') === 'access';
+        return self::isAccessPayload($this->validateToken($token));
     }
 
     /**

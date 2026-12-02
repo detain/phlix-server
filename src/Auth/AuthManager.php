@@ -1953,12 +1953,20 @@ class AuthManager
      */
     public function validateAccessToken(string $token): ?array
     {
-        if (!$this->jwtHandler->isAccessToken($token)) {
-            return null;
-        }
-
+        // phlix-server-auth-003: decode + HMAC-verify the JWT ONCE per
+        // request. The pre-cure shape called isAccessToken() — which runs the
+        // complete validateToken() internally (base64 decode + json_decode +
+        // HMAC verify) — and then called validateToken() AGAIN for the
+        // payload, so every authenticated request (HLS segments, thumbnails,
+        // polling: the hottest path in the server) paid that cost twice.
+        // The acceptance law is byte-identical: a token must still verify AND
+        // carry the signed `type === 'access'` claim, or it answers null to
+        // the same callers (RequestAuthenticator, the WS liveness rail); the
+        // type question is now answered on the single already-verified
+        // payload via JwtHandler::isAccessPayload() instead of through a
+        // second full verification pass.
         $payload = $this->jwtHandler->validateToken($token);
-        if (!$payload) {
+        if (!$payload || !JwtHandler::isAccessPayload($payload)) {
             return null;
         }
 

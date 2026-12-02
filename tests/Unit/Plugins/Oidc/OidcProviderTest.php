@@ -5,13 +5,21 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Plugins\Oidc;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Plugins\Oidc\DiscoveryDocument;
+use Phlix\Plugins\Oidc\IdTokenValidator;
+use Phlix\Plugins\Oidc\OidcHttpClient;
 use Phlix\Plugins\Oidc\OidcProvider;
 use Phlix\Shared\Auth\ProviderInterface;
+use Psr\Http\Message\ResponseInterface;
+use RuntimeException;
+use Workerman\Http\Response as WorkermanResponse;
 
 final class OidcProviderTest extends TestCase
 {
     private string $cacheDir;
+    /** @var list<string> temp logger dirs created by the S-server-auth-05 pins */
+    private array $capturedLoggerDirs = [];
 
     protected function setUp(): void
     {
@@ -32,6 +40,17 @@ final class OidcProviderTest extends TestCase
             rmdir($this->cacheDir);
         }
         DiscoveryDocument::clearMemoryCache();
+        // S-server-auth-05 pins: release captured-logger state + the static
+        // JWKS cache so nothing leaks into sibling tests in the battery.
+        IdTokenValidator::clearJwksCache();
+        foreach ($this->capturedLoggerDirs as $dir) {
+            foreach (glob($dir . '/*') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($dir);
+        }
+        $this->capturedLoggerDirs = [];
+        LoggerFactory::reset();
     }
 
     public function test_implements_provider_interface(): void
@@ -206,5 +225,125 @@ final class OidcProviderTest extends TestCase
 
         $this->assertFalse($result->isSuccess());
         $this->assertNotNull($result->error);
+    }
+
+    /**
+     * S-server-auth-05 pins (finding phlix-server-auth-047): provider failures
+     * whose exception carries sensitive detail must return the STABLE snake
+     * token (no appended prose) and log the full message to the AUTH channel.
+     * Uses the estate captured-logger seam (PluginUpdateServiceTest idiom) and
+     * the createMock(OidcHttpClient) double from the S44 async-path tests.
+     */
+    public function test_validation_failure_returns_stable_token_and_logs_full_detail(): void
+    {
+        $providerUrl = 'https://tokfail.s05.test';
+        $this->seedS05Discovery($providerUrl, [
+            'issuer' => $providerUrl,
+            'token_endpoint' => $providerUrl . '/token',
+            'jwks_uri' => $providerUrl . '/keys',
+        ]);
+        $discovery = new DiscoveryDocument($providerUrl, $this->cacheDir);
+
+        $logPath = $this->captureAuthLog();
+
+        $jwksJson = json_encode([
+            'keys' => [['kty' => 'oct', 'k' => 'c2VjcmV0LWtleS1tYXRlcmlhbA']],
+        ], JSON_THROW_ON_ERROR);
+        // Structurally-valid compact JWS with the 'none' alg: passes the
+        // serializer, is rejected by the protected-header/algorithm check, and
+        // raises OidcValidationException('Token header rejected: ...') — the
+        // prose that once rode the wire.
+        $b64 = static fn (string $raw): string => rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+        $jws = $b64(json_encode(['alg' => 'none', 'typ' => 'JWT'], JSON_THROW_ON_ERROR))
+            . '.' . $b64(json_encode(['sub' => 'x'], JSON_THROW_ON_ERROR))
+            . '.' . $b64('sig-bytes');
+        $client = $this->createMock(OidcHttpClient::class);
+        $client->method('post')->willReturn($this->s05Response(
+            json_encode(['id_token' => $jws, 'access_token' => 'at'], JSON_THROW_ON_ERROR)
+        ));
+        $client->method('get')->willReturn($this->s05Response($jwksJson));
+
+        $provider = new OidcProvider($discovery, 'client-id', 'client-secret', 'openid profile email', $client);
+        $result = $provider->authenticate(['code' => 'c', 'redirect_uri' => 'https://app.test/cb']);
+
+        $this->assertFalse($result->isSuccess());
+        $this->assertSame('token_validation_failed', $result->error);
+
+        $log = (string) file_get_contents($logPath);
+        $this->assertStringContainsString('OIDC token validation failed', $log);
+        $this->assertStringContainsString('OidcValidationException', $log);
+        // The normalized context carries the exception message key — proof the
+        // full validation detail (not just the class name) reached the log.
+        $this->assertMatchesRegularExpression('/"message":"[^"]+/', $log);
+    }
+
+    public function test_transport_failure_returns_stable_token_and_logs_full_detail(): void
+    {
+        $providerUrl = 'https://downfail.s05.test';
+        $this->seedS05Discovery($providerUrl, [
+            'issuer' => $providerUrl,
+            'token_endpoint' => $providerUrl . '/token',
+            'jwks_uri' => $providerUrl . '/keys',
+        ]);
+        $discovery = new DiscoveryDocument($providerUrl, $this->cacheDir);
+
+        $marker = 'connect refused to idp.corp.internal:8443 SEC-DETAIL-9';
+        $logPath = $this->captureAuthLog();
+
+        $client = $this->createMock(OidcHttpClient::class);
+        $client->method('post')->willThrowException(new RuntimeException($marker));
+
+        $provider = new OidcProvider($discovery, 'client-id', 'client-secret', 'openid profile email', $client);
+        $result = $provider->authenticate(['code' => 'c', 'redirect_uri' => 'https://app.test/cb']);
+
+        $this->assertFalse($result->isSuccess());
+        $this->assertSame('oidc_unavailable', $result->error);
+        $this->assertStringNotContainsString('SEC-DETAIL-9', (string) $result->error);
+
+        $log = (string) file_get_contents($logPath);
+        $this->assertStringContainsString('OIDC provider authentication failed', $log);
+        $this->assertStringContainsString($marker, $log);
+    }
+
+    /**
+     * Estate captured-logger seam: temp AUTH-channel stream handler so the pin
+     * asserts exactly what the logger received (PluginUpdateServiceTest idiom).
+     */
+    private function captureAuthLog(): string
+    {
+        LoggerFactory::reset();
+        $dir = sys_get_temp_dir() . '/phlix_s05_oidc_log_' . uniqid('', true);
+        mkdir($dir, 0700, true);
+        $this->capturedLoggerDirs[] = $dir;
+        $logPath = $dir . '/app.log';
+        file_put_contents(
+            $dir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($logPath, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n"
+        );
+        LoggerFactory::init($dir . '/logger.php');
+
+        return $logPath;
+    }
+
+    /** Seed a discovery cache file so no test touches real DNS. */
+    private function seedS05Discovery(string $providerUrl, array $document): void
+    {
+        $document['_cached_at'] = time();
+        $cacheFile = $this->cacheDir . '/discovery_' . md5(rtrim($providerUrl, '/')) . '.json';
+        file_put_contents($cacheFile, json_encode($document, JSON_THROW_ON_ERROR));
+    }
+
+    private function s05Response(string $body): ResponseInterface
+    {
+        return new WorkermanResponse(200, [], $body);
     }
 }

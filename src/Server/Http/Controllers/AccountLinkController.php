@@ -312,7 +312,10 @@ final class AccountLinkController
         if ($result->isFailure()) {
             $error = is_string($result->error) ? $result->error : '';
             // A genuine config/connection failure is a 5xx, not a bad password.
-            if (str_starts_with($error, 'ldap_error:')) {
+            // S-server-auth-05: the provider now returns the stable
+            // `ldap_unavailable` token (full detail is logged at the source),
+            // so this is an exact-token match, not a prefix sniff.
+            if ($error === 'ldap_unavailable') {
                 LoggerFactory::get(LogChannels::AUTH)->error('LDAP link provider error', [
                     'error' => $error,
                 ]);

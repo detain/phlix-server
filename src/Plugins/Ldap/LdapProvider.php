@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Plugins\Ldap;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Shared\Auth\AuthResult;
 use Phlix\Shared\Auth\ProviderInterface;
 use Phlix\Shared\Auth\UserInfo;
@@ -122,9 +124,18 @@ final class LdapProvider implements ProviderInterface
                 attributes: $mappedAttributes,
             );
         } catch (\Exception $e) {
+            // S-server-auth-05 (finding phlix-server-auth-047): directory
+            // exceptions can carry host/DN/bind detail. Only the stable snake
+            // token leaves the process (wire + audit reason ride it); the full
+            // message goes to the AUTH log, mirroring the curated-copy law
+            // PluginUpdateServiceTest pins for the PLUGINS channel.
+            LoggerFactory::get(LogChannels::AUTH)->error(
+                'LDAP provider authentication failed',
+                ['exception' => get_class($e), 'message' => $e->getMessage()]
+            );
             return new AuthResult(
                 success: false,
-                error: 'ldap_error: ' . $e->getMessage(),
+                error: 'ldap_unavailable',
             );
         }
     }

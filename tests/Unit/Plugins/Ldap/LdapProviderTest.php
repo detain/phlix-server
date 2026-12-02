@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Plugins\Ldap;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Plugins\Ldap\LdapProvider;
 use Phlix\Plugins\Ldap\LdapConnection;
 use Phlix\Plugins\Ldap\UserMapper;
@@ -237,7 +238,71 @@ final class LdapProviderTest extends TestCase
         $this->assertFalse($result->isSuccess());
         /** @var string $error */
         $error = $result->error;
-        $this->assertStringContainsString('ldap_error', $error);
+        // S-server-auth-05: the provider emits the stable token only — the
+        // exception prose never rides the AuthResult error.
+        $this->assertSame('ldap_unavailable', $error);
+    }
+
+    /**
+     * S-server-auth-05 pin (finding phlix-server-auth-047): a provider failure
+     * whose exception carries sensitive directory detail returns the stable
+     * wire token AND logs the full message to the AUTH channel.
+     */
+    public function test_connection_failure_detail_is_logged_never_leaked(): void
+    {
+        // Estate captured-logger seam (PluginUpdateServiceTest idiom).
+        LoggerFactory::reset();
+        $dir = sys_get_temp_dir() . '/phlix_s05_ldap_log_' . uniqid('', true);
+        mkdir($dir, 0700, true);
+        $logPath = $dir . '/app.log';
+        file_put_contents(
+            $dir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($logPath, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n"
+        );
+        LoggerFactory::init($dir . '/logger.php');
+        try {
+            $marker = 'LDAPSECRET-mark cn=admin,dc=internal,dc=corp refused';
+            $mockConnection = $this->createMock(LdapConnection::class);
+            $mockConnection->method('authenticate')
+                ->willThrowException(new \RuntimeException($marker));
+
+            $provider = new LdapProvider(
+                host: 'ldap.example.com',
+                port: 389,
+                ssl: false,
+                baseDn: 'dc=example,dc=com',
+                bindDn: null,
+                bindPw: null,
+                userFilter: '(uid={{username}})',
+                adminGroup: null,
+            );
+            $provider->setConnection($mockConnection);
+
+            $result = $provider->authenticate(['username' => 'testuser', 'password' => 'testpass']);
+
+            $this->assertFalse($result->isSuccess());
+            $this->assertSame('ldap_unavailable', $result->error);
+            $this->assertStringNotContainsString('LDAPSECRET', (string) $result->error);
+
+            $log = (string) file_get_contents($logPath);
+            $this->assertStringContainsString('LDAP provider authentication failed', $log);
+            $this->assertStringContainsString($marker, $log);
+        } finally {
+            LoggerFactory::reset();
+            foreach (glob($dir . '/*') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($dir);
+        }
     }
 
     public function test_get_user_info_returns_null(): void

@@ -15,6 +15,8 @@ use Jose\Component\Core\JWKSet;
 use Phlix\Shared\Auth\AuthResult;
 use Phlix\Shared\Auth\ProviderInterface;
 use Phlix\Shared\Auth\UserInfo;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Token;
 use Phlix\Plugins\Oidc\DiscoveryDocument;
 use Phlix\Plugins\Oidc\IdTokenValidator;
@@ -141,14 +143,28 @@ final class OidcProvider implements ProviderInterface
                 attributes: $attributes,
             );
         } catch (OidcValidationException $e) {
+            // S-server-auth-05 (finding phlix-server-auth-047): validation prose
+            // (issuer/claims/expected-vs-actual) is server-side detail — the
+            // full message goes to the AUTH log, only the stable snake token
+            // rides the wire/audit (and the OIDC callback's ?error= redirect).
+            LoggerFactory::get(LogChannels::AUTH)->error(
+                'OIDC token validation failed',
+                ['exception' => get_class($e), 'message' => $e->getMessage()]
+            );
             return new AuthResult(
                 success: false,
-                error: 'token_validation_failed: ' . $e->getMessage(),
+                error: 'token_validation_failed',
             );
         } catch (RuntimeException $e) {
+            // S-server-auth-05: transport errors embed endpoints and provider
+            // prose — log the full detail, emit the stable availability token.
+            LoggerFactory::get(LogChannels::AUTH)->error(
+                'OIDC provider authentication failed',
+                ['exception' => get_class($e), 'message' => $e->getMessage()]
+            );
             return new AuthResult(
                 success: false,
-                error: 'auth_error: ' . $e->getMessage(),
+                error: 'oidc_unavailable',
             );
         }
     }
@@ -219,14 +235,28 @@ final class OidcProvider implements ProviderInterface
                 attributes: $attributes,
             );
         } catch (OidcValidationException $e) {
+            // S-server-auth-05 (finding phlix-server-auth-047): validation prose
+            // (issuer/claims/expected-vs-actual) is server-side detail — the
+            // full message goes to the AUTH log, only the stable snake token
+            // rides the wire/audit (and the OIDC callback's ?error= redirect).
+            LoggerFactory::get(LogChannels::AUTH)->error(
+                'OIDC token validation failed',
+                ['exception' => get_class($e), 'message' => $e->getMessage()]
+            );
             return new AuthResult(
                 success: false,
-                error: 'token_validation_failed: ' . $e->getMessage(),
+                error: 'token_validation_failed',
             );
         } catch (RuntimeException $e) {
+            // S-server-auth-05: transport errors embed endpoints and provider
+            // prose — log the full detail, emit the stable availability token.
+            LoggerFactory::get(LogChannels::AUTH)->error(
+                'OIDC provider authentication failed',
+                ['exception' => get_class($e), 'message' => $e->getMessage()]
+            );
             return new AuthResult(
                 success: false,
-                error: 'auth_error: ' . $e->getMessage(),
+                error: 'oidc_unavailable',
             );
         }
     }

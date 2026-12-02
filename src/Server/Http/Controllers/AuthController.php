@@ -412,10 +412,12 @@ class AuthController
             // that raw code back is a user-enumeration oracle. Return a single
             // generic credential-rejection message instead (the real provider
             // error is already logged server-side by AuthManager via AuditLogger).
-            // A genuine config/connection failure (LdapProvider prefixes these
-            // with `ldap_error:`) is a 500-class problem, not a bad password — so
-            // surface it as a 503 "unavailable" rather than masking it as 401.
-            if (str_starts_with($e->getMessage(), 'ldap_error:')) {
+            // A genuine config/connection failure arrives as LdapProvider's
+            // stable `ldap_unavailable` token (S-server-auth-05 — the provider
+            // no longer appends exception detail) — a 500-class problem, not a
+            // bad password, so surface it as a 503 "unavailable" rather than
+            // masking it as 401.
+            if ($e->getMessage() === 'ldap_unavailable') {
                 $msg = 'LDAP authentication is temporarily unavailable.';
                 if ($isBrowser) {
                     return $this->messageRedirect('/login', 'error', $msg, 'provider_unavailable');
@@ -451,7 +453,7 @@ class AuthController
             // The LDAP provider is not enabled/registered (or ProviderManager is
             // unavailable) — AuthProviderNotFoundException extends RuntimeException.
             // The prose names that permanent state ("not enabled"), which the
-            // ldap_error: arm above ("temporarily unavailable") deliberately
+            // ldap_unavailable arm above ("temporarily unavailable") deliberately
             // does not: an operator seeing it knows to configure, not to retry.
             // Full auth-failure status mapping is the SRV-M17 named follow-up.
             $msg = 'LDAP authentication is not enabled on this server.';

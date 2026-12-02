@@ -104,15 +104,16 @@ final class AuthControllerLdapLoginTest extends TestCase
     }
 
     /**
-     * S44 Finding 5 — a genuine LDAP config/connection failure (LdapProvider
-     * prefixes these `ldap_error:`) is a 500-class problem, NOT a bad password.
-     * It must surface as a 503 "unavailable", not be masked as a 401.
+     * S44 Finding 5 — a genuine LDAP config/connection failure arrives as the
+     * stable `ldap_unavailable` token (S-server-auth-05: the provider no
+     * longer appends exception detail). It is a 500-class problem, NOT a bad
+     * password, so it must surface as a 503 "unavailable", not be masked 401.
      */
     public function test_ldap_login_config_error_returns_503_not_401(): void
     {
         $authManager = $this->createMock(AuthManager::class);
         $authManager->method('loginWithProvider')
-            ->willThrowException(new InvalidArgumentException("ldap_error: Can't contact LDAP server"));
+            ->willThrowException(new InvalidArgumentException('ldap_unavailable'));
 
         $controller = new AuthController($authManager);
 
@@ -125,8 +126,9 @@ final class AuthControllerLdapLoginTest extends TestCase
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
         $this->assertSame('provider_unavailable', $body['code']);
-        // The raw error detail must not leak to the client.
-        $this->assertStringNotContainsString('contact LDAP server', $response->body);
+        // The wire carries the curated copy only — neither the stable token
+        // nor any provider detail is reflected back.
+        $this->assertStringNotContainsString('ldap_unavailable', $response->body);
     }
 
     public function test_ldap_login_provider_unavailable_returns_503(): void

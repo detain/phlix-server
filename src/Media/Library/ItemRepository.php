@@ -139,6 +139,41 @@ class ItemRepository
     private const GENRE_FACET_GLOBAL_KEY = "\0all-libraries";
 
     /**
+     * In-process memo for {@see self::valueBuckets()} browse-bucket aggregates
+     * (S-server-http-09, finding http-012).
+     *
+     * The letter/year/rating index rails run valueBuckets() on every page
+     * request, and each run is a GROUP BY across the whole filtered set. The
+     * buckets only shift when items are added, removed or edited, so a
+     * short-TTL memo absorbs the read flood at the price of bounded staleness
+     * — the posture {@see RatingGate} established with its filter memo: 30 s,
+     * NO in-process invalidation hook. After a library change the rails may
+     * still show pre-change counts for up to one TTL window; the item list
+     * itself is NOT memoized, only the bucket aggregate.
+     *
+     * Notes:
+     *  - The key is a hash over the full SQL plus its bindings, so keys are
+     *    caller-influenced (library, filters, field, order) but bounded to 32
+     *    hex chars. The LRU cap keeps a churn of distinct callers from growing
+     *    the map without limit.
+     *  - LRU recency follows the {@see self::$genreFacetCache} convention:
+     *    both the hit touch and the store `unset()` the key before
+     *    reassigning it so eviction always drops a genuinely cold entry.
+     *  - The freshness deadline is FIXED at compute time: a cache hit does not
+     *    extend it, so a hot key is recomputed once its TTL elapses instead of
+     *    staying stale as long as traffic continues.
+     *
+     * @var array<string, array{buckets: list<array{value: string|int, count: int}>, expires_at: int}>
+     */
+    private array $valueBucketsCache = [];
+
+    /** @var int Browse-bucket memo TTL in milliseconds (30 seconds), per the RatingGate posture. */
+    private const VALUE_BUCKETS_CACHE_TTL_MS = 30_000;
+
+    /** @var int Max distinct bucket queries retained in-worker before LRU eviction. */
+    private const VALUE_BUCKETS_CACHE_MAX = 256;
+
+    /**
      * Constructor for ItemRepository.
      *
      * @param Connection $db Database connection for media item persistence
@@ -2055,6 +2090,57 @@ class ItemRepository
     }
 
     /**
+     * Counts media items per (library, type) for many libraries in ONE query.
+     *
+     * The batch sibling of {@see self::countByType()} (S-server-http-09,
+     * finding http-023): the libraries list endpoints previously issued one
+     * COUNT per library — a textbook N+1 the repo's Batch Queries convention
+     * exists to prevent. A single GROUP BY library_id, type answers the whole
+     * page. Libraries with no rows for a type carry no map entry; callers
+     * default those to 0 exactly as the per-library loop rendered absent rows
+     * before.
+     *
+     * @param list<string> $libraryIds Library ids to count; duplicates are
+     *        collapsed. An empty list performs NO query (MySQL rejects the
+     *        degenerate empty IN () and the answer is trivially the empty map).
+     *
+     * @return array<string, array<string, int>> library id => type => item count.
+     */
+    public function countByLibraryAndType(array $libraryIds): array
+    {
+        $ids = array_values(array_unique($libraryIds));
+        if ($ids === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $rows = $this->db->query(
+            "SELECT library_id, type, COUNT(*) AS item_count"
+                . " FROM media_items WHERE library_id IN ({$placeholders})"
+                . ' GROUP BY library_id, type',
+            $ids
+        );
+
+        $counts = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $row = RowMap::fromMixed($row);
+                $libraryId = $row['library_id'];
+                $type = $row['type'];
+                if (!is_string($libraryId) || !is_string($type)) {
+                    continue;
+                }
+                $counts[$libraryId][$type] = RowMap::intFromNumeric($row, 'item_count', 0);
+            }
+        }
+
+        return $counts;
+    }
+
+    /**
      * Counts ALL media items in a library, of every type.
      *
      * The progress DENOMINATOR for library-wide passes that walk
@@ -3432,6 +3518,22 @@ class ItemRepository
             . " ORDER BY {$orderByExpr}"
             . ' LIMIT 200';
 
+        // Memo lookup (http-012): the aggregate depends on nothing but this SQL
+        // and its bindings, so the pair is the exact cache key.
+        $memoKey = hash('xxh128', $sql . "\0" . serialize($bindings));
+        $now = $this->monotonicMs();
+        $cached = $this->valueBucketsCache[$memoKey] ?? null;
+        if ($cached !== null && $cached['expires_at'] > $now) {
+            // LRU touch: unset-before-reassign moves the key to the end, the
+            // position array_key_first() eviction never touches (genre-facet
+            // convention). expires_at is carried over unchanged — the
+            // freshness deadline stays fixed at compute time.
+            unset($this->valueBucketsCache[$memoKey]);
+            $this->valueBucketsCache[$memoKey] = $cached;
+
+            return $cached['buckets'];
+        }
+
         $rows = $this->db->query($sql, $bindings);
 
         $out = [];
@@ -3449,6 +3551,18 @@ class ItemRepository
                 $count = RowMap::intFromNumeric($row, 'item_count', 0);
                 $out[] = ['value' => $value, 'count' => $count];
             }
+        }
+
+        // Store with the fixed compute-time deadline (posture note on the
+        // property). unset-before-assign keeps the genre-facet LRU convention:
+        // a recompute of an expired key refreshes its recency position too.
+        unset($this->valueBucketsCache[$memoKey]);
+        $this->valueBucketsCache[$memoKey] = [
+            'buckets' => $out,
+            'expires_at' => $now + self::VALUE_BUCKETS_CACHE_TTL_MS,
+        ];
+        if (count($this->valueBucketsCache) > self::VALUE_BUCKETS_CACHE_MAX) {
+            unset($this->valueBucketsCache[array_key_first($this->valueBucketsCache)]);
         }
 
         return $out;

@@ -147,14 +147,19 @@ class LibraryControllerTest extends TestCase
                 ['id' => 'lib-2', 'name' => 'Music', 'type' => 'music'],
             ]);
 
-        // countByType is called once per library with its (id, type), exactly as
-        // WebPortalRouter::getLibraries() does it.
+        // http-023: the per-library countByType loop is replaced by ONE batched
+        // countByLibraryAndType for the whole page. The old pin convicted
+        // exactly(2) countByType calls — the N+1 itself; it now demands the
+        // batch and forbids the loop, while the item_count wire shape (present
+        // per library, matching values) is asserted below unchanged.
         $itemRepository = $this->createMock(ItemRepository::class);
-        $itemRepository->expects($this->exactly(2))
-            ->method('countByType')
-            ->willReturnMap([
-                ['lib-1', 'video', 42],
-                ['lib-2', 'music', 7],
+        $itemRepository->expects($this->never())->method('countByType');
+        $itemRepository->expects($this->once())
+            ->method('countByLibraryAndType')
+            ->with(['lib-1', 'lib-2'])
+            ->willReturn([
+                'lib-1' => ['video' => 42],
+                'lib-2' => ['music' => 7],
             ]);
 
         $scanJobs = $this->createMock(ScanJobRepository::class);

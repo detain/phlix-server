@@ -553,11 +553,22 @@ class WebPortalRouter
     {
         $libraries = $this->libraryManager->getAllLibraries();
 
-        // Load item counts
+        // Load item counts — ONE batched GROUP BY for the whole page (http-023),
+        // mirroring the daemon twin LibraryController::index() guards exactly:
+        // a missing/non-string id renders item_count 0 via the map default,
+        // identical to the old per-row countByType('') behavior.
+        $countIds = [];
+        foreach ($libraries as $lib) {
+            $libId = is_string($lib['id'] ?? null) ? $lib['id'] : '';
+            if ($libId !== '') {
+                $countIds[] = $libId;
+            }
+        }
+        $counts = $this->itemRepository->countByLibraryAndType($countIds);
         foreach ($libraries as &$lib) {
             $libId = is_string($lib['id'] ?? null) ? $lib['id'] : '';
             $libType = is_string($lib['type'] ?? null) ? $lib['type'] : '';
-            $lib['item_count'] = $this->itemRepository->countByType($libId, $libType);
+            $lib['item_count'] = $counts[$libId][$libType] ?? 0;
         }
         unset($lib);
 

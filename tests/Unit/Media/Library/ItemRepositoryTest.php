@@ -4476,6 +4476,214 @@ class ItemRepositoryTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // S-server-http-09 (http-012) — valueBuckets() short-TTL memo
+    // -----------------------------------------------------------------
+
+    /** Fake connection counting every query, always returning the given rows. */
+    private function bucketCountingConnection(
+        int &$queryCount,
+        array $rows = [['bucket_value' => '2024', 'item_count' => 3]]
+    ): Connection {
+        $db = $this->createMock(Connection::class);
+        $queryCount = 0;
+        $db->method('query')->willReturnCallback(
+            /** @param list<mixed> $params */
+            function (string $sql, $params = []) use (&$queryCount, $rows): array {
+                $queryCount++;
+                return $rows;
+            }
+        );
+        return $db;
+    }
+
+    /**
+     * The memo conviction (http-012): the letter/year rails call valueBuckets()
+     * on every page render; a second identical call within the TTL window must
+     * issue ZERO additional GROUP BY queries and return the same buckets.
+     */
+    public function testValueBucketsIdenticalCallWithinTtlIssuesNoQuery(): void
+    {
+        $rows = [
+            ['bucket_value' => '2023', 'item_count' => 5],
+            ['bucket_value' => '2024', 'item_count' => 2],
+        ];
+        $queries = 0;
+        $repo = new ItemRepository($this->bucketCountingConnection($queries, $rows));
+
+        $first = $repo->valueBuckets('year', [], 'lib-memo');
+        $second = $repo->valueBuckets('year', [], 'lib-memo');
+
+        $this->assertSame(1, $queries, 'second identical call must be served from the memo');
+        $this->assertSame($first, $second, 'memoized buckets must be identical to the computed ones');
+    }
+
+    /**
+     * The memo key carries the bindings, not just the SQL shape: a different
+     * library (or filter) must NOT be served another scope's buckets.
+     */
+    public function testValueBucketsDistinctScopeRequeries(): void
+    {
+        $queries = 0;
+        $repo = new ItemRepository($this->bucketCountingConnection($queries));
+
+        $repo->valueBuckets('year', [], 'lib-A');
+        $repo->valueBuckets('year', [], 'lib-B');
+        $repo->valueBuckets('year', [], 'lib-A');
+        $repo->valueBuckets('year', ['order' => 'desc'], 'lib-A');
+
+        $this->assertSame(3, $queries, 'per-scope/order SQL+binding pairs get their own memo entry');
+    }
+
+    /**
+     * Expired entry: recomputed, re-queried, and repositioned to the MRU (last)
+     * slot — the unset-before-assign genre-facet convention, mirrored here so
+     * array_key_first() eviction can never drop the freshest scope. Memo keys
+     * are content hashes, so the tests read them straight out of the cache in
+     * insertion order instead of re-deriving them from internals.
+     */
+    public function testValueBucketsStaleEntryRecomputeRepositionsToMruSlot(): void
+    {
+        $queries = 0;
+        $repo = new ItemRepository($this->bucketCountingConnection($queries));
+
+        $repo->valueBuckets('year', [], 'lib-A'); // first-stored key
+        $repo->valueBuckets('year', [], 'lib-B'); // second-stored key
+
+        $cacheProp = new \ReflectionProperty(ItemRepository::class, 'valueBucketsCache');
+        $cache = $cacheProp->getValue($repo);
+        $keys = array_keys(is_array($cache) ? $cache : []);
+        $this->assertCount(2, $keys, 'both scopes memoized');
+        [$keyA, $keyB] = $keys;
+
+        // Directly expire lib-A in place (key stays present) — the exact
+        // "stale but not invalidated" state the recompute path must handle.
+        $cache[$keyA]['expires_at'] = 0;
+        $cacheProp->setValue($repo, $cache);
+
+        $repo->valueBuckets('year', [], 'lib-A'); // stale → recompute
+
+        $this->assertSame(3, $queries, 'a stale entry must be recomputed, not served');
+        $after = $cacheProp->getValue($repo);
+        $this->assertSame([$keyB, $keyA], array_keys(is_array($after) ? $after : []));
+    }
+
+    /**
+     * In-worker memory bound: the cache must stay hard-capped at
+     * VALUE_BUCKETS_CACHE_MAX with oldest-first eviction (a resident singleton
+     * faced with a churn of distinct caller scopes). Mirrors the genre-facet
+     * bound test; proves the coldest bucket query is dropped, a just-touched
+     * one survives, and exactly one new key entered the map.
+     */
+    public function testValueBucketsCacheEvictsBeyondBound(): void
+    {
+        $queries = 0;
+        $repo = new ItemRepository($this->bucketCountingConnection($queries));
+
+        $maxConst = (new \ReflectionClassConstant(
+            ItemRepository::class,
+            'VALUE_BUCKETS_CACHE_MAX'
+        ))->getValue();
+        $max = is_int($maxConst) ? $maxConst : 0;
+        $this->assertGreaterThan(2, $max, 'the bound must exist to be enforced');
+
+        $cacheProp = new \ReflectionProperty(ItemRepository::class, 'valueBucketsCache');
+
+        for ($i = 0; $i < $max; $i++) {
+            $repo->valueBuckets('year', [], 'lib-' . $i);
+        }
+        $cache = $cacheProp->getValue($repo);
+        $keys = array_keys(is_array($cache) ? $cache : []);
+        $this->assertCount($max, $keys, 'at the bound, nothing evicted yet');
+        $hotKey = $keys[0];   // lib-0, about to be touched
+        $coldest = $keys[1];  // lib-1, becomes the oldest after the touch
+
+        // Touch the oldest scope so it becomes MRU.
+        $repo->valueBuckets('year', [], 'lib-0');
+
+        // One more distinct scope overflows the bound → coldest dropped.
+        $repo->valueBuckets('year', [], 'lib-' . $max);
+
+        $finalKeys = array_keys((array) $cacheProp->getValue($repo));
+        $this->assertCount($max, $finalKeys, 'the map stays hard-capped at the bound');
+        $this->assertNotContains($coldest, $finalKeys, 'the coldest (untouched) entry was evicted first (LRU)');
+        $this->assertContains($hotKey, $finalKeys, 'a recently-touched hot entry survives eviction');
+        $this->assertCount(1, array_diff($finalKeys, $keys), 'the overflow entry is the one that entered');
+    }
+
+    // -----------------------------------------------------------------
+    // S-server-http-09 (http-023) — countByLibraryAndType() batch primitive
+    // -----------------------------------------------------------------
+
+    /**
+     * One GROUP BY answers N libraries: exactly one query carrying every id as a
+     * positional binding, map keyed library id => type => int count. Also
+     * proves the row-hygiene skips: a numeric-string count hydrates to int and
+     * a malformed row (non-string library id) never enters the map.
+     */
+    public function testCountByLibraryAndTypeSingleGroupByQuery(): void
+    {
+        $capturedSql = '';
+        $capturedParams = null;
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->callback(function (string $sql) use (&$capturedSql): bool {
+                    $capturedSql = $sql;
+                    return str_contains($sql, 'GROUP BY library_id, type')
+                        && substr_count($sql, '?') === 2
+                        && !str_contains($sql, 'SELECT *');
+                }),
+                $this->callback(function (array $params) use (&$capturedParams): bool {
+                    $capturedParams = $params;
+                    return $params === ['lib-1', 'lib-2'];
+                })
+            )
+            ->willReturn([
+                ['library_id' => 'lib-1', 'type' => 'video', 'item_count' => '42'],
+                ['library_id' => 'lib-2', 'type' => 'music', 'item_count' => 7],
+                ['library_id' => 99, 'type' => 'video', 'item_count' => 5],
+            ]);
+
+        $repo = new ItemRepository($db);
+        $counts = $repo->countByLibraryAndType(['lib-1', 'lib-2']);
+
+        $this->assertStringContainsString('library_id IN (?,?)', $capturedSql);
+        $this->assertSame(['lib-1', 'lib-2'], $capturedParams);
+        $this->assertSame(
+            ['lib-1' => ['video' => 42], 'lib-2' => ['music' => 7]],
+            $counts,
+            'numeric-string counts hydrate to int; a non-string library id row is skipped'
+        );
+    }
+
+    /** Duplicate ids collapse; the map carries each library once. */
+    public function testCountByLibraryAndTypeDeduplicatesIds(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->callback(fn (string $sql): bool => substr_count($sql, '?') === 1),
+                $this->callback(fn (array $params): bool => $params === ['lib-1'])
+            )
+            ->willReturn([['library_id' => 'lib-1', 'type' => 'video', 'item_count' => 3]]);
+
+        $repo = new ItemRepository($db);
+        $this->assertSame(['lib-1' => ['video' => 3]], $repo->countByLibraryAndType(['lib-1', 'lib-1']));
+    }
+
+    /** Empty id list = empty map with NO query (degenerate IN () is invalid SQL). */
+    public function testCountByLibraryAndTypeEmptyListNeverQueries(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->never())->method('query');
+
+        $repo = new ItemRepository($db);
+        $this->assertSame([], $repo->countByLibraryAndType([]));
+    }
+
+    // -----------------------------------------------------------------
     // review xrepo__server-ui M2 — types[] IN-list + maxRating cap in query()
     // -----------------------------------------------------------------
 

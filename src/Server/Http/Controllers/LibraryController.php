@@ -453,12 +453,23 @@ class LibraryController
 
         // Enrich each library with item_count, mirroring
         // WebPortalRouter::getLibraries() exactly (same is_string guards) so the
-        // daemon and CGI dispatch paths return an identical shape.
+        // daemon and CGI dispatch paths return an identical shape. The counts
+        // arrive from ONE batched GROUP BY (http-023); a library whose id is
+        // missing/non-string still renders item_count 0 through the map
+        // default, exactly as the old per-row countByType('') query returned.
         if ($this->itemRepository !== null) {
+            $countIds = [];
+            foreach ($libraries as $lib) {
+                $libId = is_string($lib['id'] ?? null) ? $lib['id'] : '';
+                if ($libId !== '') {
+                    $countIds[] = $libId;
+                }
+            }
+            $counts = $this->itemRepository->countByLibraryAndType($countIds);
             foreach ($libraries as &$lib) {
                 $libId = is_string($lib['id'] ?? null) ? $lib['id'] : '';
                 $libType = is_string($lib['type'] ?? null) ? $lib['type'] : '';
-                $lib['item_count'] = $this->itemRepository->countByType($libId, $libType);
+                $lib['item_count'] = $counts[$libId][$libType] ?? 0;
             }
             unset($lib);
         }

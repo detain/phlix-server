@@ -298,14 +298,34 @@ class PluginLoader
             // configuration nor misses new keys.
             $settings = array_merge($defaults, $previous->settings);
             $enabled  = $previous->enabled;
-
-            $this->repository->delete($manifest->name);
         } else {
             $settings = $defaults;
             $enabled  = false;
         }
 
-        $this->repository->insert($manifest, $enabled, $settings);
+        // Update leg (phlix-server-plugins-011): an over-install swaps the
+        // plugin's files out from under THIS worker's live autoloader.
+        // Register the new tree BEFORE the durable row flips, and never
+        // release a generation without a replacement: loadPluginAutoloader()
+        // detaches old handles only when a fresh require actually produced
+        // new callables; when this worker already required this path, the
+        // composer static-init guard means a re-require cannot mint a second
+        // loader, so the retained handles keep resolving the same paths —
+        // whose contents are now the new tree — instead of a half-swap.
+        // Classes already LOADED in this process stay stale until restart;
+        // the loud notice at the end of this method says so on every path.
+        if ($previous !== null && $this->isWiredLocally($manifest->name)) {
+            $this->loadPluginAutoloader(
+                $manifest->name,
+                $directory . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php',
+            );
+        }
+
+        // One statement (phlix-server-plugins-026): the old delete()-then-
+        // insert() pair lost the row — settings, OAuth tokens — if the
+        // process died between the two calls. The upsert is atomic on the
+        // UNIQUE name key and keeps the row's original id + installed_at.
+        $this->repository->upsert($manifest, $enabled, $settings, $previous?->id);
 
         $this->auditLogger->logPluginAction(
             null,
@@ -323,6 +343,10 @@ class PluginLoader
             'source' => $source,
             'directory' => $directory,
         ]);
+        // Loud cross-worker caveat (phlix-server-plugins-011): the durable row
+        // flipped here is visible to every worker via the fleet stamp, but
+        // resident workers keep their already-loaded classes until restart.
+        $this->logger()->notice(self::RESTART_NOTICE, ['plugin' => $manifest->name]);
 
         return $manifest;
     }
@@ -370,6 +394,9 @@ class PluginLoader
             'subscriptions' => count($this->activeSubscriptions[$name] ?? []),
             'metadata_source' => $registeredSource,
         ]);
+        // phlix-server-plugins-011: the 13 peer residents keep their stale
+        // wiring until the next fleet stamp or a restart — say so loudly.
+        $this->logger()->notice(self::RESTART_NOTICE, ['plugin' => $name]);
     }
 
     /**
@@ -824,53 +851,10 @@ class PluginLoader
     {
         $installed = $this->repository->findByName($name);
 
-        foreach ($this->activeSubscriptions[$name] ?? [] as [$eventClass, $callable]) {
-            $this->listenerRegistry->unsubscribe($eventClass, $callable);
-        }
-        unset($this->activeSubscriptions[$name]);
-
-        $instance = $this->entryInstances[$name] ?? null;
-        if ($instance !== null) {
-            // Deregister the metadata source first (Step 3.5) so the registry
-            // never holds a reference to a plugin that is on its way down — the
-            // mirror of the enable()-time register(). Truly removes the entry
-            // (no leak across enable/disable cycles).
-            if ($this->sourceRegistry !== null && $instance instanceof MetadataSourceInterface) {
-                $this->sourceRegistry->deregisterInstance($instance);
-            }
-            // Mirror for subtitle sources (F3): truly removes the entry so an
-            // enable → disable cycle leaves the registry as it started.
-            if ($this->subtitleSourceRegistry !== null && $instance instanceof SubtitleSourceInterface) {
-                $this->subtitleSourceRegistry->deregisterInstance($instance);
-            }
-            // Mirror for theme sources (S84): removes every theme this source
-            // contributed, so an enable → disable cycle leaves the theme
-            // registry exactly as it started.
-            if ($this->themeSourceRegistry !== null && $instance instanceof ThemeSourceInterface) {
-                $this->themeSourceRegistry->deregisterInstance($instance);
-            }
-            // Mirror for metadata writers (S87): truly removes the entry so an
-            // enable → disable cycle leaves the writer registry as it started.
-            if ($this->metadataWriterRegistry !== null && $instance instanceof MetadataWriterInterface) {
-                $this->metadataWriterRegistry->deregisterInstance($instance);
-            }
-            try {
-                $instance->onDisable();
-            } catch (Throwable $e) {
-                $this->logger()->warning('plugin onDisable() threw — disable continues', [
-                    'plugin' => $name,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-        }
-        unset($this->entryInstances[$name]);
-
-        // S166: take this plugin's composer ClassLoader off the spl_autoload
-        // chain (kept for re-attach by a later enable() in this process). Done
-        // AFTER onDisable() so plugin code can still autoload while shutting
-        // down. A resident worker that skipped this accumulates one dead loader
-        // per enable/uninstall cycle, each consulted on every future miss.
-        $this->detachPluginAutoloaders($name);
+        // The process-local teardown lives in unwireLocalProcess() so the
+        // peer-worker reconcile (phlix-server-plugins-011) reuses the exact
+        // same surfaces — no forked detach logic.
+        $this->unwireLocalProcess($name);
 
         $this->repository->setEnabled($name, false);
 
@@ -884,6 +868,8 @@ class PluginLoader
             'plugin' => $name,
             'directory' => $installed->directory,
         ]);
+        // phlix-server-plugins-011: loud lifecycle caveat on every mutation.
+        $this->logger()->notice(self::RESTART_NOTICE, ['plugin' => $name]);
     }
 
     /**
@@ -921,6 +907,8 @@ class PluginLoader
             'plugin' => $name,
             'directory' => $installed->directory,
         ]);
+        // phlix-server-plugins-011: loud lifecycle caveat on every mutation.
+        $this->logger()->notice(self::RESTART_NOTICE, ['plugin' => $name]);
     }
 
     /**
@@ -1223,6 +1211,162 @@ class PluginLoader
                 ]);
             }
         }
+    }
+
+    /**
+     * Loud lifecycle caveat logged by EVERY plugin lifecycle mutation path
+     * (install/update/enable/disable/uninstall, phlix-server-plugins-011).
+     *
+     * Durable state and the acting worker converge immediately, but a
+     * resident peer worker keeps its already-LOADED classes until restart;
+     * the fleet-stamp reconcile added by this step converges a peer's
+     * listeners, entry instances and registry surfaces on the next request,
+     * never its loaded class graph. The notice says so on every path.
+     */
+    public const RESTART_NOTICE =
+        'plugin lifecycle changed: restart required for full effect '
+        . '(resident workers keep their loaded classes until then)';
+
+    /**
+     * Lean per-row lifecycle snapshot for the fleet stamp and the peer
+     * reconcile (phlix-server-plugins-041): exactly ONE indexed SELECT of
+     * the three mutation-written columns, row-mapped with no DTO hydration.
+     *
+     * @return list<array{name:string,enabled:bool,version:string}>
+     */
+    public function stampRows(): array
+    {
+        return $this->repository->stampRows();
+    }
+
+    /**
+     * Converge THIS worker's live plugin wiring with the durable `plugins`
+     * rows (phlix-server-plugins-011). The peer counterpart of the operator
+     * paths: plugins newly durable-enabled are brought in via
+     * {@see self::wire()} — the boot posture, deliberately NO persistence
+     * and NO audit row, because the operator path that flipped the flag
+     * already did both (same symmetry {@see self::bootstrapEnabled()}
+     * honors); plugins durable-disabled or uninstalled are detached via
+     * {@see self::unwireLocalProcess()} — the exact surfaces
+     * {@see self::disable()} uses.
+     *
+     * Per-plugin failures are logged and skipped (one broken plugin must not
+     * abort the rest), mirroring {@see self::bootstrapEnabled()}.
+     *
+     * @return array{wired:int,unwired:int} counts for the caller's context.
+     */
+    public function reconcileWorkerWiring(): array
+    {
+        $enabledHere = [];
+        foreach ($this->repository->stampRows() as $row) {
+            if ($row['enabled']) {
+                $enabledHere[$row['name']] = true;
+            }
+        }
+
+        $wired = 0;
+        $unwired = 0;
+
+        $localKeys = array_unique(array_merge(
+            array_keys($this->entryInstances),
+            array_keys($this->activeSubscriptions),
+        ));
+
+        foreach ($localKeys as $name) {
+            if (isset($enabledHere[$name])) {
+                continue;
+            }
+            // Durable-disabled or the row is gone (peer uninstall): drop
+            // this worker's listeners, instance and registry surfaces.
+            $this->unwireLocalProcess($name);
+            $unwired++;
+        }
+
+        foreach (array_keys($enabledHere) as $name) {
+            if (isset($this->entryInstances[$name])) {
+                continue;
+            }
+            try {
+                $this->wire($this->repository->findByName($name));
+                $wired++;
+            } catch (Throwable $e) {
+                $this->logger()->error('failed to reconcile enabled plugin', [
+                    'plugin' => $name,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return ['wired' => $wired, 'unwired' => $unwired];
+    }
+
+    /**
+     * The process-local detach steps formerly inline in {@see self::disable()}
+     * — unsubscribe this worker's listeners, deregister the instance from the
+     * capability registries it touched, run onDisable() best-effort, drop the
+     * live instance handle, and take the plugin's composer ClassLoader off the
+     * spl_autoload chain (S166, AFTER onDisable so shutdown code can still
+     * autoload).
+     *
+     * Performs NO persistence and writes NO audit row: durable state belongs to
+     * {@see self::disable()} (operator path), and a peer worker reconciling via
+     * {@see self::reconcileWorkerWiring()} must never duplicate either.
+     */
+    private function unwireLocalProcess(string $name): void
+    {
+        foreach ($this->activeSubscriptions[$name] ?? [] as [$eventClass, $callable]) {
+            $this->listenerRegistry->unsubscribe($eventClass, $callable);
+        }
+        unset($this->activeSubscriptions[$name]);
+
+        $instance = $this->entryInstances[$name] ?? null;
+        if ($instance !== null) {
+            // Deregister the metadata source first (Step 3.5) so the registry
+            // never holds a reference to a plugin that is on its way down — the
+            // mirror of the enable()-time register(). Truly removes the entry
+            // (no leak across enable/disable cycles).
+            if ($this->sourceRegistry !== null && $instance instanceof MetadataSourceInterface) {
+                $this->sourceRegistry->deregisterInstance($instance);
+            }
+            // Mirror for subtitle sources (F3): truly removes the entry so an
+            // enable → disable cycle leaves the registry as it started.
+            if ($this->subtitleSourceRegistry !== null && $instance instanceof SubtitleSourceInterface) {
+                $this->subtitleSourceRegistry->deregisterInstance($instance);
+            }
+            // Mirror for theme sources (S84): removes every theme this source
+            // contributed, so an enable → disable cycle leaves the theme
+            // registry exactly as it started.
+            if ($this->themeSourceRegistry !== null && $instance instanceof ThemeSourceInterface) {
+                $this->themeSourceRegistry->deregisterInstance($instance);
+            }
+            // Mirror for metadata writers (S87): truly removes the entry so an
+            // enable → disable cycle leaves the writer registry as it started.
+            if ($this->metadataWriterRegistry !== null && $instance instanceof MetadataWriterInterface) {
+                $this->metadataWriterRegistry->deregisterInstance($instance);
+            }
+            try {
+                $instance->onDisable();
+            } catch (Throwable $e) {
+                $this->logger()->warning('plugin onDisable() threw — disable continues', [
+                    'plugin' => $name,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+        unset($this->entryInstances[$name]);
+
+        $this->detachPluginAutoloaders($name);
+    }
+
+    /**
+     * Whether THIS process currently holds live wiring for the plugin —
+     * an instance, subscriptions, or its composer ClassLoader attached.
+     */
+    private function isWiredLocally(string $name): bool
+    {
+        return isset($this->entryInstances[$name])
+            || isset($this->activeSubscriptions[$name])
+            || ($this->pluginAutoloaders[$name]['registered'] ?? false) === true;
     }
 
     /**

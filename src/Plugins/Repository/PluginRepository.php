@@ -17,6 +17,7 @@ use Phlix\Common\Uuid;
 use Phlix\Plugins\Exception\PluginNotFoundException;
 use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Manifest;
+use Phlix\Shared\Database\UpsertSyntax;
 use Workerman\MySQL\Connection;
 
 /**
@@ -46,23 +47,47 @@ class PluginRepository
     }
 
     /**
-     * Persist a freshly-installed plugin. Returns the generated UUID.
+     * Persist (or refresh) a plugin row — ONE atomic statement.
      *
-     * @param Manifest             $manifest Parsed manifest of the plugin.
-     * @param bool                 $enabled  Initial enabled flag (almost always false).
-     * @param array<string, mixed> $settings Initial settings (defaults from manifest).
+     * Replaces the old delete-then-insert pair of {@see self::insert()}
+     * (phlix-server-plugins-026): a crash between the two statements used
+     * to lose the row — and with it the plugin's settings (OAuth tokens).
+     * The row's UNIQUE `name` key makes a single INSERT ... ON DUPLICATE
+     * KEY UPDATE the honest shape of "replace this plugin's record".
      *
-     * @return string Generated UUID primary key.
+     * On conflict the UPDATE arm refreshes version/type/entry/enabled and
+     * both JSON blobs but deliberately does NOT touch `id`, `name`, or
+     * `installed_at`: a re-install keeps the row's original identity and
+     * its first-install date (the old pair reset both).
      *
-     * @since 0.10.0
+     * @param Manifest             $manifest   Parsed manifest of the plugin.
+     * @param bool                 $enabled    Enabled flag to persist.
+     * @param array<string, mixed> $settings   Full settings map to store.
+     * @param string|null          $existingId Id of the row being replaced
+     *                                         (null on a brand-new install;
+     *                                         the conflicting row's id is
+     *                                         kept either way).
+     *
+     * @return string The id the row now holds.
      */
-    public function insert(Manifest $manifest, bool $enabled, array $settings): string
-    {
-        $id = self::generateUuid();
+    public function upsert(
+        Manifest $manifest,
+        bool $enabled,
+        array $settings,
+        ?string $existingId = null
+    ): string {
+        $id = $existingId ?? self::generateUuid();
         $this->db->query(
-            'INSERT INTO plugins '
-            . '(id, name, version, type, entry, enabled, installed_at, settings_json, manifest_json) '
-            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            UpsertSyntax::adapt(
+                'INSERT INTO plugins '
+                . '(id, name, version, type, entry, enabled, installed_at, settings_json, manifest_json) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) '
+                . 'AS new_row '
+                . 'ON DUPLICATE KEY UPDATE '
+                . 'version = new_row.version, type = new_row.type, entry = new_row.entry, '
+                . 'enabled = new_row.enabled, settings_json = new_row.settings_json, '
+                . 'manifest_json = new_row.manifest_json'
+            ),
             [
                 $id,
                 $manifest->name,
@@ -164,6 +189,35 @@ class PluginRepository
     public function delete(string $name): void
     {
         $this->db->query('DELETE FROM plugins WHERE name = ?', [$name]);
+    }
+
+    /**
+     * Lean stamp rows for the fleet-convergence read (phlix-server-plugins-041).
+     *
+     * Exactly ONE SELECT of the three columns every lifecycle mutation
+     * writes — `name`, `enabled`, `version` — row-mapped WITHOUT hydrating
+     * DTOs: the per-request stamp path must not json_decode two blobs and
+     * build a DateTimeImmutable + Manifest per installed row. Full hydration
+     * stays where a caller actually consumes the DTO ({@see listAll()},
+     * {@see listEnabled()}, {@see findByName()}).
+     *
+     * @return list<array{name:string,enabled:bool,version:string}>
+     */
+    public function stampRows(): array
+    {
+        $rows = $this->db->query('SELECT name,enabled,version FROM plugins ORDER BY name');
+
+        $out = [];
+        foreach (\Phlix\Common\Util\RowMap::listFromMixed($rows) as $row) {
+            $enabledRaw = $row['enabled'] ?? 0;
+            $out[] = [
+                'name' => \Phlix\Common\Util\RowMap::str($row, 'name', ''),
+                'enabled' => is_scalar($enabledRaw) && (int) $enabledRaw === 1,
+                'version' => \Phlix\Common\Util\RowMap::str($row, 'version', ''),
+            ];
+        }
+
+        return $out;
     }
 
     /**

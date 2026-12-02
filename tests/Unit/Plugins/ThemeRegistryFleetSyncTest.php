@@ -53,6 +53,12 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         /** @var PluginLoader&MockInterface $loader */
         $loader = Mockery::mock(PluginLoader::class);
         $this->loader = $loader;
+        // phlix-server-plugins-011: every stamp move now reconciles the peer
+        // wiring before the theme rebuild; behavior pins only care about the
+        // stamp, so default the call away (the count itself is pinned by
+        // test_the_reconciliation_runs_once_per_stamp_move_and_never_when_stable).
+        $this->expect($loader, 'reconcileWorkerWiring')->zeroOrMoreTimes()
+            ->andReturn(['wired' => 0, 'unwired' => 0]);
 
         /** @var StructuredLogger&MockInterface $logger */
         $logger = Mockery::mock(StructuredLogger::class);
@@ -95,6 +101,33 @@ final class ThemeRegistryFleetSyncTest extends TestCase
             settings: [],
             directory: sys_get_temp_dir() . '/phlix_s498_unit_' . $name,
         );
+    }
+
+    /**
+     * phlix-server-plugins-041: the stamp now folds the loader's LEAN rows
+     * (one SELECT of name/enabled/version), not hydrated DTOs. These helpers
+     * keep the behavior pins' sequences readable by mapping row() fixtures.
+     *
+     * @return list<array{name: string, enabled: bool, version: string}>
+     */
+    private function lean(InstalledPlugin ...$rows): array
+    {
+        return array_map(
+            static fn (InstalledPlugin $r): array => [
+                'name' => $r->manifest->name,
+                'enabled' => $r->enabled,
+                'version' => $r->manifest->version,
+            ],
+            $rows,
+        );
+    }
+
+    /**
+     * @return array{name: string, enabled: bool, version: string}
+     */
+    private function leanRow(string $name, bool $enabled, string $version = '1.0.0'): array
+    {
+        return ['name' => $name, 'enabled' => $enabled, 'version' => $version];
     }
 
     private function themeSource(string $sourceName, string $themeId): ThemeSourceInterface
@@ -151,7 +184,7 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         // blindly adopt the foreign-current stamp (S498's original baseline
         // capture) and then serve the stale generation stamp-equal forever.
         $durable = [$this->row('phlix-plugin-acme', true)];
-        $this->expect($this->loader, 'listInstalled')->zeroOrMoreTimes()->andReturn($durable);
+        $this->expect($this->loader, 'stampRows')->zeroOrMoreTimes()->andReturn($this->lean(...$durable));
         $this->expect($this->loader, 'getEnabled')->zeroOrMoreTimes()->andReturn($durable);
         $this->expect($this->loader, 'getEntryInstance')
             ->zeroOrMoreTimes()
@@ -183,8 +216,8 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         $enabled = [$this->row('phlix-plugin-acme', true)];
         // Boot/durable was empty, then a peer enabled. Three checks: cold
         // reconcile on the empty durable, the enable bump, then a stable no-op.
-        $this->expect($this->loader, 'listInstalled')
-            ->andReturn([], $enabled, $enabled);
+        $this->expect($this->loader, 'stampRows')
+            ->andReturn([], $this->lean(...$enabled), $this->lean(...$enabled));
         // getEnabled() is read on BOTH rebuilds (cold + enable); only the enable
         // one has a source to instantiate.
         $this->expect($this->loader, 'getEnabled')->andReturn([], $enabled);
@@ -226,7 +259,12 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         $enabled = [$this->row('phlix-plugin-acme', true)];
         // Boot/durable already [acme]; the cold reconcile is the one rebuild,
         // every later check on the unchanged stamp does nothing.
-        $this->expect($this->loader, 'listInstalled')->andReturn($enabled, $enabled, $enabled, $enabled);
+        $this->expect($this->loader, 'stampRows')->andReturn(
+            $this->lean(...$enabled),
+            $this->lean(...$enabled),
+            $this->lean(...$enabled),
+            $this->lean(...$enabled),
+        );
         $this->expect($this->loader, 'getEnabled')->once()->andReturn($enabled);
         $this->expect($this->loader, 'getEntryInstance')->once()->andReturn(
             $this->themeSource('acme-themes', 'acme-noir'),
@@ -246,7 +284,12 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         // Four checks: cold reconcile on empty → enable (bump) → enabled (no
         // bump) → row gone (bump). A disabled row reaches the same end state:
         // the rebuild reads getEnabled(), so it contributes nothing either way.
-        $this->expect($this->loader, 'listInstalled')->andReturn([], $enabled, $enabled, []);
+        $this->expect($this->loader, 'stampRows')->andReturn(
+            [],
+            $this->lean(...$enabled),
+            $this->lean(...$enabled),
+            [],
+        );
         $this->expect($this->loader, 'getEnabled')->andReturn([], $enabled, []);
         $this->expect($this->loader, 'getEntryInstance')->once()->andReturn(
             $this->themeSource('acme-themes', 'acme-noir'),
@@ -264,16 +307,16 @@ final class ThemeRegistryFleetSyncTest extends TestCase
 
     public function test_only_the_columns_lifecycles_write_move_the_stamp(): void
     {
-        $this->expect($this->loader, 'listInstalled')
+        $this->expect($this->loader, 'stampRows')
             ->andReturn(
                 // cold reconcile on this first row; then the discriminating moves.
-                [$this->row('phlix-plugin-acme', true, '1.0.0')],
+                [$this->leanRow('phlix-plugin-acme', true, '1.0.0')],
                 // enabled flipped by a peer disable → must bump.
-                [$this->row('phlix-plugin-acme', false, '1.0.0')],
+                [$this->leanRow('phlix-plugin-acme', false, '1.0.0')],
                 // version moved (plugin update) → must bump.
-                [$this->row('phlix-plugin-acme', false, '1.0.1')],
+                [$this->leanRow('phlix-plugin-acme', false, '1.0.1')],
                 // identical row again → must NOT bump.
-                [$this->row('phlix-plugin-acme', false, '1.0.1')],
+                [$this->leanRow('phlix-plugin-acme', false, '1.0.1')],
             );
         $this->expect($this->loader, 'getEnabled')->andReturn([]);
 
@@ -284,11 +327,30 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         $this->assertFalse($sync->flushIfStale(), 'unchanged state does not bump');
     }
 
+    /**
+     * phlix-server-plugins-011: the dispatch-surface convergence leg runs
+     * exactly once per stamp MOVE and never on a stable check — a peer
+     * mutation must cost one reconcile, not one per request. Mutation-verified:
+     * hoisting reconcileWorkerWiring() above the stamp-equality early return
+     * makes the second (stable) check call it too and this pin goes to twice.
+     */
+    public function test_the_reconciliation_runs_once_per_stamp_move_and_never_when_stable(): void
+    {
+        $this->expect($this->loader, 'stampRows')->zeroOrMoreTimes()->andReturn([$this->leanRow('acme', true)]);
+        $this->expect($this->loader, 'getEnabled')->zeroOrMoreTimes()->andReturn([]);
+
+        $sync = $this->sync();
+        $this->assertTrue($sync->flushIfStale(), 'cold worker sees a stamp move');
+        $this->assertFalse($sync->flushIfStale(), '…the next identical request is stable');
+
+        $this->loader->shouldHaveReceived('reconcileWorkerWiring')->once();
+    }
+
     public function test_a_refused_payload_poisons_only_its_own_source(): void
     {
         $good = $this->row('phlix-plugin-good', true);
         $evil = $this->row('phlix-plugin-evil', true);
-        $this->expect($this->loader, 'listInstalled')->andReturn([$good, $evil]);
+        $this->expect($this->loader, 'stampRows')->andReturn($this->lean($good, $evil));
         $this->expect($this->loader, 'getEnabled')->andReturn([$good, $evil]);
         $this->expect($this->loader, 'getEntryInstance')
             ->with('phlix-plugin-good')
@@ -326,7 +388,7 @@ final class ThemeRegistryFleetSyncTest extends TestCase
     public function test_a_broken_entry_instance_is_skipped_without_stalling_the_pool(): void
     {
         $broken = $this->row('phlix-plugin-broken', true);
-        $this->expect($this->loader, 'listInstalled')->andReturn([$broken]);
+        $this->expect($this->loader, 'stampRows')->andReturn($this->lean($broken));
         $this->expect($this->loader, 'getEnabled')->andReturn([$broken]);
         $this->expect($this->loader, 'getEntryInstance')->andThrow(
             new PluginNotFoundException('gone mid-loop'),

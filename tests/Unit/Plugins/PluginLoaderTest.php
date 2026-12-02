@@ -140,9 +140,9 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once()->with($this->stagedDir);
         $this->expect($this->repository, 'existsByName')->andReturn(false);
-        $this->expect($this->repository, 'insert')
+        $this->expect($this->repository, 'upsert')
             ->once()
-            ->with(Mockery::on(fn ($m) => $m === $manifest), false, []);
+            ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
 
         $loader = $this->makeLoader();
         $returned = $loader->installFromDirectory('/path/to/source');
@@ -203,10 +203,11 @@ final class PluginLoaderTest extends TestCase
                 settings: $stored,
                 directory: $this->stagedDir,
             ));
-        $this->expect($this->repository, 'delete')->once();
 
         $captured = null;
-        $this->expect($this->repository, 'insert')
+        // phlix-server-plugins-026: one upsert, no delete leg; the existing
+        // row id rides along so the update lands on the same row.
+        $this->expect($this->repository, 'upsert')
             ->once()
             ->with(
                 Mockery::on(fn ($m) => $m === $manifest),
@@ -215,6 +216,7 @@ final class PluginLoaderTest extends TestCase
                     $captured = $settings;
                     return true;
                 }),
+                'id',
             );
 
         $this->makeLoader()->installFromDirectory('/path/to/source');
@@ -264,10 +266,9 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->repository, 'existsByName')->andReturn(true);
         $this->expect($this->repository, 'findByName')
             ->andReturn($this->makeInstalled($manifest, enabled: true));
-        $this->expect($this->repository, 'delete')->once();
-
         $captured = null;
-        $this->expect($this->repository, 'insert')
+        // phlix-server-plugins-026: upsert only — the delete leg is gone.
+        $this->expect($this->repository, 'upsert')
             ->once()
             ->with(
                 Mockery::any(),
@@ -276,6 +277,7 @@ final class PluginLoaderTest extends TestCase
                     return true;
                 }),
                 Mockery::any(),
+                'id',
             );
 
         $this->makeLoader()->installFromDirectory('/path/to/source');
@@ -304,7 +306,7 @@ final class PluginLoaderTest extends TestCase
         $this->repository->shouldNotReceive('findByName');
 
         $captured = null;
-        $this->expect($this->repository, 'insert')
+        $this->expect($this->repository, 'upsert')
             ->once()
             ->with(
                 Mockery::any(),
@@ -313,6 +315,8 @@ final class PluginLoaderTest extends TestCase
                     return true;
                 }),
                 Mockery::any(),
+                // Brand-new install: no existing row, so no id to carry.
+                null,
             );
 
         $this->makeLoader()->installFromDirectory('/path/to/source');
@@ -325,7 +329,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')
             ->andThrow(new PluginInstallException('bad manifest', []));
         $this->composer->shouldNotReceive('install');
-        $this->repository->shouldNotReceive('insert');
+        $this->repository->shouldNotReceive('upsert');
 
         $this->expectException(PluginInstallException::class);
         $this->makeLoader()->installFromDirectory('/bad');
@@ -343,7 +347,7 @@ final class PluginLoaderTest extends TestCase
 
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $this->stagedDir]);
         $this->composer->shouldNotReceive('install');
-        $this->repository->shouldNotReceive('insert');
+        $this->repository->shouldNotReceive('upsert');
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('requires Phlix >= 99.99.0');
@@ -360,7 +364,7 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->repository, 'existsByName')->andReturn(false);
-        $this->expect($this->repository, 'insert')->once();
+        $this->expect($this->repository, 'upsert')->once();
         $this->expect($this->composer, 'install')->once()->with($this->stagedDir);
 
         $this->makeLoader()->installFromDirectory('/anywhere');
@@ -374,7 +378,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once();
         $this->expect($this->repository, 'existsByName')->andReturn(false);
-        $this->expect($this->repository, 'insert')->once();
+        $this->expect($this->repository, 'upsert')->once();
 
         $this->expect($this->logger, 'warning')
             ->atLeast()->once()
@@ -412,7 +416,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
         $this->expect($this->repository, 'existsByName')->andReturn(false);
-        $this->expect($this->repository, 'insert')->once();
+        $this->expect($this->repository, 'upsert')->once();
 
         $returned = $this->makeLoader()->install('https://example.test/plugin.tar.gz', $sha, $ref);
         $this->assertSame($manifest, $returned);
@@ -446,7 +450,7 @@ final class PluginLoaderTest extends TestCase
             $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
             $this->expect($this->composer, 'install')->once();
             $this->expect($this->repository, 'existsByName')->andReturn(false);
-            $this->expect($this->repository, 'insert')->once();
+            $this->expect($this->repository, 'upsert')->once();
 
             $returned = $this->makeLoader()->install('https://example.test/plugin.tar.gz');
             $this->assertSame($manifest, $returned);
@@ -468,7 +472,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
         $this->expect($this->repository, 'existsByName')->andReturn(false);
-        $this->expect($this->repository, 'insert')->once();
+        $this->expect($this->repository, 'upsert')->once();
 
         $returned = $this->makeLoader()->install('file:///tmp/plugin.tar.gz');
         $this->assertSame($manifest, $returned);
@@ -854,7 +858,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->andThrow(new PluginInstallException('boom'));
-        $this->repository->shouldNotReceive('insert');
+        $this->repository->shouldNotReceive('upsert');
 
         try {
             $this->makeLoader()->installFromDirectory('/x');
@@ -873,8 +877,9 @@ final class PluginLoaderTest extends TestCase
      * long: `insert()` was asserted `->once()` with no argument matcher, so a
      * call that wiped every stored setting and disabled the plugin satisfied it
      * exactly as well as a correct one. The consequence assertions live in
-     * test_updating_an_installed_plugin_preserves_* above; this one is kept for
-     * the delete/insert ordering only.
+     * test_updating_an_installed_plugin_preserves_* above; this one is kept
+     * for the replace-in-place contract — since phlix-server-plugins-026 a
+     * single upsert (no delete leg) is the whole write.
      */
     public function test_install_replaces_existing_db_row(): void
     {
@@ -885,8 +890,13 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->composer, 'install')->once();
         $this->expect($this->repository, 'existsByName')->andReturn(true);
         $this->expect($this->repository, 'findByName')->andReturn($this->makeInstalled($manifest));
-        $this->expect($this->repository, 'delete')->once()->with($manifest->name);
-        $this->expect($this->repository, 'insert')->once();
+        // phlix-server-plugins-026: the DELETE leg is gone entirely — the
+        // crash window between it and the INSERT used to lose the row. The
+        // upsert carries the existing id so the row is replaced in place.
+        $this->repository->shouldNotReceive('delete');
+        $this->expect($this->repository, 'upsert')
+            ->once()
+            ->with(Mockery::any(), Mockery::any(), Mockery::any(), 'id');
 
         $this->makeLoader()->installFromDirectory('/x');
     }
@@ -1217,9 +1227,9 @@ final class PluginLoaderTest extends TestCase
         // `host` is required: true with NO default — it is materialised as a
         // `null` slot (Option (b) null-fill), NOT dropped. `required` is
         // advisory metadata for the settings UI, not a load-time rejection.
-        $this->expect($this->repository, 'insert')
+        $this->expect($this->repository, 'upsert')
             ->once()
-            ->with(Mockery::any(), false, ['retries' => 5, 'host' => null]);
+            ->with(Mockery::any(), false, ['retries' => 5, 'host' => null], null);
 
         $this->makeLoader()->installFromDirectory('/x');
     }
@@ -1249,7 +1259,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->repository, 'existsByName')->andReturn(false);
 
         $captured = null;
-        $this->expect($this->repository, 'insert')
+        $this->expect($this->repository, 'upsert')
             ->once()
             ->with(
                 Mockery::any(),
@@ -1258,6 +1268,7 @@ final class PluginLoaderTest extends TestCase
                     $captured = $defaults;
                     return is_array($defaults);
                 }),
+                null,
             );
 
         $this->makeLoader()->installFromDirectory('/x');
@@ -1307,7 +1318,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->repository, 'existsByName')->andReturn(false);
 
         $captured = null;
-        $this->expect($this->repository, 'insert')
+        $this->expect($this->repository, 'upsert')
             ->once()
             ->with(
                 Mockery::any(),
@@ -1316,6 +1327,7 @@ final class PluginLoaderTest extends TestCase
                     $captured = $defaults;
                     return is_array($defaults);
                 }),
+                null,
             );
 
         $this->makeLoader()->installFromDirectory('/x');
@@ -1348,6 +1360,126 @@ final class PluginLoaderTest extends TestCase
             ->with(Mockery::on(fn ($m) => str_contains($m, 'failed to bootstrap')), Mockery::any());
 
         $this->makeLoader()->bootstrapEnabled();
+    }
+
+    /**
+     * phlix-server-plugins-011: every operator-visible lifecycle mutation
+     * (install/update, enable, disable, uninstall) must log the loud restart
+     * caveat, because the 13 peer residents keep their loaded classes until a
+     * restart no matter how well the fleet stamp converges their wiring.
+     * Mutation-verified: deleting any one notice() call drops the count to 3.
+     */
+    public function test_every_lifecycle_mutation_logs_the_restart_notice(): void
+    {
+        $manifest = $this->manifest();
+        $plugin = new FakeLifecyclePlugin();
+        $tempDir = sys_get_temp_dir() . '/phlix_notice_' . uniqid('', true);
+        mkdir($tempDir, 0775, true);
+
+        $this->expect($this->logger, 'notice')
+            ->times(4)
+            ->with(
+                Mockery::on(fn ($m) => is_string($m) && str_contains($m, 'restart required for full effect')),
+                Mockery::any(),
+            );
+
+        $this->expect($this->installer, 'installFromDirectory')
+            ->once()
+            ->with('/src')
+            ->andReturn([$manifest, $this->stagedDir]);
+        $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
+        $this->expect($this->composer, 'install')->once();
+        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'upsert')->once();
+        // The uninstall leg reads the row back disabled so it does not re-run
+        // the disable path (the enable/disable legs above already did).
+        $this->expect($this->repository, 'findByName')
+            ->andReturn($this->makeInstalled($manifest, enabled: false, directory: $tempDir));
+        $this->expect($this->container, 'get')->andReturn($plugin);
+        $this->expect($this->repository, 'setEnabled')->with('phlix-plugin-fixture', true)->once();
+        $this->expect($this->repository, 'setEnabled')->with('phlix-plugin-fixture', false)->once();
+        $this->expect($this->repository, 'delete')->once()->with('phlix-plugin-fixture');
+
+        $loader = $this->makeLoader();
+        $loader->installFromDirectory('/src');
+        $loader->enable('phlix-plugin-fixture');
+        $loader->disable('phlix-plugin-fixture');
+        $loader->uninstall('phlix-plugin-fixture');
+
+        $this->assertDirectoryDoesNotExist($tempDir);
+    }
+
+    /**
+     * phlix-server-plugins-011: when the fleet stamp shows a plugin the peer
+     * worker still has wired, reconcileWorkerWiring() detaches it locally —
+     * WITHOUT persisting or auditing (those belong to the acting worker's
+     * enable/disable; a peer re-doing them would fire 13 extra audit rows per
+     * mutation). Mutation-verified: dropping the setEnabled shouldNotReceive
+     * gate is inert, but letting reconcile call enable()/disable()'s
+     * persistence arms throws on the strict mock's argument mismatch.
+     */
+    public function test_reconcile_worker_wiring_detaches_a_stale_plugin_without_persisting_or_auditing(): void
+    {
+        $manifest = $this->manifest();
+        $plugin = new FakeLifecyclePlugin();
+
+        $this->expect($this->repository, 'findByName')->andReturn($this->makeInstalled($manifest));
+        $this->expect($this->container, 'get')->andReturn($plugin);
+        $this->expect($this->repository, 'setEnabled')->with('phlix-plugin-fixture', true)->once();
+
+        $loader = $this->makeLoader();
+        $loader->enable('phlix-plugin-fixture');
+
+        // Durable state now says disabled (a peer ran disable()).
+        $this->expect($this->repository, 'stampRows')
+            ->once()
+            ->andReturn([['name' => 'phlix-plugin-fixture', 'enabled' => false, 'version' => '1.0.0']]);
+        $this->auditLogger->shouldNotReceive('logPluginAction');
+
+        $counts = $loader->reconcileWorkerWiring();
+
+        $this->assertSame(['wired' => 0, 'unwired' => 1], $counts);
+        $this->assertTrue($plugin->onDisableCalled, 'the host contract onDisable() must run on peer detach');
+
+        $event = new PlaybackStarted('sess', 'user', 'item', 'dev', 0);
+        foreach ($this->listenerRegistry->provider()->getListenersForEvent($event) as $listener) {
+            $listener($event);
+        }
+        $this->assertSame(0, $plugin->fired, 'the stale listener must be gone from this worker');
+    }
+
+    /**
+     * phlix-server-plugins-011: symmetric arm — a plugin a peer ENABLED gets
+     * wired into this worker on the next stamp (onEnable() + subscriptions),
+     * again with zero persistence or audit. Mutation-verified: removing the
+     * wire() leg leaves wired===0 and fired===0; adding setEnabled/audit to
+     * the peer path trips the shouldNotReceive gates.
+     */
+    public function test_reconcile_worker_wiring_wires_a_peer_enabled_plugin_without_persisting_or_auditing(): void
+    {
+        $manifest = $this->manifest();
+        $plugin = new FakeLifecyclePlugin();
+
+        $this->expect($this->repository, 'stampRows')
+            ->once()
+            ->andReturn([['name' => 'phlix-plugin-fixture', 'enabled' => true, 'version' => '1.0.0']]);
+        $this->expect($this->repository, 'findByName')
+            ->once()
+            ->andReturn($this->makeInstalled($manifest, enabled: true));
+        $this->expect($this->container, 'get')->with(FakeLifecyclePlugin::class)->andReturn($plugin);
+        $this->repository->shouldNotReceive('setEnabled');
+        $this->auditLogger->shouldNotReceive('logPluginAction');
+
+        $counts = $this->makeLoader()->reconcileWorkerWiring();
+
+        $this->assertSame(['wired' => 1, 'unwired' => 0], $counts);
+        $this->assertTrue($plugin->onEnableCalled, 'the host contract onEnable() must run on peer attach');
+
+        $event = new PlaybackStarted('sess', 'user', 'item', 'dev', 0);
+        foreach ($this->listenerRegistry->provider()->getListenersForEvent($event) as $listener) {
+            $listener($event);
+        }
+        $this->assertSame(1, $plugin->fired, 'the newly enabled plugin must receive events in this worker');
     }
 }
 
@@ -1767,7 +1899,7 @@ final class GarbageHandlerPlugin implements LifecycleInterface
             $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
             $this->expect($this->composer, 'install')->once();
             $this->expect($this->repository, 'existsByName')->andReturn(false);
-            $this->expect($this->repository, 'insert')->once();
+            $this->expect($this->repository, 'upsert')->once();
 
             $returned = $this->makeLoader()->install('file://' . $file);
             $this->assertSame($manifest, $returned);

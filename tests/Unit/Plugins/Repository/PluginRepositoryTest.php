@@ -21,7 +21,7 @@ final class PluginRepositoryTest extends TestCase
         $this->db = $this->createMock(Connection::class);
     }
 
-    public function test_insert_returns_a_uuid_and_persists_row(): void
+    public function test_upsert_returns_a_uuid_and_persists_row(): void
     {
         $manifest = $this->buildManifest('phlix-plugin-foo');
 
@@ -37,11 +37,100 @@ final class PluginRepositoryTest extends TestCase
             );
 
         $repo = new PluginRepository($this->db, '/tmp/plugins');
-        $id = $repo->insert($manifest, false, []);
+        $id = $repo->upsert($manifest, false, []);
 
         $this->assertMatchesRegularExpression(
             '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/',
             $id,
+        );
+    }
+
+    /**
+     * phlix-server-plugins-026: an update path carries the EXISTING row id and
+     * the enabled flag through, so the upsert lands on the original row (the
+     * primary key never moves, installed_at is deliberately not in the
+     * UPDATE list — the install date survives an upgrade).
+     */
+    public function test_upsert_over_an_existing_row_carries_its_id(): void
+    {
+        $manifest = $this->buildManifest('phlix-plugin-foo');
+
+        $this->db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->stringContains('AS new_row'),
+                $this->callback(function (array $params) {
+                    return ($params[0] ?? null) === 'existing-id'
+                        && $params[1] === 'phlix-plugin-foo'
+                        && $params[5] === 1;
+                }),
+            );
+
+        $repo = new PluginRepository($this->db, '/tmp/plugins');
+        $id = $repo->upsert($manifest, true, [], 'existing-id');
+
+        $this->assertSame('existing-id', $id);
+    }
+
+    /**
+     * phlix-server-plugins-026: THE crash-window pin. The old update path was
+     * DELETE then INSERT — a worker dying between the two lost the row, its
+     * settings and its OAuth tokens (the prod incident the giant state-carry
+     * docblock memorializes). A fresh-connection replay of the same name used
+     * to insert under a NEW id, orphaning nothing but still resetting
+     * installed_at. Now the whole write is ONE statement: the spy sees exactly
+     * one query, it is the upsert, and no DELETE leg exists to interleave.
+     * Mutation-verified: restoring delete()+insert() makes expects(once())
+     * fail, and any DELETE text trips the second assertion.
+     */
+    public function test_the_update_is_a_single_statement_with_no_delete_leg(): void
+    {
+        $manifest = $this->buildManifest('phlix-plugin-foo');
+        $seen = '';
+
+        $this->db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->callback(function (string $sql) use (&$seen) {
+                    $seen = $sql;
+                    return str_contains($sql, 'INSERT INTO plugins');
+                }),
+            )
+            ->willReturn(1);
+
+        $repo = new PluginRepository($this->db, '/tmp/plugins');
+        $repo->upsert($manifest, true, [], 'existing-id');
+
+        $this->assertStringContainsString('ON DUPLICATE KEY UPDATE', $seen);
+        $this->assertStringNotContainsString('DELETE', strtoupper($seen));
+    }
+
+    /**
+     * phlix-server-plugins-041: the fleet stamp reader must be ONE lean
+     * SELECT of the three columns it folds — never the full DTO hydration
+     * listAll() does. The spy pins the exact statement text; the mapping
+     * pins the bool coercion of the TINYINT.
+     */
+    public function test_stamp_rows_uses_one_lean_select(): void
+    {
+        $this->db->expects($this->once())
+            ->method('query')
+            ->with(
+                'SELECT name,enabled,version FROM plugins ORDER BY name',
+            )
+            ->willReturn([
+                ['name' => 'a', 'enabled' => 1, 'version' => '1.0.0'],
+                ['name' => 'b', 'enabled' => 0, 'version' => '2.0.0'],
+            ]);
+
+        $repo = new PluginRepository($this->db, '/tmp/plugins');
+
+        $this->assertSame(
+            [
+                ['name' => 'a', 'enabled' => true, 'version' => '1.0.0'],
+                ['name' => 'b', 'enabled' => false, 'version' => '2.0.0'],
+            ],
+            $repo->stampRows(),
         );
     }
 

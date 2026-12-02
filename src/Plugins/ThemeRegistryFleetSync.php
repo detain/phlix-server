@@ -46,7 +46,9 @@ use Throwable;
  *    {@see \Phlix\Auth\UserRepository::updateSettings()} on the settings WRITE
  *    path whenever the payload carries a `theme` value. It folds
  *    `name:enabled:version` of every installed row into one sha1 and compares
- *    it with the stamp this process last observed.
+ *    it with the stamp this process last observed. The fold reads its rows
+ *    from ONE lean `SELECT name,enabled,version` with no per-row manifest
+ *    hydration (phlix-server-plugins-041).
  *  - Equal (the overwhelmingly common case) → zero rebuild work; the request
  *    costs one indexed read of a ≤tens-of-rows table on an auth-gated,
  *    low-QPS endpoint — NOT a per-request heavy scan.
@@ -73,14 +75,28 @@ use Throwable;
  * bump lands after a worker's last check and before its next one forever
  * (an epoch counter written separately can miss exactly that, permanently).
  *
- * ## Scope: the theme arm only
+ * ## Scope: the theme arm plus dispatch-surface convergence
  *
- * This reconciles {@see ThemeSourceRegistry} — the surface with a live,
- * directly observable staleness symptom (`GET /api/v1/themes`), which is
- * what S498 targets. The rebuild path deliberately does NOT run
- * `onEnable()`, subscribe events, or touch the metadata/subtitle/writer
- * registries: those keep their existing boot-time-only wiring, byte-for-byte
- * unchanged behavior. A settings write can never MOVE the stamp — it writes
+ * The rebuild reconciles {@see ThemeSourceRegistry} — the surface with a
+ * live, directly observable staleness symptom (`GET /api/v1/themes`), which
+ * is what S498 targets. Since phlix-server-plugins-011 a stamp move first
+ * runs {@see PluginLoader::reconcileWorkerWiring()}: plugins this worker
+ * still has wired but the durable table no longer enables are detached
+ * process-locally (event listeners unsubscribed, instances deregistered from
+ * the metadata/subtitle/theme/writer registries, `onDisable()` run), and
+ * durable-enabled plugins this worker never wired are attached through the
+ * same {@see PluginLoader::wire()} primitive boot and `enable()` use — so
+ * listener and source wiring converges pool-wide too, without a restart.
+ * Reconciliation never persists and never audits: durable state and the
+ * audit trail belong to the operator's action; a peer path only adopts what
+ * is already true. The host-contract symmetry holds — `onEnable()` is the
+ * documented cheap, non-blocking arm, and it is exactly what boot-time
+ * wiring already runs for these plugins. The honest ceiling that remains:
+ * class code ALREADY loaded inside a peer process cannot be hot-swapped
+ * (a re-require of the same realpath cannot refire composer's static guard),
+ * which is why every lifecycle mutation path logs
+ * {@see PluginLoader::RESTART_NOTICE} loudly.
+ * A settings write can never MOVE the stamp — it writes
  * zero rows to `plugins`; since the 2026-11-06 cure a theme-carrying
  * `updateSettings()` does READ it (via {@see flushIfStale()} before
  * validating the submitted theme), so a peer worker's enable becomes writable
@@ -154,6 +170,13 @@ final class ThemeRegistryFleetSync
         }
 
         $previous = $this->stamp;
+
+        // phlix-server-plugins-011: converge the dispatch surface BEFORE
+        // rebuilding themes — wire() registers themes itself, so reconciling
+        // first means the rebuild does not immediately undo a freshly-enabled
+        // plugin's own registration.
+        $counts = $this->loader->reconcileWorkerWiring();
+
         $this->rebuild();
         // Commit the adopted stamp only AFTER the rebuild completes, so the
         // invariant "stamp == current ⟹ this process is reconciled to it" holds
@@ -165,6 +188,8 @@ final class ThemeRegistryFleetSync
             'from' => $previous,
             'to' => $current,
             'sources' => $this->registry->sourceNames(),
+            'plugins_wired' => $counts['wired'],
+            'plugins_unwired' => $counts['unwired'],
         ];
         if ($previous === null) {
             // The cold-worker reconcile (F1 fix): tagged so the log alone proves
@@ -181,15 +206,17 @@ final class ThemeRegistryFleetSync
      * Fold the shared `plugins` table into one comparable stamp.
      *
      * `name:enabled:version` per installed row — the three columns every
-     * lifecycle mutation writes through (install/insert, enable/disable,
-     * uninstall/delete, version update). Both list queries are
-     * `ORDER BY name ASC`, so the fold is deterministic.
+     * lifecycle mutation writes through (install/upsert, enable/disable,
+     * uninstall/delete, version update). The rows come from ONE lean SELECT
+     * of exactly those columns, `ORDER BY name`, with no per-row manifest
+     * hydration (phlix-server-plugins-041), so the fold is deterministic and
+     * the hot fleet path never builds DTOs.
      */
     private function stamp(): string
     {
         $parts = [];
-        foreach ($this->loader->listInstalled() as $plugin) {
-            $parts[] = $plugin->name() . ':' . ($plugin->enabled ? '1' : '0') . ':' . $plugin->manifest->version;
+        foreach ($this->loader->stampRows() as $row) {
+            $parts[] = $row['name'] . ':' . ($row['enabled'] ? '1' : '0') . ':' . $row['version'];
         }
 
         return sha1(implode('|', $parts));

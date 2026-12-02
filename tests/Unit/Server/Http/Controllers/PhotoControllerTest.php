@@ -7,6 +7,7 @@ use PHPUnit\Framework\TestCase;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\PhotoLibraryManager;
 use Phlix\Media\Metadata\ExifProvider;
+use Phlix\Media\Storage\ImageResizer;
 use Phlix\Server\Http\Controllers\PhotoController;
 use Phlix\Server\Http\Request;
 use Workerman\MySQL\Connection;
@@ -36,6 +37,10 @@ class PhotoControllerTest extends TestCase
             $this->photoManager,
             $this->exifProvider
         );
+
+        // S-http-06: the thumbnail render memo is process-static; clear it per
+        // test so entries never bleed across test boundaries.
+        PhotoController::resetThumbnailCacheForTesting();
     }
 
     public function testListAlbumsReturnsJson(): void
@@ -208,15 +213,16 @@ class PhotoControllerTest extends TestCase
         $tempDir = sys_get_temp_dir();
         $testFile = $tempDir . '/test_thumb_' . uniqid() . '.jpg';
 
-        // Minimal JPEG
-        $minimalJpeg = base64_decode(
-            '/9j/4AAQSkZJRgABAQEAeAB4AAD/4QCmRXhpZgAATU0AKgAAAAgABAEaAAUAAAABAAAAPgEbAAUAAAABAAAARgEoAAMAAAABAAIAAAExAAIAAAAQAAAATgAAAAAAAAB4AAAAAQAAAHgAAAAB'
-            . 'AAEAAQAAAAMAAAAgAAAABD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMCwsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkU'
-            . 'DQ4NFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAE'
-            . 'AAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCwAB//2Q=='
-        );
-
-        file_put_contents($testFile, $minimalJpeg);
+        // S-http-06: the source fixture is rendered with GD itself. The
+        // base64 'minimal JPEG' the legacy tests carried decodes to bytes
+        // libjpeg REJECTS ('Corrupt JPEG data: extraneous bytes before
+        // marker' -> getimagesize false), which is why the old pin could
+        // only ever observe the 500 arm on this host. A GD-rendered 8x8
+        // JPEG is genuinely decodable, so the deterministic wire shape is
+        // assertable (gd is a required extension per the repo contract).
+        $source = imagecreatetruecolor(8, 8);
+        imagejpeg($source, $testFile);
+        imagedestroy($source);
 
         // Jail the file's directory so the LibraryRootGuard treats it as a
         // legitimate in-library path regardless of host HOME/tmp layout.
@@ -242,8 +248,140 @@ class PhotoControllerTest extends TestCase
 
             $response = $this->controller->getThumbnail($request, $params);
 
-            // May return 500 if GD not available, but tests the flow
-            $this->assertContains($response->statusCode, [200, 500]);
+            // S-http-06 (finding phlix-server-http-004): the old bug-encoded
+            // pin was assertContains([200, 500]) ("May return 500 if GD not
+            // available") — gd is a REQUIRED extension for this repo
+            // (scripts/required-php-extensions.php pins it via
+            // imagecreatetruecolor), so the deterministic wire shape is now
+            // asserted outright: raw JPEG bytes under a real image
+            // Content-Type, and exactly ONE framework-derived Content-Length.
+            $this->assertSame(200, $response->statusCode);
+            $this->assertSame('image/jpeg', $response->headers['Content-Type']);
+            $this->assertSame('public, max-age=86400', $response->headers['Cache-Control']);
+            $this->assertSame(
+                "\xFF\xD8\xFF",
+                substr($response->body, 0, 3),
+                'body must be raw JPEG bytes, not base64 text (S-http-06)'
+            );
+            $this->assertArrayNotHasKey(
+                'Content-Length',
+                $response->headers,
+                'the framework owns the length (S-http-06)'
+            );
+
+            // Duplicate-CL conviction: with no caller-set Content-Length the
+            // vendor encoder appends exactly one, equal to strlen(raw body).
+            // The old manual-CL + text() chain put two contradictory
+            // Content-Length lines on the wire (RFC 9110 §8.6).
+            $wire = $response->toWorkermanResponse()->__toString();
+            $this->assertSame(1, substr_count($wire, 'Content-Length:'));
+            $this->assertStringContainsString(
+                'Content-Length: ' . strlen($response->body) . "\r\n",
+                $wire
+            );
+            $this->assertSame($response->body, substr($wire, -strlen($response->body)));
+        } finally {
+            if (file_exists($testFile)) {
+                unlink($testFile);
+            }
+            if ($prevRoots === false) {
+                putenv('PHLIX_LIBRARY_ROOTS');
+            } else {
+                putenv('PHLIX_LIBRARY_ROOTS=' . $prevRoots);
+            }
+            \Phlix\Common\Fs\LibraryRootGuard::reset();
+        }
+    }
+
+    /**
+     * S-http-06 (finding phlix-server-http-007): identical source identity +
+     * identical render parameters must hit the bounded per-worker render memo
+     * — the GD pipeline (ImageResizer::renderFitJpeg) runs ONCE for a repeat
+     * and re-runs exactly when a key component changes (dimensions, source
+     * mtime). The stub counts renders, so the second-hit conviction is that
+     * renderFitJpeg is NOT called a second time.
+     */
+    public function testGetThumbnailRenderIsMemoizedPerSourceIdentityAndParameters(): void
+    {
+        $tempDir = sys_get_temp_dir();
+        $testFile = $tempDir . '/test_thumb_memo_' . uniqid() . '.jpg';
+
+        // GD-rendered decodable source (see the fixture note in the
+        // raw-bytes test). renderFitJpeg is stubbed here, but
+        // generateThumbnail() gates on getimagesize(), so the file must be
+        // a real image for the pipeline to reach the stub.
+        $source = imagecreatetruecolor(8, 8);
+        imagejpeg($source, $testFile);
+        imagedestroy($source);
+        // Fix the source mtime so the (mtime,size) fingerprint half of the key
+        // is deterministic; the invalidation leg advances it explicitly below.
+        $baseMtime = time() - 3600;
+        touch($testFile, $baseMtime);
+
+        $prevRoots = getenv('PHLIX_LIBRARY_ROOTS');
+        putenv('PHLIX_LIBRARY_ROOTS=' . $tempDir);
+        \Phlix\Common\Fs\LibraryRootGuard::reset();
+
+        try {
+            $this->db->method('query')->willReturn([
+                [
+                    'id' => 'photo-123',
+                    'name' => 'Test',
+                    'type' => 'photo',
+                    'library_id' => 'lib-1',
+                    'path' => $testFile,
+                    'metadata_json' => '{}',
+                ],
+            ]);
+
+            $renders = 0;
+            $resizer = $this->createMock(ImageResizer::class);
+            $resizer->method('renderFitJpeg')->willReturnCallback(
+                /** @return array{bytes: string|null, reason: string|null} */
+                function () use (&$renders): array {
+                    $renders++;
+                    return ['bytes' => 'RENDER-' . $renders, 'reason' => null];
+                }
+            );
+            $controller = new PhotoController(
+                $this->itemRepo,
+                $this->photoManager,
+                $this->exifProvider,
+                $resizer
+            );
+
+            $request = new Request();
+            $request->query = ['w' => '100', 'h' => '100'];
+            $params = ['id' => 'photo-123'];
+
+            $first = $controller->getThumbnail($request, $params);
+            $this->assertSame(1, $renders);
+            $this->assertSame('RENDER-1', $first->body);
+
+            // Second-hit conviction: the identical request must NOT re-run the
+            // render pipeline — it is served from the memo.
+            $second = $controller->getThumbnail($request, $params);
+            $this->assertSame(1, $renders, 'identical repeat must not re-render');
+            $this->assertSame('RENDER-1', $second->body);
+
+            // Different dimensions are a different render key.
+            $requestW50 = new Request();
+            $requestW50->query = ['w' => '50', 'h' => '100'];
+            $third = $controller->getThumbnail($requestW50, $params);
+            $this->assertSame(2, $renders, 'a dimension change must re-render');
+            $this->assertSame('RENDER-2', $third->body);
+
+            // The original request still hits its own memo entry.
+            $fourth = $controller->getThumbnail($request, $params);
+            $this->assertSame(2, $renders);
+            $this->assertSame('RENDER-1', $fourth->body);
+
+            // Source identity changed (mtime advanced): the memo must serve
+            // fresh bytes, never a stale render of the replaced file.
+            touch($testFile, $baseMtime + 60);
+            $fifth = $controller->getThumbnail($request, $params);
+            $this->assertSame(3, $renders, 'a changed source mtime must re-render');
+            $this->assertSame('RENDER-3', $fifth->body);
         } finally {
             if (file_exists($testFile)) {
                 unlink($testFile);

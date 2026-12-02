@@ -34,6 +34,43 @@ use Phlix\Server\Http\Response;
 class PhotoController
 {
     /**
+     * S-http-06 (finding phlix-server-http-007): bound for the per-worker
+     * thumbnail render memo below. Sized for a photo-grid working set while
+     * keeping resident-worker heap flat under library churn (a 2000px JPEG
+     * render is at most a few hundred KB; 64 slots keeps the ceiling ~MB-scale).
+     */
+    private const THUMBNAIL_CACHE_MAX_ENTRIES = 64;
+
+    /**
+     * Bounded per-worker LRU of on-demand thumbnail renders, keyed by the full
+     * identity of the render — (source path, source mtime, source size, w, h,
+     * fit) — so a replaced or re-scanned photo changes the key and fresh bytes
+     * render fresh; no stale derivation of a changed file can be served.
+     *
+     * Pattern follows the estate's memo precedents (ViteAssets' (mtime:size)
+     * fingerprint parse memo, RatingGate's bounded-memo ceiling); the memo
+     * replaces the atomicWriteVariant disk-cache arm of the finding's menu
+     * deliberately: a process memo cannot be half-observed by a concurrent
+     * reader — the array assignment IS the atomic write — and thumbnails are
+     * a cheap deterministic derivation, not a shared expensive artifact.
+     * Insertion-ordered: oldest key is the eviction victim, a hit re-inserts
+     * at the tail (LRU touch).
+     *
+     * @var array<string, string> render key => JPEG bytes
+     */
+    private static array $thumbnailCache = [];
+
+    /**
+     * Clears the per-worker thumbnail render memo. Test seam mirroring
+     * {@see \Phlix\Server\WebPortal\ViteAssets::resetParsedForTesting()} so a
+     * suite never inherits another test's memo entries.
+     */
+    public static function resetThumbnailCacheForTesting(): void
+    {
+        self::$thumbnailCache = [];
+    }
+
+    /**
      * Constructor for PhotoController.
      *
      * @param ItemRepository $itemRepo Repository for media item access
@@ -304,24 +341,65 @@ class PhotoController
             ]);
         }
 
-        // Generate thumbnail using GD
-        $thumbnail = $this->generateThumbnail($path, $width, $height, $fit);
+        // S-http-06 (finding phlix-server-http-007): the same source identity +
+        // the same render parameters produce the same JPEG bytes, so repeat
+        // hits (grid re-visits, scroll-back, <img> retries) answer from the
+        // bounded per-worker memo instead of re-running GD on the event loop.
+        // clearstatcache(true) FIRST: on a resident worker PHP's stat cache can
+        // be arbitrarily old, and the (mtime,size) half of the key must reflect
+        // the file as it is NOW, or a replaced photo would stay invisible to it.
+        clearstatcache(true, $path);
+        $sourceMtime = @filemtime($path);
+        $sourceSize = @filesize($path);
+        $cacheKey = $sourceMtime === false || $sourceSize === false
+            ? null
+            : $path . '|' . $sourceMtime . '|' . $sourceSize . '|'
+                . $width . '|' . $height . '|' . $fit;
 
-        if ($thumbnail === null) {
-            return (new Response())->status(500)->json([
-                'error' => 'Failed to generate thumbnail',
-            ]);
+        if ($cacheKey !== null && array_key_exists($cacheKey, self::$thumbnailCache)) {
+            $thumbnail = self::$thumbnailCache[$cacheKey];
+            // LRU touch: re-insert at the tail so the eviction victim is the
+            // least-recently-SERVED entry, not merely the oldest-written one.
+            unset(self::$thumbnailCache[$cacheKey]);
+            self::$thumbnailCache[$cacheKey] = $thumbnail;
+        } else {
+            // Generate thumbnail using GD
+            $thumbnail = $this->generateThumbnail($path, $width, $height, $fit);
+
+            if ($thumbnail === null) {
+                return (new Response())->status(500)->json([
+                    'error' => 'Failed to generate thumbnail',
+                ]);
+            }
+
+            if ($cacheKey !== null) {
+                self::$thumbnailCache[$cacheKey] = $thumbnail;
+                if (count(self::$thumbnailCache) > self::THUMBNAIL_CACHE_MAX_ENTRIES) {
+                    unset(self::$thumbnailCache[array_key_first(self::$thumbnailCache)]);
+                }
+            }
         }
 
         // Get original image type
         $imageInfo = @getimagesize($path);
         $mimeType = $imageInfo !== false ? $imageInfo['mime'] : 'image/jpeg';
 
+        // S-http-06 (finding phlix-server-http-004): raw JPEG bytes through
+        // body(), NOT text(base64_encode(...)). The old chain (a) let text()
+        // overwrite the just-set image/jpeg with text/plain; charset=utf-8,
+        // (b) served base64 TEXT to consumers that bind this URL straight to
+        // an <img> src, and (c) left its manual Content-Length (raw strlen)
+        // beside the vendor encoder's unconditionally appended one (base64
+        // strlen) — two contradictory Content-Length lines, invalid per
+        // RFC 9110 §8.6 and a keep-alive framing desync (the class this file
+        // already consults for that law is Response::asHeadReply()). With no
+        // caller-set Content-Length, the encoder emits exactly one, derived
+        // from the raw body. HttpHandler::compressResponse() never touches
+        // image/* types, so that length cannot drift post-construction here.
         return (new Response())
             ->header('Content-Type', $mimeType)
             ->header('Cache-Control', 'public, max-age=86400')
-            ->header('Content-Length', (string)strlen($thumbnail))
-            ->text(base64_encode($thumbnail));
+            ->body($thumbnail);
     }
 
     /**

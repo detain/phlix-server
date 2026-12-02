@@ -69,6 +69,20 @@ final class BackupCreateCommand extends Command
         $labelRaw = $input->getOption('label');
         $label = is_string($labelRaw) ? $labelRaw : null;
 
+        // platform-003: mirror of the HTTP door — refuse an uncontainable label with a
+        // clear message instead of letting the manager silently rename (or reject) it.
+        if ($label !== null && $label !== '') {
+            $normalized = BackupManager::sanitizeLabel($label);
+            if ($normalized === null || $normalized !== $label) {
+                $output->writeln(
+                    '<error>Backup creation failed: the label may only contain letters, digits, '
+                    . 'spaces, dots, dashes and underscores, and must carry at least one letter or number.</error>'
+                );
+
+                return Command::FAILURE;
+            }
+        }
+
         try {
             $manager = ($this->backupManagerFactory)();
             $result = $manager->createBackup($label);

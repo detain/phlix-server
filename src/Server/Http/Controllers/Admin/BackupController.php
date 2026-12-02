@@ -80,6 +80,18 @@ class BackupController
                 ]);
             }
 
+            // platform-003: reject labels the manager would have to contain, at the
+            // wire, instead of silently renaming behind the caller's back. Same
+            // envelope grammar as the type arm — no new error codes (contracts frozen).
+            if (is_string($label) && $label !== '' && BackupManager::sanitizeLabel($label) !== $label) {
+                return (new Response())->status(400)->json([
+                    'success' => false,
+                    'error' => 'Invalid label',
+                    'message' => 'Backup label may only contain letters, digits, spaces, dots, '
+                        . 'dashes and underscores, and must carry at least one letter or number.',
+                ]);
+            }
+
             $result = $this->backupManager->createBackup($label);
 
             return (new Response())->json([

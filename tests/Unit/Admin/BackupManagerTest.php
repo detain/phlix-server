@@ -5,8 +5,10 @@ namespace Phlix\Tests\Unit\Admin;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\Admin\BackupManager;
+use Phlix\Admin\Dto\DbConnectionConfig;
 use Phlix\Admin\RestoreResult;
 use Workerman\MySQL\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -66,6 +68,12 @@ class BackupManagerTest extends TestCase
                 continue;
             }
             $path = $dir . '/' . $item;
+            if (is_link($path)) {
+                // is_dir() follows symlinks — unlinking the link first keeps
+                // recursive fixtures (and their targets) from surviving cleanup.
+                @unlink($path);
+                continue;
+            }
             is_dir($path) ? self::rmrf($path) : @unlink($path);
         }
         @rmdir($dir);
@@ -478,5 +486,287 @@ class BackupManagerTest extends TestCase
 
             $this->assertSame($expected, $backups[0]['expires_at'], 'vector ' . $i);
         }
+    }
+
+    /**
+     * platform-003: the label containment matrix. Path segments die at basename(),
+     * disallowed bytes (slashes, tabs, NULs) are stripped, whitespace is trimmed to
+     * edges, and pure-punctuation survivors are rejected instead of being embedded
+     * in "<label>_backup_<ts>.tar.gz" — a bare '..' must never re-form a traversal.
+     *
+     * @return list<array{0: string|null, 1: string|null}>
+     */
+    public static function provideLabelVectors(): array
+    {
+        return [
+            ['../x', 'x'],
+            ['../../etc/passwd', 'passwd'],
+            ['/absolute/path/name', 'name'],
+            ['a/b/c', 'c'],
+            ["a\tb", 'ab'],
+            ["nul\0byte", 'nulbyte'],
+            ['..', null],
+            ['.', null],
+            ['__', null],
+            ['   ', null],
+            ['S184FOLDX7K2', 'S184FOLDX7K2'],
+            ['pre-test.1_x', 'pre-test.1_x'],
+            ['nightly-pre-fix', 'nightly-pre-fix'],
+            ['nightly', 'nightly'],
+            ['a b', 'a b'],
+            [' nightly ', 'nightly'],
+            [null, null],
+            ['', null],
+        ];
+    }
+
+    #[DataProvider('provideLabelVectors')]
+    public function testSanitizeLabelContainsEveryLabel(?string $raw, ?string $expected): void
+    {
+        $this->assertSame($expected, BackupManager::sanitizeLabel($raw), 'vector: ' . var_export($raw, true));
+    }
+
+    /**
+     * platform-003: an unusable label is refused before ANY side effect — no dump,
+     * no staging dir, no DB touch. (Validation precedes even the logger fetch.)
+     */
+    public function testCreateBackupRejectsUnusableLabelBeforeAnySideEffects(): void
+    {
+        $this->db->expects($this->never())->method('query');
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        $this->backupManager->createBackup('..');
+    }
+
+    /**
+     * platform-036: the dump leg pins its wire charset. The flag must ride
+     * positionally right after `--no-defaults` (option-file precedence cannot
+     * override what is already on argv), and the password must stay out of argv.
+     */
+    public function testMysqldumpCommandCarriesUtf8mb4Charset(): void
+    {
+        $config = new DbConnectionConfig('h.db.example', 3307, 'u.name', 's3cr3t-pwd', 'db.name');
+
+        $build = new \ReflectionMethod(BackupManager::class, 'mysqldumpCommand');
+        /** @var list<string> $argv */
+        $argv = $build->invoke(null, $config);
+
+        $this->assertSame('mysqldump', $argv[0]);
+        $this->assertSame('--no-defaults', $argv[1]);
+        $this->assertSame('--default-character-set=utf8mb4', $argv[2]);
+        $this->assertContains('--single-transaction', $argv);
+        $this->assertContains('h.db.example', $argv);
+        $this->assertContains('3307', $argv);
+        $this->assertContains('u.name', $argv);
+        $this->assertContains('db.name', $argv);
+        foreach ($argv as $arg) {
+            $this->assertStringNotContainsString('s3cr3t-pwd', $arg, 'password never rides argv');
+        }
+    }
+
+    /**
+     * platform-036: the restore leg carries the same charset law — an import that
+     * negotiates from the server default can re-interpret the dump bytes wrongly.
+     */
+    public function testMysqlImportCommandCarriesUtf8mb4Charset(): void
+    {
+        $config = new DbConnectionConfig('h.db.example', 3307, 'u.name', 's3cr3t-pwd', 'db.name');
+
+        $build = new \ReflectionMethod(BackupManager::class, 'mysqlImportCommand');
+        /** @var list<string> $argv */
+        $argv = $build->invoke(null, $config);
+
+        $this->assertSame('mysql', $argv[0]);
+        $this->assertSame('--no-defaults', $argv[1]);
+        $this->assertSame('--default-character-set=utf8mb4', $argv[2]);
+        $this->assertContains('h.db.example', $argv);
+        $this->assertContains('db.name', $argv);
+        foreach ($argv as $arg) {
+            $this->assertStringNotContainsString('s3cr3t-pwd', $arg);
+        }
+    }
+
+    /**
+     * platform-004: the create leg is anchored through tar's own `-C` in argv
+     * position — never via chdir(), never via a shell string.
+     */
+    public function testTarCreateCommandAnchorsOnDashCPurely(): void
+    {
+        $build = new \ReflectionMethod(BackupManager::class, 'tarCreateCommand');
+
+        $this->assertSame(
+            ['tar', '-C', '/src/staging', '-czf', '/sink/backup.tar.gz', '.'],
+            $build->invoke(null, '/src/staging', '/sink/backup.tar.gz')
+        );
+    }
+
+    /**
+     * platform-004: same law for the extract leg.
+     */
+    public function testTarExtractCommandIsArgvPositioned(): void
+    {
+        $build = new \ReflectionMethod(BackupManager::class, 'tarExtractCommand');
+
+        $this->assertSame(
+            ['tar', '-xzf', '/sink/backup.tar.gz', '-C', '/tmp/x/extract'],
+            $build->invoke(null, '/sink/backup.tar.gz', '/tmp/x/extract')
+        );
+    }
+
+    /**
+     * platform-004/-031: a corrupt archive must die loudly, with tar's captured
+     * stderr riding the message instead of being voided to /dev/null.
+     */
+    public function testExtractTarArchiveRejectsCorruptArchiveWithStderr(): void
+    {
+        $dir = $this->scratchDir('extract_');
+        $archive = $dir . '/bad.tar.gz';
+        file_put_contents($archive, 'this is not a gzip tar archive');
+        $extractDir = $dir . '/staged';
+
+        $extract = new \ReflectionMethod(BackupManager::class, 'extractTarArchive');
+
+        try {
+            $extract->invoke($this->backupManager, $archive, $extractDir);
+            $this->fail('a corrupt archive must not extract silently');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('tar archive extraction failed with code:', $e->getMessage());
+            $this->assertStringContainsString(
+                ' — ',
+                $e->getMessage(),
+                'captured stderr must ride the message (no more 2>/dev/null)'
+            );
+        }
+    }
+
+    /**
+     * Acceptance grep, encoded as a test so the class can never regress quietly:
+     * no chdir-around-tar, no voided stderr on any tar leg, the dump post-check
+     * tests database.sql as the FILE it is.
+     */
+    public function testBackupManagerSourceCarriesTheContainmentRewrites(): void
+    {
+        $src = (string) file_get_contents(dirname(__DIR__, 3) . '/src/Admin/BackupManager.php');
+
+        $this->assertSame(0, preg_match('/\bchdir\s*\(/', $src), 'platform-004: no chdir may return');
+        $this->assertStringNotContainsString('2>/dev/null', $src, 'no tar leg may void its stderr');
+        $this->assertStringNotContainsString('tar czf', $src, 'the create leg must be argv-positioned');
+        $this->assertStringContainsString("'-C', \$sourceDir", $src);
+        $this->assertStringContainsString("is_file(\$extractDir . '/database.sql')", $src);
+        $this->assertStringNotContainsString("is_dir(\$extractDir . '/database.sql')", $src);
+    }
+
+    /**
+     * platform-012: staging copies never follow symlinks — a planted link in a
+     * user-influenced tree must not smuggle its target's CONTENT into the archive
+     * (which ships to S3) nor walk into a link cycle.
+     */
+    public function testCopyDirectorySkipsSymlinksInsteadOfFollowingThem(): void
+    {
+        $src = $this->scratchDir('cpsrc_');
+        $outside = $this->scratchDir('cpout_');
+        $dest = $this->scratchDir('cpdest_') . '/out';
+
+        file_put_contents($src . '/real.txt', 'real content');
+        mkdir($src . '/sub');
+        file_put_contents($src . '/sub/inner.txt', 'inner');
+        file_put_contents($outside . '/secret.txt', 's3cr3t');
+        mkdir($outside . '/secretdir');
+        file_put_contents($outside . '/secretdir/marker.txt', 'marker');
+        symlink($outside . '/secret.txt', $src . '/linkfile');
+        symlink($outside . '/secretdir', $src . '/linkdir');
+
+        $copy = new \ReflectionMethod(BackupManager::class, 'copyDirectory');
+        $copy->invoke($this->backupManager, $src, $dest);
+
+        $this->assertFileExists($dest . '/real.txt');
+        $this->assertFileExists($dest . '/sub/inner.txt');
+        $this->assertFileDoesNotExist($dest . '/linkfile', 'a file link must not be copied through');
+        $this->assertDirectoryDoesNotExist($dest . '/linkdir', 'a dir link must not be walked');
+    }
+
+    /**
+     * platform-012: recursion is capped; content past the cap is skipped loudly
+     * (logged) rather than followed into an infinite descent.
+     */
+    public function testCopyDirectoryStopsAtTheDepthCap(): void
+    {
+        $max = (new \ReflectionClass(BackupManager::class))->getConstant('MAX_COPY_DEPTH');
+        $this->assertIsInt($max);
+
+        $src = $this->scratchDir('deepsrc_');
+        $dest = $this->scratchDir('deepdest_') . '/out';
+
+        $shallowRel = '';
+        $capRel = '';
+        $deepRel = '';
+        for ($level = 1; $level <= $max + 2; $level++) {
+            $deepRel .= '/l' . $level;
+            if ($level <= $max) {
+                $shallowRel = $deepRel;
+            }
+            if ($level <= $max + 1) {
+                $capRel = $deepRel;
+            }
+        }
+        mkdir($src . $deepRel, 0755, true);
+        file_put_contents($src . $deepRel . '/bottom.txt', 'too deep');
+        file_put_contents($src . $shallowRel . '/ok.txt', 'within cap');
+
+        $copy = new \ReflectionMethod(BackupManager::class, 'copyDirectory');
+        $copy->invoke($this->backupManager, $src, $dest);
+
+        $this->assertFileExists($dest . $shallowRel . '/ok.txt');
+        $this->assertDirectoryDoesNotExist($dest . $capRel, 'one level past the cap must not be entered');
+        $this->assertFileDoesNotExist($dest . $deepRel . '/bottom.txt');
+    }
+
+    /**
+     * platform-003: deleteBackup trusts the sink, not the row. A file_path inside
+     * the configured backup dir is unlinked; one pointing elsewhere on the host
+     * survives the delete (the row is still removed, so the listing stays honest).
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testDeleteBackupUnlinksInsideSinkAndRefusesOutsideIt(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('del_cfg_');
+        $sinkDir = $this->scratchDir('del_sink_');
+        $outsideDir = $this->scratchDir('del_out_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => $sinkDir,
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        file_put_contents($sinkDir . '/inside.tar.gz', 'x');
+        $outsideFile = $outsideDir . '/outside.tar.gz';
+        file_put_contents($outsideFile, 'x');
+
+        $this->db->expects($this->exactly(4))
+            ->method('query')
+            ->willReturnOnConsecutiveCalls(
+                [['file_path' => $sinkDir . '/inside.tar.gz', 'is_s3' => false]],
+                [], // DELETE for b1
+                [['file_path' => $outsideFile, 'is_s3' => false]],
+                [], // DELETE for b2 — the row goes even when the file is refused
+            );
+
+        $manager = new BackupManager($this->db);
+
+        $this->assertTrue($manager->deleteBackup('b1'));
+        $this->assertFileDoesNotExist($sinkDir . '/inside.tar.gz', 'an in-sink row must unlink its archive');
+
+        $this->assertTrue($manager->deleteBackup('b2'));
+        $this->assertFileExists($outsideFile, 'a row aimed outside the sink must never delete that file');
     }
 }

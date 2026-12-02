@@ -36,6 +36,23 @@ use Workerman\MySQL\Connection;
  */
 class BackupManager
 {
+    /**
+     * Characters a backup label may keep after containment (platform-003): everything
+     * else — slashes, NULs, control bytes — is stripped so the label can never steer
+     * the archive filename outside the sink directory.
+     */
+    public const LABEL_ALLOWED_CHARS = '/[^A-Za-z0-9 ._-]/';
+
+    /**
+     * A label that survives sanitization must still carry at least one letter or
+     * digit, otherwise dots-only inputs like '..' could re-form traversal segments
+     * inside the "<label>_backup_<ts>.tar.gz" filename.
+     */
+    public const LABEL_MEANINGFUL = '/[A-Za-z0-9]/';
+
+    /** Hard ceiling on copyDirectory() recursion (platform-012): nests beyond it are skipped. */
+    private const MAX_COPY_DEPTH = 32;
+
     private Connection $db;
 
     private ?StructuredLogger $logger;
@@ -79,6 +96,61 @@ class BackupManager
     }
 
     /**
+     * Contain a user-supplied backup label (platform-003).
+     *
+     * Returns the label the filename may safely embed, or null when nothing usable
+     * survives. Steps: basename() kills every path segment, the allow-list strips
+     * control/NUL/separator bytes left over, trim() drops space edges, and the
+     * "needs a letter or digit" rule makes pure dot/underscore inputs (a bare '..')
+     * unusable instead of re-forming a traversal segment inside "<label>_backup_…".
+     *
+     * Exposed publicly so the HTTP and console admission points can pre-check the
+     * exact same grammar the manager enforces (one SSOT, two doors).
+     */
+    public static function sanitizeLabel(?string $label): ?string
+    {
+        if ($label === null || $label === '') {
+            return null;
+        }
+
+        $contained = basename($label);
+        $contained = trim((string) preg_replace(self::LABEL_ALLOWED_CHARS, '', $contained));
+
+        if ($contained === '' || preg_match(self::LABEL_MEANINGFUL, $contained) !== 1) {
+            return null;
+        }
+
+        return $contained;
+    }
+
+    /**
+     * True when $path lands inside $rootDir after symbolic links are resolved.
+     *
+     * An existing leaf is realpath()ed whole — a link inside the sink that points
+     * outside fails the test. A not-yet-written path falls back to its parent
+     * directory, which must itself resolve inside the sink. str_starts_with() runs
+     * on the resolved forms only, never lexical strings, so '..' smuggling cannot
+     * survive the resolution.
+     */
+    private static function pathResolvesWithin(string $path, string $rootDir): bool
+    {
+        $realRoot = realpath($rootDir);
+        if ($realRoot === false) {
+            return false;
+        }
+
+        $resolved = realpath($path);
+        if ($resolved === false) {
+            $resolved = realpath(dirname($path));
+        }
+        if ($resolved === false) {
+            return false;
+        }
+
+        return str_starts_with($resolved . '/', $realRoot . '/');
+    }
+
+    /**
      * Create a new backup archive.
      *
      * @param string|null $label Optional human-readable label
@@ -87,16 +159,38 @@ class BackupManager
      */
     public function createBackup(?string $label = null): array
     {
+        // platform-003: refuse unusable labels BEFORE any side effect (dump, staging,
+        // DB writes). A label that survives sanitization is always used sanitized below.
+        $safeLabel = self::sanitizeLabel($label);
+        if ($label !== null && $label !== '' && $safeLabel === null) {
+            throw new \InvalidArgumentException(
+                'Backup label carries no usable characters — only letters, digits, spaces, '
+                . 'dots, dashes and underscores are allowed, with at least one letter or digit.'
+            );
+        }
+
         $logger = $this->getLogger();
 
         $backupId = $this->generateUuid();
         $timestamp = gmdate('Y-m-d_H-i-s');
-        $labelPrefix = $label !== null && $label !== '' ? "{$label}_" : '';
+        $labelPrefix = $safeLabel !== null && $safeLabel !== '' ? "{$safeLabel}_" : '';
         $filename = "{$labelPrefix}backup_{$timestamp}.tar.gz";
         $localPath = $this->config->localPath;
 
         if (!is_dir($localPath)) {
             mkdir($localPath, 0755, true);
+        }
+
+        // Anchor the archive on the sink's REAL path: a configured sink that is itself
+        // a symlink, or a relative one resolved against a moved cwd, can otherwise make
+        // the stored file_path point somewhere the delete/restore containment checks miss.
+        $sinkReal = realpath($localPath);
+        if ($sinkReal === false) {
+            throw new \RuntimeException('Backup sink directory is not resolvable: ' . $localPath);
+        }
+        $archivePath = $sinkReal . '/' . $filename;
+        if (!self::pathResolvesWithin($archivePath, $sinkReal)) {
+            throw new \RuntimeException('Backup archive path escapes the configured backup directory');
         }
 
         $tempDir = sys_get_temp_dir() . '/phlix_backup_' . $backupId;
@@ -117,7 +211,6 @@ class BackupManager
             $this->backupSslCerts($tempDir);
 
             // 5. Create tar.gz archive
-            $archivePath = $localPath . '/' . $filename;
             $this->createTarArchive($tempDir, $archivePath);
 
             // 6. Compute checksum
@@ -132,7 +225,7 @@ class BackupManager
             }
 
             // 7. Store metadata in database
-            $this->storeBackupMetadata($backupId, $label ?? '', $archivePath, $sizeBytes, $checksum);
+            $this->storeBackupMetadata($backupId, $safeLabel ?? '', $archivePath, $sizeBytes, $checksum);
 
             // 8. Cleanup old backups
             $this->cleanupOldBackups();
@@ -219,10 +312,19 @@ class BackupManager
                 $s3Client->deleteObject($this->config->s3->bucket, $s3Key);
             }
         } else {
-            // Delete local file
+            // Delete local file — but only inside the configured sink. The file_path column
+            // is DB data (platform-003): a row pointing at /etc, another user's home or a
+            // sibling deployment's data must never be unlinked by an admin delete. The row
+            // itself is still removed so the listing stays truthful.
             $filePath = $this->rowString($backup, 'file_path');
             if ($filePath !== '' && file_exists($filePath)) {
-                unlink($filePath);
+                if (self::pathResolvesWithin($filePath, $this->config->localPath)) {
+                    unlink($filePath);
+                } else {
+                    $logger?->warning('Skipped deleting backup file outside the configured backup directory', [
+                        'backup_id' => $backupId,
+                    ]);
+                }
             }
         }
 
@@ -528,17 +630,7 @@ class BackupManager
         $dbConfig = $this->getDbConfig();
 
         $dump = $this->runMysqlClientCommand(
-            [
-                'mysqldump',
-                '--no-defaults',
-                '--single-transaction',
-                '--quick',
-                '--lock-tables=false',
-                '-h', $dbConfig->host,
-                '-P', (string) $dbConfig->port,
-                '-u', $dbConfig->username,
-                $dbConfig->database,
-            ],
+            self::mysqldumpCommand($dbConfig),
             $dbConfig->password,
             null,
             $outputPath,
@@ -571,14 +663,7 @@ class BackupManager
         $dbConfig = $this->getDbConfig();
 
         $import = $this->runMysqlClientCommand(
-            [
-                'mysql',
-                '--no-defaults',
-                '-h', $dbConfig->host,
-                '-P', (string) $dbConfig->port,
-                '-u', $dbConfig->username,
-                $dbConfig->database,
-            ],
+            self::mysqlImportCommand($dbConfig),
             $dbConfig->password,
             $dumpPath,
             null,
@@ -588,6 +673,53 @@ class BackupManager
             throw new \RuntimeException('mysql import failed with code: ' . $import['exit_code']
                 . ($import['stderr'] !== '' ? ' — ' . $import['stderr'] : ''));
         }
+    }
+
+    /**
+     * Argument vector for the dump leg.
+     *
+     * platform-036: the charset flag pins the wire encoding to utf8mb4 instead of
+     * letting mysqldump negotiate from the server default — an ambient latin1
+     * collation would silently re-encode (and corrupt) non-ASCII metadata mid-dump.
+     * It rides directly after `--no-defaults` so option-file precedence cannot
+     * override it. The password is deliberately absent (MYSQL_PWD env only).
+     *
+     * @return list<string>
+     */
+    private static function mysqldumpCommand(DbConnectionConfig $dbConfig): array
+    {
+        return [
+            'mysqldump',
+            '--no-defaults',
+            '--default-character-set=utf8mb4',
+            '--single-transaction',
+            '--quick',
+            '--lock-tables=false',
+            '-h', $dbConfig->host,
+            '-P', (string) $dbConfig->port,
+            '-u', $dbConfig->username,
+            $dbConfig->database,
+        ];
+    }
+
+    /**
+     * Argument vector for the restore leg — same charset law as the dump: the import
+     * must declare utf8mb4 or the client re-interprets the dump bytes under the
+     * server's ambient default charset.
+     *
+     * @return list<string>
+     */
+    private static function mysqlImportCommand(DbConnectionConfig $dbConfig): array
+    {
+        return [
+            'mysql',
+            '--no-defaults',
+            '--default-character-set=utf8mb4',
+            '-h', $dbConfig->host,
+            '-P', (string) $dbConfig->port,
+            '-u', $dbConfig->username,
+            $dbConfig->database,
+        ];
     }
 
     /**
@@ -825,29 +957,57 @@ class BackupManager
     }
 
     /**
+     * Argument vector for the create leg — platform-004: `-C $sourceDir .` anchors the
+     * archive on the staging directory through tar's own option instead of moving the
+     * worker process into it — the old process-wide directory switch archived the
+     * WRONG tree whenever the first move failed, and it mutated process-global state
+     * inside a resident worker. Strict positional argv under Bounded::capture means
+     * no shell, no quoting surface, and nothing voids tar's diagnostics any more.
+     *
+     * @return list<string>
+     */
+    private static function tarCreateCommand(string $sourceDir, string $archivePath): array
+    {
+        return ['tar', '-C', $sourceDir, '-czf', $archivePath, '.'];
+    }
+
+    /**
+     * Argument vector for the extract leg (same shell-less law as the create leg).
+     *
+     * @return list<string>
+     */
+    private static function tarExtractCommand(string $archivePath, string $extractDir): array
+    {
+        return ['tar', '-xzf', $archivePath, '-C', $extractDir];
+    }
+
+    /**
      * Create tar.gz archive from directory.
      */
     private function createTarArchive(string $sourceDir, string $archivePath): void
     {
-        $cwd = getcwd();
-        if ($cwd !== false) {
-            chdir($sourceDir);
-        }
-
-        // Create archive using tar
-        $cmd = sprintf(
-            'tar czf %s . 2>/dev/null',
-            escapeshellarg($archivePath)
+        // Minimal env: tar needs only a PATH, never the ambient DB/config secrets.
+        $result = Bounded::capture(
+            self::tarCreateCommand($sourceDir, $archivePath),
+            ['PATH' => '/usr/bin:/bin'],
+            '/dev/null',
+            '/dev/null',
+            Bounded::PIPE,
         );
 
-        exec($cmd, $output, $returnCode);
-
-        if ($cwd !== false) {
-            chdir($cwd);
+        if ($result === null) {
+            throw new \RuntimeException('Unable to start tar — proc_open failed.');
         }
 
-        if ($returnCode !== 0 && !file_exists($archivePath)) {
-            throw new \RuntimeException('tar archive creation failed with code: ' . $returnCode);
+        // platform-004: exit code is authoritative. The old `code !== 0 &&
+        // !file_exists` compound let a TRUNCATED archive pass whenever tar had already
+        // opened the file — exactly how a disk-full or mid-write death shipped a
+        // silent, un-restorable "successful" backup.
+        if ($result->exitCode !== 0) {
+            throw new \RuntimeException(
+                'tar archive creation failed with code: ' . $result->exitCode
+                . ($result->stderr !== '' ? ' — ' . trim($result->stderr) : '')
+            );
         }
     }
 
@@ -856,18 +1016,41 @@ class BackupManager
      */
     private function extractTarArchive(string $archivePath, string $extractDir): void
     {
-        mkdir($extractDir, 0755, true);
+        if (!is_dir($extractDir)) {
+            mkdir($extractDir, 0755, true);
+        }
 
-        $cmd = sprintf(
-            'tar xzf %s -C %s 2>/dev/null',
-            escapeshellarg($archivePath),
-            escapeshellarg($extractDir)
+        $result = Bounded::capture(
+            self::tarExtractCommand($archivePath, $extractDir),
+            ['PATH' => '/usr/bin:/bin'],
+            '/dev/null',
+            '/dev/null',
+            Bounded::PIPE,
         );
 
-        exec($cmd, $output, $returnCode);
+        if ($result === null) {
+            throw new \RuntimeException('Unable to start tar — proc_open failed.');
+        }
 
-        if ($returnCode !== 0 && !is_dir($extractDir . '/database.sql')) {
-            throw new \RuntimeException('tar archive extraction failed with code: ' . $returnCode);
+        if ($result->exitCode !== 0) {
+            // platform-031: the old post-check tested is_dir() on database.sql — a
+            // FILE — so it was permanently false and the compound reduced to "always
+            // throw on non-zero" (silently voided stderr made every failure a bare
+            // code). Now: a non-zero exit that still landed the staged dump stays a
+            // warning (config-only archives legitimately extract with warnings on
+            // some tars), but a failed exit without the dump is fatal — with the
+            // captured stderr in the message instead of /dev/null.
+            if (!is_file($extractDir . '/database.sql')) {
+                throw new \RuntimeException(
+                    'tar archive extraction failed with code: ' . $result->exitCode
+                    . ($result->stderr !== '' ? ' — ' . trim($result->stderr) : '')
+                );
+            }
+
+            $this->getLogger()?->warning('tar extraction exited non-zero but the staged dump is present', [
+                'archive' => $archivePath,
+                'exit_code' => $result->exitCode,
+            ]);
         }
     }
 
@@ -914,7 +1097,16 @@ class BackupManager
     /**
      * Copy directory recursively.
      */
-    private function copyDirectory(string $source, string $dest): void
+    /**
+     * Recursively copy a directory for staging.
+     *
+     * platform-012: the staged trees include user-influenced content (data/), so
+     * symlinks are NEVER followed — the old `is_dir()` check resolved links and the
+     * copy() leg slurped link targets, letting a planted link exfiltrate /etc/passwd
+     * into a backup that ships to S3 (or spin a hard-loop through /proc). Depth is
+     * capped as well against self-referential nesting reached by other means.
+     */
+    private function copyDirectory(string $source, string $dest, int $depth = 0): void
     {
         if (!is_dir($source)) {
             return;
@@ -935,8 +1127,21 @@ class BackupManager
             $srcPath = $source . '/' . $item;
             $dstPath = $dest . '/' . $item;
 
+            if (is_link($srcPath)) {
+                $this->getLogger()?->warning('Skipped symlink during backup copy', [
+                    'path' => $srcPath,
+                ]);
+                continue;
+            }
+
             if (is_dir($srcPath)) {
-                $this->copyDirectory($srcPath, $dstPath);
+                if ($depth >= self::MAX_COPY_DEPTH) {
+                    $this->getLogger()?->warning('Skipped over-deep directory during backup copy', [
+                        'path' => $srcPath,
+                    ]);
+                    continue;
+                }
+                $this->copyDirectory($srcPath, $dstPath, $depth + 1);
             } else {
                 copy($srcPath, $dstPath);
             }

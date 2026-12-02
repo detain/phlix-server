@@ -279,4 +279,52 @@ class DlnaDeviceTest extends TestCase
         $device->setFriendlyName('New Name');
         $this->assertEquals('New Name', $device->getFriendlyName());
     }
+
+    /**
+     * S-server-devices-16: the timeout math runs on the monotonic hrtime
+     * nanosecond domain — a wall-clock step (backward: NTP correction, DST-
+     * free re-sync) can neither resurrect an expired device nor expire a live
+     * one early, because the wall clock is never read at all. The seam also
+     * reaches the previously untestable true branch.
+     */
+    public function testTimeoutMathIsMonotonicAndSeamDriven(): void
+    {
+        $nanosPerSecond = 1_000_000_000;
+
+        $before = hrtime(true);
+        $device = new DlnaDevice(
+            'uuid:monotonic-test',
+            DlnaDevice::TYPE_SERVER,
+            'Monotonic Test',
+            '127.0.0.1',
+            80
+        );
+        $after = hrtime(true);
+
+        $stamp = $device->getDiscoveredAt();
+        $this->assertIsInt($stamp);
+        $this->assertGreaterThanOrEqual($before, $stamp);
+        $this->assertLessThanOrEqual($after, $stamp);
+        // Monotonic domain: process-uptime nanoseconds sit far below the epoch
+        // wall clock. A regression to time()-scale stamps flips this guard.
+        $this->assertLessThan(time() * $nanosPerSecond, $stamp);
+
+        $this->assertFalse($device->hasTimedOut(300));
+
+        // Seam one second shy of the boundary: still alive.
+        $this->assertFalse($device->hasTimedOut(300, $stamp + (299 * $nanosPerSecond)));
+        // Exactly at the boundary: strict > preserves the old comparison.
+        $this->assertFalse($device->hasTimedOut(300, $stamp + (300 * $nanosPerSecond)));
+        // One second past it: expired — no wall-clock input can soften this.
+        $this->assertTrue($device->hasTimedOut(300, $stamp + (301 * $nanosPerSecond)));
+
+        // touch() re-stamps monotonically; the same seam math applies there.
+        $device->touch();
+        $touched = $device->getLastSeenAt();
+        $this->assertIsInt($touched);
+        $this->assertGreaterThanOrEqual($stamp, $touched);
+
+        $this->assertFalse($device->hasTimedOut(300, $touched + (299 * $nanosPerSecond)));
+        $this->assertTrue($device->hasTimedOut(300, $touched + (301 * $nanosPerSecond)));
+    }
 }

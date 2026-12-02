@@ -15,30 +15,32 @@ class JwksCacheTest extends TestCase
      */
     private function agedCache(int $ttl, ?int $maxStaleAge, string $kid, array $jwk, int $ageSeconds): JwksCache
     {
-        $cache = new JwksCache($ttl, $maxStaleAge);
-        $cache->set($kid, $jwk);
+        // S-server-devices-16: JwksCache stamps live on an injectable monotonic
+        // clock, so aging is exact — advance the seam instead of backdating
+        // entry stamps through reflection.
+        $now = 1000.0;
 
-        // No clock seam in JwksCache (S-server-devices-16 owns the monotonic
-        // conversion), so backdate the entry directly — repo precedent for
-        // deterministic time in unit tests.
-        $property = new ReflectionProperty(JwksCache::class, 'cache');
-        /** @var array<string, array{jwk: array<string, mixed>, stored_at: int, expires_at: int}> $entries */
-        $entries = $property->getValue($cache);
-        $entries[$kid]['stored_at'] -= $ageSeconds;
-        $entries[$kid]['expires_at'] -= $ageSeconds;
-        $property->setValue($cache, $entries);
+        $cache = new JwksCache(
+            $ttl,
+            $maxStaleAge,
+            static function () use (&$now): float {
+                return $now;
+            }
+        );
+        $cache->set($kid, $jwk);
+        $now += $ageSeconds;
 
         return $cache;
     }
 
     /**
-     * @return array<string, array{jwk: array<string, mixed>, stored_at: int, expires_at: int}>
+     * @return array<string, array{jwk: array<string, mixed>, stored_at: float, expires_at: float}>
      */
     private function entries(JwksCache $cache): array
     {
         $property = new ReflectionProperty(JwksCache::class, 'cache');
 
-        /** @var array<string, array{jwk: array<string, mixed>, stored_at: int, expires_at: int}> $entries */
+        /** @var array<string, array{jwk: array<string, mixed>, stored_at: float, expires_at: float}> $entries */
         $entries = $property->getValue($cache);
 
         return $entries;
@@ -277,5 +279,61 @@ class JwksCacheTest extends TestCase
         $this->assertNull($cache->getStale('key-1'));
         $this->assertNull($cache->getStale('key-1'));
         $this->assertSame([], $this->entries($cache));
+    }
+
+    /**
+     * S-server-devices-16: entries are stamped on the monotonic clock, not the
+     * wall clock — process-uptime seconds sit far below the epoch, and the TTL
+     * still spans exactly the configured interval in that domain.
+     */
+    public function testStampsLiveOnTheMonotonicClockNotTheWallClock(): void
+    {
+        $cache = new JwksCache(900);
+        $jwk = ['kty' => 'OKP', 'crv' => 'Ed25519', 'kid' => 'key-1', 'x' => 'dGhpcyBpcyBhIHRlc3QgcHVibGljIGtleQ=='];
+        $cache->set('key-1', $jwk);
+
+        $entry = $this->entries($cache)['key-1'];
+
+        $this->assertLessThan(time(), $entry['stored_at']);
+        $this->assertEqualsWithDelta(900.0, $entry['expires_at'] - $entry['stored_at'], 0.01);
+    }
+
+    /**
+     * The now-seam alone drives fresh/stale/cooldown boundaries: expiry fires
+     * exactly at ttl on the seam, the stale ceiling is enforced there (entry
+     * dropped on refusal), and the cooldown window releases on seam movement
+     * only — no wall-clock tick can shift any of these branches.
+     */
+    public function testSeamDrivesExpiryWithoutWallInfluence(): void
+    {
+        $now = 1000.0;
+        $cache = new JwksCache(
+            60,
+            120,
+            static function () use (&$now): float {
+                return $now;
+            }
+        );
+        $jwk = ['kty' => 'OKP', 'crv' => 'Ed25519', 'kid' => 'key-1', 'x' => 'dGhpcyBpcyBhIHRlc3QgcHVibGljIGtleQ=='];
+        $cache->set('key-1', $jwk);
+
+        $now = 1059.9;
+        $this->assertEquals($jwk, $cache->get('key-1'));
+
+        $now = 1060.0;
+        $this->assertNull($cache->get('key-1'));
+        $this->assertEquals($jwk, $cache->getStale('key-1'));
+
+        $now = 1120.1;
+        $cache->noteFetchAttempt();
+        $this->assertTrue($cache->isFetchCoolingDown(30));
+
+        // Stale ceiling (stored 1000 + 120) passed: refused and purged.
+        $this->assertNull($cache->getStale('key-1'));
+        $this->assertArrayNotHasKey('key-1', $this->entries($cache));
+
+        // Cooldown releases purely on seam movement: 30.1s > 30s window.
+        $now = 1150.2;
+        $this->assertFalse($cache->isFetchCoolingDown(30));
     }
 }

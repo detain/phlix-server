@@ -145,10 +145,14 @@ class DeviceRegistrySsdpHardeningTest extends TestCase
 
         $this->assertIsArray($timestamps);
         $this->assertArrayHasKey('uuid:huge-1', $timestamps);
-        $expiry = (int)$timestamps['uuid:huge-1'];
-        $this->assertGreaterThan(time(), $expiry, 'expiry must sit in the future');
+        $expiry = $timestamps['uuid:huge-1'];
+        // S-server-devices-16: expiry bookkeeping lives on the monotonic
+        // hrtime-seconds clock now — the clamp bounds are asserted in that
+        // domain, which is the only one the registry itself uses.
+        $nowMonotonic = hrtime(true) / 1_000_000_000;
+        $this->assertGreaterThan($nowMonotonic, $expiry, 'expiry must sit in the future');
         $this->assertLessThanOrEqual(
-            time() + DeviceRegistry::MAX_AGE_CLAMP_SECONDS + 5,
+            $nowMonotonic + DeviceRegistry::MAX_AGE_CLAMP_SECONDS + 5,
             $expiry,
             'a huge advertised age must land on the clamp, not PHP_INT_MAX'
         );

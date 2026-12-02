@@ -80,11 +80,11 @@ class DlnaDevice
     /** @var array<string, bool> Device capabilities */
     private array $capabilities = [];
 
-    /** @var float|null Unix timestamp when device was first discovered */
-    private ?float $discoveredAt = null;
+    /** @var int|null Monotonic hrtime (nanoseconds) when device was first discovered */
+    private ?int $discoveredAt = null;
 
-    /** @var float|null Unix timestamp when device was last seen */
-    private ?float $lastSeenAt = null;
+    /** @var int|null Monotonic hrtime (nanoseconds) when device was last seen */
+    private ?int $lastSeenAt = null;
 
     /** @var bool Whether the device is currently active/online */
     private bool $isActive = true;
@@ -107,8 +107,8 @@ class DlnaDevice
         $this->modelNumber = '1.0';
         $this->serialNumber = $this->generateSerial();
         $this->presentationUrl = "http://{$baseUrl}:{$port}/";
-        $this->discoveredAt = microtime(true);
-        $this->lastSeenAt = microtime(true);
+        $this->discoveredAt = hrtime(true);
+        $this->lastSeenAt = hrtime(true);
 
         $this->initializeServices();
     }
@@ -439,7 +439,7 @@ class DlnaDevice
     /**
      * Get the discovery timestamp.
      */
-    public function getDiscoveredAt(): ?float
+    public function getDiscoveredAt(): ?int
     {
         return $this->discoveredAt;
     }
@@ -447,7 +447,7 @@ class DlnaDevice
     /**
      * Get the last seen timestamp.
      */
-    public function getLastSeenAt(): ?float
+    public function getLastSeenAt(): ?int
     {
         return $this->lastSeenAt;
     }
@@ -457,7 +457,7 @@ class DlnaDevice
      */
     public function touch(): void
     {
-        $this->lastSeenAt = microtime(true);
+        $this->lastSeenAt = hrtime(true);
     }
 
     /**
@@ -478,14 +478,24 @@ class DlnaDevice
 
     /**
      * Check if the device has timed out (not seen for specified seconds).
+     *
+     * Elapsed time is measured on the monotonic hrtime nanosecond clock, so a
+     * wall-clock step (NTP correction, DST-free re-sync) can neither resurrect a
+     * dead device nor expire a live one early. The optional $nowHrtimeNanos
+     * seam lets tests drive the true branch deterministically.
+     *
+     * @param int $timeoutSeconds Timeout in seconds
+     * @param int|null $nowHrtimeNanos Monotonic hrtime nanoseconds override (test seam)
      */
-    public function hasTimedOut(int $timeoutSeconds = 300): bool
+    public function hasTimedOut(int $timeoutSeconds = 300, ?int $nowHrtimeNanos = null): bool
     {
         if ($this->lastSeenAt === null) {
             return true;
         }
 
-        return (microtime(true) - $this->lastSeenAt) > $timeoutSeconds;
+        $elapsedNanos = ($nowHrtimeNanos ?? hrtime(true)) - $this->lastSeenAt;
+
+        return $elapsedNanos > $timeoutSeconds * 1_000_000_000;
     }
 
     /**

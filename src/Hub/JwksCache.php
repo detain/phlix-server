@@ -34,7 +34,10 @@ final class JwksCache
     /**
      * Cache entries keyed by kid.
      *
-     * @var array<string, array{jwk: array<string, mixed>, stored_at: int, expires_at: int}>
+     * stored_at/expires_at live on the monotonic hrtime-seconds clock (process
+     * uptime), never the wall clock — see S-server-devices-16.
+     *
+     * @var array<string, array{jwk: array<string, mixed>, stored_at: float, expires_at: float}>
      */
     private array $cache = [];
 
@@ -44,8 +47,11 @@ final class JwksCache
     /** @var int Maximum age (seconds since stored) an entry may still serve {@see getStale()} reads */
     private int $maxStaleAge;
 
-    /** @var int Unix timestamp of the last recorded JWKS fetch attempt; 0 = never. */
-    private int $lastFetchAttemptAt = 0;
+    /** @var float|null Monotonic hrtime seconds of the last recorded JWKS fetch attempt; null = never. */
+    private ?float $lastFetchAttemptAt = null;
+
+    /** @var \Closure(): float Monotonic now-seam returning hrtime seconds; injectable for deterministic tests. */
+    private \Closure $monotonicNow;
 
     /**
      * Creates a new JwksCache.
@@ -55,11 +61,16 @@ final class JwksCache
      *                              {@see getStale()} reads (default: 2 x $ttl).
      *                              Entries older than this are dropped on access
      *                              and never served, even stale.
+     * @param \Closure():float|null $monotonicNow Override of the monotonic
+     *                              now-clock (returns seconds); tests inject a
+     *                              deterministic clock, production defaults to
+     *                              hrtime(true) / 1e9 (S-server-devices-16).
      */
-    public function __construct(int $ttl = 900, ?int $maxStaleAge = null)
+    public function __construct(int $ttl = 900, ?int $maxStaleAge = null, ?\Closure $monotonicNow = null)
     {
         $this->ttl = $ttl;
         $this->maxStaleAge = $maxStaleAge ?? $ttl * 2;
+        $this->monotonicNow = $monotonicNow ?? static fn(): float => hrtime(true) / 1_000_000_000;
     }
 
     /**
@@ -84,7 +95,7 @@ final class JwksCache
             return null;
         }
 
-        if ($entry['expires_at'] <= time()) {
+        if ($entry['expires_at'] <= ($this->monotonicNow)()) {
             return null;
         }
 
@@ -115,7 +126,7 @@ final class JwksCache
             return null;
         }
 
-        if (time() > $entry['stored_at'] + $this->maxStaleAge) {
+        if (($this->monotonicNow)() > $entry['stored_at'] + $this->maxStaleAge) {
             unset($this->cache[$kid]);
 
             return null;
@@ -131,7 +142,7 @@ final class JwksCache
      */
     public function noteFetchAttempt(): void
     {
-        $this->lastFetchAttemptAt = time();
+        $this->lastFetchAttemptAt = ($this->monotonicNow)();
     }
 
     /**
@@ -146,11 +157,11 @@ final class JwksCache
      */
     public function isFetchCoolingDown(int $cooldownSeconds): bool
     {
-        if ($cooldownSeconds <= 0 || $this->lastFetchAttemptAt === 0) {
+        if ($cooldownSeconds <= 0 || $this->lastFetchAttemptAt === null) {
             return false;
         }
 
-        return (time() - $this->lastFetchAttemptAt) < $cooldownSeconds;
+        return (($this->monotonicNow)() - $this->lastFetchAttemptAt) < $cooldownSeconds;
     }
 
     /**
@@ -169,10 +180,12 @@ final class JwksCache
     {
         $this->purgeBeyondStaleAge();
 
+        $now = ($this->monotonicNow)();
+
         $this->cache[$kid] = [
             'jwk' => $jwk,
-            'stored_at' => time(),
-            'expires_at' => time() + $this->ttl,
+            'stored_at' => $now,
+            'expires_at' => $now + $this->ttl,
         ];
     }
 
@@ -187,7 +200,7 @@ final class JwksCache
      */
     private function purgeBeyondStaleAge(): void
     {
-        $now = time();
+        $now = ($this->monotonicNow)();
 
         foreach ($this->cache as $kid => $entry) {
             if ($now > $entry['stored_at'] + $this->maxStaleAge) {
@@ -218,7 +231,7 @@ final class JwksCache
     {
         $this->purgeBeyondStaleAge();
 
-        $now = time();
+        $now = ($this->monotonicNow)();
         $result = [];
 
         foreach ($this->cache as $kid => $entry) {

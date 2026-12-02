@@ -130,8 +130,8 @@ class HubClient
     /** @var int|null Round-trip latency (ms) of the last successful heartbeat. */
     private ?int $lastLatencyMs = null;
 
-    /** @var int Process start time (for uptime calculation). */
-    private int $processStartTime;
+    /** @var int Monotonic hrtime nanoseconds at process start (for uptime calculation). */
+    private int $processStartHrtimeNanos;
 
     /** @var string Server software version. */
     private string $serverVersion;
@@ -230,7 +230,7 @@ class HubClient
         $this->portForwardService = $portForwardService;
         $this->publicUrl = $publicUrl;
         $this->librariesProvider = $librariesProvider;
-        $this->processStartTime = time();
+        $this->processStartHrtimeNanos = hrtime(true);
         $this->renewalThreshold = $renewalThreshold;
         $this->stateStore = $stateStore;
         $this->jwtValidator = $jwtValidator;
@@ -970,7 +970,7 @@ class HubClient
             serverId: $enrollment->serverId,
             version: $this->serverVersion,
             timestamp: time(),
-            uptimeSeconds: time() - $this->processStartTime,
+            uptimeSeconds: (int) round((hrtime(true) - $this->processStartHrtimeNanos) / 1_000_000_000),
             activeSessions: 0,
             activeTranscodes: 0,
             hostnameCandidates: array_values($this->getHostnameCandidates()),

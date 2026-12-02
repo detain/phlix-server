@@ -70,7 +70,7 @@ class DeviceRegistry
     /** @var array<string, DlnaDevice> Device cache keyed by UDN */
     private array $devices = [];
 
-    /** @var array<string, float> Unix timestamps for device cache expiration */
+    /** @var array<string, float> Monotonic hrtime seconds for device cache expiration */
     private array $discoveryTimestamps = [];
 
     /** @var StructuredLogger Logger instance for debugging and diagnostics */
@@ -162,7 +162,7 @@ class DeviceRegistry
         if (!$force && $this->isCacheValid()) {
             $this->logger->debug('Using cached device list', [
                 'count' => count($this->devices),
-                'age' => (time() - ($this->discoveryTimestamps['last'] ?? 0)) . 's',
+                'age' => (int) ($this->monotonicNowSeconds() - ($this->discoveryTimestamps['last'] ?? 0)) . 's',
             ]);
             return $this->devices;
         }
@@ -172,7 +172,7 @@ class DeviceRegistry
 
         try {
             $this->sendSsdpSearch($timeout);
-            $this->discoveryTimestamps['last'] = (float) time();
+            $this->discoveryTimestamps['last'] = $this->monotonicNowSeconds();
 
             // Clean up stale devices
             $this->removeStaleDevices();
@@ -374,7 +374,7 @@ class DeviceRegistry
 
         if ($device !== null) {
             $this->devices[$usn] = $device;
-            $this->discoveryTimestamps[$usn] = (float) (time() + $maxAge);
+            $this->discoveryTimestamps[$usn] = $this->monotonicNowSeconds() + $maxAge;
 
             $this->logger->info('Discovered device', [
                 'udn' => $device->getUdn(),
@@ -755,7 +755,7 @@ class DeviceRegistry
     public function registerDevice(DlnaDevice $device): void
     {
         $this->devices[$device->getUdn()] = $device;
-        $this->discoveryTimestamps[$device->getUdn()] = (float) time();
+        $this->discoveryTimestamps[$device->getUdn()] = $this->monotonicNowSeconds();
 
         $this->logger->info('Device registered manually', [
             'udn' => $device->getUdn(),
@@ -780,6 +780,18 @@ class DeviceRegistry
     }
 
     /**
+     * Current monotonic time in seconds (hrtime domain).
+     *
+     * Cache-expiration bookkeeping is process-local, so elapsed-time math uses
+     * the monotonic clock per the estate rule (S-server-devices-16): wall-clock
+     * steps can neither fake cache validity nor expire fresh entries early.
+     */
+    private function monotonicNowSeconds(): float
+    {
+        return hrtime(true) / 1_000_000_000;
+    }
+
+    /**
      * Check if cache is still valid.
      */
     private function isCacheValid(): bool
@@ -788,8 +800,12 @@ class DeviceRegistry
             return false;
         }
 
-        $lastDiscovery = $this->discoveryTimestamps['last'] ?? 0;
-        return (time() - $lastDiscovery) < $this->cacheTtl;
+        $lastDiscovery = $this->discoveryTimestamps['last'] ?? null;
+        if ($lastDiscovery === null) {
+            return false;
+        }
+
+        return ($this->monotonicNowSeconds() - $lastDiscovery) < $this->cacheTtl;
     }
 
     /**
@@ -797,7 +813,7 @@ class DeviceRegistry
      */
     private function removeStaleDevices(): void
     {
-        $now = time();
+        $now = $this->monotonicNowSeconds();
 
         foreach ($this->devices as $udn => $device) {
             $expiry = $this->discoveryTimestamps[$udn] ?? 0;

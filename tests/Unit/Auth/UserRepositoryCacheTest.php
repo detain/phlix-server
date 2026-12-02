@@ -7,12 +7,19 @@ namespace Phlix\Tests\Unit\Auth;
 use Phlix\Auth\UserRepository;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use ReflectionClassConstant;
+use ReflectionProperty;
 use Workerman\MySQL\Connection;
 
 /**
  * Cache behavior tests for {@see UserRepository}.
  *
  * Tests cache hit, cache miss, and cache invalidation scenarios.
+ *
+ * S-server-auth-06 adds the symmetric-invalidation pins (a write through ANY
+ * lookup shape must be observed by the NEXT read, findings phlix-server-auth-002)
+ * and the bounded-LRU residency pins (phlix-server-auth-045), mirroring the
+ * eviction contract AuthManagerStatusCacheTest proves for $userStatusCache.
  */
 final class UserRepositoryCacheTest extends TestCase
 {
@@ -403,5 +410,298 @@ final class UserRepositoryCacheTest extends TestCase
 
         $result2 = $this->repo->findByEmail('ghost@example.com');
         $this->assertNull($result2);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // S-server-auth-06: symmetric invalidation (finding phlix-server-auth-002)
+    //
+    // A write-then-login on the SAME resident instance must observe fresh
+    // data through EVERY lookup shape. These pins are red against the old
+    // three-full-copies layout, where writes invalidated only the by-id map
+    // and a username/email copy kept serving a stale status or hash.
+    // ─────────────────────────────────────────────────────────────────
+
+    public function testSetStatusIsObservedByNextUsernameLookup(): void
+    {
+        $seen = 0;
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []) use (&$seen): mixed {
+                    if (str_contains($sql, 'SELECT * FROM users WHERE username = ?')) {
+                        $seen++;
+                        $status = $seen === 1 ? 'active' : 'disabled';
+                        return [['id' => 'user-1', 'username' => 'testuser', 'status' => $status]];
+                    }
+                    if (str_contains($sql, 'UPDATE users SET status')) {
+                        return true;
+                    }
+                    return [];
+                }
+            );
+
+        $first = $this->repo->findByUsername('testuser');
+        $this->assertNotNull($first);
+        $this->assertSame('active', $first['status'], 'Precondition: fresh active row');
+
+        $this->repo->setStatus('user-1', 'disabled');
+
+        // RED AT PARENT: the username map kept its own full copy, so this
+        // second login lookup served the pre-write 'active' status.
+        $second = $this->repo->findByUsername('testuser');
+        $this->assertNotNull($second);
+        $this->assertSame('disabled', $second['status']);
+        $this->assertSame(2, $seen, 'Status write must force a username re-read');
+    }
+
+    public function testPasswordUpdateIsObservedByNextUsernameLookup(): void
+    {
+        $seen = 0;
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []) use (&$seen): mixed {
+                    if (str_contains($sql, 'SELECT * FROM users WHERE username = ?')) {
+                        $seen++;
+                        $hash = $seen === 1 ? 'db-hash-before' : 'db-hash-after';
+                        return [['id' => 'user-1', 'username' => 'testuser', 'password_hash' => $hash]];
+                    }
+                    if (str_contains($sql, 'UPDATE users SET password_hash')) {
+                        return true;
+                    }
+                    return [];
+                }
+            );
+
+        $before = $this->repo->findByUsername('testuser');
+        $this->assertNotNull($before);
+        $this->assertSame('db-hash-before', $before['password_hash']);
+
+        // update() is the M-1 revocation choke point; its hash write must die
+        // with the row copy under EVERY lookup shape, not just by-id.
+        $this->repo->update('user-1', ['password' => 'fresh-secret']);
+
+        // RED AT PARENT: stale username copy served the pre-update hash — the
+        // exact write-then-login hazard the finding names.
+        $after = $this->repo->findByUsername('testuser');
+        $this->assertNotNull($after);
+        $this->assertSame('db-hash-after', $after['password_hash']);
+    }
+
+    public function testStaleEmailAliasCannotResolveAfterEmailChange(): void
+    {
+        $oldSeen = 0;
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []) use (&$oldSeen): mixed {
+                    if (str_contains($sql, 'SELECT * FROM users WHERE email = ?')) {
+                        if (($params[0] ?? '') === 'old@x.test') {
+                            $oldSeen++;
+                            return $oldSeen === 1
+                                ? [['id' => 'user-1', 'email' => 'old@x.test']]
+                                : [];
+                        }
+                        if (($params[0] ?? '') === 'new@x.test') {
+                            return [['id' => 'user-1', 'email' => 'new@x.test']];
+                        }
+                        return [];
+                    }
+                    if (str_contains($sql, 'UPDATE users SET email')) {
+                        return true;
+                    }
+                    return [];
+                }
+            );
+
+        $first = $this->repo->findByEmail('old@x.test');
+        $this->assertNotNull($first, 'Precondition: old email resolves before the change');
+
+        $this->repo->update('user-1', ['email' => 'new@x.test']);
+
+        // RED AT PARENT: the email map kept its own 'old@x.test' row copy, so
+        // this lookup served the old email after the row had moved on.
+        $this->assertNull($this->repo->findByEmail('old@x.test'));
+
+        $changed = $this->repo->findByEmail('new@x.test');
+        $this->assertNotNull($changed);
+        $this->assertSame('new@x.test', $changed['email']);
+    }
+
+    public function testUpdateLastLoginInvalidatesCachedRow(): void
+    {
+        $seen = 0;
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []) use (&$seen): mixed {
+                    if (str_contains($sql, 'SELECT * FROM users WHERE id = ?')) {
+                        $seen++;
+                        $copy = $seen === 1 ? 'copy-a' : 'copy-b';
+                        return [['id' => 'user-1', 'username' => $copy, 'last_login' => $seen === 1 ? null : 'now']];
+                    }
+                    if (str_contains($sql, 'UPDATE users SET last_login')) {
+                        return true;
+                    }
+                    return [];
+                }
+            );
+
+        $first = $this->repo->findById('user-1');
+        $this->assertNotNull($first);
+        $this->assertSame('copy-a', $first['username']);
+
+        // updateLastLogin is a write to the users row: login stamps it after
+        // the auth read already warmed this instance's cache.
+        $this->repo->updateLastLogin('user-1');
+
+        // RED AT PARENT: updateLastLogin invalidated nothing and the second
+        // findById served the pre-login copy.
+        $second = $this->repo->findById('user-1');
+        $this->assertNotNull($second);
+        $this->assertSame('copy-b', $second['username']);
+        $this->assertSame(2, $seen);
+    }
+
+    public function testUsernamePathReReadsByUsernameSqlNotByIdAfterInvalidation(): void
+    {
+        $counts = ['update' => 0, 'username' => 0, 'id' => 0];
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []) use (&$counts): mixed {
+                    if (str_contains($sql, 'UPDATE ')) {
+                        $counts['update']++;
+                        return true;
+                    }
+                    if (str_contains($sql, 'WHERE username = ?')) {
+                        $counts['username']++;
+                    } elseif (str_contains($sql, 'WHERE id = ?')) {
+                        $counts['id']++;
+                    }
+                    return [['id' => 'user-1', 'username' => 'testuser', 'email' => 'a@x.test']];
+                }
+            );
+
+        $this->repo->findByUsername('testuser');
+        $this->repo->setStatus('user-1', 'disabled');
+        $this->repo->findByUsername('testuser');
+
+        // The recovery read runs on the ORIGINAL key — WHERE username, never a
+        // by-id fetch that would resurrect an identity from a dangling pointer.
+        $this->assertSame(2, $counts['username'], 'RED AT PARENT: the stale copy short-circuited the re-read');
+        $this->assertSame(0, $counts['id'], 'Invalidation re-reads by username SQL, not by id SQL');
+        $this->assertSame(1, $counts['update']);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // S-server-auth-06: bounded residency (finding phlix-server-auth-045)
+    //
+    // Same insertion-order LRU contract AuthManagerStatusCacheTest proves
+    // for AuthManager::$userStatusCache, applied to the row store and each
+    // pointer map. RED AT PARENT: the consts do not exist there (reflection
+    // throws) and the maps grew unbounded.
+    // ─────────────────────────────────────────────────────────────────
+
+    public function testByIdCacheEvictsOldestRowBeyondBound(): void
+    {
+        $max = (new ReflectionClassConstant(UserRepository::class, 'CACHE_MAX_ROWS'))->getValue();
+        $this->assertIsInt($max);
+        $this->assertGreaterThan(0, $max);
+
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []): array {
+                    if (!str_contains($sql, 'SELECT * FROM users WHERE id = ?')) {
+                        return [];
+                    }
+                    $id = (string) ($params[0] ?? '');
+                    return [['id' => $id, 'username' => $id, 'email' => $id . '@x.test']];
+                }
+            );
+
+        for ($i = 0; $i < $max; $i++) {
+            $this->repo->findById('user-' . $i);
+        }
+
+        $rowsProp = new ReflectionProperty(UserRepository::class, 'cacheById');
+        $rows = $rowsProp->getValue($this->repo);
+        $this->assertCount($max, $rows, 'Filling exactly to the cap evicts nothing');
+
+        // Touch the oldest entry so it becomes most-recently-used, then push
+        // one row past the cap.
+        $this->repo->findById('user-0');
+        $this->repo->findById('user-' . $max);
+
+        $keys = array_keys($rowsProp->getValue($this->repo));
+        $this->assertCount($max, $keys, 'The cap is a hard ceiling, not a hint');
+        $this->assertNotContains('user-1', $keys, 'The coldest untouched row is trimmed first');
+        $this->assertContains('user-0', $keys, 'A touched row survives the trim');
+        $this->assertContains('user-' . $max, $keys, 'The newest row is retained');
+    }
+
+    public function testEmailAliasMapIsCappedBeyondBound(): void
+    {
+        $cap = (new ReflectionClassConstant(UserRepository::class, 'CACHE_MAX_POINTERS'))->getValue();
+        $this->assertIsInt($cap);
+        $this->assertGreaterThan(0, $cap);
+
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []): array {
+                    if (!str_contains($sql, 'SELECT * FROM users WHERE email = ?')) {
+                        return [];
+                    }
+                    $email = (string) ($params[0] ?? '');
+                    $local = explode('@', $email)[0];
+                    return [['id' => 'user-' . $local, 'email' => $email]];
+                }
+            );
+
+        for ($i = 0; $i < $cap; $i++) {
+            $this->repo->findByEmail('u' . $i . '@x.test');
+        }
+
+        $aliasProp = new ReflectionProperty(UserRepository::class, 'cacheByEmail');
+        $aliases = $aliasProp->getValue($this->repo);
+        $this->assertCount($cap, $aliases);
+
+        $entry = $aliases['u0@x.test'];
+        $this->assertSame(['id', 'expires_at'], array_keys($entry), 'An alias stores a pointer, not a row copy');
+
+        // Re-resolving u0 re-appends its pointer (the smaller CACHE_MAX_ROWS
+        // had already trimmed its row copy), so the next overflow evicts u1.
+        $this->repo->findByEmail('u0@x.test');
+        $this->repo->findByEmail('u' . $cap . '@x.test');
+
+        $keys = array_keys($aliasProp->getValue($this->repo));
+        $this->assertCount($cap, $keys, 'The pointer maps are bounded LRUs too');
+        $this->assertNotContains('u1@x.test', $keys);
+        $this->assertContains('u0@x.test', $keys, 'A touched pointer survives the trim');
+        $this->assertContains('u' . $cap . '@x.test', $keys);
+    }
+
+    public function testUsernameAliasIsAPointerIntoThePrimaryStore(): void
+    {
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []): array {
+                    if (!str_contains($sql, 'SELECT * FROM users WHERE username = ?')) {
+                        return [];
+                    }
+                    $username = (string) ($params[0] ?? '');
+                    return [['id' => 'user-1', 'username' => $username, 'email' => 'a@x.test']];
+                }
+            );
+
+        $this->repo->findByUsername('testuser');
+
+        $aliasProp = new ReflectionProperty(UserRepository::class, 'cacheByUsername');
+        $aliases = $aliasProp->getValue($this->repo);
+        $this->assertArrayHasKey('testuser', $aliases);
+
+        // RED AT PARENT: the username map held a full row copy under this key.
+        $entry = $aliases['testuser'];
+        $this->assertSame(['id', 'expires_at'], array_keys($entry), 'A username alias stores only a pointer');
+        $this->assertSame('user-1', $entry['id']);
+        $this->assertGreaterThan(time(), $entry['expires_at']);
+
+        $rowsProp = new ReflectionProperty(UserRepository::class, 'cacheById');
+        $this->assertArrayHasKey('user-1', $rowsProp->getValue($this->repo), 'The pointer target holds the row');
     }
 }

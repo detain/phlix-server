@@ -60,30 +60,84 @@ class UserRepository
      */
     private ?ThemeRegistryFleetSync $themeFleetSync;
 
-    // NOTE: These caches were previously `private static`, which made them
-    // process-wide (shared across every UserRepository instance in the same
-    // Workerman worker / PHPUnit process). Under PHPUnit's default
-    // single-process execution this meant one test's cached row (keyed on a
-    // generic id/username like "user-1" or "alice") could leak into an
-    // unrelated, later-running test that happened to reuse the same key with
-    // a different mock DB — producing order-dependent failures (see
-    // UserRepositoryStatusTest::test_get_status_returns_disabled_for_disabled_user
-    // and ProviderManagerTest::test_fallback_to_password_auth). Each
-    // UserRepository is already constructed per-request (bound to a single
-    // `$db` connection), so scoping the cache to the instance gives the same
-    // within-request caching behaviour without the cross-instance leak.
+    // NOTE: Cache architecture (S-server-auth-06, findings phlix-server-auth-002
+    // / phlix-server-auth-045):
+    //
+    //  - INSTANCE scope. These caches were previously `private static`, which
+    //    made them process-wide (shared across every UserRepository instance in
+    //    the same Workerman worker / PHPUnit process). Under PHPUnit's default
+    //    single-process execution this meant one test's cached row (keyed on a
+    //    generic id/username like "user-1" or "alice") could leak into an
+    //    unrelated, later-running test that happened to reuse the same key with
+    //    a different mock DB — producing order-dependent failures (see
+    //    UserRepositoryStatusTest::test_get_status_returns_disabled_for_disabled_user
+    //    and ProviderManagerTest::test_fallback_to_password_auth). Each
+    //    UserRepository is already constructed per-request (bound to a single
+    //    `$db` connection), so scoping the cache to the instance gives the same
+    //    within-request caching behaviour without the cross-instance leak.
+    //
+    //  - POINTER layout, symmetric invalidation. The full row is stored ONCE,
+    //    in `$cacheById`; `$cacheByUsername` / `$cacheByEmail` hold only
+    //    {id, expires_at} pointers into it. Every write path forgets the single
+    //    primary entry via {@see self::forgetUserRow()}, and an alias whose row
+    //    was forgotten can never resolve to a stale copy — the username/email
+    //    lookup falls through to its own `WHERE username` / `WHERE email`
+    //    re-read. The previous three-full-copies layout let a post-write login
+    //    on a resident instance serve a stale password_hash or status through
+    //    the username alias while only the by-id map was invalidated (finding
+    //    phlix-server-auth-002, High).
+    //
+    //  - BOUNDED residency. Each map is a hard-capped insertion-order LRU
+    //    ({@see self::lruPut()}, the same contract as AuthManager's
+    //    $userStatusCache and ItemRepository::$genreFacetCache), so a long-lived
+    //    instance cannot accumulate one entry per distinct user forever
+    //    (finding phlix-server-auth-045, Low).
+    //
+    //  - WHAT THIS CACHE MAY SERVE: informational row data (including the
+    //    password_hash consulted by {@see self::verifyPassword()}, which reads
+    //    through {@see self::findById()}) for the lifetime of THIS instance —
+    //    same-instance writes invalidate it immediately via the pointer docket
+    //    above. The revocation path NEVER reads account status or the token
+    //    watermark from here: getStatus() / getAuthState() hit the DB every
+    //    call (M-6, security audit 2026-09-29 — the M-6 law, re-pinned by
+    //    AuthManagerStatusCacheTest::test_revocation_ceiling_is_the_single_
+    //    five_second_layer, is that exactly one status cache may sit under the
+    //    documented ceiling, and it lives in AuthManager; a repo-level status/
+    //    watermark layer here is forbidden), and the single authoritative ≤5s
+    //    revocation ceiling lives in AuthManager::$userStatusCache.
 
-    /** @var array<string, array{user: array<string, mixed>, expires_at: int}> User cache keyed by id */
+    /** @var array<string, array{user: array<string, mixed>, expires_at: int}> Full user rows keyed by id — the single row store every alias points into */
     private array $cacheById = [];
 
-    /** @var array<string, array{user: array<string, mixed>, expires_at: int}> User cache keyed by username */
+    /** @var array<string, array{id: string, expires_at: int}> username -> id pointers into {@see self::$cacheById} */
     private array $cacheByUsername = [];
 
-    /** @var array<string, array{user: array<string, mixed>, expires_at: int}> User cache keyed by email */
+    /** @var array<string, array{id: string, expires_at: int}> email -> id pointers into {@see self::$cacheById} */
     private array $cacheByEmail = [];
 
-    /** @var int Cache TTL in seconds (60 seconds) */
+    /**
+     * Cache TTL in seconds (60). Bounds INFORMATIONAL row staleness for reads
+     * that never touch the revocation path (see the class-level NOTE). Bounded
+     * residency does not wait on this TTL: entries unused past the LRU caps
+     * below are evicted by {@see self::lruPut()} regardless of expiry.
+     */
     private const CACHE_TTL = 60;
+
+    /**
+     * Hard cap on distinct full user rows retained in the primary map. A
+     * residency tuning knob (rows are the memory; finding phlix-server-auth-045),
+     * NOT a security constant — no safety property depends on a row being
+     * present in or absent from this cache.
+     */
+    private const CACHE_MAX_ROWS = 2000;
+
+    /**
+     * Hard cap on username/email alias pointers retained in EACH alias map.
+     * Pointer entries are tiny ({id, expires_at}) and are only useful while
+     * their primary row survives, so this ceiling sits above
+     * {@see self::CACHE_MAX_ROWS}. Tuning knob, not a security constant.
+     */
+    private const CACHE_MAX_POINTERS = 5000;
 
     /**
      * Create a new UserRepository instance.
@@ -128,10 +182,12 @@ class UserRepository
     {
         $now = time();
 
-        // Check cache first
+        // Check the primary store first; a hit is re-appended so hot rows
+        // survive LRU trimming (insertion-order contract, see class NOTE).
         if (isset($this->cacheById[$id])) {
             $entry = $this->cacheById[$id];
             if ($entry['expires_at'] > $now) {
+                $this->lruPut($this->cacheById, $id, $entry, self::CACHE_MAX_ROWS);
                 return $entry['user'];
             }
             unset($this->cacheById[$id]);
@@ -141,10 +197,10 @@ class UserRepository
         $user = UserRow::firstFromMixed($result);
 
         if ($user !== null) {
-            $this->cacheById[$id] = [
+            $this->lruPut($this->cacheById, $id, [
                 'user' => $user,
                 'expires_at' => $now + self::CACHE_TTL,
-            ];
+            ], self::CACHE_MAX_ROWS);
         }
 
         return $user;
@@ -166,13 +222,19 @@ class UserRepository
     {
         $now = time();
 
-        // Check cache first
-        if (isset($this->cacheByUsername[$username])) {
-            $entry = $this->cacheByUsername[$username];
+        // Follow the alias pointer into the single primary store. A pointer
+        // whose row was forgotten by any write path — or whose row/TTL lapsed —
+        // cannot resolve to a cached copy: we fall through to the username
+        // re-read below, which is the symmetric-invalidation guarantee
+        // (S-server-auth-06; see class NOTE).
+        $pointer = $this->followAlias($this->cacheByUsername, $username, $now);
+        if ($pointer !== null && isset($this->cacheById[$pointer['id']])) {
+            $entry = $this->cacheById[$pointer['id']];
             if ($entry['expires_at'] > $now) {
+                $this->lruPut($this->cacheById, $pointer['id'], $entry, self::CACHE_MAX_ROWS);
+                $this->lruPut($this->cacheByUsername, $username, $pointer, self::CACHE_MAX_POINTERS);
                 return $entry['user'];
             }
-            unset($this->cacheByUsername[$username]);
         }
 
         $result = $this->db->query(
@@ -182,10 +244,7 @@ class UserRepository
         $user = UserRow::firstFromMixed($result);
 
         if ($user !== null) {
-            $this->cacheByUsername[$username] = [
-                'user' => $user,
-                'expires_at' => $now + self::CACHE_TTL,
-            ];
+            $this->storeRowAndAlias($user, $this->cacheByUsername, $username, $now);
         }
 
         return $user;
@@ -474,8 +533,9 @@ class UserRepository
     {
         $this->db->query('DELETE FROM users WHERE id = ?', [$id]);
 
-        // Invalidate caches for this user
-        unset($this->cacheById[$id]);
+        // Invalidate caches for this user (docket: aliases cannot resolve a
+        // forgotten row, so this unset is symmetric across all lookup paths)
+        $this->forgetUserRow($id);
     }
 
     /**
@@ -494,7 +554,7 @@ class UserRepository
         );
 
         // Invalidate caches for this user - admin status affects auth decisions
-        unset($this->cacheById[$id]);
+        $this->forgetUserRow($id);
     }
 
     /**
@@ -524,7 +584,10 @@ class UserRepository
         );
 
         // Invalidate caches for this user - status affects session validity
-        unset($this->cacheById[$id]);
+        // (freshness contract with AuthManagerStatusCacheTest: the row cache is
+        // never a status authority — but a same-instance disable must at least
+        // never leave this instance's informational row copy stale)
+        $this->forgetUserRow($id);
     }
 
     /**
@@ -570,13 +633,17 @@ class UserRepository
     {
         $now = time();
 
-        // Check cache first
-        if (isset($this->cacheByEmail[$email])) {
-            $entry = $this->cacheByEmail[$email];
+        // Pointer resolution is identical to findByUsername(): an alias whose
+        // primary row was forgotten or expired falls through to the email
+        // re-read, never to a stale copy.
+        $pointer = $this->followAlias($this->cacheByEmail, $email, $now);
+        if ($pointer !== null && isset($this->cacheById[$pointer['id']])) {
+            $entry = $this->cacheById[$pointer['id']];
             if ($entry['expires_at'] > $now) {
+                $this->lruPut($this->cacheById, $pointer['id'], $entry, self::CACHE_MAX_ROWS);
+                $this->lruPut($this->cacheByEmail, $email, $pointer, self::CACHE_MAX_POINTERS);
                 return $entry['user'];
             }
-            unset($this->cacheByEmail[$email]);
         }
 
         $result = $this->db->query(
@@ -586,10 +653,7 @@ class UserRepository
         $user = UserRow::firstFromMixed($result);
 
         if ($user !== null) {
-            $this->cacheByEmail[$email] = [
-                'user' => $user,
-                'expires_at' => $now + self::CACHE_TTL,
-            ];
+            $this->storeRowAndAlias($user, $this->cacheByEmail, $email, $now);
         }
 
         return $user;
@@ -728,8 +792,9 @@ class UserRepository
             $values
         );
 
-        // Invalidate caches for this user
-        unset($this->cacheById[$id]);
+        // Single docket: the row copy dies, username/email pointers cannot
+        // resolve it (S-server-auth-06 symmetric invalidation).
+        $this->forgetUserRow($id);
     }
 
     /**
@@ -747,6 +812,11 @@ class UserRepository
     public function updateLastLogin(string $id): void
     {
         $this->db->query("UPDATE users SET last_login = NOW() WHERE id = ?", [$id]);
+
+        // S-server-auth-06: this is a write to the users row too. A resident
+        // instance (auth path warms the row before stamping it) would else
+        // serve a pre-login copy for the rest of the TTL window.
+        $this->forgetUserRow($id);
     }
 
     /**
@@ -1031,7 +1101,7 @@ class UserRepository
         );
 
         // Invalidate cache for this user
-        unset($this->cacheById[$userId]);
+        $this->forgetUserRow($userId);
     }
 
     /**
@@ -1078,7 +1148,7 @@ class UserRepository
         );
 
         // Invalidate cache for this user
-        unset($this->cacheById[$userId]);
+        $this->forgetUserRow($userId);
     }
 
     /**
@@ -1140,8 +1210,8 @@ class UserRepository
      * surfaces: the login itself already succeeded and the caller's session
      * continues against the still-valid old hash, but the lane makes no
      * silent promises (the same posture updateLastLogin() already has on
-     * this path). The request-scoped findById cache is dropped so a later
-     * read in the same request cannot act on the stale hash.
+     * this path). The cached row copy is dropped through the single docket
+     * so a later read cannot act on the stale hash.
      */
     private function persistPasswordHash(string $id, string $hash): void
     {
@@ -1150,7 +1220,7 @@ class UserRepository
             [$hash, $id]
         );
 
-        unset($this->cacheById[$id]);
+        $this->forgetUserRow($id);
     }
 
     /**
@@ -1519,7 +1589,7 @@ class UserRepository
         );
 
         // Invalidate cache for this user
-        unset($this->cacheById[$userId]);
+        $this->forgetUserRow($userId);
     }
 
     /**
@@ -1551,7 +1621,7 @@ class UserRepository
         );
 
         // Invalidate cache for this user - must_change_password affects auth
-        unset($this->cacheById[$userId]);
+        $this->forgetUserRow($userId);
     }
 
     /**
@@ -1605,7 +1675,7 @@ class UserRepository
         );
 
         // Invalidate cache for this user
-        unset($this->cacheById[$userId]);
+        $this->forgetUserRow($userId);
     }
 
     /**
@@ -1654,14 +1724,16 @@ class UserRepository
         );
 
         // Invalidate cache for this user
-        unset($this->cacheById[$userId]);
+        $this->forgetUserRow($userId);
     }
 
     /**
      * Clear all in-memory caches on this repository instance.
      *
      * This is primarily useful for unit testing to ensure a clean cache state
-     * between tests. In production, caches naturally expire based on TTL.
+     * between tests. In production residency is bounded on its own — entries
+     * die at CACHE_TTL and the maps never outgrow CACHE_MAX_ROWS /
+     * CACHE_MAX_POINTERS — so no caller needs to invoke this to reclaim memory.
      *
      * Instance-scoped (not static): each UserRepository already owns its own
      * cache (see the class-level NOTE above the cache properties), so there
@@ -1676,6 +1748,95 @@ class UserRepository
         $this->cacheById = [];
         $this->cacheByUsername = [];
         $this->cacheByEmail = [];
+    }
+
+    /**
+     * Resolve an alias pointer, dropping it when expired.
+     *
+     * @param array<string, array{id: string, expires_at: int}> $aliases
+     *
+     * @return array{id: string, expires_at: int}|null The live pointer, or null
+     *         when absent/expired (an expired pointer is unset on the way out).
+     */
+    private function followAlias(array &$aliases, string $key, int $now): ?array
+    {
+        $pointer = $aliases[$key] ?? null;
+        if ($pointer === null) {
+            return null;
+        }
+
+        if ($pointer['expires_at'] <= $now) {
+            unset($aliases[$key]);
+            return null;
+        }
+
+        return $pointer;
+    }
+
+    /**
+     * Store a freshly read row in the primary store plus its lookup alias.
+     *
+     * The row copy lives ONCE (keyed by its own id); the alias map only ever
+     * holds a pointer, so a later write that forgets the row invalidates every
+     * lookup path symmetrically (S-server-auth-06, finding phlix-server-auth-002).
+     *
+     * @param array<string, mixed> $user
+     * @param array<string, array{id: string, expires_at: int}> $aliases
+     */
+    private function storeRowAndAlias(array $user, array &$aliases, string $aliasKey, int $now): void
+    {
+        $rowId = $user['id'] ?? null;
+        if (!is_string($rowId) || $rowId === '') {
+            // Fail-safe: a malformed row (no usable id) gets no alias and no
+            // row copy — every read for it re-queries. Never cache a row we
+            // cannot invalidate by id.
+            return;
+        }
+
+        $ttl = self::CACHE_TTL;
+        $this->lruPut($this->cacheById, $rowId, ['user' => $user, 'expires_at' => $now + $ttl], self::CACHE_MAX_ROWS);
+        $this->lruPut($aliases, $aliasKey, ['id' => $rowId, 'expires_at' => $now + $ttl], self::CACHE_MAX_POINTERS);
+    }
+
+    /**
+     * The single invalidation docket: drop a user's cached row copy.
+     *
+     * Every mutation of the users row must funnel through here after it lands
+     * in the DB. Because username/email lookups are pointers into the primary
+     * store, forgetting the one row copy invalidates ALL lookup shapes — the
+     * asymmetry that finding phlix-server-auth-002 reported cannot recur.
+     */
+    private function forgetUserRow(string $id): void
+    {
+        unset($this->cacheById[$id]);
+    }
+
+    /**
+     * Insert-or-touch a cache entry, then trim to the bounded-LRU ceiling.
+     *
+     * Insertion order is the LRU order: re-inserting a live key (unset then
+     * assign) makes it the most recently used; the front of the map is always
+     * the coldest entry. This is the same contract AuthManager's
+     * $userStatusCache and ItemRepository::$genreFacetCache observe.
+     *
+     * @template T of array<string, mixed>
+     *
+     * @param array<string, T> $map
+     * @param T $entry
+     * @param-out array<string, T> $map
+     */
+    private function lruPut(array &$map, string $key, array $entry, int $max): void
+    {
+        unset($map[$key]);
+        $map[$key] = $entry;
+
+        while (count($map) > $max) {
+            $coldest = array_key_first($map);
+            if ($coldest === null) {
+                break;
+            }
+            unset($map[$coldest]);
+        }
     }
 
     /**

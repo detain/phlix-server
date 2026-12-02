@@ -53,6 +53,14 @@ final class BackupControllerBodyPersistenceTest extends TestCase
 {
     use RequiresRealDatabase;
 
+    /**
+     * The simulated store's NOW() (see statefulBackupsConnection()). Fresh
+     * created_at stamps ('2026-01-01 00:00:SS') always precede it and fresh
+     * DATE_ADD-derived expires_at values (>= next day) always follow it, so a
+     * createBackup drive can never already be expired at its own NOW().
+     */
+    private const FAKE_NOW = '2026-01-01 12:00:00';
+
     /** @var list<string> Directories to remove in tearDown. */
     private array $temp = [];
 
@@ -126,12 +134,28 @@ final class BackupControllerBodyPersistenceTest extends TestCase
      * query() contract: query($sql, $params = null, $fetchmode) with params
      * null on the parameterless SELECT.
      *
+     * Substring routing mirrors every query shape the manager can issue at
+     * this store: the INSERT write leg, the expiry pass of
+     * cleanupOldBackups(), the retention-overflow pass, both deleteBackup()
+     * legs (the id-scoped SELECT and the DELETE that actually removes the
+     * row), and the generic listBackups() read.
+     *
+     * r1 law (S-server-platform-02): the expiry SELECT —
+     * `SELECT id, file_path, is_s3 FROM backups WHERE expires_at IS NOT NULL
+     * AND expires_at < NOW() ORDER BY created_at ASC LIMIT 1000` — contains
+     * `FROM backups` WITHOUT `LIMIT 1000 OFFSET`, so the generic branch used
+     * to capture it and hand back every stored row. The createBackup drive
+     * then "expired" its own brand-new row: deleteBackup() unlinked the
+     * archive the test asserts exists (CI run 46961930518, failure #32).
+     * The branch below must stay ahead of the generic `FROM backups` match.
+     *
+     * @param list<array<string, mixed>> $seedRows rows pre-placed in the store (expiry pin).
      * @return array{0: Connection, 1: array<int, array<string, mixed>>} mock + by-ref store
      */
-    private function statefulBackupsConnection(): array
+    private function statefulBackupsConnection(array $seedRows = []): array
     {
         /** @var array<int, array<string, mixed>> $rows */
-        $rows = [];
+        $rows = $seedRows;
         $clock = 0;
 
         $db = $this->createMock(Connection::class);
@@ -141,8 +165,19 @@ final class BackupControllerBodyPersistenceTest extends TestCase
                 $params ??= [];
 
                 if (str_contains($sql, 'INSERT INTO backups')) {
-                    // [id, label, file_path, size_bytes, checksum_sha256] — is_s3 FALSE, created_at NOW()
+                    // [id, label, file_path, size_bytes, checksum_sha256, retention_days, retention_days]
+                    // — is_s3 FALSE, created_at NOW()
                     $clock++;
+                    $created = sprintf('2026-01-01 00:00:%02d', $clock);
+                    $days = (int) ($params[5] ?? 0);
+                    // Mirrors the production `IF(? > 0, DATE_ADD(NOW(), INTERVAL ? DAY), NULL)`
+                    // bind: retention_days 0/absent = NULL = never expires (the
+                    // drives in this file send 0, exactly as before the column
+                    // was filled); a positive TTL stamps a FUTURE expiry, which
+                    // the fake clock can never treat as already due.
+                    $expires = $days > 0
+                        ? date('Y-m-d H:i:s', strtotime($created) + $days * 86400)
+                        : null;
                     $rows[] = [
                         'id'               => $params[0],
                         'label'            => $params[1],
@@ -150,8 +185,8 @@ final class BackupControllerBodyPersistenceTest extends TestCase
                         'size_bytes'       => $params[3],
                         'checksum_sha256'  => $params[4],
                         'is_s3'            => false,
-                        'created_at'       => sprintf('2026-01-01 00:00:%02d', $clock),
-                        'expires_at'       => null,
+                        'created_at'       => $created,
+                        'expires_at'       => $expires,
                     ];
 
                     return [];
@@ -159,9 +194,42 @@ final class BackupControllerBodyPersistenceTest extends TestCase
 
                 usort($rows, static fn(array $a, array $b): int => strcmp($b['created_at'], $a['created_at']));
 
+                if (str_contains($sql, 'expires_at IS NOT NULL')) {
+                    // cleanupOldBackups(): expiry pass — ONLY rows whose stamp is
+                    // non-null AND in the past under the fake clock, oldest first,
+                    // bounded by the same 1000 budget the real LIMIT carries.
+                    $due = array_values(array_filter(
+                        $rows,
+                        static fn(array $r): bool => is_string($r['expires_at']) && $r['expires_at'] < self::FAKE_NOW
+                    ));
+                    usort($due, static fn(array $a, array $b): int => strcmp($a['created_at'], $b['created_at']));
+
+                    return array_slice($due, 0, 1000);
+                }
+
                 if (str_contains($sql, 'LIMIT 1000 OFFSET')) {
                     // cleanupOldBackups(): everything beyond the retention offset.
                     return array_slice($rows, (int) $params[0]);
+                }
+
+                if (str_contains($sql, 'DELETE FROM backups')) {
+                    // deleteBackup(): the row leaves the ledger only after the
+                    // file/S3 leg succeeded (platform-015), and then it REALLY
+                    // leaves — the generic branch silently "kept" it before.
+                    $rows = array_values(array_filter(
+                        $rows,
+                        static fn(array $r): bool => $r['id'] !== $params[0]
+                    ));
+
+                    return [];
+                }
+
+                if (str_contains($sql, 'FROM backups WHERE id = ?')) {
+                    // deleteBackup(): the id-scoped row lookup, not the whole ledger.
+                    return array_values(array_filter(
+                        $rows,
+                        static fn(array $r): bool => $r['id'] === $params[0]
+                    ));
                 }
 
                 if (str_contains($sql, 'FROM backups')) {
@@ -441,5 +509,87 @@ final class BackupControllerBodyPersistenceTest extends TestCase
                 'the containment-mismatch wording is the observable contract; the catch-all 500 message would differ',
             );
         }
+    }
+
+    /**
+     * r1 pin (S-server-platform-02): the expiry pass reaps FILE and ROW of an
+     * expired row together, and ONLY rows whose stamped expiry has passed.
+     *
+     * The r1 CI red (run 46961930518 failure #32) was the simulated store
+     * lying about `WHERE expires_at IS NOT NULL AND expires_at < NOW()`: the
+     * generic `FROM backups` branch captured the SELECT and returned every
+     * row, so the fresh createBackup row was "expired" and its archive got
+     * unlinked mid-test. The fixed fake is asserted honest on all three arms
+     * at once, through the REAL cleanupOldBackups()/deleteBackup() code —
+     * the null-expiry and future-expiry survivors are the control that stops
+     * the assertion being "everything vanished":
+     *  - a past-stamped row: archive gone AND row out of the ledger;
+     *  - a NULL-stamped row (retention_days unset — production default): kept;
+     *  - a future-stamped row: kept.
+     * The canned sibling pin in BackupManagerTest::testCleanupOldBackupsPrunesExpiredRows
+     * covers the prune ORDER; this stateful drive covers the ledger TRUTH.
+     * No real mysqldump runs here, so no DB gate is needed (unlike the label
+     * drive above).
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_expiry_pass_reaps_the_expired_rows_file_and_row_and_only_that_one(): void
+    {
+        $backupDir = $this->tmpdir('phlix_s271_backups_');
+        // retention_count far above the seed size: the retention leg must stay
+        // inert — any deletion here can only come from the expiry pass.
+        $this->scratchConfigDir($backupDir, [
+            'enabled' => true,
+            'local_path' => $backupDir,
+            'retention_count' => 100000,
+            'auto_backup_interval_days' => 0,
+        ]);
+
+        $expiredFile = $backupDir . '/expired_backup.tar.gz';
+        $nullFile = $backupDir . '/never_expiring_backup.tar.gz';
+        $futureFile = $backupDir . '/not_yet_expired_backup.tar.gz';
+        foreach ([$expiredFile, $nullFile, $futureFile] as $archive) {
+            file_put_contents($archive, 'x');
+        }
+
+        [$db] = $this->statefulBackupsConnection([
+            $this->seedBackupRow('exp-1', $expiredFile, '2025-12-20 00:00:01', '2025-12-31 00:00:00'),
+            $this->seedBackupRow('nul-1', $nullFile, '2025-12-20 00:00:02', null),
+            $this->seedBackupRow('fut-1', $futureFile, '2025-12-20 00:00:03', '2026-06-01 00:00:00'),
+        ]);
+        $manager = new BackupManager($db);
+
+        $manager->cleanupOldBackups();
+
+        self::assertFileDoesNotExist($expiredFile, 'the expiry pass must reap the archive, not just the row');
+        self::assertFileExists($nullFile, 'a NULL expires_at row never expires (retention_days unset semantics)');
+        self::assertFileExists($futureFile, 'a not-yet-due stamp must not be reaped early');
+
+        $survivors = array_column($manager->listBackups(), 'id');
+        self::assertSame(
+            ['fut-1', 'nul-1'],
+            $survivors,
+            'the expired row must be OUT of the ledger too — and the only one; listBackups orders newest first',
+        );
+    }
+
+    /**
+     * A complete `backups` row for the simulated store (every column the
+     * real readers touch, per migrations/021_backups.sql).
+     *
+     * @return array<string, mixed>
+     */
+    private function seedBackupRow(string $id, string $filePath, string $createdAt, ?string $expiresAt): array
+    {
+        return [
+            'id' => $id,
+            'label' => 'seed-' . $id,
+            'file_path' => $filePath,
+            'size_bytes' => 1,
+            'checksum_sha256' => str_repeat('0', 64),
+            'is_s3' => false,
+            'created_at' => $createdAt,
+            'expires_at' => $expiresAt,
+        ];
     }
 }

@@ -44,8 +44,11 @@ final class WebPortalRouterPathsRedactionTest extends TestCase
      *                                         stay faithful to UserRepository under
      *                                         either side of the predicate swap.
      */
-    private function router(?array $userRow, LibraryManager $libraryManager): WebPortalRouter
-    {
+    private function router(
+        ?array $userRow,
+        LibraryManager $libraryManager,
+        ?ItemRepository $items = null,
+    ): WebPortalRouter {
         $users = $this->createMock(UserRepository::class);
         $users->method('findById')->willReturn($userRow);
         $isActiveAdmin = $userRow !== null
@@ -55,7 +58,7 @@ final class WebPortalRouterPathsRedactionTest extends TestCase
 
         return new WebPortalRouter(
             $libraryManager,
-            $this->createMock(ItemRepository::class),
+            $items ?? $this->createMock(ItemRepository::class),
             $this->createMock(SessionManager::class),
             $this->createMock(PlaybackController::class),
             $this->createMock(AuthManager::class),
@@ -127,6 +130,47 @@ final class WebPortalRouterPathsRedactionTest extends TestCase
         // Browse contract untouched beside the redaction.
         $this->assertSame('lib-1', $decoded['libraries'][0]['id']);
         $this->assertArrayHasKey('item_count', $decoded['libraries'][0]);
+    }
+
+    /**
+     * S-server-http-09 (finding http-023, router twin) — the /api/v1/libraries
+     * page must load item counts through ONE batched countByLibraryAndType, not
+     * a per-library countByType loop. The daemon twin is pinned by
+     * {@see \Phlix\Tests\Unit\Server\Http\Controllers\LibraryControllerTest};
+     * this is the router-side conviction r1 review demanded: a router-only
+     * strip mutation (the batch call reverted to the per-library loop — payload
+     * byte-identical, wire shape frozen, the page again issuing N COUNT queries)
+     * reddens this pin through the never()/once() constraints. The item_count
+     * rendering rides along so the conviction cannot be satisfied vacuously:
+     * map values land verbatim and an absent map row still renders 0, the
+     * byte-equivalent of the old countByType('') miss behavior.
+     */
+    public function testGetLibrariesCountsThroughASingleBatchedQuery(): void
+    {
+        $libraryManager = $this->createMock(LibraryManager::class);
+        $libraryManager->method('getAllLibraries')->willReturn([
+            ['id' => 'lib-1', 'name' => 'Movies', 'type' => 'movie'],
+            ['id' => 'lib-2', 'name' => 'Music', 'type' => 'music'],
+            ['id' => 'lib-3', 'name' => 'Audiobooks', 'type' => 'book'],
+        ]);
+
+        $items = $this->createMock(ItemRepository::class);
+        $items->expects($this->never())->method('countByType');
+        $items->expects($this->once())
+            ->method('countByLibraryAndType')
+            ->with(['lib-1', 'lib-2', 'lib-3'])
+            ->willReturn([
+                'lib-1' => ['movie' => 42],
+                'lib-2' => ['music' => 7],
+            ]);
+
+        $response = $this->router($this->adminUser(), $libraryManager, $items)
+            ->getLibraries($this->request('admin-1'), []);
+
+        $decoded = $this->json($response);
+        $this->assertSame(42, $decoded['libraries'][0]['item_count']);
+        $this->assertSame(7, $decoded['libraries'][1]['item_count']);
+        $this->assertSame(0, $decoded['libraries'][2]['item_count']);
     }
 
     public function testGetLibraryKeepsPathsForAdmins(): void

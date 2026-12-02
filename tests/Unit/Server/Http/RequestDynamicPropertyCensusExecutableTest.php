@@ -1525,7 +1525,33 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   tests/Unit/Server/Integrations/Trakt/TraktOAuthStateStoreTest.php).
     //   Measured via `git ls-files '*.php' | wc -l` = 2216 at tip.
     //   Reads/writes denominators untouched.
-    private const EXPECTED_PHP_FILES = 2215;
+    // Staircase continued -- S-server-http-09 r1 fix (2026-12-04). Honest
+    //   rotation of the integrated tree: files 2216-era -> 2235, writes
+    //   1321-era -> 1375, both measured in a CLEAN CLONE at the final tip
+    //   WITH this step's files on disk (the router conviction is an append to
+    //   the existing WebPortalRouterPathsRedactionTest.php — zero new
+    //   first-party files, zero new Request-root write sites; the delta is
+    //   entirely foreign drift, absorbed under attribution per duty-5, the
+    //   S431 forward-fix precedent — master goes green whole, not
+    //   green-per-filter). CORRECTION OF THE RECORD, forward-only per the
+    //   verbatim-history law (03b875a4 stays as pushed; its body is struck):
+    //   companion 03b875a4 (2216->2215, 1321->1318) was false-to-disk —
+    //   (1) its 'devices-10 deletion of SsdpReplicaScanLog.php' names a file
+    //   that exists nowhere in repo history (PHANTOM; git log --all -S: zero
+    //   hits); devices-10 (a797bcf1) actually rotated 2218 -> 2220; (2) the
+    //   2216 value was authored by ccbfe6e0 (metadata-20, rung above); (3) its
+    //   '97eb5796 (auth-21) added PreRouterFastPathsAccessScheduleTest.php
+    //   without a rotation' is wrong twice over — 97eb5796 is the Nov-20
+    //   heartbeat-timer CI-isolation commit (auth-21 is 4f80b690) and the
+    //   named test joined the tree at 7e0e67df on Nov-17, long counted; (4)
+    //   its 'measured at HEAD 4f80b690: ls-files 2215, writes 1318' matches no
+    //   tree (4f80b690 measures 2229/1360). The rotation it shipped moved the
+    //   pins AWAY from the integrated tree it claimed to serve. Guardian
+    //   provenance: last green point ccbfe6e0 (2216/1321); first red
+    //   c7c66183 (S-http-13, added files without rotation); drift then
+    //   accumulated across ~13 sibling file-adds under the fleet-disclosed
+    //   posture. Reads leg holds at 517 (re-verified green in the same run).
+    private const EXPECTED_PHP_FILES = 2235;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2083,7 +2109,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // mount ceremony wrote none). Reads leg re-verified unchanged at 517. Re-pinned to restore
     // guard equality (drift-parent commits are history; a red-by-design census reddens every later
     // lane — the W3-FORKINVENTORY lesson); attribution: replica scan logs, lane S-server-devices-10.
-    private const EXPECTED_DECLARED_WRITES = 1318;
+    // S-server-http-09 r1 fix (2026-12-04) +54 1321->1375: the whole unrotated foreign Request-root
+    //   seed drift measured in a CLEAN CLONE at the final tip with this step's files on disk (this
+    //   step's own delta is zero — the appended router conviction writes no $request root; the
+    //   03b875a4 1321->1318 rotation it replaces was false-to-disk, correction under the files-leg
+    //   staircase entry above). Measured from the phpunit red (1375), not predicted; reads leg and
+    //   both posture zeros re-verified untouched in the same run.
+    private const EXPECTED_DECLARED_WRITES = 1375;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

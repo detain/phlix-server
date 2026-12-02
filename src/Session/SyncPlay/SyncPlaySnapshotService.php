@@ -37,6 +37,30 @@ use Workerman\MySQL\Connection;
  * Each snapshot contains:
  * - Lightweight fields for list queries (id, name, member_count, etc.)
  * - Full serialized_state (GroupState::serialize()) for detailed group reads
+ * - A monotonic `rev` counter (migration 130) ordering the durable writes
+ *
+ * ## Monotonic rev + CAS on outbound publish (auth-007)
+ *
+ * Every durable write to a snapshot row bumps its `rev` exactly once. A
+ * publish taken from a view this service previously READ (via getGroupState()
+ * or loadSerialized() — the REST read-modify-write rails) is a compare-and-
+ * swap UPDATE guarded by `rev < newRev`: if a newer write landed since that
+ * read, the guard matches zero rows and publishGroup() throws instead of
+ * silently reverting the fresher state. A snapshot write failure surfacing is
+ * the controller's documented law (a 200 that lied about durability is worse
+ * than a 500); the REST client retries against fresh truth.
+ *
+ * Writers with no provenance read — the WS authority (which never reads this
+ * table; the bridge is its inbound channel and its issued_at_ms staleness
+ * gate is a separate, untouched law) and the REST create rail (brand-new
+ * id) — keep the always-win upsert, with the duplicate arm advancing rev via
+ * a table-qualified `syncplay_snapshots.rev + 1` so their bumps remain
+ * monotonic for any later CAS read.
+ *
+ * The rev is internal to this durable store: it is never added to any
+ * returned shape (getGroupState() returns getState(), loadSerialized()
+ * returns the serialize() payload) and it never rides a bridge frame in this
+ * step — the inbound envelope law (SyncPlayBridge::frame()) is untouched.
  *
  * @package Phlix\Session\SyncPlay
  * @since 3.5
@@ -45,6 +69,17 @@ class SyncPlaySnapshotService
 {
     /** @var Connection|null Lazy DB connection */
     private ?Connection $db = null;
+
+    /**
+     * Provenance map: group id => the `rev` value the LAST read of that row
+     * served to this process. Keyed by group id; stamped only by real reads
+     * (getGroupState()/loadSerialized()), cleared on removeGroup(). A publish
+     * with a stamp takes the CAS path; without one it takes the always-win
+     * upsert (WS authority / fresh create), per the class docblock.
+     *
+     * @var array<string, int>
+     */
+    private array $servedRev = [];
 
     /**
      * Publish a snapshot for a single group.
@@ -62,6 +97,9 @@ class SyncPlaySnapshotService
      *
      * @param GroupState $group The group state to snapshot
      * @return void
+     * @throws \RuntimeException when this instance previously READ the row and
+     *         a newer durable write has since advanced it (auth-007 CAS loss) —
+     *         the stale view is NOT written and cannot revert group state
      */
     public function publishGroup(GroupState $group): void
     {
@@ -81,12 +119,68 @@ class SyncPlaySnapshotService
         $updatedAt = time();
         $serializedState = json_encode($state, JSON_THROW_ON_ERROR);
 
-        // Upsert: replace existing row
+        $servedRev = $this->servedRev[$groupId] ?? null;
+        if ($servedRev !== null) {
+            // CAS path: the view was built from a read of this row, so the
+            // write must land strictly ahead of the rev that read saw. Zero
+            // affected rows means a newer durable write exists (or the row
+            // was deleted since — re-inserting from a stale base would
+            // resurrect exactly the state a delete retired, so the CAS
+            // deliberately does not insert on absence); either way the stale
+            // view must NOT be written, and per the controller's durability
+            // law the loss surfaces loudly rather than silently reverting.
+            $newRev = $servedRev + 1;
+            /** @var mixed $affected */
+            $affected = $db->query(
+                "UPDATE syncplay_snapshots SET
+                    group_name = ?, member_count = ?, has_password = ?,
+                    current_media_id = ?, is_playing = ?, playback_position = ?,
+                    playback_state = ?, serialized_state = ?, updated_at = ?, rev = ?
+                 WHERE group_id = ? AND rev < ?",
+                [
+                    $groupName,
+                    $memberCount,
+                    $hasPassword,
+                    $currentMediaId,
+                    $isPlaying,
+                    $playbackPosition,
+                    $playbackState,
+                    $serializedState,
+                    $updatedAt,
+                    $newRev,
+                    $groupId,
+                    $newRev,
+                ]
+            );
+
+            // Normalize defensively: workerman's UPDATE arm returns the
+            // affected-row int, but a non-numeric answer is treated as LOST
+            // (fail-closed — an unverifiable write is never claimed as won).
+            $updated = is_numeric($affected) ? (int) $affected : 0;
+
+            if ($updated < 1) {
+                throw new \RuntimeException(
+                    'SyncPlay snapshot publish lost its CAS for group ' . $groupId
+                    . ' — a newer durable write (or a delete) advanced the row past rev '
+                    . $servedRev . '; the stale view was not written [auth-007]'
+                );
+            }
+
+            $this->servedRev[$groupId] = $newRev;
+
+            return;
+        }
+
+        // Always-win path (no provenance read in this process): the WS
+        // authority, or a REST create for a brand-new id. The duplicate arm
+        // still bumps rev monotonically (table-qualified `syncplay_snapshots.rev + 1`
+        // — under the `AS new_row` alias an unqualified ref is ambiguous) so a
+        // later CAS reader sees every durable write counted; a fresh row enters at 1.
         $db->query(
             UpsertSyntax::adapt("INSERT INTO syncplay_snapshots
                 (group_id, group_name, member_count, has_password, current_media_id,
-                 is_playing, playback_position, playback_state, serialized_state, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 is_playing, playback_position, playback_state, serialized_state, updated_at, rev)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
               AS new_row
              ON DUPLICATE KEY UPDATE
                 group_name = new_row.group_name,
@@ -97,7 +191,8 @@ class SyncPlaySnapshotService
                 playback_position = new_row.playback_position,
                 playback_state = new_row.playback_state,
                 serialized_state = new_row.serialized_state,
-                updated_at = new_row.updated_at"),
+                updated_at = new_row.updated_at,
+                rev = syncplay_snapshots.rev + 1"),
             [
                 $groupId,
                 $groupName,
@@ -125,6 +220,10 @@ class SyncPlaySnapshotService
     {
         $db = $this->getDb();
         $db->query("DELETE FROM syncplay_snapshots WHERE group_id = ?", [$groupId]);
+        // The row generation is gone: drop its provenance stamp so a later
+        // publish for a RE-CREATED id carries no stale base (it re-hydrates
+        // through a fresh read, or creates always-win at rev 1 again).
+        unset($this->servedRev[$groupId]);
     }
 
     /**
@@ -233,7 +332,7 @@ class SyncPlaySnapshotService
 
         /** @var array<array<string, mixed>> $rows */
         $rows = $db->query(
-            "SELECT serialized_state FROM syncplay_snapshots WHERE group_id = ?",
+            "SELECT serialized_state, rev FROM syncplay_snapshots WHERE group_id = ?",
             [$groupId]
         );
 
@@ -243,6 +342,7 @@ class SyncPlaySnapshotService
 
         /** @var array<string, mixed> $firstRow */
         $firstRow = $rows[0];
+        $this->stampServedRev($groupId, $firstRow);
         $serialized = $firstRow['serialized_state'] ?? null;
         if (!is_string($serialized)) {
             return null;
@@ -277,7 +377,7 @@ class SyncPlaySnapshotService
 
         /** @var array<array<string, mixed>> $rows */
         $rows = $db->query(
-            "SELECT serialized_state FROM syncplay_snapshots WHERE group_id = ?",
+            "SELECT serialized_state, rev FROM syncplay_snapshots WHERE group_id = ?",
             [$groupId]
         );
 
@@ -287,6 +387,7 @@ class SyncPlaySnapshotService
 
         /** @var array<string, mixed> $firstRow */
         $firstRow = $rows[0];
+        $this->stampServedRev($groupId, $firstRow);
         $serialized = $firstRow['serialized_state'] ?? null;
         if (!is_string($serialized)) {
             return null;
@@ -360,6 +461,24 @@ class SyncPlaySnapshotService
             'created_at' => is_numeric($updatedAt) ? (int) $updatedAt : 0,
             'last_activity_at' => is_numeric($updatedAt) ? (int) $updatedAt : 0,
         ];
+    }
+
+    /**
+     * Record the rev a row-read served, for the CAS arm of publishGroup().
+     *
+     * Silent on absent/non-numeric rev (a store predating migration 130, or
+     * a mocked read): without a number to order against, the next publish
+     * for the group takes the always-win path rather than guessing a base —
+     * which is exactly the pre-auth-007 behavior, so nothing regresses.
+     *
+     * @param array<string, mixed> $row
+     */
+    private function stampServedRev(string $groupId, array $row): void
+    {
+        $rev = $row['rev'] ?? null;
+        if (is_numeric($rev)) {
+            $this->servedRev[$groupId] = (int) $rev;
+        }
     }
 
     /**

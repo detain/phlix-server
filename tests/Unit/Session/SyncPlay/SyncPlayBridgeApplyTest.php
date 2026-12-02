@@ -15,8 +15,10 @@ use PHPUnit\Framework\TestCase;
 use Phlix\Session\SyncPlay\GroupState;
 use Phlix\Session\SyncPlay\SyncPlayBridge;
 use Phlix\Session\SyncPlay\SyncPlayManager;
+use Phlix\Session\SyncPlay\SyncPlaySnapshotService;
 use Phlix\Server\WebSocket\ConnectionPool;
 use Phlix\Tests\Unit\Server\WebSocket\TestConnection;
+use Workerman\MySQL\Connection;
 
 /**
  * S445 — the WS-side APPLY semantics of the write-through bridge, on two real
@@ -323,5 +325,180 @@ final class SyncPlayBridgeApplyTest extends TestCase
         $state = $ws->getGroupState('sp_ghost_host');
         $this->assertNotNull($state);
         $this->assertSame('u1', $state['host_id'], 'a ghost host claim collapses to the oldest-member election');
+    }
+
+    // =================================================================
+    // auth-007 — the durable snapshot publish is a CAS on a monotonic rev.
+    // The inbound bridge law (issued_at_ms staleness gate on the envelope)
+    // is untouched by this step; these pins cover (a) the apply path's
+    // tolerance of an ADDITIVE unknown key inside the group blob (which is
+    // how a rev may ride the internal frame in a later leg without a
+    // bridge-version bump) and (b) the service-side CAS arms against a
+    // scripted connection — the real-store legs live in
+    // tests/Integration/Session/SyncPlay/SyncPlaySnapshotRevCasRealDbTest.
+    // =================================================================
+
+    public function testAnAdditiveUnknownKeyInTheUpsertBlobIsToleratedAndDropped(): void
+    {
+        $plain = $this->serializedGroup('sp_addkey');
+        $withRev = $plain;
+        $withRev['rev'] = 7; // internal revision token — additive payload key
+
+        $ws = new SyncPlayManager();
+        $this->assertTrue($ws->applyBridgeFrame($this->upsertFrame($withRev, 100)));
+
+        // Same blob WITHOUT the extra key through a second worker: the two
+        // installed states must be byte-identical — the rev neither lands nor
+        // perturbs anything (deserialize reads explicit keys only).
+        $control = new SyncPlayManager();
+        $this->assertTrue($control->applyBridgeFrame($this->upsertFrame($plain, 100)));
+        $this->assertSame(
+            $control->getGroupState('sp_addkey'),
+            $ws->getGroupState('sp_addkey'),
+            'an additive blob key must not alter the installed state'
+        );
+
+        // And the round-trip pin the service relies on: re-serializing a blob
+        // that carried a rev emits the canonical 15-key shape — no rev.
+        $this->assertSame($plain, GroupState::deserialize($withRev)->serialize());
+    }
+
+    public function testPublishFromAStaleReadThrowsAndWritesNothingElse(): void
+    {
+        $service = new SyncPlaySnapshotService();
+        $group = GroupState::deserialize($this->serializedGroup('sp_cas', 'Room'));
+
+        /** @var list<array{0: string, 1: mixed}> $seen */
+        $seen = [];
+        $db = $this->mockSnapshotDb($seen, [
+            [['serialized_state' => json_encode($group->serialize(), JSON_THROW_ON_ERROR), 'rev' => 1]], // the read
+            0, // the guarded UPDATE: zero rows = a newer write exists
+        ]);
+        $this->injectConnection($service, $db);
+
+        $this->assertNotNull($service->loadSerialized('sp_cas'));
+
+        try {
+            $service->publishGroup($group);
+            $this->fail('a publish built from a superseded read must throw, not silently revert the newer row');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('sp_cas', $e->getMessage());
+            $this->assertStringContainsString('auth-007', $e->getMessage());
+        }
+
+        // Exactly the read + one guarded UPDATE — the loss path must not fall
+        // back to the blind upsert (that would be the very clobber we cure).
+        $this->assertCount(2, $seen);
+        $this->assertStringContainsString('SELECT serialized_state, rev FROM syncplay_snapshots', $seen[0][0]);
+        $this->assertStringStartsWith('UPDATE syncplay_snapshots SET', $seen[1][0]);
+        $this->assertStringContainsString('WHERE group_id = ? AND rev < ?', $seen[1][0]);
+    }
+
+    public function testPublishFromAFreshReadWinsTheCasAndAdvancesTheStamp(): void
+    {
+        $service = new SyncPlaySnapshotService();
+        $group = GroupState::deserialize($this->serializedGroup('sp_cas', 'Room'));
+
+        /** @var list<array{0: string, 1: mixed}> $seen */
+        $seen = [];
+        $db = $this->mockSnapshotDb($seen, [
+            [['serialized_state' => json_encode($group->serialize(), JSON_THROW_ON_ERROR), 'rev' => 1]], // the read
+            1, // CAS win
+            1, // second CAS win (the stamp must have advanced)
+        ]);
+        $this->injectConnection($service, $db);
+
+        $this->assertNotNull($service->loadSerialized('sp_cas'));
+
+        $service->publishGroup($group);
+        $service->publishGroup($group);
+
+        // Publish #1: base rev 1 → writes rev 2 and gates with `rev < 2`.
+        $this->assertStringStartsWith('UPDATE syncplay_snapshots SET', $seen[1][0]);
+        /** @var list<int|string> $p1 */
+        $p1 = $seen[1][1];
+        $this->assertSame(2, $p1[9], 'the SET rev param must be the read rev + 1');
+        $this->assertSame('sp_cas', $p1[10]);
+        $this->assertSame(2, $p1[11], 'the WHERE gate must reject any row at or past the new rev');
+
+        // Publish #2 without an intervening read: the successful stamp moved
+        // to 2, so this CAS must carry rev 3 — the sequence advances through
+        // a single reader without ever re-using a consumed rev.
+        /** @var list<int|string> $p2 */
+        $p2 = $seen[2][1];
+        $this->assertSame(3, $p2[9]);
+        $this->assertSame(3, $p2[11]);
+    }
+
+    public function testPublishWithoutAProvenanceReadTakesTheAlwaysWinUpsert(): void
+    {
+        $service = new SyncPlaySnapshotService();
+        $group = GroupState::deserialize($this->serializedGroup('sp_fresh', 'New Room'));
+
+        /** @var list<array{0: string, 1: mixed}> $seen */
+        $seen = [];
+        $db = $this->mockSnapshotDb($seen, [1]);
+        $this->injectConnection($service, $db);
+
+        $service->publishGroup($group);
+
+        // One statement, the upsert arm, fresh rows entering at rev 1 and the
+        // duplicate arm bumping monotonically — the WS authority's always-win
+        // posture (it never reads the store, so it never gets gated).
+        $this->assertCount(1, $seen);
+        $this->assertStringContainsString('INSERT INTO syncplay_snapshots', $seen[0][0]);
+        $this->assertStringContainsString('updated_at, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)', $seen[0][0]);
+        $this->assertStringContainsString('rev = syncplay_snapshots.rev + 1', $seen[0][0]);
+        $this->assertStringContainsString('ON DUPLICATE KEY UPDATE', $seen[0][0]);
+    }
+
+    public function testGroupStateNeverLeaksRevToTheWireShape(): void
+    {
+        $service = new SyncPlaySnapshotService();
+        $group = GroupState::deserialize($this->serializedGroup('sp_shape', 'Shape'));
+
+        /** @var list<array{0: string, 1: mixed}> $seen */
+        $seen = [];
+        $db = $this->mockSnapshotDb($seen, [
+            [['serialized_state' => json_encode($group->serialize(), JSON_THROW_ON_ERROR), 'rev' => 9]],
+        ]);
+        $this->injectConnection($service, $db);
+
+        $served = $service->getGroupState('sp_shape');
+        $this->assertNotNull($served);
+        $this->assertArrayNotHasKey(
+            'rev',
+            $served,
+            'the rev column is internal to the durable store — the REST wire shape is unchanged'
+        );
+        $this->assertSame($group->getState(), $served);
+    }
+
+    /**
+     * @param list<mixed> $returns scripted query() results, in call order
+     * @param list<array{0: string, 1: mixed}> $seen captures [sql, params] per call
+     */
+    private function mockSnapshotDb(array &$seen, array $returns): Connection
+    {
+        $i = 0;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            /** @param mixed $params */
+            static function ($sql = '', $params = null) use (&$seen, &$i, $returns) {
+                $seen[] = [(string) preg_replace('/\s+/', ' ', trim((string) $sql)), $params];
+                $result = $returns[$i] ?? null;
+                $i++;
+
+                return $result;
+            }
+        );
+
+        return $db;
+    }
+
+    private function injectConnection(SyncPlaySnapshotService $service, Connection $db): void
+    {
+        $prop = new \ReflectionProperty(SyncPlaySnapshotService::class, 'db');
+        $prop->setValue($service, $db);
     }
 }

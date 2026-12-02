@@ -298,6 +298,64 @@ final class BoundedTest extends TestCase
     }
 
     /**
+     * The wrap itself, observed: a BARE argv[0] that the child's PATH
+     * resolves must become a process-group leader (proc pid == pgid).
+     * STRIP CONVICTION (r2 MAJOR): with the pre-r2 is_executable-only gate,
+     * 'php' never "resolves" (is_executable does not PATH-search), the
+     * launch stays unwrapped, the child inherits the runner's group, and
+     * the pid/pgid equality below reddens.
+     */
+    public function testRunWrapsBarePathResolvedArgv0IntoItsOwnProcessGroup(): void
+    {
+        if (!is_executable('/usr/bin/setsid') && !is_executable('/bin/setsid')) {
+            self::markTestSkipped('the group-kill grammar requires util-linux setsid(1)');
+        }
+
+        $result = Bounded::run(
+            ['php', '-r', 'echo posix_getpid() . " " . posix_getpgid(posix_getpid());'],
+            null,
+            5,
+            1
+        );
+
+        self::assertNotNull($result);
+        self::assertFalse($result->timedOut);
+        self::assertSame(0, $result->exitCode);
+        self::assertSame(1, preg_match('/^(\d+) (\d+)$/', $result->stdout, $matches));
+
+        self::assertSame(
+            (int)$matches[1],
+            (int)$matches[2],
+            'a PATH-resolved bare command must be wrapped into its own process group'
+        );
+    }
+
+    /**
+     * The r2 MAJOR at production shape: bare-argv launches (the real
+     * ['du', '-sb', $dir] kind) must reach the group grammar, so a deadline
+     * kill reaps a backgrounded grandchild. STRIP CONVICTION: pre-r2 gate
+     * leaves 'sh' unwrapped, the direct TERM stops only the exec'd leader,
+     * and the /proc assertion on the grandchild reddens.
+     */
+    public function testRunDeadlineKillReapsTheWholeGroupForBareArgvCommand(): void
+    {
+        if (!is_executable('/usr/bin/setsid') && !is_executable('/bin/setsid')) {
+            self::markTestSkipped('the group-kill grammar requires util-linux setsid(1)');
+        }
+
+        $script = 'sleep 40 & echo grand=$!; exec sleep 40';
+        $start = hrtime(true);
+        $result = Bounded::run(['sh', '-c', $script], null, 2, 1);
+        $elapsedSec = (hrtime(true) - $start) / 1_000_000_000;
+
+        self::assertNotNull($result);
+        self::assertTrue($result->timedOut);
+        self::assertLessThan(8.0, $elapsedSec);
+        self::assertSame(1, preg_match('/grand=(\d+)/', $result->stdout, $matches));
+        $this->assertPidTreeGone((int)$matches[1]);
+    }
+
+    /**
      * Assert the pid is gone from /proc within a bounded grace — a tree kill
      * is confirmed against the live kernel view, never assumed.
      */

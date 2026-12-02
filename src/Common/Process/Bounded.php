@@ -93,6 +93,12 @@ final class Bounded
      * (platform-007: a wedged mysqldump on an admin HTTP route must never
      * park a Workerman worker; timedOut then reports honestly).
      *
+     * Today's migrated sites have NOT opted in yet: BackupManager's dumps
+     * still call with the default $timeoutSecs = 0 and keep the historical
+     * shape verbatim, so platform-007 stays an OPEN production item until a
+     * later step wires their deadlines (that wiring must pass timeoutSecs
+     * AND relies on the bare-name wrap resolution in groupWrapped below).
+     *
      * @param string|list<string> $command              argv array or shell line.
      * @param array<string,string>|null $env            FULL child environment when
      *                                                  non-null (null = inherit).
@@ -138,7 +144,7 @@ final class Bounded
         ];
 
         $pipes = [];
-        $launch = $timeoutSecs > 0 ? self::groupWrapped($command) : $command;
+        $launch = $timeoutSecs > 0 ? self::groupWrapped($command, $env) : $command;
         $process = proc_open($launch, $descriptors, $pipes, null, $env);
         if (!is_resource($process)) {
             return null;
@@ -261,7 +267,7 @@ final class Bounded
         ];
 
         $pipes = [];
-        $process = proc_open(self::groupWrapped($command), $descriptors, $pipes, null, $env);
+        $process = proc_open(self::groupWrapped($command, $env), $descriptors, $pipes, null, $env);
         if (!is_resource($process)) {
             return null;
         }
@@ -463,15 +469,9 @@ final class Bounded
             return null;
         }
 
-        $path = getenv('PATH');
-        if (is_string($path) && $path !== '') {
-            foreach (explode(PATH_SEPARATOR, $path) as $dir) {
-                $candidate = rtrim($dir, '/') . '/setsid';
-                if (is_executable($candidate)) {
-                    self::$setsidBinary = $candidate;
-                    return self::$setsidBinary;
-                }
-            }
+        self::$setsidBinary = self::resolveInPath('setsid', null);
+        if (self::$setsidBinary !== null) {
+            return self::$setsidBinary;
         }
 
         foreach (self::SETSID_CANDIDATES as $candidate) {
@@ -485,27 +485,84 @@ final class Bounded
     }
 
     /**
+     * execvp-style probe: where will THIS program resolve for the child?
+     * Bare names search the PATH the child itself would consult — the
+     * caller-supplied environment when one is passed (proc_open replaces the
+     * environment wholesale), else our own. PATH is deliberately the ONLY
+     * search path: the kernel would fall back to a default, but we never
+     * wrap on a guess. Answers the resolution as an executable path or null
+     * for "cannot run", the same question groupWrapped must ask before
+     * committing a launch to the group grammar.
+     *
+     * @param array<string,string>|null $env FULL child environment (null = inherit)
+     */
+    private static function resolveInPath(string $program, ?array $env): ?string
+    {
+        if ($env !== null) {
+            $path = $env['PATH'] ?? '';
+        } else {
+            $inherited = getenv('PATH');
+            $path = is_string($inherited) ? $inherited : '';
+        }
+
+        if ($path === '') {
+            return null;
+        }
+
+        foreach (explode(PATH_SEPARATOR, $path) as $dir) {
+            $candidate = rtrim($dir, '/') . '/' . $program;
+            if (is_executable($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Launch grammar for list-argv commands: prepend setsid(1), which execs
      * the real program IN PLACE (no fork) as a fresh process-group leader —
      * the proc pid IS the new pgid, and every grandchild the command spawns
-     * shares it, so the ladder's group signals reach the whole tree. Shell
-     * strings are NOT wrapped: an exec prefix would break their compound
-     * syntax, and they keep the historical direct-signal shape. An argv[0]
-     * that is not executable is NOT wrapped either, so a failed spawn stays
-     * observable as null (the caller contract) instead of setsid's 127.
+     * shares it, so the ladder's group signals reach the whole tree.
      *
-     * @param string|list<string> $command
+     * resolvability is judged execvp-faithfully: an argv[0] containing a
+     * slash must be an executable path, and a bare name must resolve on the
+     * PATH the CHILD will consult (the passed $env's PATH, else our own) —
+     * the same search proc_open performs when spawning. An unresolvable
+     * argv[0] is NOT wrapped so a failed spawn stays observable as null (the
+     * caller contract) instead of setsid's 127.
+     *
+     * Shell strings are NOT wrapped: that is a deliberate scope call, not a
+     * mechanical limit. Routing a string through the group grammar would
+     * mean restructuring it into a setsid-suffixed -c payload — different
+     * argv, potentially different quoting semantics — for today's string
+     * callers (single-exec trees: ffmpeg, fpcalc), where no grandchild
+     * hazard has been observed. Widening the grammar to strings is an
+     * S03/owner design row; they keep the historical direct-signal shape.
+     *
+     * @param string|list<string>         $command
+     * @param array<string,string>|null   $env FULL child environment (null = inherit)
      *
      * @return string|list<string>
      */
-    private static function groupWrapped(string|array $command): string|array
+    private static function groupWrapped(string|array $command, ?array $env = null): string|array
     {
         if (!is_array($command)) {
             return $command;
         }
 
         $program = $command[0] ?? null;
-        if (!is_string($program) || !is_executable($program)) {
+        if (!is_string($program)) {
+            return $command;
+        }
+
+        if (str_contains($program, '/')) {
+            $resolvable = is_executable($program);
+        } else {
+            $resolvable = self::resolveInPath($program, $env) !== null;
+        }
+
+        if (!$resolvable) {
             // An unresolvable argv[0] stays UNWRAPPED: proc_open's own spawn
             // failure must remain observable as null for the caller, not be
             // masked behind setsid's 127 report.

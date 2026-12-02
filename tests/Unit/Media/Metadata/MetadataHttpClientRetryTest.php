@@ -64,17 +64,35 @@ class MetadataHttpClientRetryTest extends TestCase
 
     private function maxRetries(): int
     {
-        return (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_MAX_RETRIES'))->getValue();
+        /** @var mixed $retries */
+        $retries = (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_MAX_RETRIES'))->getValue();
+        if (!is_int($retries)) {
+            $this->fail('RETRY_MAX_RETRIES must stay an int constant for the band pins');
+        }
+
+        return $retries;
     }
 
     private function baseDelayMs(): int
     {
-        return (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_BASE_DELAY_MS'))->getValue();
+        /** @var mixed $base */
+        $base = (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_BASE_DELAY_MS'))->getValue();
+        if (!is_int($base)) {
+            $this->fail('RETRY_BASE_DELAY_MS must stay an int constant for the band pins');
+        }
+
+        return $base;
     }
 
     private function maxDelayMs(): int
     {
-        return (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_MAX_DELAY_MS'))->getValue();
+        /** @var mixed $cap */
+        $cap = (new ReflectionClassConstant(MetadataHttpClient::class, 'RETRY_MAX_DELAY_MS'))->getValue();
+        if (!is_int($cap)) {
+            $this->fail('RETRY_MAX_DELAY_MS must stay an int constant for the band pins');
+        }
+
+        return $cap;
     }
 
     /**
@@ -102,11 +120,28 @@ class MetadataHttpClientRetryTest extends TestCase
     }
 
     /**
+     * json_encode for test fixtures, typed through the analyser: a string on
+     * success, a loud test failure otherwise — script literals then stay a
+     * clean list<array{0: int, 1: string}> without per-site casts.
+     *
+     * @param array<array-key, mixed> $payload
+     */
+    private function encodeJson(array $payload): string
+    {
+        $encoded = json_encode($payload);
+        if (!is_string($encoded)) {
+            $this->fail('fixture payload must encode to a JSON string');
+        }
+
+        return $encoded;
+    }
+
+    /**
      * @param int $which Attempt number for a distinguishable throttle body.
      */
     private function rateLimitBody(int $which): string
     {
-        return json_encode([
+        return $this->encodeJson([
             'status_code' => 8,
             'status_message' => 'Rate limit exceeded: attempt ' . $which,
         ]);
@@ -117,7 +152,7 @@ class MetadataHttpClientRetryTest extends TestCase
         $health = new ProviderHealthTracker();
         $sleeps = [];
         $client = $this->retryClient(
-            [[429, $this->rateLimitBody(1)], [200, json_encode(['results' => ['recovered']])]],
+            [[429, $this->rateLimitBody(1)], [200, $this->encodeJson(['results' => ['recovered']])]],
             $health,
             $sleeps
         );
@@ -146,7 +181,7 @@ class MetadataHttpClientRetryTest extends TestCase
         $health = new ProviderHealthTracker();
         $sleeps = [];
         $client = $this->retryClient(
-            [[503, 'upstream unavailable'], [200, json_encode(['ok' => true])]],
+            [[503, 'upstream unavailable'], [200, $this->encodeJson(['ok' => true])]],
             $health,
             $sleeps
         );
@@ -207,7 +242,7 @@ class MetadataHttpClientRetryTest extends TestCase
 
         $script = [];
         for ($i = 0; $i < $attempts; $i++) {
-            $script[] = [500, json_encode(['error' => 'boom ' . $i])];
+            $script[] = [500, $this->encodeJson(['error' => 'boom ' . $i])];
         }
         $client = $this->retryClient($script, $health, $sleeps);
 
@@ -242,7 +277,7 @@ class MetadataHttpClientRetryTest extends TestCase
     public function testBackoffDelayStaysInsideTheJitteredBandPerAttempt(): void
     {
         $sleeps = [];
-        $client = $this->retryClient([[200, json_encode(['results' => []])]], null, $sleeps);
+        $client = $this->retryClient([[200, $this->encodeJson(['results' => []])]], null, $sleeps);
 
         // Jitter is random, the band is a hard contract: every sample at each
         // attempt index must satisfy it, so the assertions bound ALL samples.
@@ -259,7 +294,7 @@ class MetadataHttpClientRetryTest extends TestCase
     public function testBackoffDelayIsCappedByMaxDelayMs(): void
     {
         $sleeps = [];
-        $client = $this->retryClient([[200, json_encode(['results' => []])]], null, $sleeps);
+        $client = $this->retryClient([[200, $this->encodeJson(['results' => []])]], null, $sleeps);
 
         // Well past where BASE * 2^attempt overtakes the cap: the delay floor
         // must sit AT the cap and the jittered ceiling at 2x it, proving the
@@ -280,7 +315,7 @@ class MetadataHttpClientRetryTest extends TestCase
         // 403 is deliberately adjacent to the retryable set: classification
         // knows it (Auth), the retry loop must never sleep on it.
         $client = $this->retryClient(
-            [[403, json_encode(['status_code' => 3, 'status_message' => 'unavailable'])], [200, '{}']],
+            [[403, $this->encodeJson(['status_code' => 3, 'status_message' => 'unavailable'])], [200, '{}']],
             null,
             $sleeps
         );
@@ -299,9 +334,9 @@ class MetadataHttpClientRetryTest extends TestCase
         $sleeps = [];
         $client = $this->retryClient(
             [
-                [500, json_encode(['error' => 'transient'])],
+                [500, $this->encodeJson(['error' => 'transient'])],
                 [429, $this->rateLimitBody(2)],
-                [200, json_encode(['results' => ['final']])],
+                [200, $this->encodeJson(['results' => ['final']])],
             ],
             $health,
             $sleeps
@@ -382,10 +417,13 @@ final class RecordingRetryHttpClient extends MetadataHttpClient
 
     protected function sleepBeforeRetry(float $delayMs): void
     {
-        // Read-alias, not bare append: the sink must be observed on
-        // every call and the analyser's read/write census stays honest.
-        $sink = &$this->sink;
+        // Read/copy/write-back, not a &-read alias: the property itself is
+        // bound to the caller's array by the constructor reference, so each
+        // write-back is observed on every call while the analyser's
+        // read/write census stays honest.
+        $sink = $this->sink;
         $sink[] = $delayMs;
+        $this->sink = $sink;
     }
 
     /** Direct probe of the documented backoff schedule, without a loop. */

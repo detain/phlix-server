@@ -196,8 +196,8 @@ class MetadataHttpClientStatusTest extends TestCase
         // third call — an accidental retry of a non-retryable status — would
         // exhaust the script and fail loudly instead of quietly repeating.
         $client = $this->clientRunningScript([
-            [401, json_encode(['status_code' => 7])],
-            [401, json_encode(['status_code' => 7])],
+            [401, $this->encodeJson(['status_code' => 7])],
+            [401, $this->encodeJson(['status_code' => 7])],
         ], $health);
 
         $client->getResult('/search/movie', ['query' => 'a']);
@@ -275,12 +275,41 @@ class MetadataHttpClientStatusTest extends TestCase
 
     private function byteBudget(): int
     {
-        return (new ReflectionClassConstant(MetadataHttpClient::class, 'CACHE_BYTE_BUDGET'))->getValue();
+        /** @var mixed $budget */
+        $budget = (new ReflectionClassConstant(MetadataHttpClient::class, 'CACHE_BYTE_BUDGET'))->getValue();
+        if (!is_int($budget)) {
+            $this->fail('CACHE_BYTE_BUDGET must stay an int constant for the budget pins');
+        }
+
+        return $budget;
     }
 
     private function cacheMax(): int
     {
-        return (new ReflectionClassConstant(MetadataHttpClient::class, 'CACHE_MAX'))->getValue();
+        /** @var mixed $max */
+        $max = (new ReflectionClassConstant(MetadataHttpClient::class, 'CACHE_MAX'))->getValue();
+        if (!is_int($max)) {
+            $this->fail('CACHE_MAX must stay an int constant for the LRU pins');
+        }
+
+        return $max;
+    }
+
+    /**
+     * json_encode for test fixtures, typed through the analyser: a string on
+     * success, a loud test failure otherwise — queue literals then stay a
+     * clean list<string> without per-site casts.
+     *
+     * @param array<array-key, mixed> $payload
+     */
+    private function encodeJson(array $payload): string
+    {
+        $encoded = json_encode($payload);
+        if (!is_string($encoded)) {
+            $this->fail('fixture payload must encode to a JSON string');
+        }
+
+        return $encoded;
     }
 
     /**
@@ -293,7 +322,7 @@ class MetadataHttpClientStatusTest extends TestCase
 
     public function testStoredEntryTracksItsApproximateSerializedBytes(): void
     {
-        $client = $this->clientReturningQueue([json_encode(['ok' => true])]);
+        $client = $this->clientReturningQueue([$this->encodeJson(['ok' => true])]);
 
         $this->assertSame(['ok' => true], $client->get('/search/movie', ['query' => 'bytes']));
 
@@ -314,7 +343,7 @@ class MetadataHttpClientStatusTest extends TestCase
         $this->assertLessThanOrEqual(32 * 1024 * 1024, $budget);
 
         $blob = str_repeat('a', 13 * 1024 * 1024);
-        $body = json_encode(['blob' => $blob]);
+        $body = $this->encodeJson(['blob' => $blob]);
         $oneBytes = strlen(serialize(['blob' => $blob]));
         $this->assertLessThanOrEqual($budget, $oneBytes, 'one provider-sized blob must fit the budget');
         $this->assertGreaterThan($budget, 2 * $oneBytes, 'two blobs must overrun the budget');
@@ -343,9 +372,9 @@ class MetadataHttpClientStatusTest extends TestCase
     {
         $budget = $this->byteBudget();
         $blob = str_repeat('a', 13 * 1024 * 1024);
-        $bigBody = json_encode(['blob' => $blob]);
+        $bigBody = $this->encodeJson(['blob' => $blob]);
 
-        $client = $this->clientReturningQueue([$bigBody, json_encode(['v' => 2]), $bigBody]);
+        $client = $this->clientReturningQueue([$bigBody, $this->encodeJson(['v' => 2]), $bigBody]);
 
         // x1: a large fresh entry (LRU-oldest). x2: a small entry that will be
         // expired in place — deliberately NOT the oldest, so its disappearance
@@ -387,7 +416,7 @@ class MetadataHttpClientStatusTest extends TestCase
 
         $bodies = [];
         for ($i = 0; $i <= $max; $i++) {
-            $bodies[] = json_encode(['i' => $i]);
+            $bodies[] = $this->encodeJson(['i' => $i]);
         }
         $client = $this->clientReturningQueue($bodies);
 
@@ -443,11 +472,14 @@ class MetadataHttpClientStatusTest extends TestCase
 
             protected function requestCurl(string $url, array $headers): ResponseInterface
             {
-                // Read-alias, not bare append: the sink property must be observed
-                // on every call, matching the array_shift style of the queue fake
-                // above, and keeping the static analyser's read/write census honest.
-                $sink = &$this->sink;
+                // Read/copy/write-back, not a &-read alias: the property is
+                // bound to the caller's array by the constructor reference,
+                // so every write-back is observed on every call, matching
+                // the array_shift style of the queue fake above, and keeping
+                // the static analyser's read/write census honest.
+                $sink = $this->sink;
                 $sink[] = ['url' => $url, 'headers' => $headers];
+                $this->sink = $sink;
 
                 return new Response(200, [], '{"results":[]}');
             }

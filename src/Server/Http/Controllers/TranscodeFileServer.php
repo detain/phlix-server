@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Controllers;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Time\HttpDate;
 use Phlix\Common\Uuid;
 use Phlix\Media\Library\RatingGate;
@@ -107,14 +109,15 @@ trait TranscodeFileServer
             // be the job dir itself or live under it; anything else (including a
             // dangling link realpath cannot resolve) answers the same ordinary
             // missing-file 404 — no new oracle, no new wire code — with the
-            // escape detail left in the error log for the operator.
+            // escape detail left in the structured HTTP-channel log for the
+            // operator (S-http-17: LoggerFactory replaces the bare error_log call).
             $real = realpath($path);
             $escapesJobDir = $real === false
                 || ($real !== $resolved && !str_starts_with($real, $resolved . DIRECTORY_SEPARATOR));
             if ($escapesJobDir) {
-                error_log(
-                    'streaming: transcode file refused (resolves outside its job dir): '
-                    . $path . ' -> ' . ($real === false ? 'unresolvable' : $real)
+                LoggerFactory::get(LogChannels::HTTP)->error(
+                    'streaming: transcode file refused (resolves outside its job dir)',
+                    ['path' => $path, 'resolved' => $real === false ? 'unresolvable' : $real]
                 );
                 return (new Response())->status(404)->json(['error' => 'Segment not found']);
             }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Server\Http\Controllers;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Streaming\HlsStreamer;
 use Phlix\Media\Streaming\QualitySelector;
 use Phlix\Media\Transcoding\SegmentBusyException;
@@ -26,8 +27,9 @@ class HlsControllerTest extends TestCase
     private string $segmentDir;
     private HlsStreamer $streamer;
 
-    /** Captured destination of error_log() for the disclosure-law pins. */
+    /** Captured destination of the structured HTTP-channel log for the disclosure-law pins. */
     private ?string $logFile = null;
+    private ?string $logDir = null;
 
     protected function setUp(): void
     {
@@ -38,12 +40,47 @@ class HlsControllerTest extends TestCase
 
     protected function tearDown(): void
     {
-        ini_restore('error_log');
-        if ($this->logFile !== null && is_file($this->logFile)) {
-            @unlink($this->logFile);
+        LoggerFactory::reset();
+        if ($this->logDir !== null) {
+            foreach (glob($this->logDir . '/*') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($this->logDir);
         }
+        $this->logDir = null;
         $this->logFile = null;
         $this->rrmdir($this->segmentDir);
+    }
+
+    /**
+     * S-http-17 harness: the refusal disclosure line moved from the bare
+     * error_log call to LoggerFactory::get(LogChannels::HTTP), so the capture
+     * points the shared factory at a scratch stream handler (same temp
+     * logger.php shape as AdminSettingsControllerErrorEnvelopeTest) and
+     * returns the log path.
+     */
+    private function captureHttpLog(): string
+    {
+        $this->logDir = sys_get_temp_dir() . '/phlix-hls17-log-' . uniqid('', true);
+        mkdir($this->logDir, 0775, true);
+        $this->logFile = $this->logDir . '/http.log';
+        file_put_contents(
+            $this->logDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($this->logFile, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($this->logDir . '/logger.php');
+
+        return $this->logFile;
     }
 
     private function controller(?TranscodeManager $manager = null): HlsController
@@ -300,10 +337,11 @@ class HlsControllerTest extends TestCase
 
     public function testSegmentCommandBuildRefusalErrorLogsJobIdOnly(): void
     {
-        // Operator disclosure law: exactly one error_log line naming the JOB id;
-        // the persisted param VALUES (and even the param-name prose of the
-        // exception message) never enter it — FfmpegRunner::argvParam() already
-        // logged the offending slot name to the transcoding channel itself.
+        // Operator disclosure law: exactly one HTTP-channel error line naming
+        // the JOB id; the persisted param VALUES (and even the param-name prose
+        // of the exception message) never enter it — FfmpegRunner::argvParam()
+        // already logged the offending slot name to the transcoding channel
+        // itself (S-http-17: captured through LoggerFactory, not error_log).
         $manager = $this->createMock(TranscodeManager::class);
         $manager->method('ensureSegment')
             ->willThrowException(new \InvalidArgumentException(
@@ -311,9 +349,7 @@ class HlsControllerTest extends TestCase
                 . ' refusing to build the command'
             ));
 
-        $logFile = (string) tempnam(sys_get_temp_dir(), 'phlix-hls03-log-');
-        $this->logFile = $logFile;
-        ini_set('error_log', $logFile);
+        $logFile = $this->captureHttpLog();
 
         $res = $this->controller($manager)->serveFile(
             new Request(),

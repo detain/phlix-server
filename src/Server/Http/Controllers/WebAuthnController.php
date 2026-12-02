@@ -17,6 +17,8 @@ use Phlix\Auth\AccountInactiveException;
 use Phlix\Auth\PasswordChangeRequiredException;
 use Phlix\Auth\RateLimitException;
 use Phlix\Auth\WebAuthn\WebAuthnManager;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\RateLimit\RateLimiterInterface;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -50,14 +52,20 @@ final class WebAuthnController
     /**
      * Render a ceremony failure: status + bare {error} envelope keep their
      * historical shapes byte-identically (auth-adjacent contract law); only
-     * the message VALUE changes, and the detail moves to the error log.
+     * the message VALUE changes, and the detail moves to the structured
+     * HTTP-channel log (S-http-17: LoggerFactory replaces the bare
+     * error_log call so the diagnostic carries channel/level/context like
+     * every other request-path line).
      */
     private static function ceremonyFailure(
         int $status,
         string $phase,
         \InvalidArgumentException $e
     ): Response {
-        error_log('webauthn: ' . $phase . ' failed: ' . $e->getMessage());
+        LoggerFactory::get(LogChannels::HTTP)->error(
+            'webauthn: ' . $phase . ' failed',
+            ['exception' => $e::class, 'message' => $e->getMessage()]
+        );
 
         return (new Response())->status($status)->json([
             'error' => self::FAILURE_COPY[$phase],

@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Controllers;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Media\Library\RatingGate;
@@ -218,8 +220,14 @@ class HlsController
                 // than fatal, and the operator learns the job id below. The
                 // exception message is deliberately NOT forwarded — it names
                 // the rejected param slot; the disclosure line carries the
-                // job id only, never persisted param values.
-                error_log('hls: segment command build refused for job ' . $jobId . '; repair or re-mint the job row');
+                // job id only, never persisted param values. S-http-17:
+                // LoggerFactory::HTTP replaces the bare error_log call, per the
+                // ExtrasController::logAndFail() request-path idiom.
+                LoggerFactory::get(LogChannels::HTTP)->error(
+                    'hls: segment command build refused for job ' . $jobId
+                    . '; repair or re-mint the job row',
+                    ['exception' => $e::class]
+                );
                 return (new Response())
                     ->status(503)
                     ->header('Retry-After', '2')

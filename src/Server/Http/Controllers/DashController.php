@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Controllers;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Media\Transcoding\SegmentBusyException;
 use Phlix\Media\Transcoding\SegmentCacheFullException;
@@ -182,9 +184,16 @@ class DashController
                 // throw; the IAE must not escape into a per-segment 500 storm
                 // on DASH clients. Same transient envelope (503 + Retry-After,
                 // 063c59b6 precedent, no new wire code), same disclosure law:
-                // the error_log names the job id only, never the rejected
-                // param slot prose carried by the exception message.
-                error_log('dash: segment command build refused for job ' . $jobId . '; repair or re-mint the job row');
+                // the structured log line names the job id (and the exception
+                // class) only — never the rejected param slot prose carried by
+                // the exception message. S-http-17: LoggerFactory::HTTP
+                // replaces the bare error_log call, per the ExtrasController
+                // ::logAndFail() request-path idiom.
+                LoggerFactory::get(LogChannels::HTTP)->error(
+                    'dash: segment command build refused for job ' . $jobId
+                    . '; repair or re-mint the job row',
+                    ['exception' => $e::class]
+                );
                 return (new Response())
                     ->status(503)
                     ->header('Retry-After', '2')

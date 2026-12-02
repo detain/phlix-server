@@ -13,6 +13,8 @@ namespace Phlix\Server\Http\FastPath;
 
 use Phlix\Auth\SignedUrl;
 use Phlix\Auth\UserProfileManager;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Time\HttpDate;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
@@ -1143,7 +1145,13 @@ final class PreRouterFastPaths
             $gate = $this->container()->get(RatingGate::class);
             return $gate instanceof RatingGate ? $gate : null;
         } catch (Throwable $e) {
-            error_log('stream: parental RatingGate unavailable; direct play runs ungated: ' . $e->getMessage());
+            // S-http-17: LoggerFactory::HTTP replaces the bare error_log call —
+            // the failure stays as visible as before (M9), now with channel/
+            // level/context structure like every other request-path line.
+            LoggerFactory::get(LogChannels::HTTP)->error(
+                'stream: parental RatingGate unavailable; direct play runs ungated',
+                ['exception' => $e::class, 'message' => $e->getMessage()]
+            );
             return null;
         }
     }

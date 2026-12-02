@@ -10,6 +10,8 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Controllers;
 
 use Phlix\Auth\UserRepository;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\MarkerService;
 use Phlix\Media\MarkerType;
@@ -93,7 +95,13 @@ final readonly class MediaMarkerController
             // minted where a wire contract exists) and logs the real cause.
             $decoded = Json::decodeInbound($request->rawBody);
         } catch (\JsonException $e) {
-            error_log('[media-markers] request body exceeded the shared parse-depth ceiling: ' . $e->getMessage());
+            // S-http-17: the cause rides the structured HTTP-channel log
+            // (warning — a client-side bad body, not a server fault), per the
+            // ExtrasController::logAndFail() request-path idiom.
+            LoggerFactory::get(LogChannels::HTTP)->warning(
+                'media-markers: request body exceeded the shared parse-depth ceiling',
+                ['exception' => $e::class, 'message' => $e->getMessage()]
+            );
             $decoded = null;
         }
         if (!is_array($decoded)) {

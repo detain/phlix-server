@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Auth\WebAuthn;
 
 use Phlix\Auth\AuthManager;
 use Phlix\Auth\WebAuthn\WebAuthnManager;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Controllers\WebAuthnController;
 use Phlix\Server\Http\Request;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -42,6 +43,7 @@ final class WebAuthnControllerFailureCopyTest extends TestCase
     private WebAuthnController $controller;
 
     private ?string $logFile = null;
+    private ?string $logDir = null;
 
     protected function setUp(): void
     {
@@ -52,12 +54,46 @@ final class WebAuthnControllerFailureCopyTest extends TestCase
 
     protected function tearDown(): void
     {
-        ini_restore('error_log');
-        if ($this->logFile !== null && is_file($this->logFile)) {
-            @unlink($this->logFile);
+        LoggerFactory::reset();
+        if ($this->logDir !== null) {
+            foreach (glob($this->logDir . '/*') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($this->logDir);
         }
-
+        $this->logDir = null;
         $this->logFile = null;
+    }
+
+    /**
+     * S-http-17 harness: the ceremony-failure disclosure line moved from the
+     * bare error_log call to LoggerFactory::get(LogChannels::HTTP), so the
+     * capture points the shared factory at a scratch stream handler (same
+     * temp logger.php shape as AdminSettingsControllerErrorEnvelopeTest) and
+     * returns the log path.
+     */
+    private function captureHttpLog(): string
+    {
+        $this->logDir = sys_get_temp_dir() . '/phlix-wa17-log-' . uniqid('', true);
+        mkdir($this->logDir, 0775, true);
+        $this->logFile = $this->logDir . '/http.log';
+        file_put_contents(
+            $this->logDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($this->logFile, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($this->logDir . '/logger.php');
+
+        return $this->logFile;
     }
 
     public function testStartRegistrationFailureRendersGenericCopyNotJargon(): void
@@ -147,13 +183,13 @@ final class WebAuthnControllerFailureCopyTest extends TestCase
     }
 
     /**
-     * The raw diagnostic must still reach the operator: the arms error_log the
-     * manager's message. Captured by pointing error_log() at a scratch file.
+     * The raw diagnostic must still reach the operator: the arms log the
+     * manager's message through the structured HTTP channel. Captured by
+     * pointing LoggerFactory at a scratch file.
      */
     public function testRawDetailIsSentToTheErrorLog(): void
     {
-        $this->logFile = (string) tempnam(sys_get_temp_dir(), 'phlix-wa06-log-');
-        ini_set('error_log', $this->logFile);
+        $logFile = $this->captureHttpLog();
 
         $request = new Request();
         $request->userId = 'user-123';
@@ -165,7 +201,7 @@ final class WebAuthnControllerFailureCopyTest extends TestCase
 
         $this->controller->startRegistration($request, []);
 
-        $log = (string) file_get_contents((string) $this->logFile);
+        $log = (string) file_get_contents($logFile);
         self::assertStringContainsString(self::JARGON, $log);
         self::assertStringContainsString('webauthn:', $log);
     }

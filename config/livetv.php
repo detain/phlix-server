@@ -127,19 +127,30 @@ return [
         'playlist_cache_ttl_secs' => 300,
 
         /**
-         * Strict stream policy: in addition to the default http(s) scheme jail
-         * and loopback/link-local literal-host denial, require that every
-         * playlist/stream host RESOLVES (blocking DNS, at parse/tune time) to
-         * public-only addresses, rejecting RFC1918/tailnet targets unless
-         * allowlisted via PHLIX_SSRF_ALLOW_CIDRS.
+         * Strict stream policy (SHIPPED TRUE): in addition to the always-on
+         * http(s) scheme jail and loopback/link-local literal-host denial,
+         * require that every playlist/stream host RESOLVES (blocking DNS, at
+         * parse/tune time) to public-only addresses, rejecting RFC1918/tailnet
+         * targets unless allowlisted via PHLIX_SSRF_ALLOW_CIDRS.
          *
-         * Leave false when the operator intentionally runs a private/LAN IPTV
-         * server (the common self-hosted case); set true on hosts that must
-         * never dial any private address. See StreamUrlGuard's policy docblock.
+         * Why strict is the default: M3U playlist content is third-party and
+         * rotating, and a hostname that resolved benignly at parse time can
+         * DNS-REBIND to loopback/link-local or the cloud-metadata endpoint by
+         * the moment the URL is dialed. The lenient posture performs no
+         * resolution at all, so it can never see that jump; resolving and
+         * vetting the address closes the rebinding window. The cost is one
+         * blocking DNS lookup per parse/tune — the tuner entry points are
+         * already off the media-serving hot path (SsrfGuard placement law).
          *
-         * @default false
+         * Set false ONLY to deliberately opt back into the rebind tolerance —
+         * e.g. an operator who intentionally runs a private/LAN IPTV server
+         * and prefers lenient mode over allowlisting; or keep strict and name
+         * the private ranges via PHLIX_SSRF_ALLOW_CIDRS. See StreamUrlGuard's
+         * policy docblock.
+         *
+         * @default true
          */
-        'strict_stream_policy' => false,
+        'strict_stream_policy' => true,
     ],
 
     /**

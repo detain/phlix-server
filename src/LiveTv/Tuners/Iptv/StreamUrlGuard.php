@@ -23,7 +23,7 @@ use Phlix\Common\Net\SsrfGuard;
  * a file-read exfiltration into the DVR and an unchecked literal
  * `http://169.254.169.254/...` becomes an SSRF tunnel into cloud metadata.
  *
- * ## The policy (default mode)
+ * ## The always-on jail (applied in EVERY posture)
  *
  * 1. **Scheme jail:** only `http` and `https` may ever be tuned. Everything
  *    else (`file://`, `gopher://`, `udp://`, …) is rejected at parse time AND
@@ -33,22 +33,33 @@ use Phlix\Common\Net\SsrfGuard;
  *    link-local incl. the 169.254.169.254 metadata endpoint (169.254/16,
  *    fe80::/10) is refused — after collapsing IPv4-mapped/NAT64 IPv6 forms via
  *    {@see SsrfGuard::embeddedIpv4()} so `::ffff:127.0.0.1` cannot smuggle.
- * 3. **LAN stays legal:** RFC1918/tailnet IPTV servers behind a hostname (or a
- *    private literal) are deliberately NOT denied in default mode — operators
- *    intentionally run private IPTV servers on the LAN and the whole point of
- *    the module is watching them. The DNS-rebound/hostname-to-metadata hole
- *    this tolerance leaves open is closed by strict mode (below) and by
- *    running the deny-list on the resolved address rather than the literal.
  *
- * ## Strict mode (`$strict = true`)
+ * ## Lenient posture (`$strict = false`) — deliberate opt-down only
+ *
+ * 3. **LAN stays legal:** RFC1918/tailnet IPTV servers behind a hostname (or a
+ *    private literal) are NOT denied here. This is the explicit opt-down for
+ *    operators who intentionally run private IPTV servers on the LAN. It
+ *    tolerates the DNS-rebinding hole: a PUBLIC hostname that resolved
+ *    benignly at one moment can rebind to loopback/link-local/metadata the
+ *    next, and this posture performs no resolution, so it cannot see the jump.
+ *
+ * ## Strict posture (`$strict = true`) — THE SHIPPED POLICY DEFAULT
  *
  * Delegates the full {@see SsrfGuard::assertPublicUrl()} treatment — blocking
  * DNS resolution plus the complete private-range deny-list, overridable per
- * operator via `PHLIX_SSRF_ALLOW_CIDRS`. Enable it (`iptv.strict_stream_policy`
- * in config/livetv.php) on hosts where the server must never dial any private
- * address. Note the SsrfGuard placement law: strict mode performs a BLOCKING
- * DNS lookup, so it is only suitable where tunes happen off the media-serving
- * hot path (the tuner-driver entry points already are).
+ * operator via `PHLIX_SSRF_ALLOW_CIDRS`. This closes the rebind window above
+ * and is what the product ships: `iptv.strict_stream_policy` in
+ * config/livetv.php defaults to TRUE, so every playlist/stream host is
+ * resolved and vetted to a public-only address unless the operator
+ * deliberately opts down to the lenient posture. Note the SsrfGuard placement
+ * law: strict performs a BLOCKING DNS lookup, so it is only suitable where
+ * tunes happen off the media-serving hot path (the tuner-driver entry points
+ * already are).
+ *
+ * The guard API itself stays MODE-EXPLICIT: the static methods' own `$strict`
+ * parameter keeps its `false` default so every call site states its posture
+ * (all product consumers thread the config value through); the shipped policy
+ * default lives in config/livetv.php, not in the parameter default.
  *
  * No host-name allowlist is attempted: rotating CDN hostnames are the norm for
  * IPTV providers and any such list would either be empty in practice or push

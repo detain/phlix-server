@@ -14,8 +14,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
  *
  * Pins the two-law policy: (1) http(s) scheme only, (2) loopback/link-local/
  * unspecified LITERAL hosts denied (with IPv4-in-IPv6 smuggling collapsed),
- * while LAN-reachable IPTV targets stay tunable by default; strict mode adds
- * full SsrfGuard (resolved-address) treatment.
+ * while LAN-reachable IPTV targets stay tunable in the LENIENT posture; strict
+ * posture adds full SsrfGuard (resolved-address) treatment. "Default mode"
+ * below names the guard API's own parameter default (lenient) — the SHIPPED
+ * product policy default is strict, pinned by
+ * {@see self::testShippedStreamPolicyDefaultIsStrict()}.
  *
  * @since 2.3.0
  */
@@ -137,5 +140,22 @@ final class StreamUrlGuardTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['192.168.1.50']);
 
         $this->assertFalse(StreamUrlGuard::isTunable('http://nas.local/live.ts', strict: true));
+    }
+
+    public function testShippedStreamPolicyDefaultIsStrict(): void
+    {
+        // The product ships strict: M3U content is third-party and rotating,
+        // and a public hostname can DNS-rebind to loopback/link-local/
+        // metadata between parse and dial — the lenient posture never
+        // resolves, so it cannot see the jump. Pin the config default so any
+        // future move back to lenient-by-default is a deliberate, reviewed
+        // decision (S-server-stream-06). The guard's own two-mode API stays
+        // untouched; lenient remains available as an explicit opt-down.
+        /** @var array<string, mixed> $config */
+        $config = require dirname(__DIR__, 5) . '/config/livetv.php';
+        /** @var array<string, mixed> $iptv */
+        $iptv = $config['iptv'];
+
+        $this->assertTrue($iptv['strict_stream_policy']);
     }
 }

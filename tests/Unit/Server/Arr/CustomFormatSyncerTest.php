@@ -10,6 +10,7 @@ use Phlix\Server\Arr\CustomFormatSyncer;
 use Phlix\Shared\Arr\RadarrClient;
 use Phlix\Shared\Arr\SyncResult;
 use Phlix\Shared\Arr\TrashGuidesProvider;
+use RuntimeException;
 use Workerman\MySQL\Connection;
 use DateTimeImmutable;
 
@@ -38,6 +39,40 @@ class CustomFormatSyncerTest extends TestCase
             $this->db,
             null
         );
+    }
+
+    /**
+     * Record every database statement the syncer issues; SELECTs against the
+     * preload table return the given rows (simulating stored sync state).
+     *
+     * @param array<int, array{sql: string, params: array<int, mixed>}> $statements
+     * @param array<int, array<string, mixed>> $preloadRows
+     */
+    private function recordStatements(array &$statements, array $preloadRows = []): void
+    {
+        $this->db->method('query')->willReturnCallback(
+            function (string $sql, $params = null) use (&$statements, $preloadRows): array {
+                $statements[] = ['sql' => $sql, 'params' => is_array($params) ? $params : []];
+
+                if (str_starts_with($sql, 'SELECT') && str_contains($sql, 'custom_format_sync')) {
+                    return $preloadRows;
+                }
+
+                return [];
+            }
+        );
+    }
+
+    /**
+     * @param array<int, array{sql: string, params: array<int, mixed>}> $statements
+     * @return array<int, array{sql: string, params: array<int, mixed>}>
+     */
+    private function statementsMatching(array $statements, string $needle): array
+    {
+        return array_values(array_filter(
+            $statements,
+            static fn (array $statement): bool => str_contains($statement['sql'], $needle)
+        ));
     }
 
     public function testSyncCustomFormatsCreatesNew(): void
@@ -153,12 +188,15 @@ class CustomFormatSyncerTest extends TestCase
             ['id' => 10, 'name' => 'BR-Dish'],
         ]);
 
-        // Set up DB to return existing entry with same version (simulates already synced)
+        // The batch preload SELECT returns the stored row for BR-Dish (keyed by
+        // remote_id = crc32(name)) with the same version, simulating an already
+        // synced entry.
         $this->db->method('query')
             ->willReturnCallback(function (string $sql) use ($version) {
                 if (str_contains($sql, 'SELECT') && str_contains($sql, 'custom_format_sync')) {
-                    return [['trash_version' => $version]];
+                    return [['remote_id' => crc32('BR-Dish'), 'trash_version' => $version]];
                 }
+
                 return [];
             });
 
@@ -273,6 +311,243 @@ class CustomFormatSyncerTest extends TestCase
 
         $this->assertEquals(3, $count);
     }
+
+    public function testSyncCustomFormatsPreloadsInSingleSelectAndBatchUpserts(): void
+    {
+        $this->provider->setCustomFormats([
+            'formats' => [
+                ['name' => 'BR-Dish', 'Specifications' => []],
+                ['name' => 'HD-Audio', 'Specifications' => []],
+                ['name' => 'EAC3', 'Specifications' => []],
+            ],
+        ]);
+        $this->provider->setVersion('abc123');
+
+        $this->radarr->setMockCustomFormats([]);
+        $this->radarr->setMockCreateCustomFormatId(1);
+
+        // EAC3 is already synced at the current version: the batched preload
+        // SELECT must surface that row instead of a per-item point query.
+        $statements = [];
+        $this->recordStatements($statements, [
+            ['remote_id' => crc32('EAC3'), 'trash_version' => 'abc123', 'sync_type' => 'custom_format'],
+        ]);
+
+        $count = $this->syncer->syncCustomFormats();
+
+        $this->assertEquals(2, $count);
+
+        $selects = $this->statementsMatching($statements, 'SELECT * FROM custom_format_sync');
+        $this->assertCount(1, $selects, 'phase must preload its state with a single SELECT');
+        $this->assertEquals(
+            ['custom_format', crc32('BR-Dish'), crc32('HD-Audio'), crc32('EAC3')],
+            $selects[0]['params']
+        );
+
+        $inserts = $this->statementsMatching($statements, 'INSERT INTO custom_format_sync');
+        $this->assertCount(1, $inserts, 'recorded rows must go out in one batched upsert');
+        $this->assertEquals(
+            2,
+            substr_count((string) $inserts[0]['sql'], '(?, ?, ?, ?, ?, NOW())'),
+            'one VALUES tuple per synced item'
+        );
+
+        // Values parity: the flat params carry exactly the tuples the old
+        // per-row path would have written, in candidate order.
+        $this->assertCount(10, $inserts[0]['params']);
+        $expectedRows = [
+            ['BR-Dish', crc32('BR-Dish')],
+            ['HD-Audio', crc32('HD-Audio')],
+        ];
+        foreach ($expectedRows as $offset => $expected) {
+            [$name, $hash] = $expected;
+            $base = $offset * 5;
+            $this->assertMatchesRegularExpression('/^[0-9a-f-]{36}$/', (string) $inserts[0]['params'][$base]);
+            $this->assertEquals('custom_format', $inserts[0]['params'][$base + 1]);
+            $this->assertEquals($hash, $inserts[0]['params'][$base + 2]);
+            $this->assertEquals($name, $inserts[0]['params'][$base + 3]);
+            $this->assertEquals('abc123', $inserts[0]['params'][$base + 4]);
+        }
+
+        // The upsert must only refresh the columns the per-row path updated;
+        // the (sync_type, remote_id) identity keys stay untouched.
+        $updateClause = substr((string) $inserts[0]['sql'], (int) strpos((string) $inserts[0]['sql'], 'ON DUPLIC'));
+        $this->assertStringContainsString('remote_name =', $updateClause);
+        $this->assertStringContainsString('trash_version =', $updateClause);
+        $this->assertStringContainsString('synced_at = NOW()', $updateClause);
+        $this->assertStringNotContainsString('sync_type =', $updateClause);
+        $this->assertStringNotContainsString('remote_id =', $updateClause);
+    }
+
+    public function testSyncCustomFormatsChunksUpsertsToCeilNOverBatch(): void
+    {
+        $formats = [];
+        for ($i = 0; $i < 201; $i++) {
+            $formats[] = ['name' => sprintf('F%03d', $i), 'Specifications' => []];
+        }
+        $this->provider->setCustomFormats(['formats' => $formats]);
+        $this->provider->setVersion('chunked');
+
+        $this->radarr->setMockCustomFormats([]);
+        $this->radarr->setMockCreateCustomFormatId(1);
+
+        $statements = [];
+        $this->recordStatements($statements);
+
+        $count = $this->syncer->syncCustomFormats();
+
+        $this->assertEquals(201, $count);
+        $this->assertEquals(201, $this->radarr->createCustomFormatCallCount);
+
+        $this->assertCount(1, $this->statementsMatching($statements, 'SELECT * FROM custom_format_sync'));
+
+        $inserts = $this->statementsMatching($statements, 'INSERT INTO custom_format_sync');
+        $this->assertCount(3, $inserts, '201 rows must chunk to ceil(201 / 100) statements');
+        $tuples = 0;
+        $params = 0;
+        foreach ($inserts as $insert) {
+            $tuples += substr_count((string) $insert['sql'], '(?, ?, ?, ?, ?, NOW())');
+            $params += count($insert['params']);
+        }
+        $this->assertEquals(201, $tuples);
+        $this->assertEquals(201 * 5, $params);
+    }
+
+    public function testEmptyPhaseIssuesNoStatements(): void
+    {
+        $this->provider->setCustomFormats(['formats' => []]);
+        $this->provider->setVersion('abc123');
+
+        $this->radarr->setMockCustomFormats([]);
+
+        $statements = [];
+        $this->recordStatements($statements);
+
+        $count = $this->syncer->syncCustomFormats();
+
+        $this->assertEquals(0, $count);
+        $this->assertSame([], $statements, 'an empty phase must not touch the database at all');
+    }
+
+    public function testDuplicateNameSyncedOncePerRun(): void
+    {
+        $this->provider->setCustomFormats([
+            'formats' => [
+                ['name' => 'BR-Dish', 'Specifications' => []],
+                ['name' => 'BR-Dish', 'Specifications' => []],
+            ],
+        ]);
+        $this->provider->setVersion('abc123');
+
+        $this->radarr->setMockCustomFormats([]);
+        $this->radarr->setMockCreateCustomFormatId(7);
+
+        $statements = [];
+        $this->recordStatements($statements);
+
+        $count = $this->syncer->syncCustomFormats();
+
+        // The old per-row path re-read the entry it had just written, so a
+        // duplicate name / hash collision recorded exactly once per run; the
+        // preload map write-back must match that behavior.
+        $this->assertEquals(1, $count);
+        $this->assertEquals(1, $this->radarr->createCustomFormatCallCount);
+
+        $inserts = $this->statementsMatching($statements, 'INSERT INTO custom_format_sync');
+        $this->assertCount(1, $inserts);
+        $this->assertEquals(1, substr_count((string) $inserts[0]['sql'], '(?, ?, ?, ?, ?, NOW())'));
+        $this->assertCount(5, $inserts[0]['params']);
+    }
+
+    public function testSyncQualityProfilesBatchesSymmetrically(): void
+    {
+        $this->provider->setQualityProfiles([
+            'collections' => [
+                ['name' => 'HD-720p', 'items' => []],
+                ['name' => 'HD-1080p', 'items' => []],
+            ],
+        ]);
+        $this->provider->setVersion('abc123');
+
+        $this->radarr->setMockQualityProfiles([]);
+        $this->radarr->setMockCreateQualityProfileId(1);
+
+        $statements = [];
+        $this->recordStatements($statements);
+
+        $count = $this->syncer->syncQualityProfiles();
+
+        $this->assertEquals(2, $count);
+        $this->assertEquals(2, $this->radarr->createQualityProfileCallCount);
+
+        $selects = $this->statementsMatching($statements, 'SELECT * FROM custom_format_sync');
+        $this->assertCount(1, $selects);
+        $this->assertEquals('quality_profile', $selects[0]['params'][0]);
+
+        $inserts = $this->statementsMatching($statements, 'INSERT INTO custom_format_sync');
+        $this->assertCount(1, $inserts);
+        $this->assertEquals(2, substr_count((string) $inserts[0]['sql'], '(?, ?, ?, ?, ?, NOW())'));
+        foreach ([0, 1] as $row) {
+            $this->assertEquals('quality_profile', $inserts[0]['params'][$row * 5 + 1]);
+        }
+    }
+
+    public function testSyncAllPrunesRetentionAfterRun(): void
+    {
+        $this->provider->setCustomFormats(['formats' => []]);
+        $this->provider->setQualityProfiles(['collections' => []]);
+        $this->provider->setVersion('abc123');
+
+        $this->radarr->setMockCustomFormats([]);
+        $this->radarr->setMockQualityProfiles([]);
+
+        $statements = [];
+        $this->recordStatements($statements);
+
+        $this->syncer->syncAll();
+
+        $prunes = $this->statementsMatching($statements, 'DELETE FROM trash_guides_sync_log');
+        $this->assertCount(1, $prunes, 'every completed run must prune expired log rows exactly once');
+        $this->assertStringContainsString('INTERVAL 90 DAY', (string) $prunes[0]['sql']);
+
+        $logIndex = -1;
+        $pruneIndex = count($statements);
+        foreach ($statements as $index => $statement) {
+            if (str_contains($statement['sql'], 'INSERT INTO trash_guides_sync_log')) {
+                $logIndex = max($logIndex, $index);
+            }
+
+            if (str_starts_with($statement['sql'], 'DELETE FROM trash_guides_sync_log')) {
+                $pruneIndex = min($pruneIndex, $index);
+            }
+        }
+
+        $this->assertGreaterThan($logIndex, $pruneIndex, 'pruning must run after the run is recorded');
+    }
+
+    public function testSyncLogPruneFailureDoesNotFailSync(): void
+    {
+        $this->provider->setCustomFormats(['formats' => []]);
+        $this->provider->setQualityProfiles(['collections' => []]);
+        $this->provider->setVersion('abc123');
+
+        $this->radarr->setMockCustomFormats([]);
+        $this->radarr->setMockQualityProfiles([]);
+
+        // Pruning is best-effort: a failing DELETE only logs, never breaks a
+        // sync that already completed.
+        $this->db->method('query')->willReturnCallback(function (string $sql): array {
+            if (str_starts_with($sql, 'DELETE')) {
+                throw new RuntimeException('simulated prune failure');
+            }
+
+            return [];
+        });
+
+        $result = $this->syncer->syncAll();
+
+        $this->assertInstanceOf(SyncResult::class, $result);
+    }
 }
 
 /**
@@ -352,6 +627,11 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
     private ?int $createQualityProfileId = null;
     private ?int $updateQualityProfileId = null;
 
+    public int $createCustomFormatCallCount = 0;
+    public int $updateCustomFormatCallCount = 0;
+    public int $createQualityProfileCallCount = 0;
+    public int $updateQualityProfileCallCount = 0;
+
     /**
      * @param array<int, array<string, mixed>> $formats
      */
@@ -421,12 +701,14 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
 
     public function createCustomFormat(array $payload): int
     {
+        $this->createCustomFormatCallCount++;
         $this->lastMethodCalled = 'create_custom_format';
         return $this->createCustomFormatId ?? 0;
     }
 
     public function updateCustomFormat(int $id, array $payload): bool
     {
+        $this->updateCustomFormatCallCount++;
         $this->lastMethodCalled = 'update_custom_format';
         $this->updateCustomFormatId = $id;
         return true;
@@ -434,12 +716,14 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
 
     public function createQualityProfile(array $payload): int
     {
+        $this->createQualityProfileCallCount++;
         $this->lastMethodCalled = 'create_quality_profile';
         return $this->createQualityProfileId ?? 0;
     }
 
     public function updateQualityProfile(int $id, array $payload): bool
     {
+        $this->updateQualityProfileCallCount++;
         $this->lastMethodCalled = 'update_quality_profile';
         $this->updateQualityProfileId = $id;
         return true;

@@ -31,6 +31,12 @@ class CustomFormatSyncer
     private const string SYNC_TYPE_CUSTOM_FORMAT = 'custom_format';
     private const string SYNC_TYPE_QUALITY_PROFILE = 'quality_profile';
 
+    /** Rows per multi-row upsert statement (batch-state I/O, metadata-016). */
+    private const int UPSERT_BATCH_SIZE = 100;
+
+    /** Days after which trash_guides_sync_log rows are pruned (metadata-032). */
+    private const int SYNC_LOG_RETENTION_DAYS = 90;
+
     private ?StructuredLogger $logger;
     private bool $enabled = true;
     private ?int $lastSyncTime = null;
@@ -93,6 +99,9 @@ class CustomFormatSyncer
 
         $this->lastSyncTime = time();
 
+        // Retention for the previously insert-only sync log (metadata-032).
+        $this->pruneSyncLog();
+
         return new SyncResult(
             customFormatsAdded: $customFormatsAdded,
             customFormatsUpdated: 0,
@@ -128,8 +137,15 @@ class CustomFormatSyncer
             }
         }
 
-        $count = 0;
-
+        // metadata-016: collect the phase candidates first so their sync state
+        // is preloaded with ONE SELECT and recorded with batched multi-row
+        // upserts instead of two statements per guide item.
+        /** @var list<string> $names */
+        $names = [];
+        /** @var list<int> $hashes */
+        $hashes = [];
+        /** @var list<array<string, mixed>> $entries */
+        $entries = [];
         foreach ($trashFormats as $trashFormat) {
             if (!is_array($trashFormat)) {
                 continue;
@@ -140,10 +156,23 @@ class CustomFormatSyncer
                 continue;
             }
 
-            $nameHash = crc32($name);
+            $names[] = $name;
+            $hashes[] = crc32($name);
+            $entries[] = $trashFormat;
+        }
+
+        $existingByHash = $this->preloadSyncEntries(self::SYNC_TYPE_CUSTOM_FORMAT, $hashes);
+
+        $count = 0;
+        /** @var list<array{0: string, 1: string, 2: int, 3: string, 4: string}> $pendingRows */
+        $pendingRows = [];
+
+        for ($index = 0, $total = count($names); $index < $total; $index++) {
+            $name = $names[$index];
+            $nameHash = $hashes[$index];
 
             // Check if already synced with same version
-            $existing = $this->getSyncEntry(self::SYNC_TYPE_CUSTOM_FORMAT, $nameHash);
+            $existing = $existingByHash[$nameHash] ?? null;
             $existingVersion = $existing['trash_version'] ?? null;
             if ($existing !== null && is_string($existingVersion) && $existingVersion === $version) {
                 $this->logger?->debug('Custom format already synced', ['name' => $name]);
@@ -151,7 +180,7 @@ class CustomFormatSyncer
             }
 
             // Create or update the custom format in Radarr
-            $payload = $this->buildCustomFormatPayload($trashFormat);
+            $payload = $this->buildCustomFormatPayload($entries[$index]);
 
             if (isset($radarrFormatMap[$name]) && is_array($radarrFormatMap[$name])) {
                 $remoteData = $radarrFormatMap[$name];
@@ -165,16 +194,17 @@ class CustomFormatSyncer
                 $this->logger?->info('Created custom format', ['name' => $name, 'id' => $newId]);
             }
 
-            // Record sync state
-            $this->recordSyncEntry(
-                syncType: self::SYNC_TYPE_CUSTOM_FORMAT,
-                remoteId: $nameHash,
-                remoteName: $name,
-                version: $version
-            );
+            // Collect sync state for the batched upsert
+            $pendingRows[] = [$this->generateUuid(), self::SYNC_TYPE_CUSTOM_FORMAT, $nameHash, $name, $version];
+            // Parity with the old per-item path: it re-read the entry it had
+            // just recorded, so a duplicate name (or crc32 collision) synced
+            // once per run. Mirror that into the preloaded map.
+            $existingByHash[$nameHash] = ['trash_version' => $version];
 
             $count++;
         }
+
+        $this->recordSyncEntries($pendingRows);
 
         $this->logger?->info('Custom formats sync complete', ['processed' => $count]);
 
@@ -206,8 +236,14 @@ class CustomFormatSyncer
             }
         }
 
-        $count = 0;
-
+        // metadata-016: same batched pattern as syncCustomFormats() — one
+        // preload SELECT for the phase, chunked multi-row upserts to record.
+        /** @var list<string> $names */
+        $names = [];
+        /** @var list<int> $hashes */
+        $hashes = [];
+        /** @var list<array<string, mixed>> $entries */
+        $entries = [];
         foreach ($trashProfiles as $trashProfile) {
             if (!is_array($trashProfile)) {
                 continue;
@@ -218,10 +254,23 @@ class CustomFormatSyncer
                 continue;
             }
 
-            $nameHash = crc32($name);
+            $names[] = $name;
+            $hashes[] = crc32($name);
+            $entries[] = $trashProfile;
+        }
+
+        $existingByHash = $this->preloadSyncEntries(self::SYNC_TYPE_QUALITY_PROFILE, $hashes);
+
+        $count = 0;
+        /** @var list<array{0: string, 1: string, 2: int, 3: string, 4: string}> $pendingRows */
+        $pendingRows = [];
+
+        for ($index = 0, $total = count($names); $index < $total; $index++) {
+            $name = $names[$index];
+            $nameHash = $hashes[$index];
 
             // Check if already synced with same version
-            $existing = $this->getSyncEntry(self::SYNC_TYPE_QUALITY_PROFILE, $nameHash);
+            $existing = $existingByHash[$nameHash] ?? null;
             $existingVersion = $existing['trash_version'] ?? null;
             if ($existing !== null && is_string($existingVersion) && $existingVersion === $version) {
                 $this->logger?->debug('Quality profile already synced', ['name' => $name]);
@@ -229,7 +278,7 @@ class CustomFormatSyncer
             }
 
             // Create or update the quality profile in Radarr
-            $payload = $this->buildQualityProfilePayload($trashProfile);
+            $payload = $this->buildQualityProfilePayload($entries[$index]);
 
             if (isset($radarrProfileMap[$name]) && is_array($radarrProfileMap[$name])) {
                 $remoteData = $radarrProfileMap[$name];
@@ -243,16 +292,16 @@ class CustomFormatSyncer
                 $this->logger?->info('Created quality profile', ['name' => $name, 'id' => $newId]);
             }
 
-            // Record sync state
-            $this->recordSyncEntry(
-                syncType: self::SYNC_TYPE_QUALITY_PROFILE,
-                remoteId: $nameHash,
-                remoteName: $name,
-                version: $version
-            );
+            // Collect sync state for the batched upsert
+            $qpRow = [$this->generateUuid(), self::SYNC_TYPE_QUALITY_PROFILE, $nameHash, $name, $version];
+            $pendingRows[] = $qpRow;
+            // Parity with the old per-item path (see syncCustomFormats()).
+            $existingByHash[$nameHash] = ['trash_version' => $version];
 
             $count++;
         }
+
+        $this->recordSyncEntries($pendingRows);
 
         $this->logger?->info('Quality profiles sync complete', ['processed' => $count]);
 
@@ -318,53 +367,97 @@ class CustomFormatSyncer
     }
 
     /**
-     * Gets a sync entry from the database.
+     * Preloads all stored sync entries for a batch of remote ids in one query.
+     *
+     * Replaces the per-item point SELECT (metadata-016).
      *
      * @param string $syncType The sync type.
-     * @param int $remoteId The remote ID.
-     * @return array<string, mixed>|null The sync entry or null.
+     * @param list<int> $remoteIds The remote ids to look up.
+     * @return array<int, array<string, mixed>> Sync entries keyed by remote id.
      */
-    private function getSyncEntry(string $syncType, int $remoteId): ?array
+    private function preloadSyncEntries(string $syncType, array $remoteIds): array
     {
-        $result = $this->db->query(
-            'SELECT * FROM custom_format_sync WHERE sync_type = ? AND remote_id = ?',
-            [$syncType, $remoteId]
-        );
-
-        if (is_array($result) && isset($result[0]) && is_array($result[0])) {
-            /** @var array<string, mixed> $entry */
-            $entry = $result[0];
-            return $entry;
+        if ($remoteIds === []) {
+            return [];
         }
 
-        return null;
+        $placeholders = implode(',', array_fill(0, count($remoteIds), '?'));
+        $result = $this->db->query(
+            'SELECT * FROM custom_format_sync WHERE sync_type = ? AND remote_id IN ('
+                . $placeholders . ')',
+            array_merge([$syncType], $remoteIds)
+        );
+
+        $entries = [];
+        if (is_array($result)) {
+            foreach ($result as $row) {
+                if (!is_array($row) || !array_key_exists('remote_id', $row)) {
+                    continue;
+                }
+                /** @var array<string, mixed> $entry */
+                $entry = $row;
+                $entries[(int) $row['remote_id']] = $entry;
+            }
+        }
+
+        return $entries;
     }
 
     /**
-     * Records a sync entry in the database.
+     * Records collected sync entries with chunked multi-row upserts.
      *
-     * @param string $syncType The sync type.
-     * @param int $remoteId The remote ID.
-     * @param string $remoteName The remote name.
-     * @param string $version The TRaSH-Guides version.
+     * Replaces the per-item single-row upsert (metadata-016); chunks stay
+     * under UPSERT_BATCH_SIZE rows each so a full guide update is a handful
+     * of statements, not hundreds.
+     *
+     * @param list<array{0: string, 1: string, 2: int, 3: string, 4: string}> $rows
+     *                                     Rows: id, sync type, remote id, name, version.
      * @return void
      */
-    private function recordSyncEntry(
-        string $syncType,
-        int $remoteId,
-        string $remoteName,
-        string $version
-    ): void {
-        $id = $this->generateUuid();
+    private function recordSyncEntries(array $rows): void
+    {
+        foreach (array_chunk($rows, self::UPSERT_BATCH_SIZE) as $chunk) {
+            $placeholders = implode(', ', array_fill(0, count($chunk), '(?, ?, ?, ?, ?, NOW())'));
 
-        $this->db->query(
-            UpsertSyntax::adapt('INSERT INTO custom_format_sync '
-                . '(id, sync_type, remote_id, remote_name, trash_version, synced_at) '
-                . 'VALUES (?, ?, ?, ?, ?, NOW()) AS new_row '
-                . 'ON DUPLICATE KEY UPDATE remote_name = new_row.remote_name, '
-                . 'trash_version = new_row.trash_version, synced_at = NOW()'),
-            [$id, $syncType, $remoteId, $remoteName, $version]
-        );
+            $params = [];
+            foreach ($chunk as $row) {
+                foreach ($row as $value) {
+                    $params[] = $value;
+                }
+            }
+
+            $this->db->query(
+                UpsertSyntax::adapt('INSERT INTO custom_format_sync '
+                    . '(id, sync_type, remote_id, remote_name, trash_version, synced_at) '
+                    . 'VALUES ' . $placeholders . ' AS new_row '
+                    . 'ON DUPLICATE KEY UPDATE remote_name = new_row.remote_name, '
+                    . 'trash_version = new_row.trash_version, synced_at = NOW()'),
+                $params
+            );
+        }
+    }
+
+    /**
+     * Prunes trash_guides_sync_log rows older than the retention window.
+     *
+     * The table was insert-only with no delete path anywhere in the repo, so
+     * it grew unbounded (metadata-032). Every completed syncAll() run removes
+     * rows older than SYNC_LOG_RETENTION_DAYS. Pruning is best-effort: load-
+     * LastSyncTime reads MAX(synced_at), and a failure is logged without
+     * failing the completed sync.
+     *
+     * @return void
+     */
+    private function pruneSyncLog(): void
+    {
+        try {
+            $this->db->query(
+                'DELETE FROM trash_guides_sync_log WHERE synced_at < NOW() - INTERVAL '
+                    . self::SYNC_LOG_RETENTION_DAYS . ' DAY'
+            );
+        } catch (\Throwable $error) {
+            $this->logger?->warning('TRaSH-Guides sync log prune failed', ['error' => $error->getMessage()]);
+        }
     }
 
     /**

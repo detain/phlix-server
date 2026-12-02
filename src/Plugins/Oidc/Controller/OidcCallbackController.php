@@ -558,17 +558,20 @@ final class OidcCallbackController
                 ? $result->attributes['provider']
                 : 'oidc';
 
-            // S-server-auth-07: the JIT create honors `auth.signup_mode`.
-            // The mode is resolved from the same settings store the rest of
-            // the auth stack reads; the repository then parks approval-mode
-            // first-logins on the 'pending' status (no token mint below) and
-            // refuses disabled-mode ones outright with register()'s
-            // SignupDisabledException voice.
-            $signupMode = $this->resolveJitSignupMode();
-            $jitCreated = null;
             $newUserStatus = null;
 
             if ($userId === null) {
+                // S-server-auth-07 (review r1 #3): the JIT create honors
+                // `auth.signup_mode`, resolved from the same settings store the
+                // rest of the auth stack reads; the repository then parks
+                // approval-mode first-logins on the 'pending' status (no token
+                // mint below) and refuses disabled-mode ones outright with
+                // register()'s SignupDisabledException voice. The read lives
+                // INSIDE the create-only branch: an existing identity must not
+                // pay for a settings lookup it can never influence.
+                $signupMode = $this->resolveJitSignupMode();
+                $jitCreated = null;
+
                 try {
                     $userId = $this->userRepository->findOrCreateByExternalId(
                         $provider,
@@ -610,6 +613,32 @@ final class OidcCallbackController
                 return StateCorrelation::errorRedirect(
                     $redirectUri,
                     AccountInactiveException::ERROR_PENDING,
+                    self::CORRELATION_COOKIE,
+                );
+            }
+
+            // S-server-auth-07 (review r1 CRITICAL): the parked-status flag only
+            // covers the row created on THIS request. An owner whose account is
+            // still 'pending' (or was later disabled) resolved on a RETRY
+            // callback would otherwise mint straight through. The mint seat gains
+            // the live status read the REST seam (AuthManager::blockingMintStatus,
+            // S-server-auth-04) already enforces on every other path: a
+            // non-active status refuses with AccountInactiveException's own
+            // machine codes — zero new wire codes, zero cookies. A non-string
+            // status (unresolved/mock double) keeps the legacy pass-through.
+            $accountStatus = $this->userRepository->getStatus($userId);
+            if (is_string($accountStatus) && $accountStatus !== 'active') {
+                LoggerFactory::get(LogChannels::AUTH)->warning(
+                    'OIDC sign-in refused: the account is not active',
+                    [
+                        'external_id' => $externalId,
+                        'status' => $accountStatus,
+                    ],
+                );
+
+                return StateCorrelation::errorRedirect(
+                    $redirectUri,
+                    AccountInactiveException::forStatus($accountStatus)->errorCode,
                     self::CORRELATION_COOKIE,
                 );
             }

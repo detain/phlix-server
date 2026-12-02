@@ -1648,7 +1648,9 @@ class AuthManager
             // `$created === true`; a pre-existing owner keeps their profiles.
             // S-server-auth-07: an approval-parked JIT row skips profile
             // creation too — register() only wires profiles for ACTIVE
-            // signups (the S81 heal runs when an admin approves).
+            // signups, and there is NO approve-time hook: the heal is LAZY,
+            // UserProfileManager::resolveProfileIdForUser() rule 3 creates the
+            // first profile when the approved account first writes through.
             if (
                 $created === true
                 && $newUserStatus !== 'pending'

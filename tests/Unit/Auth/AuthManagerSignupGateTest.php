@@ -609,21 +609,30 @@ final class AuthManagerSignupGateTest extends TestCase
 
     /**
      * A real UserRepository over a mocked Connection that records every
-     * write into &$writes and answers SELECT COUNT(*) with $userCount
-     * (every other read is empty — no identity, no fallback row, so the
-     * create branch runs).
+     * write into &$writes and answers SELECT COUNT(*) from $userCount:
+     * an int answers every count with it; a list consumes its entries in
+     * order (first the unlocked probe, then the FOR UPDATE re-check under
+     * the transaction), repeating the final element. Every other read is
+     * empty — no identity, no fallback row, so the create branch runs.
      *
-     * @param list<array{0: string, 1: ?array<int, mixed>}> $writes
+     * @param int|list<int>                                       $userCount
+     * @param list<array{0: string, 1: ?array<int, mixed>}>       $writes
      */
-    private function recordingRepo(int $userCount, array &$writes): UserRepository
+    private function recordingRepo(int|array $userCount, array &$writes): UserRepository
     {
+        $counts = is_array($userCount) ? $userCount : [$userCount];
+        $countIndex = 0;
+
         $db = $this->createMock(Connection::class);
         $db->method('query')->willReturnCallback(
-            function ($sql, $params = null, $fetchmode = null) use ($userCount, &$writes) {
+            function ($sql, $params = null, $fetchmode = null) use (&$counts, &$countIndex, &$writes) {
                 $trimmed = trim((string) $sql);
 
                 if (stripos($trimmed, 'SELECT COUNT(*)') === 0) {
-                    return [['c' => $userCount]];
+                    $answer = $counts[$countIndex] ?? end($counts);
+                    $countIndex++;
+
+                    return [['c' => $answer]];
                 }
 
                 if (stripos($trimmed, 'SELECT') === 0) {
@@ -795,6 +804,77 @@ final class AuthManagerSignupGateTest extends TestCase
         $this->assertTrue($created);
         $this->assertSame('active', $newUserStatus);
         $this->assertStringNotContainsString('status', $writes[0][0]);
+    }
+
+    public function test_jit_first_user_claim_recheck_parks_when_server_filled_race(): void
+    {
+        // Review r1 #4: the empty-server probe said 0, but the locked re-check
+        // inside the transaction sees a concurrent signup land first — the late
+        // arrival must be demoted to the approval-gated path, never bootstrapped
+        // active.
+        $writes = [];
+        $repo = $this->recordingRepo([0, 1], $writes);
+        $created = false;
+        $newUserStatus = null;
+
+        $repo->findOrCreateByExternalId('oidc', 'ext-7', null, null, $created, 'approval', $newUserStatus);
+
+        $this->assertTrue($created);
+        $this->assertSame('pending', $newUserStatus);
+        $this->assertStringStartsWith(
+            'INSERT INTO users (id, username, email, display_name, provider, external_id, password_hash, status)',
+            $writes[0][0],
+        );
+    }
+
+    public function test_jit_first_user_claim_recheck_disabled_rolls_back_refusal(): void
+    {
+        // Same race under 'disabled': the locked re-check fires INSIDE the
+        // opened transaction, so the refusal travels the rollback arm — the
+        // exception propagates and zero writes ever commit.
+        $writes = [];
+        $counts = [0, 1];
+        $countIndex = 0;
+
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function ($sql, $params = null, $fetchmode = null) use (&$counts, &$countIndex, &$writes) {
+                $trimmed = trim((string) $sql);
+
+                if (stripos($trimmed, 'SELECT COUNT(*)') === 0) {
+                    $answer = $counts[$countIndex] ?? end($counts);
+                    $countIndex++;
+
+                    return [['c' => $answer]];
+                }
+
+                if (stripos($trimmed, 'SELECT') === 0) {
+                    return [];
+                }
+
+                $writes[] = [$trimmed, is_array($params) ? array_values($params) : null];
+
+                return true;
+            }
+        );
+        $db->expects($this->once())->method('beginTrans');
+        $db->expects($this->once())->method('rollBackTrans');
+        $db->expects($this->never())->method('commitTrans');
+
+        $repo = new UserRepository($db);
+        $created = false;
+        $newUserStatus = null;
+
+        try {
+            $repo->findOrCreateByExternalId('oidc', 'ext-8', null, null, $created, 'disabled', $newUserStatus);
+            $this->fail('Expected the disabled-mode refusal to propagate.');
+        } catch (SignupDisabledException) {
+            // Expected: refused after the locked re-check, via rollback.
+        }
+
+        $this->assertFalse($created);
+        $this->assertNull($newUserStatus);
+        $this->assertSame([], $writes);
     }
 
     public function test_jit_unknown_mode_fails_closed_to_pending(): void

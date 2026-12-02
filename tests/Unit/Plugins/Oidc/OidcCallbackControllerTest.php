@@ -15,6 +15,7 @@ use Phlix\Auth\AuthProviderBootstrapper;
 use Phlix\Auth\AuthProviderRegistry;
 use Phlix\Auth\CookiePolicy;
 use Phlix\Auth\JwtHandler;
+use Phlix\Auth\SignupDisabledException;
 use Phlix\Auth\UserIdentityRepository;
 use Phlix\Auth\UserRepository;
 use Phlix\Plugins\Oidc\Controller\OidcCallbackController;
@@ -2168,6 +2169,240 @@ final class OidcCallbackControllerTest extends TestCase
         $document['_cached_at'] = time();
         $cacheFile = $this->cacheDir . '/discovery_' . md5(rtrim($providerUrl, '/')) . '.json';
         file_put_contents($cacheFile, json_encode($document, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * A Connection double answering the one server_settings probe the
+     * controller's own resolveJitSignupMode() makes through
+     * SettingsRepository::getEffective('auth.signup_mode').
+     */
+    private function fakeSettingsDb(string $storedMode): \Workerman\MySQL\Connection
+    {
+        $db = $this->createMock(\Workerman\MySQL\Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function ($sql, $params = null, $fetchmode = null) use ($storedMode) {
+                if (stripos((string) $sql, 'server_settings') !== false) {
+                    return [['setting_value' => $storedMode, 'value_type' => 'string']];
+                }
+
+                return [];
+            }
+        );
+
+        return $db;
+    }
+
+    // ------------------------------------------------------------------
+    // S-server-auth-07 (review r1 CRITICAL + #2): the OIDC mint seat mirrors
+    // the GitHub legs — parked-this-request flag PLUS a live getStatus check,
+    // so a retry callback resolving a still-pending existing owner is refused
+    // with the same machine codes and zero cookies.
+    // ------------------------------------------------------------------
+
+    public function test_callback_approval_mode_parks_first_provider_login(): void
+    {
+        putenv('PHLIX_COOKIE_INSECURE');
+
+        $nonce = 'gate1-nonce';
+        $registry = new AuthProviderRegistry();
+        $registry->registerProvider(
+            $this->realOidcProviderReturningSuccess('https://idp.gate-park.test', 'client-id', $nonce)
+        );
+
+        $seen = [];
+        $userRepository = $this->createMock(UserRepository::class);
+        $userRepository->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+                $created = true;
+                $newUserStatus = 'pending';
+
+                return 'user-parked';
+            }
+        );
+
+        $jwtHandler = $this->createMock(JwtHandler::class);
+        $jwtHandler->expects($this->never())->method('createAccessToken');
+        $jwtHandler->expects($this->never())->method('createRefreshToken');
+
+        $stateStore = new InMemoryOidcStateStore();
+        $stateStore->put('sid-gate-park', 'verifier-gate-park', $nonce, self::boundContext());
+        $controller = new OidcCallbackController(
+            $registry,
+            $userRepository,
+            $jwtHandler,
+            $stateStore,
+            $this->fakeSettingsDb('approval'),
+        );
+
+        $state = base64_encode((string) json_encode([
+            'sid' => 'sid-gate-park',
+            'redirect_uri' => '/app/home',
+        ], JSON_THROW_ON_ERROR));
+
+        $request = self::bindBrowser(new Request());
+        $request->headers['Host'] = 'phlix.test';
+        $request->query = ['code' => 'auth-code', 'state' => $state];
+
+        $response = $controller->callback($request, []);
+
+        $this->assertSame('approval', $seen['mode'] ?? null);
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app/home?error=auth.account_pending', $response->headers['Location']);
+        $this->assertNoSessionCookies($response, 'a parked JIT login must never mint a session');
+    }
+
+    public function test_callback_existing_pending_owner_is_refused_on_retry(): void
+    {
+        putenv('PHLIX_COOKIE_INSECURE');
+
+        $nonce = 'gate2-nonce';
+        $registry = new AuthProviderRegistry();
+        $registry->registerProvider(
+            $this->realOidcProviderReturningSuccess('https://idp.gate-retry.test', 'client-id', $nonce)
+        );
+
+        $userRepository = $this->createMock(UserRepository::class);
+        $userRepository->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ): string {
+                // Pre-existing owner: reports neither created nor a new status.
+                return 'user-parked';
+            }
+        );
+        $userRepository->method('getStatus')->with('user-parked')->willReturn('pending');
+
+        $jwtHandler = $this->createMock(JwtHandler::class);
+        $jwtHandler->expects($this->never())->method('createAccessToken');
+        $jwtHandler->expects($this->never())->method('createRefreshToken');
+
+        $stateStore = new InMemoryOidcStateStore();
+        $stateStore->put('sid-gate-retry', 'verifier-gate-retry', $nonce, self::boundContext());
+        $controller = new OidcCallbackController(
+            $registry,
+            $userRepository,
+            $jwtHandler,
+            $stateStore,
+            $this->fakeSettingsDb('approval'),
+        );
+
+        $state = base64_encode((string) json_encode([
+            'sid' => 'sid-gate-retry',
+            'redirect_uri' => '/app/home',
+        ], JSON_THROW_ON_ERROR));
+
+        $request = self::bindBrowser(new Request());
+        $request->headers['Host'] = 'phlix.test';
+        $request->query = ['code' => 'auth-code', 'state' => $state];
+
+        $response = $controller->callback($request, []);
+
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app/home?error=auth.account_pending', $response->headers['Location']);
+        $this->assertNoSessionCookies($response, 'a retry on a pending owner must never mint a session');
+    }
+
+    public function test_callback_existing_disabled_account_is_refused(): void
+    {
+        putenv('PHLIX_COOKIE_INSECURE');
+
+        $nonce = 'gate3-nonce';
+        $registry = new AuthProviderRegistry();
+        $registry->registerProvider(
+            $this->realOidcProviderReturningSuccess('https://idp.gate-disabled.test', 'client-id', $nonce)
+        );
+
+        $userRepository = $this->createMock(UserRepository::class);
+        $userRepository->method('findOrCreateByExternalId')->willReturn('user-gone');
+        $userRepository->method('getStatus')->with('user-gone')->willReturn('disabled');
+
+        $jwtHandler = $this->createMock(JwtHandler::class);
+        $jwtHandler->expects($this->never())->method('createAccessToken');
+        $jwtHandler->expects($this->never())->method('createRefreshToken');
+
+        $stateStore = new InMemoryOidcStateStore();
+        $stateStore->put('sid-gate-disabled', 'verifier-gate-disabled', $nonce, self::boundContext());
+        $controller = new OidcCallbackController(
+            $registry,
+            $userRepository,
+            $jwtHandler,
+            $stateStore,
+            $this->fakeSettingsDb('open'),
+        );
+
+        $state = base64_encode((string) json_encode([
+            'sid' => 'sid-gate-disabled',
+            'redirect_uri' => '/app/home',
+        ], JSON_THROW_ON_ERROR));
+
+        $request = self::bindBrowser(new Request());
+        $request->headers['Host'] = 'phlix.test';
+        $request->query = ['code' => 'auth-code', 'state' => $state];
+
+        $response = $controller->callback($request, []);
+
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app/home?error=auth.account_disabled', $response->headers['Location']);
+        $this->assertNoSessionCookies($response, 'a disabled account must never mint a session');
+    }
+
+    public function test_callback_signup_closed_redirects_with_known_code(): void
+    {
+        putenv('PHLIX_COOKIE_INSECURE');
+
+        $nonce = 'gate4-nonce';
+        $registry = new AuthProviderRegistry();
+        $registry->registerProvider(
+            $this->realOidcProviderReturningSuccess('https://idp.gate-closed.test', 'client-id', $nonce)
+        );
+
+        $userRepository = $this->createMock(UserRepository::class);
+        $userRepository->method('findOrCreateByExternalId')
+            ->willThrowException(new SignupDisabledException());
+
+        $jwtHandler = $this->createMock(JwtHandler::class);
+        $jwtHandler->expects($this->never())->method('createAccessToken');
+        $jwtHandler->expects($this->never())->method('createRefreshToken');
+
+        $stateStore = new InMemoryOidcStateStore();
+        $stateStore->put('sid-gate-closed', 'verifier-gate-closed', $nonce, self::boundContext());
+        $controller = new OidcCallbackController(
+            $registry,
+            $userRepository,
+            $jwtHandler,
+            $stateStore,
+            $this->fakeSettingsDb('disabled'),
+        );
+
+        $state = base64_encode((string) json_encode([
+            'sid' => 'sid-gate-closed',
+            'redirect_uri' => '/app/home',
+        ], JSON_THROW_ON_ERROR));
+
+        $request = self::bindBrowser(new Request());
+        $request->headers['Host'] = 'phlix.test';
+        $request->query = ['code' => 'auth-code', 'state' => $state];
+
+        $response = $controller->callback($request, []);
+
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app/home?error=auth.signups_disabled', $response->headers['Location']);
+        $this->assertNoSessionCookies($response, 'a closed signup must never mint a session');
     }
 }
 

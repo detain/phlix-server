@@ -466,6 +466,28 @@ class UserRepository
     }
 
     /**
+     * Locked sibling of {@see self::countUsers()} for the signup election.
+     *
+     * S-server-auth-07 (review r1 #4): the first-user bootstrap exception in
+     * findOrCreateByExternalId() must not rest on an unlocked COUNT(*) — a
+     * concurrent signup could commit between the probe and the INSERT. Called
+     * INSIDE that transaction, the InnoDB `FOR UPDATE` read takes the gap/row
+     * locks over the scanned range, serializing competing account elections so
+     * the "server was empty" claim re-verified here is stable until commit.
+     * Literal SQL only (same house law as countUsers()); no predicate seam.
+     *
+     * @return int Total user count under the lock (>= 0).
+     */
+    private function lockUserCount(): int
+    {
+        $row = UserRow::firstFromMixed(
+            $this->db->query('SELECT COUNT(*) AS c FROM users FOR UPDATE'),
+        );
+
+        return UserRow::int($row, 'c', 0);
+    }
+
+    /**
      * Count the users flagged `is_admin = 1`.
      *
      * The repository-level counterpart to the last-admin safety check the HTTP
@@ -1536,22 +1558,33 @@ class UserRepository
         // DEFAULT ('active') made every provider first-login self-serve an
         // ACTIVE account — silently bypassing both the approval queue and a
         // closed signup. Callers thread their resolved mode; an unknown value
-        // fails closed to 'approval' (same law as resolveSignupMode()), and
-        // the first-user bootstrap exception mirrors register() so a fresh
-        // server is never locked out of its own admin account. 'disabled'
-        // refuses BEFORE the transaction opens: zero writes.
+        // fails closed to 'approval' (same law as resolveSignupMode()).
+        // 'disabled' refuses BEFORE the transaction opens: zero writes.
+        //
+        // Review r1 #4: the COUNT(*) probe is not an atom — a concurrent signup
+        // could land between it and this INSERT, so the "server is empty" claim
+        // (which lets a first provider account bootstrap ACTIVE) is re-verified
+        // under the transaction's SELECT ... FOR UPDATE lock below before any
+        // row is written. Note the exception is a FIRST-JIT-ACCOUNT rule, not
+        // an admin one: the first-admin election belongs to register() alone;
+        // a fresh server's first provider login lands active, never as admin.
         $gatedStatus = null;
+        $firstUserClaim = false;
         if ($signupMode !== null) {
             $mode = in_array($signupMode, ['open', 'approval', 'disabled'], true)
                 ? $signupMode
                 : 'approval';
 
-            if ($mode !== 'open' && $this->countUsers() > 0) {
-                if ($mode === 'disabled') {
-                    throw new SignupDisabledException();
-                }
+            if ($mode !== 'open') {
+                if ($this->countUsers() > 0) {
+                    if ($mode === 'disabled') {
+                        throw new SignupDisabledException();
+                    }
 
-                $gatedStatus = 'pending';
+                    $gatedStatus = 'pending';
+                } else {
+                    $firstUserClaim = true;
+                }
             }
         }
 
@@ -1572,6 +1605,21 @@ class UserRepository
         $this->db->beginTrans();
 
         try {
+            // S-server-auth-07 (review r1 #4): re-verify the empty-server claim
+            // under the lock. A competing signup that committed after the
+            // unlocked COUNT(*) now blocks this read (or is already visible to
+            // it), so the window between probe and INSERT closes: the late
+            // arrival is demoted to the gated path instead of bootstrapping
+            // active. A throw here rolls the transaction back — still zero
+            // writes on the refusal arm.
+            if ($firstUserClaim && $this->lockUserCount() > 0) {
+                if ($mode === 'disabled') {
+                    throw new SignupDisabledException();
+                }
+
+                $gatedStatus = 'pending';
+            }
+
             if ($gatedStatus === null) {
                 $this->db->query(
                     "INSERT INTO users (id, username, email, display_name, provider, external_id, password_hash)

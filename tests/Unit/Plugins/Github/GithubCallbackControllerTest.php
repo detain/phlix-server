@@ -8,6 +8,7 @@ use Phlix\Admin\SettingsRepository;
 use Phlix\Auth\AuthProviderRegistry;
 use Phlix\Auth\CookiePolicy;
 use Phlix\Auth\JwtHandler;
+use Phlix\Auth\SignupDisabledException;
 use Phlix\Auth\UserIdentityRepository;
 use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\LoggerFactory;
@@ -1622,5 +1623,296 @@ final class GithubCallbackControllerTest extends TestCase
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
         $this->assertSame('provider_not_configured', $body['error']);
+    }
+
+    // ------------------------------------------------------------------
+    // S-server-auth-07 (review r1 CRITICAL + #2): the mint seat now checks
+    // the LIVE account status for every resolved user, not just the
+    // parked-this-request flag. Below: the first JIT callback parks on the
+    // signup gate, a RETRY callback whose owner is still pending is refused
+    // too (zero Set-Cookie pair), a disabled account rides the same gate on
+    // its own machine code, and every new refusal branch — disabled redirect,
+    // fail-closed unknown enum, settings-read failure — is pinned here.
+    // ------------------------------------------------------------------
+
+    /**
+     * A Connection double answering the one server_settings probe the
+     * controller's own resolveJitSignupMode() makes through
+     * SettingsRepository::getEffective('auth.signup_mode'). $throw simulates
+     * an unreadable store (the fail-closed arm).
+     */
+    private function fakeSettingsDb(
+        ?string $storedMode,
+        bool $throw = false,
+    ): \Workerman\MySQL\Connection {
+        $db = $this->createMock(\Workerman\MySQL\Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function ($sql, $params = null, $fetchmode = null) use ($storedMode, $throw) {
+                if (stripos((string) $sql, 'server_settings') !== false) {
+                    if ($throw) {
+                        throw new \RuntimeException('settings store unreadable (test double)');
+                    }
+
+                    if ($storedMode === null) {
+                        return [];
+                    }
+
+                    return [['setting_value' => $storedMode, 'value_type' => 'string']];
+                }
+
+                return [];
+            }
+        );
+
+        return $db;
+    }
+
+    public function test_callback_approval_mode_parks_first_provider_login(): void
+    {
+        $seen = [];
+
+        $userRepo = $this->createMock(UserRepository::class);
+        $userRepo->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+                $created = true;
+                $newUserStatus = 'pending';
+
+                return 'user-parked';
+            }
+        );
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+        $jwt->expects($this->never())->method('createRefreshToken');
+
+        $store = new InMemoryOAuth2StateStore();
+        $this->seedState($store, 'sid-jit-park');
+
+        $controller = new GithubCallbackController(
+            $this->registryWithProvider($this->httpReturningProfile(583231, 'octocat@github.com')),
+            $userRepo,
+            $jwt,
+            $store,
+            $this->fakeSettingsDb('approval'),
+        );
+
+        $response = $controller->callback($this->callbackRequest('sid-jit-park', '/app'), []);
+
+        $this->assertSame('approval', $seen['mode'] ?? null);
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app?error=auth.account_pending', $response->headers['Location'] ?? '');
+        $this->assertNoSessionCookies($response, 'a parked JIT login must never mint a session');
+    }
+
+    public function test_callback_existing_pending_owner_is_refused_on_retry(): void
+    {
+        // THE r1-CRITICAL regression pin: the second callback resolves the
+        // STILL-pending existing owner through the identity lookup — the
+        // parked-this-request flag is unset, so only a live getStatus read
+        // can stop the mint. Without the gate this leg issued cookies.
+        $userRepo = $this->createMock(UserRepository::class);
+        $userRepo->method('findOrCreateByExternalId')
+            ->willReturnCallback(static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ): string {
+                // Pre-existing owner: reports neither created nor a new status.
+                return 'user-parked';
+            });
+        $userRepo->method('getStatus')->with('user-parked')->willReturn('pending');
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+        $jwt->expects($this->never())->method('createRefreshToken');
+
+        $store = new InMemoryOAuth2StateStore();
+        $this->seedState($store, 'sid-jit-retry');
+
+        $controller = new GithubCallbackController(
+            $this->registryWithProvider($this->httpReturningProfile(583231, 'octocat@github.com')),
+            $userRepo,
+            $jwt,
+            $store,
+            $this->fakeSettingsDb('approval'),
+        );
+
+        $response = $controller->callback($this->callbackRequest('sid-jit-retry', '/app'), []);
+
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app?error=auth.account_pending', $response->headers['Location'] ?? '');
+        $this->assertNoSessionCookies($response, 'a retry on a pending owner must never mint a session');
+    }
+
+    public function test_callback_existing_disabled_account_is_refused(): void
+    {
+        $userRepo = $this->createMock(UserRepository::class);
+        $userRepo->method('findOrCreateByExternalId')->willReturn('user-gone');
+        $userRepo->method('getStatus')->with('user-gone')->willReturn('disabled');
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+        $jwt->expects($this->never())->method('createRefreshToken');
+
+        $store = new InMemoryOAuth2StateStore();
+        $this->seedState($store, 'sid-jit-disabled');
+
+        $controller = new GithubCallbackController(
+            $this->registryWithProvider($this->httpReturningProfile(583231, 'octocat@github.com')),
+            $userRepo,
+            $jwt,
+            $store,
+            $this->fakeSettingsDb('open'),
+        );
+
+        $response = $controller->callback($this->callbackRequest('sid-jit-disabled', '/app'), []);
+
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app?error=auth.account_disabled', $response->headers['Location'] ?? '');
+        $this->assertNoSessionCookies($response, 'a disabled account must never mint a session');
+    }
+
+    public function test_callback_signup_closed_redirects_with_known_code(): void
+    {
+        $seen = [];
+
+        $userRepo = $this->createMock(UserRepository::class);
+        $userRepo->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+
+                throw new SignupDisabledException();
+            }
+        );
+        $userRepo->expects($this->never())->method('getStatus');
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+        $jwt->expects($this->never())->method('createRefreshToken');
+
+        $store = new InMemoryOAuth2StateStore();
+        $this->seedState($store, 'sid-jit-closed');
+
+        $controller = new GithubCallbackController(
+            $this->registryWithProvider($this->httpReturningProfile(583231, 'octocat@github.com')),
+            $userRepo,
+            $jwt,
+            $store,
+            $this->fakeSettingsDb('disabled'),
+        );
+
+        $response = $controller->callback($this->callbackRequest('sid-jit-closed', '/app'), []);
+
+        $this->assertSame('disabled', $seen['mode'] ?? null);
+        $this->assertSame(302, $response->statusCode);
+        $this->assertSame('/app?error=auth.signups_disabled', $response->headers['Location'] ?? '');
+        $this->assertNoSessionCookies($response, 'a closed signup must never mint a session');
+    }
+
+    public function test_callback_unknown_mode_fails_closed_to_approval(): void
+    {
+        $seen = [];
+
+        $userRepo = $this->createMock(UserRepository::class);
+        $userRepo->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+                $created = true;
+                $newUserStatus = 'pending';
+
+                return 'user-parked';
+            }
+        );
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+
+        $store = new InMemoryOAuth2StateStore();
+        $this->seedState($store, 'sid-jit-banana');
+
+        $controller = new GithubCallbackController(
+            $this->registryWithProvider($this->httpReturningProfile(583231, 'octocat@github.com')),
+            $userRepo,
+            $jwt,
+            $store,
+            $this->fakeSettingsDb('banana'),
+        );
+
+        $response = $controller->callback($this->callbackRequest('sid-jit-banana', '/app'), []);
+
+        $this->assertSame('approval', $seen['mode'] ?? null, 'unknown modes fail closed to approval');
+        $this->assertSame('/app?error=auth.account_pending', $response->headers['Location'] ?? '');
+    }
+
+    public function test_callback_settings_read_failure_fails_closed_to_approval(): void
+    {
+        $seen = [];
+
+        $userRepo = $this->createMock(UserRepository::class);
+        $userRepo->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+                $created = true;
+                $newUserStatus = 'pending';
+
+                return 'user-parked';
+            }
+        );
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+
+        $store = new InMemoryOAuth2StateStore();
+        $this->seedState($store, 'sid-jit-sread');
+
+        $controller = new GithubCallbackController(
+            $this->registryWithProvider($this->httpReturningProfile(583231, 'octocat@github.com')),
+            $userRepo,
+            $jwt,
+            $store,
+            $this->fakeSettingsDb(null, true),
+        );
+
+        $response = $controller->callback($this->callbackRequest('sid-jit-sread', '/app'), []);
+
+        $this->assertSame('approval', $seen['mode'] ?? null, 'an unreadable store fails closed to approval');
+        $this->assertSame('/app?error=auth.account_pending', $response->headers['Location'] ?? '');
     }
 }

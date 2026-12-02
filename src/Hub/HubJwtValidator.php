@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Hub;
 
 use InvalidArgumentException;
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Shared\Security\Base64Url;
 use Psr\Log\LoggerInterface;
 use Throwable;
@@ -21,13 +22,23 @@ use Throwable;
  *
  * This validator:
  * 1. Extracts the `kid` (key ID) from the JWT header.
- * 2. Fetches and caches JWKS from the hub's JWKS URL.
+ * 2. Fetches and caches JWKS from the hub's JWKS URL. Cleartext `http://`
+ *    hub URLs to non-loopback hosts are refused by default (the hub's Ed25519
+ *    signing keys are trust anchors — an on-path attacker that could swap
+ *    them could mint any identity this server accepts). Setting
+ *    `PHLIX_HUB_JWKS_REQUIRE_TLS=0` opts back into warn-only, mirroring the
+ *    `PHLIX_RELAY_REQUIRE_TLS` posture (phlix-server-devices-013).
  * 3. Finds the signing key matching the `kid`; refetches once on cache miss (handles key rotation),
  *    and rejects any resolved key that does not itself carry that kid (B-08 kid cross-check — a
  *    token signed under key A can never validate by presenting kid B).
  * 4. Verifies the Ed25519 signature using `sodium_crypto_sign_verify_detached`.
  * 5. Validates `iss == 'phlix-hub'`, `aud == 'phlix-server'`, `server_id` matches the server's own ID.
- * 6. Returns `HubUserClaims` on success; `null` on any failure.
+ * 6. Validates the time-window claims: `exp` has passed, `nbf` (when present) is not
+ *    future-dated beyond the clock-skew tolerance, and `iat` (when present) lies inside
+ *    the freshness window `[now - (max age + skew), now + skew]` — absent or non-integer
+ *    `nbf`/`iat` impose no constraint, per JWT semantics and the hub's own token shapes
+ *    (phlix-server-devices-039).
+ * 7. Returns `HubUserClaims` on success; `null` on any failure.
  *
  * @package Phlix\Hub
  * @since 0.11.0
@@ -44,6 +55,26 @@ final class HubJwtValidator implements HubJwtValidatorInterface
      * last-known (even TTL-expired) key set instead.
      */
     private const DEFAULT_JWKS_FETCH_COOLDOWN = 30;
+
+    /**
+     * Clock-skew tolerance in seconds for the nbf/iat sanity gates: hub and
+     * server clocks are not perfectly synchronised, so a claim a few seconds
+     * into the future stays accepted while a far-future nbf/iat (which would
+     * otherwise let a pre-dated token sit valid indefinitely before its own
+     * issue time, or launder a wrong-clock mint) is rejected.
+     */
+    private const DEFAULT_CLOCK_SKEW_SECONDS = 60;
+
+    /**
+     * How far in the PAST an iat claim may sit and still be accepted (plus
+     * the skew tolerance). Sized generously above every legitimate hub token
+     * shape observed on disk — the hub's enrollment JWTs live up to 7 days,
+     * but they carry aud 'server' and never reach this validator; account-
+     * link-shaped tokens here use hour-scale lifetimes — yet the bound is
+     * finite, so a stolen not-yet-expired token cannot be replayed forever
+     * purely because its `exp` is far out (phlix-server-devices-039).
+     */
+    private const DEFAULT_IAT_MAX_AGE_SECONDS = 86400;
 
     private JwksCache $jwksCache;
 
@@ -158,6 +189,40 @@ final class HubJwtValidator implements HubJwtValidatorInterface
             if ($payloadExp < time()) {
                 $this->logger->debug('Hub JWT validation failed: token expired');
                 return null;
+            }
+
+            // nbf/iat sanity windows (phlix-server-devices-039). Absent or
+            // non-integer claims impose no constraint: the hub's enrollment
+            // shape never sets nbf, and every legitimate older token carries
+            // an iat whose age stays inside DEFAULT_IAT_MAX_AGE_SECONDS — but
+            // a present claim is no longer ignored, so a pre/post-dated token
+            // cannot sit indefinitely valid on the strength of exp alone.
+            $now = time();
+            $skew = self::DEFAULT_CLOCK_SKEW_SECONDS;
+
+            $payloadNbf = is_int($payload['nbf'] ?? null) ? $payload['nbf'] : null;
+            if ($payloadNbf !== null && $payloadNbf > $now + $skew) {
+                $this->logger->debug('Hub JWT validation failed: token not yet valid', [
+                    'nbf' => $payloadNbf,
+                ]);
+                return null;
+            }
+
+            $payloadIat = is_int($payload['iat'] ?? null) ? $payload['iat'] : null;
+            if ($payloadIat !== null) {
+                if ($payloadIat > $now + $skew) {
+                    $this->logger->debug('Hub JWT validation failed: token issued in the future', [
+                        'iat' => $payloadIat,
+                    ]);
+                    return null;
+                }
+
+                if ($now - $payloadIat > self::DEFAULT_IAT_MAX_AGE_SECONDS + $skew) {
+                    $this->logger->debug('Hub JWT validation failed: token issued too far in the past', [
+                        'iat' => $payloadIat,
+                    ]);
+                    return null;
+                }
             }
 
             /** @var array<string> $scope */
@@ -313,9 +378,27 @@ final class HubJwtValidator implements HubJwtValidatorInterface
                 return;
             }
             if (HubUrlPolicy::isCleartextNonLoopback($this->hubJwksUrl)) {
-                $this->logger->warning('Fetching hub JWKS over cleartext http:// to a non-loopback host', [
-                    'url' => $this->hubJwksUrl,
-                ]);
+                // The JWKS response is this server's trust anchor: whoever can
+                // edit it in transit can mint any hub-user identity this server
+                // accepts. Default-deny cleartext to a non-loopback host; the
+                // operator turns the gate back into the old warn-only posture
+                // with the explicit opt-out knob (mirrors PHLIX_RELAY_REQUIRE_TLS,
+                // phlix-server-devices-013).
+                if (EnvConfig::boolOptOut('PHLIX_HUB_JWKS_REQUIRE_TLS')) {
+                    $this->logger->warning(
+                        'Refusing to fetch hub JWKS over cleartext http:// to a non-loopback host '
+                        . '(set PHLIX_HUB_JWKS_REQUIRE_TLS=0 to allow — not recommended)',
+                        ['url' => $this->hubJwksUrl]
+                    );
+
+                    return;
+                }
+
+                $this->logger->warning(
+                    'Fetching hub JWKS over cleartext http:// to a non-loopback host '
+                    . '(allowed by PHLIX_HUB_JWKS_REQUIRE_TLS=0 opt-out)',
+                    ['url' => $this->hubJwksUrl]
+                );
             }
 
             $scheme = parse_url($this->hubJwksUrl, PHP_URL_SCHEME) ?: 'https';

@@ -17,20 +17,32 @@ namespace Phlix\Hub;
  * Caches JWK objects keyed by kid (key ID) with a configurable
  * time-to-live. Supports invalidation for key rotation scenarios.
  *
- * Expired entries are retained (served only through {@see getStale()}) so a
- * validator under a forged-unknown-kid flood can keep verifying legitimately
- * rotated keys while its refetch is rate-limited.
+ * Expired entries are retained — but only for a bounded grace window
+ * (served through {@see getStale()} until they exceed {@see $maxStaleAge})
+ * so a validator under a forged-unknown-kid flood can keep verifying
+ * legitimately rotated keys while its refetch is rate-limited, WITHOUT the
+ * stale set becoming a permanent revocation hole (phlix-server-devices-011):
+ * a key the hub has rotated away stops being accepted for stale reads once
+ * it is older than the ceiling, and beyond-age entries are purged on every
+ * access so memory growth is bounded too.
  *
  * @package Phlix\Hub
  * @since 0.11.0
  */
 final class JwksCache
 {
-    /** @var array<string, array{jwk: array<string, mixed>, expires_at: int}> Cache entries keyed by kid */
+    /**
+     * Cache entries keyed by kid.
+     *
+     * @var array<string, array{jwk: array<string, mixed>, stored_at: int, expires_at: int}>
+     */
     private array $cache = [];
 
     /** @var int Cache TTL in seconds (default 900 = 15 minutes) */
     private int $ttl;
+
+    /** @var int Maximum age (seconds since stored) an entry may still serve {@see getStale()} reads */
+    private int $maxStaleAge;
 
     /** @var int Unix timestamp of the last recorded JWKS fetch attempt; 0 = never. */
     private int $lastFetchAttemptAt = 0;
@@ -38,19 +50,25 @@ final class JwksCache
     /**
      * Creates a new JwksCache.
      *
-     * @param int $ttl Cache TTL in seconds (default 900).
+     * @param int      $ttl         Cache TTL in seconds (default 900).
+     * @param int|null $maxStaleAge Seconds a stored entry remains eligible for
+     *                              {@see getStale()} reads (default: 2 x $ttl).
+     *                              Entries older than this are dropped on access
+     *                              and never served, even stale.
      */
-    public function __construct(int $ttl = 900)
+    public function __construct(int $ttl = 900, ?int $maxStaleAge = null)
     {
         $this->ttl = $ttl;
+        $this->maxStaleAge = $maxStaleAge ?? $ttl * 2;
     }
 
     /**
      * Gets a cached JWK by key ID.
      *
      * Returns null if the key is not cached OR if the cached entry
-     * has expired. Expired entries are retained (not purged on read) so
-     * {@see getStale()} can still serve them while a refetch is cooling down.
+     * has expired. Expired entries within the stale grace window are
+     * retained (still served by {@see getStale()}) while a refetch is
+     * cooling down; beyond-age entries are purged here.
      *
      * @param string $kid The key ID to look up.
      *
@@ -58,6 +76,8 @@ final class JwksCache
      */
     public function get(string $kid): ?array
     {
+        $this->purgeBeyondStaleAge();
+
         $entry = $this->cache[$kid] ?? null;
 
         if ($entry === null) {
@@ -72,20 +92,36 @@ final class JwksCache
     }
 
     /**
-     * Gets a cached JWK by key ID, ignoring its expiry.
+     * Gets a cached JWK by key ID, ignoring its expiry — but not its age.
      *
      * Used by the validator as the cooldown fallback: serving the last-known
      * key for an already-seen kid beats dropping every request while the
      * refetch is rate-limited (a key rotation that already happened on the
      * hub keeps validating until the next successful fetch refreshes it).
+     * The grace window is capped at {@see $maxStaleAge}: an entry stored
+     * longer ago than that is purged and never served, so a revoked key
+     * cannot survive indefinitely on the stale path (phlix-server-devices-011).
      *
      * @param string $kid The key ID to look up.
      *
-     * @return array<string, mixed>|null The JWK array if ever cached, else null.
+     * @return array<string, mixed>|null The JWK array if cached within the
+     *                                   stale grace window, else null.
      */
     public function getStale(string $kid): ?array
     {
-        return $this->cache[$kid]['jwk'] ?? null;
+        $entry = $this->cache[$kid] ?? null;
+
+        if ($entry === null) {
+            return null;
+        }
+
+        if (time() > $entry['stored_at'] + $this->maxStaleAge) {
+            unset($this->cache[$kid]);
+
+            return null;
+        }
+
+        return $entry['jwk'];
     }
 
     /**
@@ -120,6 +156,10 @@ final class JwksCache
     /**
      * Stores a JWK in the cache with the configured TTL.
      *
+     * Purges beyond-age entries first (memory growth clause): stale-read
+     * eligibility is bounded in time, and dead entries are dropped at the
+     * next write rather than accumulating forever.
+     *
      * @param string $kid The key ID.
      * @param array<string, mixed> $jwk The JWK array to cache.
      *
@@ -127,10 +167,33 @@ final class JwksCache
      */
     public function set(string $kid, array $jwk): void
     {
+        $this->purgeBeyondStaleAge();
+
         $this->cache[$kid] = [
             'jwk' => $jwk,
+            'stored_at' => time(),
             'expires_at' => time() + $this->ttl,
         ];
+    }
+
+    /**
+     * Drops every entry whose stale grace window has elapsed.
+     *
+     * Strict `>` comparison: an entry exactly maxStaleAge old is still
+     * eligible, one second older is gone. Called from the accessors so the
+     * cache cannot grow unboundedly on long-lived processes.
+     *
+     * @return void
+     */
+    private function purgeBeyondStaleAge(): void
+    {
+        $now = time();
+
+        foreach ($this->cache as $kid => $entry) {
+            if ($now > $entry['stored_at'] + $this->maxStaleAge) {
+                unset($this->cache[$kid]);
+            }
+        }
     }
 
     /**
@@ -153,6 +216,8 @@ final class JwksCache
      */
     public function getAll(): array
     {
+        $this->purgeBeyondStaleAge();
+
         $now = time();
         $result = [];
 

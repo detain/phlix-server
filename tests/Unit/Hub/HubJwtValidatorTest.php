@@ -311,7 +311,9 @@ class HubJwtValidatorTest extends TestCase
 
         // TTL 0: every fetched entry is immediately stale, so each validate()
         // is an unknown-kid miss on the FRESH cache but has a stale fallback.
-        $cache = new JwksCache(0);
+        // The stale ceiling is opened explicitly so the fallback does not
+        // depend on a same-second wall-clock tick (default would be ttl*2=0).
+        $cache = new JwksCache(0, 900);
         $validator = $this->createValidator($httpClient, 'test-server', $cache, 3600);
         $jwt = $this->createJwt($this->validClaims([
             'iss' => 'phlix-hub',
@@ -550,7 +552,15 @@ class HubJwtValidatorTest extends TestCase
         $this->assertNull($validator->validate($jwt));
     }
 
-    private function cleartextWarnings(string $jwksUrl): int
+    /**
+     * Drives one refreshJwks() against $jwksUrl and reports both the
+     * cleartext-warning count and the HTTP fetch count. A 'cleartext' warning
+     * fires on BOTH the default refuse arm and the opt-in warn-only arm —
+     * the fetch count is what tells refusal from proceeding.
+     *
+     * @return array{warnings: int, fetches: int}
+     */
+    private function cleartextProbe(string $jwksUrl): array
     {
         $records = [];
         $logger = new class ($records) extends \Psr\Log\AbstractLogger {
@@ -568,24 +578,175 @@ class HubJwtValidatorTest extends TestCase
                 }
             }
         };
+        $fetches = 0;
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->method('get')->willReturn($this->createJwksResponse());
+        $httpClient->method('get')->willReturnCallback(function ($path) use (&$fetches) {
+            $fetches++;
+            return $this->createJwksResponse();
+        });
         $factory = $this->createMock(HttpClientFactoryInterface::class);
         $factory->method('create')->willReturn($httpClient);
         $validator = new HubJwtValidator($jwksUrl, $factory, $logger, 'test-server', new JwksCache(900), 900, 0);
         $validator->refreshJwks();
 
-        return count($records);
+        return ['warnings' => count($records), 'fetches' => $fetches];
     }
 
-    public function testCleartextNonLoopbackJwksFetchWarns(): void
+    /**
+     * phlix-server-devices-013: cleartext JWKS to a non-loopback host is the
+     * trust-anchor swap vector — the key response this server believes the
+     * hub is. Default posture is REFUSE WITHOUT FETCHING (mirrors
+     * PHLIX_RELAY_REQUIRE_TLS); only an explicit =0 opt-in restores the old
+     * warn-and-proceed behavior.
+     */
+    public function testCleartextNonLoopbackJwksFetchRefusedByDefault(): void
     {
-        $this->assertSame(1, $this->cleartextWarnings('http://hub.example.com/.well-known/jwks.json'));
+        putenv('PHLIX_HUB_JWKS_REQUIRE_TLS=1');
+        try {
+            $probe = $this->cleartextProbe('http://hub.example.com/.well-known/jwks.json');
+        } finally {
+            putenv('PHLIX_HUB_JWKS_REQUIRE_TLS');
+        }
+
+        $this->assertSame(0, $probe['fetches']);
+        $this->assertSame(1, $probe['warnings']);
+    }
+
+    public function testCleartextNonLoopbackJwksFetchProceedsWithEnvOptIn(): void
+    {
+        putenv('PHLIX_HUB_JWKS_REQUIRE_TLS=0');
+        try {
+            $probe = $this->cleartextProbe('http://hub.example.com/.well-known/jwks.json');
+        } finally {
+            putenv('PHLIX_HUB_JWKS_REQUIRE_TLS');
+        }
+
+        $this->assertSame(1, $probe['fetches']);
+        $this->assertSame(1, $probe['warnings']);
+    }
+
+    /**
+     * Knob unset (the real default) behaves like =1: refuse. Pinned so an
+     * accidental default flip in EnvConfig usage reddens a test.
+     */
+    public function testCleartextNonLoopbackJwksFetchRefusedWithKnobUnset(): void
+    {
+        putenv('PHLIX_HUB_JWKS_REQUIRE_TLS');
+        $probe = $this->cleartextProbe('http://hub.example.com/.well-known/jwks.json');
+
+        $this->assertSame(0, $probe['fetches']);
+        $this->assertSame(1, $probe['warnings']);
     }
 
     public function testHttpsAndLoopbackJwksFetchDoNotWarn(): void
     {
-        $this->assertSame(0, $this->cleartextWarnings('https://hub.example.com/.well-known/jwks.json'));
-        $this->assertSame(0, $this->cleartextWarnings('http://127.0.0.1:9000/.well-known/jwks.json'));
+        $https = $this->cleartextProbe('https://hub.example.com/.well-known/jwks.json');
+        $this->assertSame(0, $https['warnings']);
+        $this->assertSame(1, $https['fetches']);
+
+        $loopback = $this->cleartextProbe('http://127.0.0.1:9000/.well-known/jwks.json');
+        $this->assertSame(0, $loopback['warnings']);
+        $this->assertSame(1, $loopback['fetches']);
+    }
+
+    /**
+     * nbf/iat gates (phlix-server-devices-039). The kid resolves fresh from
+     * a pre-seeded honest cache, so no JWKS fetch can happen and every arm
+     * tests exactly the claim window (and nothing else) — the mock would
+     * shout if resolution ever went to the network.
+     */
+    private function validatorWithSeededKey(): HubJwtValidator
+    {
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient->expects($this->never())->method('get');
+
+        $cache = new JwksCache(900);
+        $cache->set($this->kid, [
+            'kty' => 'OKP',
+            'crv' => 'Ed25519',
+            'kid' => $this->kid,
+            'x' => $this->base64UrlEncode($this->publicKey),
+        ]);
+
+        return $this->createValidator($httpClient, 'test-server', $cache);
+    }
+
+    /**
+     * @param array<string, int> $timeClaims
+     */
+    private function honestClaimsPlus(array $timeClaims): array
+    {
+        return $this->validClaims([
+            'iss' => 'phlix-hub',
+            'aud' => 'phlix-server',
+            'sub' => 'hub-user-123',
+            'hub_user_id' => 'hub-user-123',
+            'server_id' => 'test-server',
+        ] + $timeClaims);
+    }
+
+    public function testFutureNbfTokenIsRejected(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus(['nbf' => time() + 600]));
+
+        $this->assertNull($validator->validate($jwt));
+    }
+
+    public function testNbfWithinClockSkewIsAccepted(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus(['nbf' => time() + 30]));
+
+        $this->assertInstanceOf(HubUserClaims::class, $validator->validate($jwt));
+    }
+
+    public function testPastNbfIsAcceptedAsUsual(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus(['nbf' => time() - 60]));
+
+        $this->assertInstanceOf(HubUserClaims::class, $validator->validate($jwt));
+    }
+
+    public function testFutureIatTokenIsRejected(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus(['iat' => time() + 600]));
+
+        $this->assertNull($validator->validate($jwt));
+    }
+
+    /**
+     * iat older than the max-age window (+ skew) is rejected even though the
+     * token's own exp is still ahead — the replay ceiling devices-039 named.
+     */
+    public function testPastIatBeyondMaxAgeIsRejected(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus(['iat' => time() - 90000]));
+
+        $this->assertNull($validator->validate($jwt));
+    }
+
+    public function testIatWithinMaxAgeIsAccepted(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus(['iat' => time() - 7200]));
+
+        $this->assertInstanceOf(HubUserClaims::class, $validator->validate($jwt));
+    }
+
+    /**
+     * Absent nbf/iat impose NO constraint — the hub's enrollment shape never
+     * sets nbf and today's estate fixtures omit both; the whole-file suite
+     * run pins this, and this named test guards the law explicitly.
+     */
+    public function testClaimsWithoutNbfOrIatStillValidate(): void
+    {
+        $validator = $this->validatorWithSeededKey();
+        $jwt = $this->createJwt($this->honestClaimsPlus([]));
+
+        $this->assertInstanceOf(HubUserClaims::class, $validator->validate($jwt));
     }
 }

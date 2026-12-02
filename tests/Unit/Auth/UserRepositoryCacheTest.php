@@ -253,13 +253,16 @@ final class UserRepositoryCacheTest extends TestCase
 
         // Call sequence:
         // 1. findById - SELECT (caches result)
-        // 2. delete - DELETE (invalidates cache)
+        // 2. delete - UPDATE collections (release ownership) + DELETE (invalidates cache)
         // 3. findById - SELECT (cache miss after delete)
         $callCount = 0;
         $this->db->method('query')->willReturnCallback(
             function (string $sql) use (&$callCount, $user): mixed {
                 $callCount++;
-                if (str_contains($sql, 'DELETE FROM users')) {
+                if (
+                    str_contains($sql, 'DELETE FROM users')
+                    || str_contains($sql, 'UPDATE collections SET created_by')
+                ) {
                     return true;
                 }
                 return [$user];
@@ -270,10 +273,10 @@ final class UserRepositoryCacheTest extends TestCase
         $this->assertSame(1, $callCount, 'First findById should hit DB');
 
         $this->repo->delete('user-1');
-        $this->assertSame(2, $callCount, 'Delete should be called');
+        $this->assertSame(3, $callCount, 'Delete should release owned collections, then delete the row');
 
         $this->repo->findById('user-1');
-        $this->assertSame(3, $callCount, 'Second findById should hit DB after cache invalidation');
+        $this->assertSame(4, $callCount, 'Second findById should hit DB after cache invalidation');
     }
 
     public function testSetAdminInvalidatesCache(): void

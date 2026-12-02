@@ -593,13 +593,19 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // and unguarded); it declares `use UsesScratchDatabase;`.
     // Measured from the phpunit red (89), not predicted.
     // 89→90 by the S-server-auth-21 stream registration-limit race close
-    // (2026-12-02, this commit): +tests/Unit/Access/StreamSessionServiceTest.php
+    // (2026-12-02): +tests/Unit/Access/StreamSessionServiceTest.php
     // — the file gained the real-MySQL two-connection proof that concurrent
     // registerStream calls never exceed the per-profile limit (conditional
     // INSERT ... SELECT, wroteNothing-as-refusal), so it now declares
     // `use RequiresRealDatabase;`.
-    // Measured from the phpunit red (90), not predicted.
-    private const EXPECTED_ADOPTERS = 90;
+    // 90→91 by S-server-platform-26 (2026-12-02, this commit):
+    // +tests/Integration/Collections/CollectionsGhostingOnUserDeleteRealDbTest.php
+    // — real-MySQL proof that UserRepository::delete() releases the deleted
+    // user's collections to the shared NULL-owner policy instead of leaving
+    // rows dangling at a dead id (invisible to every member under the
+    // ownership read predicate); it composes `use UsesScratchDatabase;`.
+    // Measured from the phpunit red (91), not predicted.
+    private const EXPECTED_ADOPTERS = 91;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

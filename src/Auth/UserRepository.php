@@ -531,12 +531,28 @@ class UserRepository
     /**
      * Delete a user by ID.
      *
+     * The user's collections outlive them by design — migration 112 ships
+     * `collections.created_by` WITHOUT a foreign key so rows survive user
+     * deletion — so the ownership stamp is released here first: a dangling
+     * created_by pointing at a deleted id is invisible to every member under
+     * the read predicate (created_by = ? OR created_by IS NULL), an
+     * unreachable ghost. NULLing it moves the rows onto the documented
+     * shared-owner policy: visible to all authenticated users, writable
+     * only by active admins.
+     *
      * @param string $id User UUID to delete
      *
      * @return void
      */
     public function delete(string $id): void
     {
+        // Release owned collections before the row goes, so no ghost stamp
+        // can exist even transiently for a concurrent reader.
+        $this->db->query(
+            'UPDATE collections SET created_by = NULL WHERE created_by = ?',
+            [$id]
+        );
+
         $this->db->query('DELETE FROM users WHERE id = ?', [$id]);
 
         // Invalidate caches for this user (docket: aliases cannot resolve a

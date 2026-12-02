@@ -32,6 +32,17 @@ use RuntimeException;
  *
  *     $errors = (new ManifestSchema())->validate($manifest);
  *
+ * AUTHORING CONTRACT (phlix-server-plugins-039): the manifest vocabulary is
+ * closed — name, version, type, entry, events, settings, signature,
+ * phlix_min_server_version — and there is NO permission, capability, or
+ * scope field. Unknown top-level fields (including a self-declared
+ * `permissions`) are reported by validate() as `unknown_field` errors, and
+ * the installer aborts on a non-empty error list, so a plugin cannot
+ * declare a narrower reach for itself: installed AND enabled means full
+ * in-process trust. In-tree truth: docs/dev/PLUGIN_TRUST_MODEL.md; the
+ * estate authoring guide lives in the external phlix-docs developer guide —
+ * keep the wording coordinated across both.
+ *
  * @deprecated since 0.11.0 — use \Phlix\Shared\Plugin\Manifest for the
  *             value object and \Phlix\Plugins\Manifest\ManifestSchema
  *             for validation. This wrapper will be removed in 0.12.0.

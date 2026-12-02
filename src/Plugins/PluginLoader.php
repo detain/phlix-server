@@ -68,6 +68,16 @@ use Throwable;
  * {@see \Phlix\Common\Container\Providers\PluginsProvider} which calls
  * {@see self::bootstrapEnabled()} once the container is built.
  *
+ * CAPABILITY BOUNDARY (phlix-server-plugins-039): an enabled plugin runs
+ * in-process as the server user, with the host DI container reachable
+ * from its code — database credentials and connections, auth tokens, and
+ * every other plugin's persisted settings (the shared `plugin_settings`
+ * table). The manifest schema has NO permission or capability field, so
+ * trust is all-or-nothing at install: the operator's choice of which
+ * artifacts to install (catalog pin / signature allowlist) IS the
+ * security boundary; nothing narrows what installed code may touch at
+ * runtime. Full model: docs/dev/PLUGIN_TRUST_MODEL.md.
+ *
  * @package Phlix\Plugins
  * @since 0.10.0
  */
@@ -1179,6 +1189,13 @@ class PluginLoader
      * in this exact worker before this ran) is skipped. Failures are logged but
      * do not bubble up — one broken plugin must not block the rest from coming
      * online, nor stop the worker from serving.
+     *
+     * CRASH-ISOLATION-ONLY: that per-plugin catch boundary protects the WORKER
+     * from a throwing plugin — it is not a sandbox. There is no resource, state,
+     * or memory isolation between plugins, and the ComposerRunner
+     * `--no-scripts --no-plugins` bounds stop install-time composer scripts
+     * only, never the plugin's runtime code. Trust model:
+     * docs/dev/PLUGIN_TRUST_MODEL.md.
      *
      * PREREQUISITE (item-5c3): every plugin's `onEnable()` must be non-blocking
      * (no network / migrations / blocking I/O — deferred to first use). A

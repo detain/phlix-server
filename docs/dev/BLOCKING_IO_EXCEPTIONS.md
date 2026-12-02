@@ -606,6 +606,37 @@ assumption or move these calls off the event loop.
 | Measurement | **Not taken.** The 10 ms lock bound is structural (the deadline loop), not measured under load. The cost of the unlocked listing on a ~61k-entry backlog is unmeasured. The request-path listing has no timeout and is not claimed bounded. |
 | Regression guards | `tests/Unit/Media/MediaAsset/MediaAssetJobStoreIdempotencyTest.php`: `testAFreshSentinelEnqueueDoesNotNeedTheLock` (no lock on the fast path), `testAStreamEnqueueFailsFastWhenTheLockStaysBusy` (busy lock throws within 100 ms, writes nothing), `testAStaleSentinelScanFindsAPendingJobBeyondTheWindow` (the unlocked listing still finds a pending job), and the write-order tests (`testAFirstEnqueueWritesTheJobBeforeTheSentinel`, `testARetryRemovesTheOldJobBeforeWritingTheReplacement`). `tests/Unit/Media/MediaAsset/MediaAssetStreamProbeWorkerTest.php`: `testABusyLockOnARetryKeepsTheJobPendingForTheNextTick` (a deferred retry keeps its count). |
 
+---
+
+## Exception 17 — Last.fm API POST over PHP streams (`LastfmApi::defaultHttp()`, registered 2026-12-02, S-server-metadata-24)
+
+| | |
+|---|---|
+| Site | `src/Server/Integrations/Lastfm/LastfmApi.php::defaultHttp()` — one `@file_get_contents()` POST per API call through a `stream_context` whose `http` section sets `timeout` to **10** and `ignore_errors` to **true**. The context carries **no `ssl` section**, so TLS verification rides PHP's default posture (peer verification on, platform CA store). The runner parses the status from `$http_response_header[0]` and reports `0` when the transport itself failed; the `@`-suppression plus `ignore_errors` keeps a failed transport from warning and lets 4xx/5xx bodies through as ordinary reads for `call()` to judge. |
+| Reached from | `LastfmApi::call()` for every API method: `auth.getSession`, `track.updateNowPlaying`, `track.scrobble`. In-repo legs: the admin OAuth connect flow — `GET /api/v1/oauth/lastfm` and `GET /api/v1/oauth/lastfm/callback?token=` (`src/Server/Core/Application.php`, AdminMiddleware-gated; the client is built per request there, coordinates ≈ lines 2060–2116 as-at registration, drift with the file) and `LastfmController`'s status/disconnect path, which reaches `getSession`. The callback redirects carry the lowercase marker `?lastfm=connected` or `?lastfm=error`. The `track.*` legs fire from the **external** scrobbler plugin (`Phlix\Plugins\Scrobbler\Lastfm`, dispatching on playback stop), which constructs its own client — not in this repo. |
+| Why it is sync | The class is framework-agnostic by design: it talks HTTPS through `file_get_contents` so a test double can swap the HTTP runner (class-header docblock). Making the call async would thread a promise through the client and through the plugin's playback-stop dispatch for a low-frequency control-plane call; that rewrite was declined. |
+| Bound | `http.timeout = 10` seconds bounds the connect attempt and **each read wait**, not the whole transfer — the drip caveat of Exceptions 4 and 5 applies unchanged. Responses are small JSON and normally arrive in one read, but nothing caps the byte count of the read: no ceiling, so a drip that keeps each gap under 10 s holds the call open for as long as it drips. **Honest residual: the byte ceiling and total wall-clock cap are absent by omission, not by measurement.** |
+| Cost | At most ~10 s per leg. On an HTTP worker (14 by default) inside a coroutine, the stream call yields cooperatively — Exception 2 measured the same class of `file_get_contents` https fetch and a sibling coroutine kept ticking through it; outside a coroutine it freezes its worker for the duration (Exception 2's probes show both shapes, and that the reported hook mask does not tell you which one you are in). The OAuth legs are admin clicks; the `track.*` legs run at plugin scrobble cadence. For observability, since S-server-metadata-24 the client keeps per-class in-body error tallies plus throttled/disconnected latches, so operators can tell "not playing" from "revoked" without scraping logs. |
+
+### Measurement (2026-12-02, birth certificate)
+
+The real `defaultHttp()` closure (invoked by reflection, plain `http://` so TLS does not confound the read-gap bound; the connect completes through the listen backlog so the timed wait is the unanswered read):
+
+```text
+php=8.3.37 cli (dev host; swoole stream hooks not in play)
+A1 silent-peer  elapsed=10,010.3ms status=0 body_len=0
+A2 silent-peer  elapsed=10,010.3ms status=0 body_len=0
+C  refused-peer elapsed=0.2ms      status=0 body_len=0
+```
+
+The silent peer reproduces the 10 s read-gap bound (measured value = bound plus select granularity); the refused port shows transport failure returning instantly with empty body and status `0`, which `call()` maps to the non-2xx warning arm. On a production HTTP worker the call runs under the installed stream hooks, where it yields instead of freezing (Exception 2's behavioral probe class); this dev-host probe says nothing about coroutine scheduling either way — it measures only the bound's firing. **Retake it whenever the stream options change.**
+
+| | |
+|---|---|
+| Regression guards | `tests/Unit/Server/Integrations/Lastfm/LastfmApiTest.php`: `testTheDefaultHttpRunnerDeclaresTheBoundedStreamTimeout` (source pin: the `timeout` literal of 10 and `ignore_errors` true are declared, and no `ssl` key exists, which is what keeps this entry's TLS-posture claim honest). No guard shows the bound firing — the measurement above is that evidence. The transport-failure-to-`status 0` mapping inside `defaultHttp()` is likewise guarded only by this measurement. |
+
+---
+
 ## Pending owner decision — direct-play and playlist file reads on the event loop (registered 2026-11-17, UNMEASURED)
 
 > **Status: DECISION NEEDED. This is not an accepted exception.** It is recorded

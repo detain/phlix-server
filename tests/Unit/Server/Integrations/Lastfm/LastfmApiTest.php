@@ -130,4 +130,177 @@ final class LastfmApiTest extends TestCase
         };
         return new LastfmApi('API_KEY', 'SHARED_SECRET', null, $http);
     }
+
+    /**
+     * Build a LastfmApi over a queue of stubbed responses; each API call
+     * pops the next entry (an empty queue answers a clean 200 `{}`).
+     *
+     * @param list<array{status: int, body: string}> $responses
+     */
+    private function apiQueue(array $responses): LastfmApi
+    {
+        $http = static function () use (&$responses): array {
+            $next = array_shift($responses);
+
+            return $next ?? ['status' => 200, 'body' => '{}'];
+        };
+        return new LastfmApi('API_KEY', 'SHARED_SECRET', null, $http);
+    }
+
+    public function testError8TakesTheThrottleArmAndLatchesThrottled(): void
+    {
+        $api = $this->apiWith(200, '{"error":8,"message":"Operation failed - try again later"}');
+
+        $this->assertFalse($api->scrobble('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isThrottled());
+        $this->assertFalse($api->isSessionDisconnected());
+        $this->assertSame([LastfmApi::ERROR_CLASS_THROTTLE => 1], $api->getErrorCountsByClass());
+    }
+
+    public function testError6SharesTheThrottleArm(): void
+    {
+        $api = $this->apiWith(200, '{"error":6,"message":"Resource temporarily unavailable"}');
+
+        $this->assertFalse($api->updateNowPlaying('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isThrottled());
+        $this->assertFalse($api->isSessionDisconnected());
+        $this->assertSame([LastfmApi::ERROR_CLASS_THROTTLE => 1], $api->getErrorCountsByClass());
+    }
+
+    public function testError17FlipsTheSessionDisconnectedState(): void
+    {
+        $api = $this->apiWith(200, '{"error":17,"message":"Invalid session key - Please re-authenticate"}');
+
+        $this->assertFalse($api->updateNowPlaying('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isSessionDisconnected());
+        $this->assertFalse($api->isThrottled());
+        $this->assertSame([LastfmApi::ERROR_CLASS_SESSION_REVOKED => 1], $api->getErrorCountsByClass());
+    }
+
+    public function testError29SharesTheSessionArm(): void
+    {
+        $api = $this->apiWith(200, '{"error":29,"message":"Invalid session key"}');
+
+        $this->assertFalse($api->scrobble('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isSessionDisconnected());
+        $this->assertFalse($api->isThrottled());
+        $this->assertSame([LastfmApi::ERROR_CLASS_SESSION_REVOKED => 1], $api->getErrorCountsByClass());
+    }
+
+    public function testError10TakesTheOfflineArmWithoutLatchingAnything(): void
+    {
+        $api = $this->apiWith(200, '{"error":10,"message":"Service offline"}');
+
+        $this->assertFalse($api->scrobble('SK', 'Song', 'Artist'));
+        $this->assertFalse($api->isThrottled());
+        $this->assertFalse($api->isSessionDisconnected());
+        $this->assertSame([LastfmApi::ERROR_CLASS_OFFLINE => 1], $api->getErrorCountsByClass());
+    }
+
+    public function testUnclassifiedErrorTakesTheOtherArm(): void
+    {
+        $api = $this->apiWith(200, '{"error":9,"message":"Invalid resource code specified"}');
+
+        $this->assertFalse($api->scrobble('SK', 'Song', 'Artist'));
+        $this->assertFalse($api->isThrottled());
+        $this->assertFalse($api->isSessionDisconnected());
+        $this->assertSame([LastfmApi::ERROR_CLASS_OTHER => 1], $api->getErrorCountsByClass());
+    }
+
+    /**
+     * Acceptance pin: 8, 17, 29 and 10 each land in their own arm. The
+     * matrix asserts class plus both latches per code on fresh instances
+     * so no arm can absorb another code without reddening.
+     */
+    public function testTheFourPinnedCodesTakeDistinctArms(): void
+    {
+        $table = [
+            8 => [LastfmApi::ERROR_CLASS_THROTTLE, true, false],
+            17 => [LastfmApi::ERROR_CLASS_SESSION_REVOKED, false, true],
+            29 => [LastfmApi::ERROR_CLASS_SESSION_REVOKED, false, true],
+            10 => [LastfmApi::ERROR_CLASS_OFFLINE, false, false],
+        ];
+
+        foreach ($table as $code => $expect) {
+            $api = $this->apiWith(200, '{"error":' . $code . ',"message":"pinned"}');
+
+            $this->assertFalse(
+                $api->scrobble('SK', 'Song', 'Artist'),
+                'error ' . $code . ' must not report success'
+            );
+            $this->assertSame(
+                [$expect[0] => 1],
+                $api->getErrorCountsByClass(),
+                'error ' . $code . ' class'
+            );
+            $this->assertSame($expect[1], $api->isThrottled(), 'error ' . $code . ' throttle latch');
+            $this->assertSame(
+                $expect[2],
+                $api->isSessionDisconnected(),
+                'error ' . $code . ' session latch'
+            );
+        }
+    }
+
+    public function testCleanSuccessClearsLatchesWhileCountersPersist(): void
+    {
+        $api = $this->apiQueue([
+            ['status' => 200, 'body' => '{"error":17,"message":"Invalid session key"}'],
+            ['status' => 200, 'body' => '{"scrobbles":{}}'],
+        ]);
+
+        $this->assertFalse($api->updateNowPlaying('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isSessionDisconnected());
+
+        $this->assertTrue($api->scrobble('SK', 'Next', 'Artist'));
+        $this->assertFalse($api->isSessionDisconnected());
+        $this->assertSame([LastfmApi::ERROR_CLASS_SESSION_REVOKED => 1], $api->getErrorCountsByClass());
+    }
+
+    public function testReauthViaGetSessionClearsTheDisconnectedState(): void
+    {
+        $api = $this->apiQueue([
+            ['status' => 200, 'body' => '{"error":29,"message":"Invalid session key"}'],
+            ['status' => 200, 'body' => '{"session":{"key":"FRESH","name":"rj"}}'],
+        ]);
+
+        $this->assertFalse($api->scrobble('SK', 'Song', 'Artist'));
+        $this->assertTrue($api->isSessionDisconnected());
+
+        $this->assertSame(
+            ['session_key' => 'FRESH', 'username' => 'rj'],
+            $api->getSession('TOKEN')
+        );
+        $this->assertFalse($api->isSessionDisconnected());
+    }
+
+    public function testNon2xxStatusIsNotClassifiedFromTheBody(): void
+    {
+        $api = $this->apiWith(403, '{"error":17,"message":"Unauthorized Token"}');
+
+        $this->assertNull($api->getSession('BAD_TOKEN'));
+        $this->assertSame([], $api->getErrorCountsByClass());
+        $this->assertFalse($api->isThrottled());
+        $this->assertFalse($api->isSessionDisconnected());
+    }
+
+    /**
+     * Source pin for the register entry (docs/dev/BLOCKING_IO_EXCEPTIONS
+     * .md, Exception 17): the default HTTP runner keeps its declared
+     * bounded stream POST — timeout 10 plus ignore_errors, @-suppressed
+     * read, and NO ssl section (TLS rides the PHP default verify-peer
+     * posture). Edit any literal and this reddens; re-measure and update
+     * the register entry when it does.
+     */
+    public function testTheDefaultHttpRunnerDeclaresTheBoundedStreamTimeout(): void
+    {
+        $src = file_get_contents(
+            __DIR__ . '/../../../../../src/Server/Integrations/Lastfm/LastfmApi.php'
+        );
+        $this->assertIsString($src);
+        $this->assertStringContainsString("'timeout' => 10", $src);
+        $this->assertStringContainsString("'ignore_errors' => true", $src);
+        $this->assertStringContainsString('@file_get_contents', $src);
+        $this->assertStringNotContainsString("'ssl'", $src);
+    }
 }

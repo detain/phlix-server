@@ -40,7 +40,9 @@ use Phlix\Media\UserItemDataRepository;
 use Phlix\Media\Metadata\ExifProvider;
 use Phlix\Media\Metadata\MetadataManager;
 use Phlix\Media\Metadata\OpdsFeedBuilder;
+use Phlix\Media\Metadata\RatingService;
 use Phlix\Server\Http\Controllers\BookController;
+use Phlix\Server\Http\Controllers\MediaRatingsController;
 use Phlix\Server\Http\Controllers\MediaUserDataController;
 use Phlix\Server\Http\Controllers\ThemesController;
 use Phlix\Server\Http\Controllers\TranscodeController;
@@ -128,6 +130,14 @@ final class WebPortalServicesProvider implements ServiceProviderInterface
                     $userItemData = $c->get(UserItemDataRepository::class);
                     /** @var MediaUserDataController $mediaUserDataController */
                     $mediaUserDataController = $c->get(MediaUserDataController::class);
+                    // S-server-http-11: the media-ratings rail pair is wired for
+                    // real here. RatingService is autowired by MediaServicesProvider
+                    // and the item-existence check reuses this factory's own
+                    // (container-scoped) ItemRepository, so both endpoints are
+                    // served instead of answering 503 for the life of the worker.
+                    /** @var RatingService $ratingService */
+                    $ratingService = $c->get(RatingService::class);
+                    $mediaRatingsController = new MediaRatingsController($itemRepository, $ratingService);
                     /** @var AuditLogger $auditLogger */
                     $auditLogger = $c->get(AuditLogger::class);
                     /** @var AvatarStorage $avatarStorage */
@@ -241,7 +251,7 @@ final class WebPortalServicesProvider implements ServiceProviderInterface
                         $auditLogger,
                         $avatarStorage,
                         $userAvatarController,
-                        null, // MediaRatingsController (not wired in this context)
+                        $mediaRatingsController,
                         $transcodeController,
                         $similarityService,
                         $recommendationService,

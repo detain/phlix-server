@@ -28,6 +28,13 @@ use Phlix\Server\Http\Response;
  *
  * Both handlers live on {@see \Phlix\Server\WebPortal\WebPortalRouter}, which is the
  * single dispatch point for /api/* on both HTTP entry points.
+ *
+ * Production wiring: {@see \Phlix\Common\Container\Providers\WebPortalServicesProvider}
+ * constructs this controller (container-scoped ItemRepository + the autowired
+ * RatingService) and passes it to the router — S-server-http-11. Before that the
+ * provider handed the router a null controller and both endpoints answered 503
+ * for the life of the worker despite being spec'd; the router's null arm survives
+ * only as the test/degraded-build posture, never the production one.
  */
 class MediaRatingsController
 {

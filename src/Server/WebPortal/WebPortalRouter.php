@@ -2523,12 +2523,25 @@ class WebPortalRouter
      * Thin delegate to {@see MediaRatingsController::getRatings()}; responds
      * 503 when the ratings service is not wired.
      *
-     * @param array<string, string> $params Route params including 'id'.
+     * S-server-http-11: Router::callHandler dispatches every [target, method]
+     * handler as (Request, params), but this handler was originally declared
+     * array-only — so the wired GET rail could never actually dispatch (the
+     * Request landed in $params and TypeError'd before the null arm). The
+     * signature now honors the dispatch shape while still accepting the
+     * legacy single-array direct-call shape used by existing tests.
+     *
+     * @param Request | array<string, string> $request Dispatch request, or the
+     *        route params when invoked in the legacy direct-call shape.
+     * @param array<string, string> $params Route params including 'id'
+     *        (dispatch shape; ignored when $request already carries them).
      *
      * @api_endpoint GET /api/v1/media/{id}/ratings
      */
-    public function getRatings(array $params): Response
+    public function getRatings(Request | array $request, array $params = []): Response
     {
+        if (is_array($request)) {
+            $params = $request;
+        }
         if ($this->mediaRatingsController === null) {
             return $this->serviceUnavailable('Ratings', 'ratings');
         }

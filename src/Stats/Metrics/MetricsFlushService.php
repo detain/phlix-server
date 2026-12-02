@@ -19,20 +19,42 @@ use Workerman\MySQL\Connection;
  *
  * Invoked from a per-worker `Workerman\Timer` (wired in step S2). Each worker
  * only ever writes rows keyed by its own `worker_id`, so the UPSERTs
- * (`INSERT ... ON DUPLICATE KEY UPDATE col = col + VALUES(col)`) never contend
+ * (`INSERT ... ON DUPLICATE KEY UPDATE col = col + new_row.col`) never contend
  * across workers and no locking is required. Rates for the live-connection panel
  * are derived from the delta between successive flushes divided by the flush
  * interval (previous cumulative byte counts are tracked here per connection).
  *
- * All writes use positional `?` placeholders. DATETIME columns receive
- * `Y-m-d H:i:s` strings derived from the caller-supplied `$nowTs` / bucket
- * timestamps (the class makes no clock calls of its own).
+ * DB-clock law (S-metadata-11): every DATETIME column is written from the
+ * server's own clock, never the PHP process clock. Bucket and connection
+ * timestamps travel as epoch seconds bound into `FROM_UNIXTIME(?)`, and prune
+ * cutoffs are computed server-side with `DATE_SUB(NOW(), INTERVAL ? SECOND)` /
+ * `DATE_SUB(NOW(), INTERVAL ? DAY)`. Readers filter these columns with `NOW()`,
+ * so stamping them with a divergent PHP timezone would silently shift or strand
+ * buckets — the process clock is not consulted for any persisted value.
+ *
+ * Batch law: each flush phase writes its rows in multi-`VALUES` statements
+ * chunked at {@see self::FLUSH_BATCH_ROWS} — one statement per chunk per phase
+ * per tick, never a per-row round trip. Within one phase the drained set is
+ * already unique on its primary key (the registry keys buckets by timestamp,
+ * routes by bucket+method+route, connections by id; worker_id is constant per
+ * tick), so batching changes no row's outcome. All three upsert shapes use the
+ * shared row-alias grammar behind {@see UpsertSyntax::adapt()}; the legacy
+ * `VALUES(col)` form (MySQL 8.0.20+ deprecation warning 1287) is never emitted.
+ *
+ * All writes use positional `?` placeholders.
  *
  * @package Phlix\Stats\Metrics
  * @since S1
  */
 final class MetricsFlushService
 {
+    /**
+     * Maximum rows carried by one multi-`VALUES` flush statement. The registry
+     * bounds a drain to at most 720 overall buckets and 200 routes per bucket,
+     * so a tick never exceeds a handful of chunks per phase.
+     */
+    private const FLUSH_BATCH_ROWS = 100;
+
     /** @var Connection MySQL connection (positional binding). */
     private Connection $db;
 
@@ -76,10 +98,11 @@ final class MetricsFlushService
     /**
      * Drain the registry and persist rollups + live connections for one worker.
      *
-     * Upserts overall + per-route rollups (accumulating VALUES into existing rows)
-     * and the active-connection snapshot (computing per-connection byte rates from
-     * the delta since the previous flush). Pruning is invoked but internally
-     * throttled so old rows are cleaned up without a DELETE on every 5s tick.
+     * Upserts overall + per-route rollups (accumulating the incoming rows into
+     * existing rows) and the active-connection snapshot (computing per-connection
+     * byte rates from the delta since the previous flush). Pruning is invoked but
+     * internally throttled so old rows are cleaned up without a DELETE on every
+     * 5s tick.
      *
      * @param int $workerId The forked worker's id (SMALLINT).
      * @param int $nowTs     Unix timestamp of the flush.
@@ -98,7 +121,9 @@ final class MetricsFlushService
         // Write-then-drain: the registry was reset by drainRollups(), so any row
         // that fails to persist is merged back (see restoreRollups) and retried
         // on the next tick rather than silently lost. The failure is rethrown so
-        // the timer barrier in start.php logs it.
+        // the timer barrier in start.php logs it. A chunk is consumed from the
+        // working set only after its statement returns, so the remainder handed
+        // to restoreRollups() is exactly the undelivered tail.
         $overall = array_values($drained['overall']);
         $routes  = $drained['routes'];
         try {
@@ -130,31 +155,34 @@ final class MetricsFlushService
     /**
      * Delete stale connection rows and rollups older than the retention window.
      *
-     * @param int $nowTs Unix timestamp used as the "now" reference.
+     * Cutoffs are computed by the database clock (`DATE_SUB(NOW(), ...)`) so the
+     * DELETE window matches the `FROM_UNIXTIME()` stamps the writers lay down,
+     * whatever timezone the PHP process runs in. `$nowTs` remains part of the
+     * caller-visible signature (the timer passes the flush instant); it no longer
+     * feeds the SQL.
+     *
+     * @param int $nowTs Unix timestamp of the calling flush (unused by the SQL).
      *
      * @return void
      */
     public function prune(int $nowTs): void
     {
-        $connCutoff   = $this->datetime($nowTs - $this->connectionTtlSeconds);
-        $rollupCutoff = $this->datetime($nowTs - ($this->retentionDays * 86400));
-
         $this->db->query(
-            "DELETE FROM metrics_connections WHERE last_seen_at < ?",
-            [$connCutoff]
+            'DELETE FROM metrics_connections WHERE last_seen_at < DATE_SUB(NOW(), INTERVAL ? SECOND)',
+            [$this->connectionTtlSeconds]
         );
         $this->db->query(
-            "DELETE FROM metrics_rollup WHERE bucket_started_at < ?",
-            [$rollupCutoff]
+            'DELETE FROM metrics_rollup WHERE bucket_started_at < DATE_SUB(NOW(), INTERVAL ? DAY)',
+            [$this->retentionDays]
         );
         $this->db->query(
-            "DELETE FROM metrics_route_rollup WHERE bucket_started_at < ?",
-            [$rollupCutoff]
+            'DELETE FROM metrics_route_rollup WHERE bucket_started_at < DATE_SUB(NOW(), INTERVAL ? DAY)',
+            [$this->retentionDays]
         );
     }
 
     /**
-     * Upsert the drained overall buckets.
+     * Upsert the drained overall buckets in batched multi-`VALUES` statements.
      *
      * @param int $workerId Worker id.
      * @param array<int, array{
@@ -173,33 +201,16 @@ final class MetricsFlushService
     private function flushOverall(int $workerId, array &$buckets): void
     {
         while ($buckets !== []) {
-            $b = $buckets[array_key_first($buckets)];
-            $h = $b['histogram'];
-            $this->db->query(
-                "INSERT INTO metrics_rollup
-                 (bucket_started_at, worker_id, request_count, error_count,
-                  duration_ms_sum, duration_ms_max, bytes_in, bytes_out,
-                  h_le_10, h_le_50, h_le_100, h_le_250, h_le_500,
-                  h_le_1000, h_le_2500, h_le_5000, h_gt_5000)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + VALUES(request_count),
-                     error_count     = error_count + VALUES(error_count),
-                     duration_ms_sum = duration_ms_sum + VALUES(duration_ms_sum),
-                     duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max)),
-                     bytes_in        = bytes_in + VALUES(bytes_in),
-                     bytes_out       = bytes_out + VALUES(bytes_out),
-                     h_le_10         = h_le_10 + VALUES(h_le_10),
-                     h_le_50         = h_le_50 + VALUES(h_le_50),
-                     h_le_100        = h_le_100 + VALUES(h_le_100),
-                     h_le_250        = h_le_250 + VALUES(h_le_250),
-                     h_le_500        = h_le_500 + VALUES(h_le_500),
-                     h_le_1000       = h_le_1000 + VALUES(h_le_1000),
-                     h_le_2500       = h_le_2500 + VALUES(h_le_2500),
-                     h_le_5000       = h_le_5000 + VALUES(h_le_5000),
-                     h_gt_5000       = h_gt_5000 + VALUES(h_gt_5000)",
-                [
-                    $this->datetime($b['bucket_started_at']),
+            $chunk = array_slice($buckets, 0, self::FLUSH_BATCH_ROWS);
+
+            $rowPlaceholders = [];
+            $params          = [];
+            foreach ($chunk as $b) {
+                $h           = $b['histogram'];
+                $rowPlaceholders[] = '(FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+                array_push(
+                    $params,
+                    $b['bucket_started_at'],
                     $workerId,
                     $b['request_count'],
                     $b['error_count'],
@@ -215,15 +226,45 @@ final class MetricsFlushService
                     $h[1000] ?? 0,
                     $h[2500] ?? 0,
                     $h[5000] ?? 0,
-                    $h[-1] ?? 0,
-                ]
+                    $h[-1] ?? 0
+                );
+            }
+
+            $this->db->query(
+                UpsertSyntax::adapt("INSERT INTO metrics_rollup
+                 (bucket_started_at, worker_id, request_count, error_count,
+                  duration_ms_sum, duration_ms_max, bytes_in, bytes_out,
+                  h_le_10, h_le_50, h_le_100, h_le_250, h_le_500,
+                  h_le_1000, h_le_2500, h_le_5000, h_gt_5000)
+                 VALUES " . implode(', ', $rowPlaceholders) . "
+                  AS new_row
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + new_row.request_count,
+                     error_count     = error_count + new_row.error_count,
+                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max),
+                     bytes_in        = bytes_in + new_row.bytes_in,
+                     bytes_out       = bytes_out + new_row.bytes_out,
+                     h_le_10         = h_le_10 + new_row.h_le_10,
+                     h_le_50         = h_le_50 + new_row.h_le_50,
+                     h_le_100        = h_le_100 + new_row.h_le_100,
+                     h_le_250        = h_le_250 + new_row.h_le_250,
+                     h_le_500        = h_le_500 + new_row.h_le_500,
+                     h_le_1000       = h_le_1000 + new_row.h_le_1000,
+                     h_le_2500       = h_le_2500 + new_row.h_le_2500,
+                     h_le_5000       = h_le_5000 + new_row.h_le_5000,
+                     h_gt_5000       = h_gt_5000 + new_row.h_gt_5000"),
+                $params
             );
-            unset($buckets[array_key_first($buckets)]);
+
+            // Consume only after the statement returned: a throw leaves this
+            // chunk in $buckets for the restoreRollups() redelivery path.
+            array_splice($buckets, 0, self::FLUSH_BATCH_ROWS);
         }
     }
 
     /**
-     * Upsert the drained per-route buckets.
+     * Upsert the drained per-route buckets in batched multi-`VALUES` statements.
      *
      * @param int $workerId Worker id.
      * @param array<int, array{
@@ -241,34 +282,46 @@ final class MetricsFlushService
     private function flushRoutes(int $workerId, array &$routes): void
     {
         while ($routes !== []) {
-            $r = $routes[array_key_first($routes)];
-            $this->db->query(
-                "INSERT INTO metrics_route_rollup
-                 (bucket_started_at, worker_id, method, route,
-                  request_count, error_count, duration_ms_sum, duration_ms_max)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + VALUES(request_count),
-                     error_count     = error_count + VALUES(error_count),
-                     duration_ms_sum = duration_ms_sum + VALUES(duration_ms_sum),
-                     duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max))",
-                [
-                    $this->datetime($r['bucket_started_at']),
+            $chunk = array_slice($routes, 0, self::FLUSH_BATCH_ROWS);
+
+            $rowPlaceholders = [];
+            $params          = [];
+            foreach ($chunk as $r) {
+                $rowPlaceholders[] = '(FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?)';
+                array_push(
+                    $params,
+                    $r['bucket_started_at'],
                     $workerId,
                     $r['method'],
                     $r['route'],
                     $r['request_count'],
                     $r['error_count'],
                     $r['duration_ms_sum'],
-                    $r['duration_ms_max'],
-                ]
+                    $r['duration_ms_max']
+                );
+            }
+
+            $this->db->query(
+                UpsertSyntax::adapt("INSERT INTO metrics_route_rollup
+                 (bucket_started_at, worker_id, method, route,
+                  request_count, error_count, duration_ms_sum, duration_ms_max)
+                 VALUES " . implode(', ', $rowPlaceholders) . "
+                  AS new_row
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + new_row.request_count,
+                     error_count     = error_count + new_row.error_count,
+                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)"),
+                $params
             );
-            unset($routes[array_key_first($routes)]);
+
+            array_splice($routes, 0, self::FLUSH_BATCH_ROWS);
         }
     }
 
     /**
-     * Upsert the active-connection snapshot with computed byte rates.
+     * Upsert the active-connection snapshot with computed byte rates, in batched
+     * multi-`VALUES` statements.
      *
      * @param int $workerId Worker id.
      * @param array<string, array{
@@ -288,18 +341,40 @@ final class MetricsFlushService
      */
     private function flushConnections(int $workerId, array $connections, int $nowTs): void
     {
+        $rowPlaceholders = [];
+        $params          = [];
         foreach ($connections as $id => $c) {
             $prev = $this->previousBytes[$id] ?? ['in' => $c['bytes_in'], 'out' => $c['bytes_out']];
             $inRate  = (int) max(0, intdiv($c['bytes_in'] - $prev['in'], $this->flushIntervalSeconds));
             $outRate = (int) max(0, intdiv($c['bytes_out'] - $prev['out'], $this->flushIntervalSeconds));
             $this->previousBytes[$id] = ['in' => $c['bytes_in'], 'out' => $c['bytes_out']];
 
+            $rowPlaceholders[] = '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?))';
+            array_push(
+                $params,
+                $id,
+                $workerId,
+                $c['kind'],
+                $c['user_id'],
+                $c['remote_ip'],
+                $c['session_id'],
+                $c['media_item_id'],
+                $c['bytes_in'],
+                $c['bytes_out'],
+                $inRate,
+                $outRate,
+                $c['opened_at'],
+                $c['last_seen_at']
+            );
+        }
+
+        if ($rowPlaceholders !== []) {
             $this->db->query(
                 UpsertSyntax::adapt("INSERT INTO metrics_connections
                  (connection_id, worker_id, kind, user_id, remote_ip, session_id,
                   media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,
                   opened_at, last_seen_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES " . implode(', ', $rowPlaceholders) . "
                   AS new_row
                  ON DUPLICATE KEY UPDATE
                      kind           = new_row.kind,
@@ -312,21 +387,7 @@ final class MetricsFlushService
                      bytes_in_rate  = new_row.bytes_in_rate,
                      bytes_out_rate = new_row.bytes_out_rate,
                      last_seen_at   = new_row.last_seen_at"),
-                [
-                    $id,
-                    $workerId,
-                    $c['kind'],
-                    $c['user_id'],
-                    $c['remote_ip'],
-                    $c['session_id'],
-                    $c['media_item_id'],
-                    $c['bytes_in'],
-                    $c['bytes_out'],
-                    $inRate,
-                    $outRate,
-                    $this->datetime($c['opened_at']),
-                    $this->datetime($c['last_seen_at']),
-                ]
+                $params
             );
         }
 
@@ -337,19 +398,6 @@ final class MetricsFlushService
                 unset($this->previousBytes[$trackedId]);
             }
         }
-    }
-
-    /**
-     * Format a Unix timestamp as a MySQL DATETIME string (UTC-agnostic; uses the
-     * process timezone, consistent with the rest of the schema which uses NOW()).
-     *
-     * @param int $ts Unix timestamp.
-     *
-     * @return string `Y-m-d H:i:s`.
-     */
-    private function datetime(int $ts): string
-    {
-        return date('Y-m-d H:i:s', $ts);
     }
 
     /**

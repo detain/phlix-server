@@ -499,6 +499,13 @@ final class UpsertSyntaxAdoptionTest extends TestCase
             'n' => 1,
         ],
         [
+            'file' => 'src/Plugins/Repository/PluginRepository.php',
+            'legacy' => 'INSERT INTO plugins (id, name, version, type, entry, enabled, installed_at, settings_json, manifest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE version = VALUES(version), type = VALUES(type), entry = VALUES(entry), enabled = VALUES(enabled), settings_json = VALUES(settings_json), manifest_json = VALUES(manifest_json)',
+            'alias' => 'INSERT INTO plugins (id, name, version, type, entry, enabled, installed_at, settings_json, manifest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) AS new_row ON DUPLICATE KEY UPDATE version = new_row.version, type = new_row.type, entry = new_row.entry, enabled = new_row.enabled, settings_json = new_row.settings_json, manifest_json = new_row.manifest_json',
+            'line' => 86,
+            'n' => 1,
+        ],
+        [
             'file' => 'src/Plugins/Repository/PluginSettingsRepository.php',
             'legacy' => 'INSERT INTO plugin_settings (plugin_name, settings_json, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE settings_json = VALUES(settings_json), updated_at = VALUES(updated_at)',
             'alias' => 'INSERT INTO plugin_settings (plugin_name, settings_json, updated_at) VALUES (?, ?, ?) AS new_row ON DUPLICATE KEY UPDATE settings_json = new_row.settings_json, updated_at = new_row.updated_at',
@@ -589,11 +596,85 @@ final class UpsertSyntaxAdoptionTest extends TestCase
         ],
         [
             'file' => 'src/Stats/Metrics/MetricsFlushService.php',
+            'legacy' => 'INSERT INTO metrics_rollup
+                 (bucket_started_at, worker_id, request_count, error_count,
+                  duration_ms_sum, duration_ms_max, bytes_in, bytes_out,
+                  h_le_10, h_le_50, h_le_100, h_le_250, h_le_500,
+                  h_le_1000, h_le_2500, h_le_5000, h_gt_5000)
+                 VALUES (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + VALUES(request_count),
+                     error_count     = error_count + VALUES(error_count),
+                     duration_ms_sum = duration_ms_sum + VALUES(duration_ms_sum),
+                     duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max)),
+                     bytes_in        = bytes_in + VALUES(bytes_in),
+                     bytes_out       = bytes_out + VALUES(bytes_out),
+                     h_le_10         = h_le_10 + VALUES(h_le_10),
+                     h_le_50         = h_le_50 + VALUES(h_le_50),
+                     h_le_100        = h_le_100 + VALUES(h_le_100),
+                     h_le_250        = h_le_250 + VALUES(h_le_250),
+                     h_le_500        = h_le_500 + VALUES(h_le_500),
+                     h_le_1000       = h_le_1000 + VALUES(h_le_1000),
+                     h_le_2500       = h_le_2500 + VALUES(h_le_2500),
+                     h_le_5000       = h_le_5000 + VALUES(h_le_5000),
+                     h_gt_5000       = h_gt_5000 + VALUES(h_gt_5000)',
+            'alias' => 'INSERT INTO metrics_rollup
+                 (bucket_started_at, worker_id, request_count, error_count,
+                  duration_ms_sum, duration_ms_max, bytes_in, bytes_out,
+                  h_le_10, h_le_50, h_le_100, h_le_250, h_le_500,
+                  h_le_1000, h_le_2500, h_le_5000, h_gt_5000)
+                 VALUES (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  AS new_row
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + new_row.request_count,
+                     error_count     = error_count + new_row.error_count,
+                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max),
+                     bytes_in        = bytes_in + new_row.bytes_in,
+                     bytes_out       = bytes_out + new_row.bytes_out,
+                     h_le_10         = h_le_10 + new_row.h_le_10,
+                     h_le_50         = h_le_50 + new_row.h_le_50,
+                     h_le_100        = h_le_100 + new_row.h_le_100,
+                     h_le_250        = h_le_250 + new_row.h_le_250,
+                     h_le_500        = h_le_500 + new_row.h_le_500,
+                     h_le_1000       = h_le_1000 + new_row.h_le_1000,
+                     h_le_2500       = h_le_2500 + new_row.h_le_2500,
+                     h_le_5000       = h_le_5000 + new_row.h_le_5000,
+                     h_gt_5000       = h_gt_5000 + new_row.h_gt_5000',
+            'line' => 239,
+            'n' => 1,
+        ],
+        [
+            'file' => 'src/Stats/Metrics/MetricsFlushService.php',
+            'legacy' => 'INSERT INTO metrics_route_rollup
+                 (bucket_started_at, worker_id, method, route,
+                  request_count, error_count, duration_ms_sum, duration_ms_max)
+                 VALUES (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?), (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?), (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + VALUES(request_count),
+                     error_count     = error_count + VALUES(error_count),
+                     duration_ms_sum = duration_ms_sum + VALUES(duration_ms_sum),
+                     duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max))',
+            'alias' => 'INSERT INTO metrics_route_rollup
+                 (bucket_started_at, worker_id, method, route,
+                  request_count, error_count, duration_ms_sum, duration_ms_max)
+                 VALUES (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?), (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?), (FROM_UNIXTIME(?), ?, ?, ?, ?, ?, ?, ?)
+                  AS new_row
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + new_row.request_count,
+                     error_count     = error_count + new_row.error_count,
+                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)',
+            'line' => 308,
+            'n' => 1,
+        ],
+        [
+            'file' => 'src/Stats/Metrics/MetricsFlushService.php',
             'legacy' => 'INSERT INTO metrics_connections
                  (connection_id, worker_id, kind, user_id, remote_ip, session_id,
                   media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,
                   opened_at, last_seen_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?)), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?))
                  ON DUPLICATE KEY UPDATE
                      kind           = VALUES(kind),
                      user_id        = VALUES(user_id),
@@ -609,7 +690,7 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                  (connection_id, worker_id, kind, user_id, remote_ip, session_id,
                   media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,
                   opened_at, last_seen_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?)), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?))
                   AS new_row
                  ON DUPLICATE KEY UPDATE
                      kind           = new_row.kind,
@@ -622,7 +703,7 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                      bytes_in_rate  = new_row.bytes_in_rate,
                      bytes_out_rate = new_row.bytes_out_rate,
                      last_seen_at   = new_row.last_seen_at',
-            'line' => 302,
+            'line' => 377,
             'n' => 1,
         ],
         [
@@ -1192,6 +1273,14 @@ final class UpsertSyntaxAdoptionTest extends TestCase
              VALUES (?, ?, ?, ?)
               AS new_row
              ON DUPLICATE KEY UPDATE watched = new_row.watched"'],
+        'src/Plugins/Repository/PluginRepository.php:86#1' => ['src/Plugins/Repository/PluginRepository.php', '\'INSERT INTO plugins \'
+                . \'(id, name, version, type, entry, enabled, installed_at, settings_json, manifest_json) \'
+                . \'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \'
+                . \'AS new_row \'
+                . \'ON DUPLICATE KEY UPDATE \'
+                . \'version = new_row.version, type = new_row.type, entry = new_row.entry, \'
+                . \'enabled = new_row.enabled, settings_json = new_row.settings_json, \'
+                . \'manifest_json = new_row.manifest_json\''],
         'src/Plugins/Repository/PluginSettingsRepository.php:146#1' => ['src/Plugins/Repository/PluginSettingsRepository.php', '\'INSERT INTO plugin_settings (plugin_name, settings_json, updated_at) \'
             . \'VALUES (?, ?, ?) AS new_row \'
             . \'ON DUPLICATE KEY UPDATE settings_json = new_row.settings_json, updated_at = new_row.updated_at\''],
@@ -1213,10 +1302,10 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                 duration_ticks = new_row.duration_ticks,
                 playback_status = new_row.playback_status,
                 updated_at = NOW()"'],
-        'src/Session/SyncPlay/SyncPlaySnapshotService.php:89#1' => ['src/Session/SyncPlay/SyncPlaySnapshotService.php', '"INSERT INTO syncplay_snapshots
+        'src/Session/SyncPlay/SyncPlaySnapshotService.php:180#1' => ['src/Session/SyncPlay/SyncPlaySnapshotService.php', '"INSERT INTO syncplay_snapshots
                 (group_id, group_name, member_count, has_password, current_media_id,
-                 is_playing, playback_position, playback_state, serialized_state, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 is_playing, playback_position, playback_state, serialized_state, updated_at, rev)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
               AS new_row
              ON DUPLICATE KEY UPDATE
                 group_name = new_row.group_name,
@@ -1227,7 +1316,8 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                 playback_position = new_row.playback_position,
                 playback_state = new_row.playback_state,
                 serialized_state = new_row.serialized_state,
-                updated_at = new_row.updated_at"'],
+                updated_at = new_row.updated_at,
+                rev = syncplay_snapshots.rev + 1"'],
         'src/Stats/ClientHeartbeatStore.php:102#1' => ['src/Stats/ClientHeartbeatStore.php', '\'INSERT INTO client_heartbeats\'
                 . \' (instance_id, version, client_type, build_token, first_seen_at, last_seen_at)\'
                 . " VALUES (?, ?, ?, ?, NOW(), NOW())"
@@ -1236,11 +1326,44 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                 . \' client_type = new_row.client_type,\'
                 . \' build_token = new_row.build_token,\'
                 . \' last_seen_at = NOW()\''],
-        'src/Stats/Metrics/MetricsFlushService.php:302#1' => ['src/Stats/Metrics/MetricsFlushService.php', '"INSERT INTO metrics_connections
+        'src/Stats/Metrics/MetricsFlushService.php:239#1' => ['src/Stats/Metrics/MetricsFlushService.php', '"INSERT INTO metrics_rollup
+                 (bucket_started_at, worker_id, request_count, error_count,
+                  duration_ms_sum, duration_ms_max, bytes_in, bytes_out,
+                  h_le_10, h_le_50, h_le_100, h_le_250, h_le_500,
+                  h_le_1000, h_le_2500, h_le_5000, h_gt_5000)
+                 VALUES " . implode(\', \', $rowPlaceholders) . "
+                  AS new_row
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + new_row.request_count,
+                     error_count     = error_count + new_row.error_count,
+                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max),
+                     bytes_in        = bytes_in + new_row.bytes_in,
+                     bytes_out       = bytes_out + new_row.bytes_out,
+                     h_le_10         = h_le_10 + new_row.h_le_10,
+                     h_le_50         = h_le_50 + new_row.h_le_50,
+                     h_le_100        = h_le_100 + new_row.h_le_100,
+                     h_le_250        = h_le_250 + new_row.h_le_250,
+                     h_le_500        = h_le_500 + new_row.h_le_500,
+                     h_le_1000       = h_le_1000 + new_row.h_le_1000,
+                     h_le_2500       = h_le_2500 + new_row.h_le_2500,
+                     h_le_5000       = h_le_5000 + new_row.h_le_5000,
+                     h_gt_5000       = h_gt_5000 + new_row.h_gt_5000"'],
+        'src/Stats/Metrics/MetricsFlushService.php:308#1' => ['src/Stats/Metrics/MetricsFlushService.php', '"INSERT INTO metrics_route_rollup
+                 (bucket_started_at, worker_id, method, route,
+                  request_count, error_count, duration_ms_sum, duration_ms_max)
+                 VALUES " . implode(\', \', $rowPlaceholders) . "
+                  AS new_row
+                 ON DUPLICATE KEY UPDATE
+                     request_count   = request_count + new_row.request_count,
+                     error_count     = error_count + new_row.error_count,
+                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)"'],
+        'src/Stats/Metrics/MetricsFlushService.php:377#1' => ['src/Stats/Metrics/MetricsFlushService.php', '"INSERT INTO metrics_connections
                  (connection_id, worker_id, kind, user_id, remote_ip, session_id,
                   media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,
                   opened_at, last_seen_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES " . implode(\', \', $rowPlaceholders) . "
                   AS new_row
                  ON DUPLICATE KEY UPDATE
                      kind           = new_row.kind,
@@ -1306,7 +1429,7 @@ final class UpsertSyntaxAdoptionTest extends TestCase
     }
 
     /**
-     * Verbatim legacy pins for the seven adjudicated KEEP sites (r1 belt):
+     * Verbatim legacy pins for the five adjudicated KEEP sites (r1 belt):
      * each raw statement bytes must survive untouched. Flipping a KEEP to
      * the row-alias form (adapted or raw) without a designed accept-set
      * change and both-arm re-proof reddens here.
@@ -1317,27 +1440,6 @@ final class UpsertSyntaxAdoptionTest extends TestCase
             . \'reset_at = IF(reset_at <= ?, ?, reset_at)\''],
         'src/Auth/DbLoginRateLimitStore.php:189#1' => ['src/Auth/DbLoginRateLimitStore.php', 'ON DUPLICATE KEY UPDATE attempts = attempts + 1, reset_at = IF(reset_at <= ?, ?, reset_at)\''],
         'src/LiveTv/ChannelManager.php:414#1' => ['src/LiveTv/ChannelManager.php', 'ON DUPLICATE KEY UPDATE added_at = NOW()"'],
-        'src/Stats/Metrics/MetricsFlushService.php:185#1' => ['src/Stats/Metrics/MetricsFlushService.php', 'ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + VALUES(request_count),
-                     error_count     = error_count + VALUES(error_count),
-                     duration_ms_sum = duration_ms_sum + VALUES(duration_ms_sum),
-                     duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max)),
-                     bytes_in        = bytes_in + VALUES(bytes_in),
-                     bytes_out       = bytes_out + VALUES(bytes_out),
-                     h_le_10         = h_le_10 + VALUES(h_le_10),
-                     h_le_50         = h_le_50 + VALUES(h_le_50),
-                     h_le_100        = h_le_100 + VALUES(h_le_100),
-                     h_le_250        = h_le_250 + VALUES(h_le_250),
-                     h_le_500        = h_le_500 + VALUES(h_le_500),
-                     h_le_1000       = h_le_1000 + VALUES(h_le_1000),
-                     h_le_2500       = h_le_2500 + VALUES(h_le_2500),
-                     h_le_5000       = h_le_5000 + VALUES(h_le_5000),
-                     h_gt_5000       = h_gt_5000 + VALUES(h_gt_5000)"'],
-        'src/Stats/Metrics/MetricsFlushService.php:250#1' => ['src/Stats/Metrics/MetricsFlushService.php', 'ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + VALUES(request_count),
-                     error_count     = error_count + VALUES(error_count),
-                     duration_ms_sum = duration_ms_sum + VALUES(duration_ms_sum),
-                     duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max))"'],
         'src/Stats/StatsCollector.php:804#1' => ['src/Stats/StatsCollector.php', 'ON DUPLICATE KEY UPDATE
                      item_count = COALESCE(item_count, 0) + VALUES(item_count),
                      total_bytes = COALESCE(total_bytes, 0) + VALUES(total_bytes),
@@ -1398,9 +1500,9 @@ final class UpsertSyntaxAdoptionTest extends TestCase
         }
 
         self::assertSame(
-            42,
+            43,
             $count,
-            'The src/ ON DUPLICATE statement census moved. 42 sites are verified in this wave: 35 kernel-adopted behind adapt(), seven adjudicated KEEPs (UPSERT-SRV.md). '
+            'The src/ ON DUPLICATE statement census moved. 43 sites are verified in this wave: 38 kernel-adopted behind adapt(), five adjudicated KEEPs (UPSERT-SRV.md; S-metadata-11 flipped the two metrics rollup KEEPs to the kernel alias form with both-arm re-proof, and pinned the PluginRepository kernel site that origin/master had added without rotating this census — same master-rot class as the syncplay slice re-pin). '
             . 'A new upsert statement must join the corpus with differential evidence or land as a designed KEEP with a verbatim pin — never a silent addition.'
         );
     }
@@ -1413,12 +1515,12 @@ final class UpsertSyntaxAdoptionTest extends TestCase
     public function testTheVerificationTablesAreCounted(): void
     {
         self::assertCount(
-            37,
+            40,
             self::FIDELITY_SLICES,
-            'the corpus fidelity table moved — rotate only with the wave that changes a converted site'
+            'the corpus fidelity table moved — rotate only with the wave that changes a converted site (S-metadata-11: the single metrics_connections slice became three batch-statement slices; the clone re-anchor added the PluginRepository site pin)'
         );
         self::assertCount(
-            7,
+            5,
             self::KEEP_STATEMENT_SLICES,
             'the KEEP pin table moved — a KEEP may change only through a designed accept-set change with both-arm re-proof'
         );

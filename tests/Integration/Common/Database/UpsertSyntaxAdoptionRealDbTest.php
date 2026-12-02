@@ -186,16 +186,28 @@ final class UpsertSyntaxAdoptionRealDbTest extends TestCase
 
     public function testMetricsConnectionsAlignedUpsertIsEffectEquivalent(): void
     {
-        $legacy = "INSERT INTO metrics_connections\n                 (connection_id, worker_id, kind, user_id, remote_ip, session_id,\n                  media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,\n                  opened_at, last_seen_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                 ON DUPLICATE KEY UPDATE\n                     kind           = VALUES(kind),\n                     user_id        = VALUES(user_id),\n                     remote_ip      = VALUES(remote_ip),\n                     session_id     = VALUES(session_id),\n                     media_item_id  = VALUES(media_item_id),\n                     bytes_in       = VALUES(bytes_in),\n                     bytes_out      = VALUES(bytes_out),\n                     bytes_in_rate  = VALUES(bytes_in_rate),\n                     bytes_out_rate = VALUES(bytes_out_rate),\n                     last_seen_at   = VALUES(last_seen_at)";
-        $alias = "INSERT INTO metrics_connections\n                 (connection_id, worker_id, kind, user_id, remote_ip, session_id,\n                  media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,\n                  opened_at, last_seen_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                  AS new_row\n                 ON DUPLICATE KEY UPDATE\n                     kind           = new_row.kind,\n                     user_id        = new_row.user_id,\n                     remote_ip      = new_row.remote_ip,\n                     session_id     = new_row.session_id,\n                     media_item_id  = new_row.media_item_id,\n                     bytes_in       = new_row.bytes_in,\n                     bytes_out      = new_row.bytes_out,\n                     bytes_in_rate  = new_row.bytes_in_rate,\n                     bytes_out_rate = new_row.bytes_out_rate,\n                     last_seen_at   = new_row.last_seen_at";
+        // S-metadata-11: the flush now writes the connection phase as ONE
+        // batched multi-row statement whose opened_at/last_seen_at legs ride
+        // FROM_UNIXTIME(?) on bound epoch seconds. Both arms below are the
+        // exact rendered shapes (alias = kernel input, legacy = kernel MariaDB
+        // render — computed, not hand-written); the effect-parity duty covers
+        // the batched form and its DB-clock legs.
+        $legacy = "INSERT INTO metrics_connections\n                 (connection_id, worker_id, kind, user_id, remote_ip, session_id,\n                  media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,\n                  opened_at, last_seen_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?)), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?))\n                 ON DUPLICATE KEY UPDATE\n                     kind           = VALUES(kind),\n                     user_id        = VALUES(user_id),\n                     remote_ip      = VALUES(remote_ip),\n                     session_id     = VALUES(session_id),\n                     media_item_id  = VALUES(media_item_id),\n                     bytes_in       = VALUES(bytes_in),\n                     bytes_out      = VALUES(bytes_out),\n                     bytes_in_rate  = VALUES(bytes_in_rate),\n                     bytes_out_rate = VALUES(bytes_out_rate),\n                     last_seen_at   = VALUES(last_seen_at)";
+        $alias = "INSERT INTO metrics_connections\n                 (connection_id, worker_id, kind, user_id, remote_ip, session_id,\n                  media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,\n                  opened_at, last_seen_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?)), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?))\n                  AS new_row\n                 ON DUPLICATE KEY UPDATE\n                     kind           = new_row.kind,\n                     user_id        = new_row.user_id,\n                     remote_ip      = new_row.remote_ip,\n                     session_id     = new_row.session_id,\n                     media_item_id  = new_row.media_item_id,\n                     bytes_in       = new_row.bytes_in,\n                     bytes_out      = new_row.bytes_out,\n                     bytes_in_rate  = new_row.bytes_in_rate,\n                     bytes_out_rate = new_row.bytes_out_rate,\n                     last_seen_at   = new_row.last_seen_at";
 
         $this->assertArmsEquivalent(
             'metrics_connections',
             'connection_id, worker_id, kind, user_id, remote_ip, session_id, media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate, opened_at, last_seen_at',
             $legacy,
             $alias,
-            ['conn-1', 'w1', 'web', null, '10.0.0.1', null, null, 10, 20, 1, 2, '2026-01-01 00:00:00', '2026-01-01 00:00:00'],
-            ['conn-1', 'w1', 'ws', 'usr-1', '10.0.0.2', 'sess-1', 'item-1', 300, 400, 30, 40, '2026-01-01 00:00:00', '2026-02-02 00:00:00'],
+            [
+                'conn-1', 'w1', 'web', null, '10.0.0.1', null, null, 10, 20, 1, 2, 1767225600, 1767225600,
+                'conn-2', 'w1', 'http', 'usr-2', '10.0.0.9', null, null, 5, 6, 0, 0, 1768000000, 1768000000,
+            ],
+            [
+                'conn-1', 'w1', 'ws', 'usr-1', '10.0.0.2', 'sess-1', 'item-1', 300, 400, 30, 40, 1767225600, 1769990400,
+                'conn-2', 'w1', 'http', 'usr-2', '10.0.0.3', null, null, 1, 2, 0, 0, 1769990400, 1769990400,
+            ],
             '0',
         );
     }

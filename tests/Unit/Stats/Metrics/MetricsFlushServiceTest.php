@@ -16,8 +16,10 @@ use Workerman\MySQL\Connection;
  *
  * The Workerman MySQL {@see Connection} is mocked and every `query()` call is
  * captured (SQL + bindings) so we can assert the UPSERT / DELETE SQL fragments,
- * the exact bound parameters (worker id, counts, DATETIME strings) and — across
- * two flushes — the per-connection byte-rate computation.
+ * the exact bound parameters (worker id, counts, epoch seconds bound through
+ * FROM_UNIXTIME / DATE_SUB so every stamp rides the DB clock — S-metadata-11),
+ * the one-statement-per-phase batching law, and — across two flushes — the
+ * per-connection byte-rate computation.
  */
 final class MetricsFlushServiceTest extends TestCase
 {
@@ -103,12 +105,19 @@ final class MetricsFlushServiceTest extends TestCase
 
         $q = $overall[0];
         $this->assertStringContainsString('ON DUPLICATE KEY UPDATE', $q['sql']);
-        $this->assertStringContainsString('request_count   = request_count + VALUES(request_count)', $q['sql']);
-        $this->assertStringContainsString('duration_ms_max = GREATEST(duration_ms_max, VALUES(duration_ms_max))', $q['sql']);
+        $this->assertStringContainsString('AS new_row', $q['sql']);
+        $this->assertStringContainsString('request_count   = request_count + new_row.request_count', $q['sql']);
+        $this->assertStringContainsString('duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)', $q['sql']);
+        // DB-clock law (S-metadata-11): the bucket stamp rides FROM_UNIXTIME of a
+        // bound epoch second, never a process-TZ formatted string, and the
+        // warning-1287 VALUES() form is gone from the modern arm.
+        $this->assertStringContainsString('bucket_started_at', $q['sql']);
+        $this->assertStringContainsString('FROM_UNIXTIME(?)', $q['sql']);
+        $this->assertStringNotContainsString('VALUES(', $q['sql']);
 
-        // Bindings: bucket-datetime, worker_id, counts, byte totals, histogram cols.
+        // Bindings: bucket epoch second, worker_id, counts, byte totals, histogram cols.
         $p = $q['params'];
-        $this->assertSame(date('Y-m-d H:i:s', 1000), $p[0]); // bucket_started_at
+        $this->assertSame(1000, $p[0]);                      // bucket_started_at (epoch seconds)
         $this->assertSame(7, $p[1]);                          // worker_id
         $this->assertSame(2, $p[2]);                          // request_count
         $this->assertSame(1, $p[3]);                          // error_count
@@ -135,12 +144,50 @@ final class MetricsFlushServiceTest extends TestCase
         $routes = $this->queriesMatching('INSERT INTO metrics_route_rollup');
         $this->assertCount(1, $routes);
 
+        $this->assertStringContainsString('AS new_row', $routes[0]['sql']);
+        $this->assertStringContainsString('FROM_UNIXTIME(?)', $routes[0]['sql']);
+        $this->assertStringNotContainsString('VALUES(', $routes[0]['sql']);
+
         $p = $routes[0]['params'];
-        $this->assertSame(date('Y-m-d H:i:s', 1000), $p[0]);
+        $this->assertSame(1000, $p[0]);        // bucket epoch seconds (DB clock via FROM_UNIXTIME)
         $this->assertSame(2, $p[1]);             // worker_id
         $this->assertSame('POST', $p[2]);        // method
         $this->assertSame('/api/v1/media', $p[3]); // route
         $this->assertSame(1, $p[4]);             // request_count
+    }
+
+    public function test_flush_batches_rows_into_chunked_statements(): void
+    {
+        $registry  = new MetricsRegistry(10);
+        $collector = new MetricsCollector($registry, true);
+        $db        = $this->mockConnection();
+
+        // 110 distinct 10s buckets, one request each -> the overall phase must
+        // ride 100-row chunks (2 statements: 100 rows + 10 rows), and the route
+        // phase independently (2 statements: 100 rows + 10 rows) — one statement
+        // per phase per chunk, never one per row (S-metadata-11).
+        for ($i = 0; $i < 110; $i++) {
+            $registry->recordRequest('GET', '/a', 200, 5.0, 10, 20, 1000 + $i * 10);
+        }
+
+        $this->service($db, $collector)->flush(7, 3000);
+
+        $overall = $this->queriesMatching('INSERT INTO metrics_rollup');
+        $this->assertCount(2, $overall, '110 overall rows chunk at FLUSH_BATCH_ROWS=100.');
+        $this->assertSame(100 * 17, count($overall[0]['params']));
+        $this->assertSame(10 * 17, count($overall[1]['params']));
+        $this->assertSame(100, substr_count($overall[0]['sql'], 'FROM_UNIXTIME(?)'));
+        $this->assertSame(10, substr_count($overall[1]['sql'], 'FROM_UNIXTIME(?)'));
+
+        $routes = $this->queriesMatching('INSERT INTO metrics_route_rollup');
+        $this->assertCount(2, $routes);
+        $this->assertSame(100 * 8, count($routes[0]['params']));
+        $this->assertSame(10 * 8, count($routes[1]['params']));
+
+        // The whole tick carries zero warning-1287 emissions.
+        foreach ($this->queries as $q) {
+            $this->assertStringNotContainsString('VALUES(', $q['sql']);
+        }
     }
 
     public function test_connection_rate_is_zero_on_first_flush_and_delta_on_second(): void
@@ -161,6 +208,10 @@ final class MetricsFlushServiceTest extends TestCase
         // first flush because there is no previous sample to diff against.
         $this->assertSame(0, $first[0]['params'][9]);
         $this->assertSame(0, $first[0]['params'][10]);
+        // Timestamps are epoch seconds through FROM_UNIXTIME, not process strings.
+        $this->assertStringContainsString('FROM_UNIXTIME(?), FROM_UNIXTIME(?))', $first[0]['sql']);
+        $this->assertSame(1000, $first[0]['params'][11]); // opened_at
+        $this->assertSame(1004, $first[0]['params'][12]); // last_seen_at
 
         // Second flush 5s later: cumulative grew by 2500 in / 10000 out.
         $this->queries = [];
@@ -175,6 +226,45 @@ final class MetricsFlushServiceTest extends TestCase
         // Cumulative totals themselves are the latest values.
         $this->assertSame(3500, $second[0]['params'][7]); // bytes_in
         $this->assertSame(15000, $second[0]['params'][8]); // bytes_out
+    }
+
+    public function test_multiple_live_connections_ride_one_batched_statement(): void
+    {
+        $registry  = new MetricsRegistry(10);
+        $collector = new MetricsCollector($registry, true);
+        $db        = $this->mockConnection();
+        $service   = $this->service($db, $collector);
+
+        $registry->openConnection('0-1', 'http', null, null, null, null, 1000);
+        $registry->touchConnection('0-1', 1000, 5000, 1004);
+        $registry->openConnection('0-2', 'websocket', null, null, null, null, 1001);
+        $registry->touchConnection('0-2', 10, 20, 1004);
+        $service->flush(1, 1005);
+
+        $conn = $this->queriesMatching('INSERT INTO metrics_connections');
+        $this->assertCount(1, $conn, 'Two live connections must share ONE upsert per tick.');
+        $this->assertCount(26, $conn[0]['params']); // 13 columns x 2 rows
+        $this->assertSame('0-1', $conn[0]['params'][0]);
+        $this->assertSame('0-2', $conn[0]['params'][13]);
+        // Fresh baselines for both rows.
+        $this->assertSame(0, $conn[0]['params'][9]);
+        $this->assertSame(0, $conn[0]['params'][10]);
+        $this->assertSame(0, $conn[0]['params'][22]);
+        $this->assertSame(0, $conn[0]['params'][23]);
+
+        // Next tick: both rows update through the same statement with deltas.
+        $this->queries = [];
+        $registry->touchConnection('0-1', 3500, 15000, 1009);
+        $registry->touchConnection('0-2', 1010, 20, 1009);
+        $service->flush(1, 1010);
+
+        $conn = $this->queriesMatching('INSERT INTO metrics_connections');
+        $this->assertCount(1, $conn);
+        $this->assertCount(26, $conn[0]['params']);
+        $this->assertSame(500, $conn[0]['params'][9]);    // (3500-1000)/5
+        $this->assertSame(2000, $conn[0]['params'][10]);  // (15000-5000)/5
+        $this->assertSame(200, $conn[0]['params'][22]);   // (1010-10)/5
+        $this->assertSame(0, $conn[0]['params'][23]);     // out unchanged
     }
 
     public function test_connection_rate_never_negative(): void
@@ -198,7 +288,7 @@ final class MetricsFlushServiceTest extends TestCase
         $this->assertGreaterThanOrEqual(0, $conn[0]['params'][10]);
     }
 
-    public function test_prune_emits_three_deletes_with_cutoffs(): void
+    public function test_prune_emits_three_deletes_with_db_clock_cutoffs(): void
     {
         $registry  = new MetricsRegistry(10);
         $collector = new MetricsCollector($registry, true);
@@ -219,10 +309,14 @@ final class MetricsFlushServiceTest extends TestCase
         $this->assertCount(1, $rollupDeletes);
         $this->assertCount(1, $routeDeletes);
 
-        // Connection cutoff = now - ttl; rollup cutoff = now - retention_days*86400.
-        $this->assertSame(date('Y-m-d H:i:s', $now - 15), $connDeletes[0]['params'][0]);
-        $this->assertSame(date('Y-m-d H:i:s', $now - 7 * 86400), $rollupDeletes[0]['params'][0]);
-        $this->assertSame(date('Y-m-d H:i:s', $now - 7 * 86400), $routeDeletes[0]['params'][0]);
+        // DB-clock law (S-metadata-11): cutoffs are DATE_SUB(NOW(), ...) with the
+        // interval bound as a number of seconds/days — never a process-TZ string.
+        $this->assertStringContainsString('DATE_SUB(NOW(), INTERVAL ? SECOND)', $connDeletes[0]['sql']);
+        $this->assertStringContainsString('DATE_SUB(NOW(), INTERVAL ? DAY)', $rollupDeletes[0]['sql']);
+        $this->assertStringContainsString('DATE_SUB(NOW(), INTERVAL ? DAY)', $routeDeletes[0]['sql']);
+        $this->assertSame(15, $connDeletes[0]['params'][0]);
+        $this->assertSame(7, $rollupDeletes[0]['params'][0]);
+        $this->assertSame(7, $routeDeletes[0]['params'][0]);
     }
 
     public function test_prune_is_throttled_across_flushes(): void
@@ -254,9 +348,9 @@ final class MetricsFlushServiceTest extends TestCase
         $registry->touchConnection('0-1', 100, 100, 1004);
         $service->flush(1, 1005);
 
-        // Connection closes -> next flush snapshots no connections, so no
-        // metrics_connections upsert is emitted and the tracked rate state is
-        // pruned (no unbounded growth in the resident worker).
+        // Connection closes -> next flush snapshots no connections, so the
+        // batched metrics_connections upsert is skipped entirely and the tracked
+        // rate state is pruned (no unbounded growth in the resident worker).
         $registry->closeConnection('0-1');
         $this->queries = [];
         $service->flush(1, 1010);

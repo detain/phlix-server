@@ -5,6 +5,7 @@ namespace Phlix\Tests\Unit\Auth;
 use PHPUnit\Framework\TestCase;
 use Phlix\Auth\JwtHandler;
 use Phlix\Common\Token;
+use Phlix\Shared\Auth\JwtClaims;
 
 class JwtHandlerTest extends TestCase
 {
@@ -182,9 +183,11 @@ class JwtHandlerTest extends TestCase
      * src/Auth/JwtHandler.php:461-472): the header must honestly declare
      * THIS handler's algorithm — and a `typ`, when present, `JWT` — BEFORE
      * any signature work. A lying header whose HMAC is perfectly correct is
-     * still rejected: this class only ever signs HMAC-SHA256 over the raw
-     * segments, so a mismatched label is a forged or downgraded token, never
-     * a variant this server minted. (The hub shipped this pin long ago; the
+     * still rejected: this class only ever signs with the algorithm its
+     * constructor resolved (header label and HMAC call share one map since
+     * S-server-auth-03), so a label that disagrees with the configured
+     * algorithm is a forged or downgraded token, never a variant this server
+     * minted on this handler. (The hub shipped this pin long ago; the
      * server decoded the header and `unset()` it — the delta B-01 names.)
      *
      * Every arm below is RED at the unfixed HEAD: the forged tokens carry a
@@ -249,6 +252,173 @@ class JwtHandlerTest extends TestCase
         $this->assertNotNull($this->jwtHandler->validateToken(
             $this->mintWithHonestHmac(['alg' => 'HS256'])
         ));
+    }
+
+    // -----------------------------------------------------------------
+    // S-server-auth-03 / phlix-server-auth-030: header truth. The alg
+    // label and the hash_hmac() call share ONE map (HS256/HS384/HS512),
+    // so an HS512 header finally means an HMAC-SHA512 signature.
+    // -----------------------------------------------------------------
+
+    public function testHs512HeaderActuallySignsWithSha512(): void
+    {
+        $handler = new JwtHandler('test-secret-key-12345', 'HS512', 3600, 604800);
+        $token = $handler->createAccessToken('user-123');
+        [$headerEncoded, $payloadEncoded, $signatureEncoded] = explode('.', $token);
+
+        $header = json_decode(base64_decode(strtr($headerEncoded, '-_', '+/'), true), true);
+        $this->assertSame('HS512', $header['alg']);
+
+        $trueSignature = $this->base64Url(hash_hmac(
+            'sha512',
+            "{$headerEncoded}.{$payloadEncoded}",
+            'test-secret-key-12345',
+            true
+        ));
+        $this->assertSame(
+            $trueSignature,
+            $signatureEncoded,
+            'an HS512 header must carry an HMAC-SHA512 signature — the auth-030 lie'
+        );
+
+        // The minting handler accepts it...
+        $this->assertNotNull($handler->validateToken($token));
+
+        // ...and the HS256 handler refuses the same bytes at the label pin:
+        // cross-algorithm tokens are foreign, never a variant of this server.
+        $this->assertNull($this->jwtHandler->validateToken($token));
+    }
+
+    public function testHs384HeaderActuallySignsWithSha384(): void
+    {
+        $handler = new JwtHandler('test-secret-key-12345', 'HS384', 3600, 604800);
+        $token = $handler->createAccessToken('user-123');
+        [$headerEncoded, $payloadEncoded, $signatureEncoded] = explode('.', $token);
+
+        $trueSignature = $this->base64Url(hash_hmac(
+            'sha384',
+            "{$headerEncoded}.{$payloadEncoded}",
+            'test-secret-key-12345',
+            true
+        ));
+        $this->assertSame($trueSignature, $signatureEncoded);
+        $this->assertNotNull($handler->validateToken($token));
+    }
+
+    public function testHs256WireBytesAreUnmovedByTheAlgorithmMap(): void
+    {
+        // Cross-repo wire fence: the hub validates the same HS256 header
+        // shape, so the default handler's header bytes must stay exactly the
+        // legacy literal now that a map resolves the hash.
+        $token = $this->jwtHandler->createAccessToken('user-123');
+        $headerEncoded = explode('.', $token)[0];
+
+        $this->assertSame(
+            '{"alg":"HS256","typ":"JWT"}',
+            base64_decode(strtr($headerEncoded, '-_', '+/'), true)
+        );
+    }
+
+    public function testConstructorRejectsAlgorithmsOutsideTheHmacMap(): void
+    {
+        // Fail-loud at the boundary (code-philosophy Law 4): an alg the
+        // handler cannot actually sign with must never be constructed with.
+        foreach (['HS256x', 'none', 'RS256', 'hs256', ''] as $lie) {
+            try {
+                new JwtHandler('test-secret-key-12345', $lie);
+                $this->fail("algorithm label '{$lie}' must fail loud at the constructor");
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('Unsupported JWT algorithm', $e->getMessage());
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // S-server-auth-03 / phlix-server-auth-049: the mint stamps `aud`
+    // (JwtClaims::AUD_SERVER); validation refuses foreign audiences on
+    // every posture and refuses absent audiences only once
+    // PHLIX_JWT_REQUIRE_AUD flips (owner-gated hub-cascade wave).
+    // -----------------------------------------------------------------
+
+    public function testMintStampsTheServerAudienceClaim(): void
+    {
+        $access = $this->jwtHandler->validateToken($this->jwtHandler->createAccessToken('user-123'));
+        $refresh = $this->jwtHandler->validateToken($this->jwtHandler->createRefreshToken('user-123'));
+
+        $this->assertIsArray($access);
+        $this->assertIsArray($refresh);
+        $this->assertSame(JwtClaims::AUD_SERVER, $access['aud']);
+        $this->assertSame(JwtClaims::AUD_SERVER, $refresh['aud']);
+    }
+
+    public function testCallerSuppliedAudClaimCannotOverrideTheMint(): void
+    {
+        // `aud` is a reserved claim: array_merge puts the mint last.
+        $payload = $this->jwtHandler->validateToken(
+            $this->jwtHandler->createAccessToken('user-123', ['aud' => 'anything'])
+        );
+
+        $this->assertIsArray($payload);
+        $this->assertSame(JwtClaims::AUD_SERVER, $payload['aud']);
+    }
+
+    public function testLegacyTokenWithoutAudStillValidatesDuringTheGrace(): void
+    {
+        // Tokens minted before S-server-auth-03 carry no aud. With
+        // PHLIX_JWT_REQUIRE_AUD off (the shipped default) they must keep
+        // validating — the migration grace the plan mandates.
+        $payload = $this->decodePayload($this->jwtHandler->createAccessToken('user-123'));
+        unset($payload['aud']);
+
+        $this->assertNotNull($this->jwtHandler->validateToken($this->resign($payload)));
+    }
+
+    public function testStrictPostureRefusesMissingAudButAcceptsStamped(): void
+    {
+        // Injected posture seam: the ctor's final ?bool overrides the env
+        // read exactly as PHLIX_JWT_REQUIRE_AUD would at deploy time.
+        $strict = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800, null, true);
+
+        $legacy = $this->decodePayload($this->jwtHandler->createAccessToken('user-123'));
+        unset($legacy['aud']);
+        $legacyToken = $this->resign($legacy);
+
+        $this->assertNotNull(
+            $this->jwtHandler->validateToken($legacyToken),
+            'flag-off accepts a missing aud (the grace)'
+        );
+        $this->assertNull(
+            $strict->validateToken($legacyToken),
+            'flag-on refuses a missing aud'
+        );
+        $this->assertNotNull(
+            $strict->validateToken($strict->createAccessToken('user-123')),
+            'flag-on accepts a stamped aud'
+        );
+    }
+
+    public function testForeignAudienceIsRefusedRegardlessOfFlag(): void
+    {
+        // The grace covers the ABSENCE of aud, never a foreign or mistyped
+        // one: a hub/client token arriving on a shared PHLIX_JWT_SECRET is
+        // the auth-049 misconfig vector, and the allowlist closes it on
+        // both postures.
+        $strict = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800, null, true);
+
+        foreach ([JwtClaims::AUD_HUB, 'client', 'phlix-server', ['server'], ''] as $alien) {
+            $payload = $this->decodePayload($this->jwtHandler->createAccessToken('user-123'));
+            $payload['aud'] = $alien;
+            $token = $this->resign($payload);
+
+            $this->assertNull(
+                $this->jwtHandler->validateToken($token),
+                'aud ' . json_encode($alien) . ' must be refused with the flag off'
+            );
+            $this->assertNull(
+                $strict->validateToken($token),
+                'aud ' . json_encode($alien) . ' must be refused with the flag on'
+            );
+        }
     }
 
     /**

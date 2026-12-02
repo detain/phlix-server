@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Auth;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Common\Token;
 use Phlix\Shared\Auth\JwtClaims;
 use Phlix\Shared\Auth\SessionFamily;
@@ -33,6 +34,8 @@ use Phlix\Shared\Security\Base64Url;
  * --------------------
  * Access Token Claims:
  *   - iss: Issuer identifier ('phlix')
+ *   - aud: Audience identifier ('server' — JwtClaims::AUD_SERVER, stamped
+ *          at mint since S-server-auth-03; see the validateToken gate below)
  *   - sub: User ID (subject)
  *   - iat: Issued at timestamp
  *   - exp: Expiration timestamp
@@ -40,6 +43,7 @@ use Phlix\Shared\Security\Base64Url;
  *
  * Refresh Token Claims:
  *   - iss: Issuer identifier ('phlix')
+ *   - aud: Audience identifier ('server' — JwtClaims::AUD_SERVER)
  *   - sub: User ID (subject)
  *   - iat: Issued at timestamp
  *   - exp: Expiration timestamp
@@ -103,11 +107,34 @@ class JwtHandler
      */
     public const CLAIM_SESSION_ID = SessionFamily::CLAIM_SESSION_ID;
 
+    /**
+     * The HMAC algorithms this handler will actually sign with.
+     *
+     * Header label and `hash_hmac()` call share ONE source: the signed
+     * `alg` name is looked up here and the resolved hash is what both
+     * {@see self::encode()} and {@see self::decode()} use. Before
+     * S-server-auth-03 the label came from the constructor parameter while
+     * the signature came from a hardcoded 'sha256', so a handler built for
+     * HS512 minted tokens whose header LIED (phlix-server-auth-030: the
+     * signature was HMAC-SHA256 under an HS512 label). An algorithm outside
+     * this map is a configuration error and the constructor refuses it
+     * loudly rather than minting a dishonest token or accepting a lazy one.
+     * Every production construction resolves to HS256 (config-only, never
+     * exposed as a setting — see AuthServicesProvider), so the shipped wire
+     * bytes are unmoved by this map.
+     *
+     * @var array<string, string> JWT alg label => hash_hmac() algorithm
+     */
+    private const HMAC_ALGORITHMS = ['HS256' => 'sha256', 'HS384' => 'sha384', 'HS512' => 'sha512'];
+
     /** @var string Secret key for HMAC signature */
     private string $secretKey;
 
-    /** @var string JWT algorithm (default: HS256) */
+    /** @var string JWT algorithm label the header carries (ctor-parsed against HMAC_ALGORITHMS) */
     private string $algorithm;
+
+    /** @var string The hash_hmac() algorithm the label above resolves to — the signature's truth */
+    private string $hashAlgorithm;
 
     /** @var int Fallback access token TTL used when no policy is wired */
     private int $ttl;
@@ -129,12 +156,45 @@ class JwtHandler
     private ?TokenTtlPolicy $ttlPolicy;
 
     /**
+     * Strict-audience posture (phlix-server-auth-049).
+     *
+     * When true, a token carrying NO `aud` claim is refused at validation.
+     * Resolved once per construction from `PHLIX_JWT_REQUIRE_AUD` (default
+     * OFF) unless the constructor injects it — this is a deploy-time posture
+     * like every other boot-gated env flag, never a hot-path getenv.
+     * The flip is owner-gated: enforcement turns on only after the hub
+     * cascade wave, because the hub validates the same HS256 shape and must
+     * accept missing-aud legacy tokens while old server builds still mint
+     * them. Note this flag governs ABSENCE only — a PRESENT audience that is
+     * not this server's own is refused regardless of posture (see
+     * {@see self::validateToken()}).
+     *
+     * @var bool
+     *
+     * @since S-server-auth-03
+     */
+    private bool $requireAud;
+
+    /**
      * Create a new JwtHandler instance.
      *
      * @param string $secretKey Secret key for HMAC signature (min 32 bytes recommended)
-     * @param string $algorithm JWT algorithm for signing (default: 'HS256')
+     * @param string $algorithm JWT algorithm for signing (default: 'HS256';
+     *                          must be a key of HMAC_ALGORITHMS — the label
+     *                          is parsed HERE and the resolved hash is what
+     *                          actually signs, so the header can never lie)
      * @param int $ttl Access token time-to-live in seconds (default: 3600)
      * @param int $refreshTtl Refresh token time-to-live in seconds (default: 604800)
+     * @param TokenTtlPolicy|null $ttlPolicy Effective-lifetime policy (see the
+     *                                       property docblock; overrides both TTLs)
+     * @param bool|null $requireAud Strict-audience override: null resolves the
+     *                              `PHLIX_JWT_REQUIRE_AUD` environment flag
+     *                              (default off); an explicit bool is the test
+     *                              seam, mirroring how $ttlPolicy injects policy.
+     *
+     * @throws \InvalidArgumentException If $algorithm is outside HMAC_ALGORITHMS
+     *         (fail-loud at the boundary — an un-honorable label must never
+     *         reach minting; every shipped construction passes HS256).
      *
      * NOTE (L-4, security audit 2026-09-29): this constructor does NOT validate
      * secret strength and never did — the `@throws If secret key is too short`
@@ -159,13 +219,24 @@ class JwtHandler
         string $algorithm = 'HS256',
         int $ttl = 3600,
         int $refreshTtl = 604800,
-        ?TokenTtlPolicy $ttlPolicy = null
+        ?TokenTtlPolicy $ttlPolicy = null,
+        ?bool $requireAud = null
     ) {
+        if (!isset(self::HMAC_ALGORITHMS[$algorithm])) {
+            throw new \InvalidArgumentException(
+                "Unsupported JWT algorithm: {$algorithm} (this handler signs with "
+                . implode('/', array_keys(self::HMAC_ALGORITHMS))
+                . '; the header label and the hash_hmac() call share one map, so a label outside it cannot be honored)'
+            );
+        }
+
         $this->secretKey = $secretKey;
         $this->algorithm = $algorithm;
+        $this->hashAlgorithm = self::HMAC_ALGORITHMS[$algorithm];
         $this->ttl = $ttl;
         $this->refreshTtl = $refreshTtl;
         $this->ttlPolicy = $ttlPolicy;
+        $this->requireAud = $requireAud ?? EnvConfig::bool('PHLIX_JWT_REQUIRE_AUD', false);
     }
 
     /**
@@ -221,6 +292,7 @@ class JwtHandler
         $now = time();
         $payload = array_merge($claims, [
             'iss' => 'phlix',
+            'aud' => JwtClaims::AUD_SERVER,
             'sub' => $userId,
             'iat' => $now,
             'exp' => $now + $this->accessTtl(),
@@ -258,6 +330,7 @@ class JwtHandler
         $now = time();
         $payload = array_merge($claims, [
             'iss' => 'phlix',
+            'aud' => JwtClaims::AUD_SERVER,
             'sub' => $userId,
             'iat' => $now,
             'exp' => $now + $this->refreshTtl(),
@@ -391,6 +464,25 @@ class JwtHandler
                 return null;
             }
 
+            // Audience gate (phlix-server-auth-049). The mint stamps
+            // `aud === JwtClaims::AUD_SERVER` since S-server-auth-03, so this
+            // is an ALLOWLIST close first: a token that CARRIES an audience
+            // this server never mints — a hub token under a mis-shared
+            // PHLIX_JWT_SECRET, a hand-forged shape, a non-string value —
+            // dies here regardless of posture. A MISSING `aud` is the legacy
+            // shape: accepted during the migration grace and refused only
+            // once the operator flips PHLIX_JWT_REQUIRE_AUD (enforcement
+            // lands after the hub-cascade wave — the hub validates the same
+            // HS256 shape and must keep accepting old server tokens meanwhile).
+            $aud = $payload['aud'] ?? null;
+            if ($aud === null) {
+                if ($this->requireAud) {
+                    return null;
+                }
+            } elseif (!is_string($aud) || !hash_equals(JwtClaims::AUD_SERVER, $aud)) {
+                return null;
+            }
+
             return $payload;
         } catch (\Exception $e) {
             return null;
@@ -427,8 +519,10 @@ class JwtHandler
      * model (missing/mistyped `iat`/`exp`, …) legitimately yield null from
      * this view while the legacy array view keeps its documented tolerance.
      *
-     * Migration track (tracked estate follow-up, NOT this row): once the mint
-     * stamps `aud`, consumers move from `validateToken()` arrays to
+     * Migration track: the mint stamps `aud` on every token since
+     * S-server-auth-03, so the remaining track is flipping
+     * `PHLIX_JWT_REQUIRE_AUD` (owner-gated until the hub-cascade enforcement
+     * wave), after which consumers move from `validateToken()` arrays to
      * `fromPayloadStrict()`-backed claims and the legacy default-`AUD_SERVER`
      * shim retires.
      *
@@ -548,8 +642,9 @@ class JwtHandler
     /**
      * Encode payload to JWT token format.
      *
-     * Creates a signed JWT token with the given payload using HMAC-SHA256
-     * signature. The token consists of base64url-encoded header, payload,
+     * Creates a signed JWT token with the given payload using the configured
+     * HMAC algorithm (the hash HMAC_ALGORITHMS resolves the header's `alg`
+     * label to). The token consists of base64url-encoded header, payload,
      * and signature joined by dots.
      *
      * @param array<string, mixed> $payload Token claims to encode
@@ -568,7 +663,7 @@ class JwtHandler
         $payloadEncoded = $this->base64UrlEncode(json_encode($payload, JSON_THROW_ON_ERROR));
 
         $signature = hash_hmac(
-            'sha256',
+            $this->hashAlgorithm,
             "{$headerEncoded}.{$payloadEncoded}",
             $this->secretKey,
             true
@@ -582,9 +677,10 @@ class JwtHandler
      * Decode and validate JWT token.
      *
      * Parses the JWT token format, pins the header (alg/typ) BEFORE any
-     * signature work, verifies the signature using HMAC-SHA256, and returns
-     * the decoded payload. Throws exception if the header lies or signature
-     * verification fails.
+     * signature work, verifies the signature using the configured HMAC
+     * algorithm (the same resolution {@see self::encode()} signed with), and
+     * returns the decoded payload. Throws exception if the header lies or
+     * signature verification fails.
      *
      * The header pin is the server half of the B-01/G-08 alg-confusion
      * divergence: the hub's decode (phlix-hub src/Auth/JwtHandler.php
@@ -641,7 +737,7 @@ class JwtHandler
 
         // Verify signature
         $expectedSignature = $this->base64UrlEncode(
-            hash_hmac('sha256', "{$headerEncoded}.{$payloadEncoded}", $this->secretKey, true)
+            hash_hmac($this->hashAlgorithm, "{$headerEncoded}.{$payloadEncoded}", $this->secretKey, true)
         );
 
         if (!hash_equals($expectedSignature, $signature)) {

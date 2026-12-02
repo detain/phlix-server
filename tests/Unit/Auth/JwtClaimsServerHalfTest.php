@@ -31,7 +31,9 @@ use PHPUnit\Framework\TestCase;
  *  1. `validateClaims()` is the server's typed entry into the shared DTO,
  *     built strictly from payloads that already passed FULL signature,
  *     expiry and issuer validation (never a standalone parse);
- *  2. legacy tokens (no `aud`) get the documented `AUD_SERVER` shim;
+ *  2. the mint stamps `aud = AUD_SERVER` since S-server-auth-03; hand-
+ *     crafted legacy tokens (no `aud`) still get the documented
+ *     `AUD_SERVER` shim during the migration grace;
  *  3. the array path is untouched: `profile_id` survives in it and the
  *     L-2 digit-string-exp tolerance still validates there, while the
  *     typed view refuses that shape (requireInt) — the acceptance delta
@@ -84,16 +86,34 @@ final class JwtClaimsServerHalfTest extends TestCase
         self::assertSame(32, strlen($claims->jti), 'refresh jti is 16 random bytes hex-encoded');
     }
 
-    public function testLegacyServerTokensWithoutAudGetTheDocumentedServerAudienceShim(): void
+    public function testMintedTokensCarryTheStampedServerAudience(): void
     {
-        // The server mint does NOT stamp `aud` (that is part of the tracked
-        // migration, not this row) — prove the mint is unchanged and the DTO
-        // path applies exactly the shim `fromPayload()` documents.
+        // S-server-auth-03 landed the stamp: new tokens are aud-honest at
+        // the wire, so the DTO view is reading a real claim, not the shim.
         $token = $this->jwtHandler->createAccessToken('user-123');
 
         $payload = $this->jwtHandler->validateToken($token);
         self::assertIsArray($payload);
-        self::assertArrayNotHasKey('aud', $payload, 'this row must not change the minted payload');
+        self::assertArrayHasKey('aud', $payload, 'the mint now stamps aud');
+        self::assertSame(JwtClaims::AUD_SERVER, $payload['aud']);
+
+        $claims = $this->jwtHandler->validateClaims($token);
+        self::assertInstanceOf(JwtClaims::class, $claims);
+        self::assertSame(JwtClaims::AUD_SERVER, $claims->aud);
+    }
+
+    public function testLegacyHandCraftedTokensWithoutAudStillGetTheDocumentedShim(): void
+    {
+        // Tokens minted before S-server-auth-03 carry no aud. The array path
+        // accepts them during the grace (PHLIX_JWT_REQUIRE_AUD off), and the
+        // DTO's documented default-AUD_SERVER shim still applies — the shim
+        // stays alive until the flag flips in the hub-cascade wave.
+        $payload = $this->decodePayload($this->jwtHandler->createAccessToken('user-123'));
+        unset($payload['aud']);
+        $token = $this->resign($payload);
+
+        $array = $this->jwtHandler->validateToken($token);
+        self::assertIsArray($array, 'grace: a legacy no-aud token still validates');
 
         $claims = $this->jwtHandler->validateClaims($token);
         self::assertInstanceOf(JwtClaims::class, $claims);

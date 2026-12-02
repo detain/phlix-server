@@ -74,6 +74,16 @@ use Throwable;
 final class EmbeddedMetadataWriter implements MetadataWriterInterface
 {
     /**
+     * Wall deadline for one ffmpeg remux (metadata-012). A copy-constraint
+     * remux of the largest library file on a healthy host finishes in minutes;
+     * 900 s is generous headroom whose real job is to BOUND the worst case: an
+     * NFS hang or a codec deadlock must destroy the child (and its process
+     * group) and requeue the job, never wedge the single metadata-write fork
+     * for hours. `timeout` kills the group SIGTERM-then-SIGKILL at the mark.
+     */
+    public const FFMPEG_REMUX_TIMEOUT_SECONDS = 900.0;
+
+    /**
      * Identity marker for this writer (survives in code, mirrors
      * {@see SidecarWriter::GENERATOR_MARKER}). Deliberately NOT stamped into
      * media files: unlike a sidecar header comment, embedded tag frames are
@@ -426,17 +436,24 @@ final class EmbeddedMetadataWriter implements MetadataWriterInterface
             }
             $arguments[] = escapeshellarg($staged);
 
-            $result = $this->runner->run(implode(' ', $arguments));
+            $result = $this->runner->run(implode(' ', $arguments), self::FFMPEG_REMUX_TIMEOUT_SECONDS);
             $exitCode = (int) ($result['exitCode'] ?? -1);
             if ($exitCode !== 0) {
                 // Covers the interrupted-remux shape (signal kill / negative
-                // exit / non-zero codec refusal): the ORIGINAL was only ever
-                // read, the staged sibling holds at best partial bytes.
-                throw EmbeddedWriteFailedException::stageFailed(
-                    $item->id,
-                    $mediaPath,
-                    sprintf('ffmpeg remux exited %d: %s', $exitCode, $this->tail((string) ($result['stderr'] ?? ''))),
-                );
+                // exit / deadline kill / non-zero codec refusal): the ORIGINAL
+                // was only ever read, the staged sibling holds at best partial
+                // bytes. The deadline class is surfaced in the message so the
+                // worker log distinguishes "ffmpeg refused" from "ffmpeg hung".
+                $stderr = $this->tail((string) ($result['stderr'] ?? ''));
+                $reason = ($result['exitClass'] ?? '') === 'timedout'
+                    ? sprintf(
+                        'ffmpeg remux timed out after %d s (exit %d): %s',
+                        (int) self::FFMPEG_REMUX_TIMEOUT_SECONDS,
+                        $exitCode,
+                        $stderr,
+                    )
+                    : sprintf('ffmpeg remux exited %d: %s', $exitCode, $stderr);
+                throw EmbeddedWriteFailedException::stageFailed($item->id, $mediaPath, $reason);
             }
 
             if (!is_file($staged) || (int) filesize($staged) === 0) {

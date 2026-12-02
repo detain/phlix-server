@@ -875,7 +875,7 @@ final class S89ScriptedRunner implements ExternalCommandRunnerInterface
         };
     }
 
-    public function run(string $commandLine): array
+    public function run(string $commandLine, ?float $timeoutSeconds = null): array
     {
         $this->calls[] = $commandLine;
 

@@ -38,9 +38,17 @@ interface ExternalCommandRunnerInterface
     /**
      * Run one fully built, shell-escaped command line to completion.
      *
-     * @param string $commandLine Complete command line (already escaped by the caller).
+     * @param string      $commandLine    Complete command line (already escaped by the caller).
+     * @param float|null  $timeoutSeconds Per-command wall deadline. Null (or <= 0)
+     *      means NO deadline — the run blocks until the child exits on its own,
+     *      the pre-metadata-012 behavior and the interface default, so every
+     *      existing caller is unaffected. A positive value is enforced at whole-
+     *      second granularity (rounded up): at the deadline the production runner
+     *      SIGTERMs the child's process group, waits a grace window, then
+     *      SIGKILLs the survivors, so a hung binary — and anything it backgrounded
+     *      — cannot wedge the caller.
      *
-     * @return array{exitCode: int, stdout: string, stderr: string}
+     * @return array{exitCode: int, stdout: string, stderr: string, exitClass?: string}
      *         `exitCode` is the process exit status. Two kill shapes exist and
      *         the caller must treat BOTH as failure: real shells report
      *         signal-death as `128 + signum` (what {@see ExecExternalCommandRunner}
@@ -48,6 +56,10 @@ interface ExternalCommandRunnerInterface
      *         negative `-signum` shape directly; {@see EmbeddedMetadataWriter}
      *         fails on any non-zero value, whichever shape carries it.
      *         `stdout`/`stderr` are whatever the process emitted.
+     *         `exitClass` is an optional, additive label — `ok`, `failed`,
+     *         `signaled` or `timedout` — for callers that want to distinguish a
+     *         deadline kill from an ordinary refusal; consumers must treat its
+     *         absence as unknown (injected doubles need not emit it).
      */
-    public function run(string $commandLine): array;
+    public function run(string $commandLine, ?float $timeoutSeconds = null): array;
 }

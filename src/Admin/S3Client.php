@@ -36,6 +36,21 @@ use Workerman\Http\Client;
  * {@see TlsStreamContext::verified()} — the vendor pool otherwise dials with
  * certificate verification OFF.
  *
+ * ## SigV4 signing law (phlix-server-platform-002/-008/-011)
+ *
+ * The canonical URI, the canonical query string and the host authority are
+ * produced by the SAME functions that build the wire request
+ * ({@see requestPath()}, {@see canonicalQuery()}, {@see endpointAuthority()}):
+ * what is signed IS what is sent, structurally. Concretely — object keys are
+ * LITERAL names percent-encoded per segment with '/' preserved (the S3
+ * "no-normalisation" flavour of SigV4, never a rawurlencode of the whole
+ * key), a custom endpoint is path-style so the signed canonical URI carries
+ * the bucket SEGMENT, and the Host header (URL and signature alike) carries
+ * any non-default port. The three divergences this closes each made requests
+ * a SignatureDoesNotMatch on real deployments: slashed keys on every host,
+ * every MinIO path-style URL with a port, and list prefixes whose wire query
+ * (`http_build_query`) disagreed with the signed one.
+ *
  * @package Phlix\Admin
  */
 class S3Client
@@ -49,6 +64,28 @@ class S3Client
     private ?Client $asyncClient = null;
 
     /**
+     * Memoised parse of {@see $endpoint} — scheme, host, non-default port and
+     * path prefix — shared by the URL builder and the signature so the two
+     * can never disagree about the authority. Null until first use; an empty
+     * endpoint (AWS default) never parses it.
+     *
+     * @var array{scheme: string, host: string, port: int|null, path: string}|null
+     */
+    private ?array $endpointParts = null;
+
+    /**
+     * Determinism test seam ONLY: when non-null, {@see doRequest()} routes to
+     * this callable instead of the cURL/async transports, so the test suite
+     * can capture exactly what would go on the wire. Injected through the
+     * constructor's optional argument by tests/Unit/Admin/S3ClientTest.php;
+     * always null in production, where the cURL/async fork below is the whole
+     * story.
+     *
+     * @var (callable(string, string, ?string, array<string, string>): ?ResponseInterface)|null
+     */
+    private $transport = null;
+
+    /**
      * @param string $region AWS region (e.g., 'us-east-1')
      * @param string $accessKey AWS access key ID
      * @param string $secretKey AWS secret access key
@@ -56,6 +93,9 @@ class S3Client
      * @param bool $allowInsecure Explicit opt-in to cleartext http transport.
      *        Without it, a bare host gets https and an http:// endpoint is
      *        upgraded to https:// (see the class docblock's endpoint scheme law).
+     * @param (callable(string, string, ?string, array<string, string>): ?ResponseInterface)|null $transport
+     *        Determinism test seam (see the $transport property); production
+     *        callers never pass it.
      */
     public function __construct(
         string $region,
@@ -63,11 +103,13 @@ class S3Client
         string $secretKey,
         string $endpoint = '',
         bool $allowInsecure = false,
+        ?callable $transport = null,
     ) {
         $this->region = $region;
         $this->accessKey = $accessKey;
         $this->secretKey = $secretKey;
         $this->endpoint = self::normalizeEndpoint($endpoint, $allowInsecure);
+        $this->transport = $transport;
     }
 
     /**
@@ -78,6 +120,8 @@ class S3Client
      *
      * @param string $endpoint Raw operator-configured endpoint.
      * @param bool $allowInsecure Whether cleartext transport was opted into.
+     *
+     * @throws RuntimeException on a foreign (non-http/https) endpoint scheme.
      *
      * @return string The endpoint with a verified-transport scheme enforced.
      */
@@ -200,14 +244,18 @@ class S3Client
      */
     public function listObjects(string $bucket, string $prefix = ''): array
     {
-        $url = $this->buildUrl($bucket, '/');
         $queryParams = ['list-type' => '2'];
         if ($prefix !== '') {
             $queryParams['prefix'] = $prefix;
         }
-        $url .= '?' . http_build_query($queryParams);
 
         $emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+        // The SAME canonicalQuery() feeds the wire URL and the signature, so
+        // the two can no longer disagree (phlix-server-platform-008: the old
+        // code signed rawurlencode pairs in insertion order while cURL/vendor
+        // sent http_build_query's RFC1738 form — '+' and '*' prefixes hit the
+        // bucket as SignatureDoesNotMatch).
+        $url = $this->buildUrl($bucket, '/') . '?' . $this->canonicalQuery($queryParams);
         $headers = $this->buildAuthHeaders('GET', $bucket, '/', $emptyHash, $queryParams);
 
         $response = $this->doRequest('GET', $url, null, $headers);
@@ -256,11 +304,21 @@ class S3Client
     /**
      * Build AWS v4 authorization headers for a request.
      *
+     * The canonical URI is {@see requestPath()} verbatim — the same string
+     * {@see buildUrl()} puts on the wire — and the canonical query string is
+     * {@see canonicalQuery()} over the same parameter array the wire URL is
+     * built from. Host comes from the same endpoint parse as the URL, port
+     * included when non-default.
+     *
      * @param string $method HTTP method
      * @param string $bucket Bucket name
      * @param string $key Object key (or '/' for bucket-level ops)
      * @param string $payloadHash SHA-256 payload hash
      * @param array<string, string> $queryParams Query parameters for signing
+     * @param string|null $dateTime Deterministic signing timestamp
+     *        (Ymd\THis\Z); null uses the current UTC time. The date half of the
+     *        credential scope is DERIVED from it, so a caller can never pair a
+     *        stamped x-amz-date with a scope that crossed UTC midnight.
      * @return array<string, string> Headers array
      */
     private function buildAuthHeaders(
@@ -268,14 +326,15 @@ class S3Client
         string $bucket,
         string $key,
         string $payloadHash,
-        array $queryParams = []
+        array $queryParams = [],
+        ?string $dateTime = null
     ): array {
-        $date = gmdate('Ymd');
-        $dateTime = gmdate('Ymd\THis\Z');
+        $dateTime = $dateTime ?? gmdate('Ymd\THis\Z');
+        $date = substr($dateTime, 0, 8);
         $credentialScope = "{$date}/{$this->region}/s3/aws4_request";
 
         $host = $this->getHost($bucket);
-        $canonicalUri = '/' . rawurlencode($key);
+        $canonicalUri = $this->requestPath($bucket, $key);
 
         $canonicalHeaders = [
             'host' => $host,
@@ -284,11 +343,7 @@ class S3Client
         ];
 
         $signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
-        $canonicalQueryString = implode('&', array_map(
-            fn($k, $v) => rawurlencode($k) . '=' . rawurlencode($v),
-            array_keys($queryParams),
-            $queryParams
-        ));
+        $canonicalQueryString = $this->canonicalQuery($queryParams);
 
         $canonicalRequest = implode("\n", [
             $method,
@@ -339,6 +394,13 @@ class S3Client
      */
     private function doRequest(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
     {
+        // Determinism seam (class property docblock): captured before the
+        // transport fork, so the test sees the exact method/URL/body/headers
+        // the wire would carry — signature and request built by the real code.
+        if ($this->transport !== null) {
+            return ($this->transport)($method, $url, $body, $headers);
+        }
+
         // SV-0.4: requestAsync() waits on a Swoole\Coroutine\Channel, which is
         // only valid inside a coroutine (getCid() > 0); outside one
         // Channel::pop() returns false immediately = a false timeout, so use the
@@ -481,27 +543,142 @@ class S3Client
     }
 
     /**
-     * Build the S3 endpoint URL.
+     * Build the S3 request URL — authority plus {@see requestPath()}, the
+     * exact string the signature canonises. No query: callers append
+     * {@see canonicalQuery()} so every consumer sends what it signs.
      */
     private function buildUrl(string $bucket, string $key): string
     {
-        if ($this->endpoint !== '') {
-            return rtrim($this->endpoint, '/') . '/' . $bucket . '/' . ltrim($key, '/');
-        }
+        $authority = $this->endpoint === ''
+            ? 'https://' . $bucket . '.s3.' . $this->region . '.amazonaws.com'
+            : $this->endpointAuthority();
 
-        return "https://{$bucket}.s3.{$this->region}.amazonaws.com/" . ltrim($key, '/');
+        return $authority . $this->requestPath($bucket, $key);
     }
 
     /**
-     * Get the host header value.
+     * Get the Host header value — identical to the URL authority minus the
+     * scheme, non-default port included (phlix-server-platform-011: the old
+     * parse dropped ':9000', so every path-style MinIO request signed a host
+     * it never sent).
      */
     private function getHost(string $bucket): string
     {
-        if ($this->endpoint !== '') {
-            $parsed = parse_url($this->endpoint);
-            return $parsed['host'] ?? $bucket . '.s3.' . $this->region . '.amazonaws.com';
+        if ($this->endpoint === '') {
+            return $bucket . '.s3.' . $this->region . '.amazonaws.com';
         }
 
-        return $bucket . '.s3.' . $this->region . '.amazonaws.com';
+        return $this->hostAuthority();
+    }
+
+    /**
+     * Parse the normalised endpoint once, fail-loud on an unparseable value.
+     *
+     * @return array{scheme: string, host: string, port: int|null, path: string}
+     */
+    private function endpointParts(): array
+    {
+        if ($this->endpointParts !== null) {
+            return $this->endpointParts;
+        }
+
+        $parsed = parse_url($this->endpoint);
+        if ($parsed === false || !isset($parsed['scheme'], $parsed['host'])) {
+            throw new RuntimeException('S3 endpoint is not a parseable absolute URL: ' . $this->endpoint);
+        }
+
+        $this->endpointParts = [
+            'scheme' => strtolower($parsed['scheme']),
+            'host' => $parsed['host'],
+            'port' => isset($parsed['port']) ? (int) $parsed['port'] : null,
+            'path' => $parsed['path'] ?? '',
+        ];
+
+        return $this->endpointParts;
+    }
+
+    /**
+     * Host[:port] for the endpoint — default ports omitted, bare IPv6 hosts
+     * bracketed.
+     */
+    private function hostAuthority(): string
+    {
+        $parts = $this->endpointParts();
+        $host = str_contains($parts['host'], ':') ? '[' . $parts['host'] . ']' : $parts['host'];
+
+        if ($parts['port'] === null || self::isDefaultPort($parts['scheme'], $parts['port'])) {
+            return $host;
+        }
+
+        return $host . ':' . $parts['port'];
+    }
+
+    /**
+     * scheme://Host[:port] for the endpoint, sharing {@see hostAuthority()}
+     * with the signature.
+     */
+    private function endpointAuthority(): string
+    {
+        return $this->endpointParts()['scheme'] . '://' . $this->hostAuthority();
+    }
+
+    private static function isDefaultPort(string $scheme, int $port): bool
+    {
+        return ($scheme === 'https' && $port === 443) || ($scheme === 'http' && $port === 80);
+    }
+
+    /**
+     * The request-target path every consumer sends AND the canonical URI the
+     * signature covers — one function, no drift.
+     *
+     * AWS uses virtual-host style (bucket lives in the hostname, the path is
+     * the key); a custom endpoint is path-style, so the bucket is the first
+     * path segment of the signed URI (phlix-server-platform-002/-011: the old
+     * signature omitted the bucket segment entirely, which no server accepts).
+     * An endpoint path prefix (a gateway mount like '/s3') rides in both.
+     */
+    private function requestPath(string $bucket, string $key): string
+    {
+        if ($this->endpoint === '') {
+            return '/' . self::encodeKeyPath($key);
+        }
+
+        $prefix = rtrim($this->endpointParts()['path'], '/');
+
+        return $prefix . '/' . rawurlencode($bucket) . '/' . self::encodeKeyPath($key);
+    }
+
+    /**
+     * Percent-encode an object key per path segment, preserving the '/'
+     * separators (S3's no-normalisation SigV4 flavour) — never a wholesale
+     * rawurlencode, which would sign '%2F' where the wire carries '/'. The
+     * bucket-level listing key ('' or '/') encodes to '' so the path keeps
+     * exactly one trailing slash.
+     */
+    private static function encodeKeyPath(string $key): string
+    {
+        if ($key === '' || $key === '/') {
+            return '';
+        }
+
+        return implode('/', array_map(rawurlencode(...), explode('/', ltrim($key, '/'))));
+    }
+
+    /**
+     * Canonical (and, by construction, on-the-wire) query string: each pair
+     * strictly RFC 3986 percent-encoded, pairs sorted bytewise — SigV4 order.
+     *
+     * @param array<string, string> $queryParams
+     */
+    private function canonicalQuery(array $queryParams): string
+    {
+        $pairs = [];
+        foreach ($queryParams as $name => $value) {
+            $pairs[] = rawurlencode((string) $name) . '=' . rawurlencode($value);
+        }
+
+        sort($pairs, SORT_STRING);
+
+        return implode('&', $pairs);
     }
 }

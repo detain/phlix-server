@@ -742,8 +742,15 @@ class HttpInstaller
      * never follows anything. The 'http' section is inert for file:// and the
      * other schemes guardScheme() admits, so local installs are untouched.
      * M-SRV-38 adds the named 'timeout' ({@see self::FETCH_TIMEOUT_SECONDS}).
+     * S-plugins-02 unions in the strict 'ssl' section from
+     * {@see \Phlix\Common\Http\TlsStreamContext}: peer + name verification,
+     * the vendor's self-signed acceptance dropped, and the operator's
+     * PHLIX_CA_BUNDLE honored — the estate's single spelling, so both stream
+     * legs this provider feeds (entry fetch and the vetted codeload hop) can
+     * never dial on permissive context defaults.
      *
-     * @return array{http: array{max_redirects: int, ignore_errors: bool, timeout: int}}
+     * @return array{http: array{max_redirects: int, ignore_errors: bool, timeout: int},
+     *                ssl: array<string, bool|string>}
      */
     private static function streamFetchOptions(): array
     {
@@ -753,7 +760,7 @@ class HttpInstaller
                 'ignore_errors' => true,
                 'timeout' => self::FETCH_TIMEOUT_SECONDS,
             ],
-        ];
+        ] + \Phlix\Common\Http\TlsStreamContext::verified();
     }
 
     /**

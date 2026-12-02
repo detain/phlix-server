@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Plugins\OAuth2;
 
+use Phlix\Common\Http\TlsStreamContext;
 use Phlix\Common\Runtime\WorkerContext;
 use Psr\Http\Message\ResponseInterface;
 use Workerman\Http\Client;
@@ -31,11 +32,14 @@ use Workerman\Http\Client;
  *
  * When there is no running event loop / coroutine (CLI, tests) it transparently
  * falls back to a bounded blocking cURL request. Independent of the runtime
- * context, EVERY https URL takes that cURL path: its TLS peer + hostname
- * verification are always enforced there, while the async pool's connection
- * context does not verify the peer at all. An OAuth2 token/profile (or OIDC
- * JWKS) response fetched over an unverified channel would let a MITM forge the
- * provider's identity, so https never rides the async arm (phlix-server-auth-004).
+ * context, EVERY https URL takes that cURL path, where peer + hostname
+ * verification are enforced via CURLOPT_SSL_VERIFYPEER/VERIFYHOST; the async
+ * arm is additionally built on the strict {@see TlsStreamContext} pool
+ * (S-plugins-02), so both arms verify — belt-and-braces. An OAuth2
+ * token/profile (or OIDC JWKS) response fetched over an unverified channel
+ * would let a MITM forge the provider's identity — which is why https never
+ * rides the async arm (phlix-server-auth-004), not merely why the pool is
+ * pinned strict.
  *
  * Not `final`: the concrete class is injected into the OAuth2 providers so tests
  * can substitute a double and exercise the flow with no real network.
@@ -109,16 +113,17 @@ class OAuth2HttpClient
      *     makes progress inside a live worker coroutine — see
      *     {@see self::asyncWaitAvailable()}. Outside that context cURL is the
      *     only working path.
-     *  2. URL scheme: ALL https egress takes cURL regardless of context. The
-     *     async client is built with no SSL context and its vendor connection
-     *     pool defaults to verify_peer=false / verify_peer_name=false /
-     *     allow_self_signed=true; only the cURL arm sets CURLOPT_SSL_VERIFYPEER
-     *     and CURLOPT_SSL_VERIFYHOST. Routing an OAuth2/OIDC token, userinfo or
-     *     JWKS request through the unverified pool would let a MITM forge the
-     *     provider's identity (phlix-server-auth-004). The pre-fix gate asked
-     *     EventLoopTls::requiresBlockingCurl() instead, which returned false for
-     *     https under any event loop class other than Swoole — silently taking
-     *     the async arm on non-Swoole loops.
+     *  2. URL scheme: ALL https egress takes cURL regardless of context. This
+     *     rule was minted (phlix-server-auth-004) when the async pool was
+     *     unverified outright — the vendor connection-pool ssl defaults turned
+     *     verification off entirely. As of S-plugins-02 the pool is built
+     *     strict through {@see TlsStreamContext}, so the routing is now
+     *     belt-and-braces: the cURL arm sets CURLOPT_SSL_VERIFYPEER and
+     *     CURLOPT_SSL_VERIFYHOST, and an OAuth2 token, userinfo or JWKS
+     *     exchange never depends on the async arm's transport at all. The
+     *     pre-fix gate asked EventLoopTls::requiresBlockingCurl() instead,
+     *     which returned false for https under any event loop class other
+     *     than Swoole — silently taking the async arm on non-Swoole loops.
      */
     public function usesBlockingPath(string $url): bool
     {
@@ -142,7 +147,14 @@ class OAuth2HttpClient
     private function getAsyncClient(): Client
     {
         if ($this->asyncClient === null) {
-            $this->asyncClient = new Client(['timeout' => $this->timeout]);
+            // S-plugins-02: strict ssl context replaces the vendor pool
+            // defaults. Https never reaches this arm (usesBlockingPath()),
+            // so the context guards plain-http keepalive reuse and any future
+            // routing change — defense-in-depth, pinned by the census guard.
+            $this->asyncClient = new Client([
+                'timeout' => $this->timeout,
+                'context' => TlsStreamContext::verified(),
+            ]);
         }
         return $this->asyncClient;
     }

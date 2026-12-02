@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Webhooks;
 
+use Phlix\Common\Http\TlsStreamContext;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
 use Workerman\Http\Client;
@@ -21,6 +22,15 @@ use Workerman\Http\Client;
  * Uses workerman/http-client for non-blocking async HTTP that yields to the
  * event loop instead of blocking. Falls back to synchronous cURL when not
  * running in a Workerman context (e.g., CLI, testing).
+ *
+ * Egress TLS posture (S-plugins-02): the async client is constructed with
+ * the strict {@see TlsStreamContext} so the vendor pool's defaults
+ * (verify_peer=false / allow_self_signed=true) can never dial a webhook
+ * target; under the Swoole deploy https deliveries already route to the
+ * cURL arm via EventLoopTls, making the context defense-in-depth for other
+ * event loops. The blocking cURL leg relies on PHP >= 8.1 shipping
+ * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on by default (the estate
+ * minimum supported PHP, so those defaults are load-bearing here).
  *
  * @autowire
  */
@@ -292,6 +302,9 @@ class WebhookHttpClient
         if ($this->asyncClient === null) {
             $this->asyncClient = new Client([
                 'timeout' => $this->timeout,
+                // S-plugins-02: replace the vendor pool's unverified ssl
+                // defaults with the estate's strict factory spelling.
+                'context' => TlsStreamContext::verified(),
                 // SV-4.4 / S-F10: workerman/http-client's ConnectionPool tracks
                 // 'connect_timeout' separately from 'timeout' — connections still
                 // pending after this many seconds are failed as a connect error

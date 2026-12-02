@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Plugins\Catalog;
 
 use Phlix\Admin\SettingsRepository;
+use Phlix\Common\Http\TlsStreamContext;
 use Phlix\Common\Net\SsrfGuard;
 
 /**
@@ -576,7 +577,11 @@ final class PluginCatalogService
      * synchronous fallback when the async path is unavailable.
      *
      * Sends a Phlix User-Agent + `Accept: application/json`, REFUSES HTTP
-     * redirects, and verifies TLS. Redirect refusal is estate egress law
+     * redirects, and verifies TLS on every leg: the async client carries the
+     * strict {@see TlsStreamContext} (the vendor pool otherwise defaults to
+     * verify_peer=false / allow_self_signed=true), the cURL leg sets
+     * VERIFYPEER/VERIFYHOST, and the curl-less stream fallback unions the
+     * same factory ssl section into its context. Redirect refusal is estate egress law
      * (EGRESS_TRANSPORT_LAW, precedent 4187ff14 / R20-01 / R20-02): every
      * fetcher here is configured not to follow 3xx responses and throws when
      * the terminal response is one, so a catalog response can never move the
@@ -613,7 +618,14 @@ final class PluginCatalogService
             if ($useAsync) {
                 // Lazy-init shared async client (same timeout as cURL path).
                 if ($asyncClient === null) {
-                    $asyncClient = new \Workerman\Http\Client(['timeout' => $timeout]);
+                    // S-plugins-02: the 'context' option replaces the vendor
+                    // pool's ssl defaults (verify OFF / self-signed ON) with
+                    // the estate's single strict spelling. SNI/peer_name come
+                    // from the ssl:// transport URI host.
+                    $asyncClient = new \Workerman\Http\Client([
+                        'timeout' => $timeout,
+                        'context' => TlsStreamContext::verified(),
+                    ]);
                 }
                 return self::asyncFetch($asyncClient, $url, $timeout);
             }
@@ -624,7 +636,8 @@ final class PluginCatalogService
 
     /**
      * Synchronous HTTP GET using native cURL. Refuses HTTP redirects (estate
-     * egress law — see {@see defaultFetcher()}) and verifies TLS.
+     * egress law — see {@see defaultFetcher()}); TLS peer + hostname checks are
+     * enforced here by CURLOPT_SSL_VERIFYPEER / CURLOPT_SSL_VERIFYHOST.
      *
      * Uses native PHP cURL for synchronous catalog fetching. This is the fallback
      * path when no Swoole event loop is running or when the URL requires blocking
@@ -755,7 +768,11 @@ final class PluginCatalogService
     /**
      * Fallback `file_get_contents` + stream-context GET, used only when
      * ext-curl is unavailable. Refuses HTTP redirects (estate egress law —
-     * see {@see defaultFetcher()}) and verifies TLS.
+     * see {@see defaultFetcher()}); TLS verification comes from the strict
+     * {@see TlsStreamContext} ssl section — same spelling as the async pool,
+     * with self-signed acceptance dropped and the operator's PHLIX_CA_BUNDLE
+     * honored (the previously hand-rolled pair pinned no bundle and left the
+     * vendor's self-signed acceptance semantics to chance).
      *
      * @throws \RuntimeException On transport failure, an HTTP redirect (3xx)
      *         response, or an HTTP status ≥ 400.
@@ -771,11 +788,12 @@ final class PluginCatalogService
             'header'         => $headers,
             'ignore_errors'  => false,
         ];
-        $context = stream_context_create([
-            'http'  => $http,
-            'https' => $http,
-            'ssl'   => ['verify_peer' => true, 'verify_peer_name' => true],
-        ]);
+        // S-plugins-02: the ssl section is the estate's single strict
+        // spelling (factory union replaces the previously hand-rolled pair,
+        // which pinned no CA and left self-signed acceptance at default).
+        $context = stream_context_create(
+            ['http' => $http, 'https' => $http] + TlsStreamContext::verified()
+        );
 
         // The HTTP wrapper replaces `$http_response_header` in THIS scope;
         // the pre-declared-empty + named-read idiom is the HttpInstaller-

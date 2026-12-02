@@ -858,4 +858,34 @@ final class ContainerFactoryTest extends TestCase
         $prop = $ref->getProperty($property);
         return $prop->getValue($target);
     }
+
+    /**
+     * S-metadata-28: the Arr (Radarr TRaSH-Guides) stack is built by DI in
+     * MediaServicesProvider; the Application composition root no longer
+     * `new`s it. Resolving through the container must yield the singleton
+     * syncer wired into the controller, and the shipped config/arr.php
+     * (whose nested stubs expose no flat radarr_url key) must produce the
+     * DORMANT posture — enabled=false — exactly as the pre-DI inline code.
+     */
+    public function test_container_builds_dormant_arr_sync_stack(): void
+    {
+        $container = $this->containerWithMockedDb();
+
+        /** @var \Phlix\Server\Arr\CustomFormatSyncer $syncer */
+        $syncer = $container->get(\Phlix\Server\Arr\CustomFormatSyncer::class);
+        self::assertInstanceOf(\Phlix\Server\Arr\CustomFormatSyncer::class, $syncer);
+        self::assertFalse(
+            $syncer->isEnabled(),
+            'Arr must stay dormant without a configured flat radarr_url'
+        );
+
+        /** @var \Phlix\Server\Http\Controllers\Arr\SyncController $controller */
+        $controller = $container->get(\Phlix\Server\Http\Controllers\Arr\SyncController::class);
+        self::assertInstanceOf(\Phlix\Server\Http\Controllers\Arr\SyncController::class, $controller);
+        self::assertSame(
+            $syncer,
+            $this->readPrivate($controller, 'syncer'),
+            'The controller must receive the container-built syncer singleton'
+        );
+    }
 }

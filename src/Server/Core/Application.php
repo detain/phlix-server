@@ -5243,6 +5243,20 @@ class Application
      * middleware, throws at route-registration time (loud, at boot) instead of
      * silently serving the sync surface to every authenticated user.
      *
+     * ## S-metadata-28 — construction moved behind the container
+     *
+     * The Arr object graph (WorkermanArrTransport → RadarrClient →
+     * CustomFormatSyncer, dormant-when-unconfigured law included) is now built
+     * by DI definitions in {@see \Phlix\Common\Container\Providers\MediaServicesProvider}.
+     * This method only resolves the controller, so the S323 posture is kept:
+     * the controller cannot exist without its structurally-required
+     * AdminMiddleware, and an unresolvable gate throws HERE, at route-
+     * registration time, exactly as the former inline construction did. The
+     * former inline `createDatabaseConnection()` call was the container's
+     * own `Connection::class` binding's first branch (its declared return type
+     * makes the instanceof fall-through dead code), so the syncer receives
+     * the same pooled connection it always did.
+     *
      * @return \Phlix\Server\Http\Controllers\Arr\SyncController The controller instance.
      */
     private function getArrSyncController(): \Phlix\Server\Http\Controllers\Arr\SyncController
@@ -5250,75 +5264,10 @@ class Application
         $container = $this->container
             ?? throw new \RuntimeException('Container required for Arr\SyncController');
 
-        $db = $this->createDatabaseConnection();
+        /** @var \Phlix\Server\Http\Controllers\Arr\SyncController $controller */
+        $controller = $container->get(\Phlix\Server\Http\Controllers\Arr\SyncController::class);
 
-        // Load ARR/Radarr configuration
-        $arrConfigRaw = [];
-        $arrConfigFile = $this->resolveConfigDir() . '/arr.php';
-        if (file_exists($arrConfigFile)) {
-            /** @var mixed $arrConfigRaw */
-            $arrConfigRaw = include $arrConfigFile;
-        }
-        /** @var array<string, mixed> $arrConfig */
-        $arrConfig = is_array($arrConfigRaw) ? $arrConfigRaw : [];
-
-        $radarrUrl = is_string($arrConfig['radarr_url'] ?? null) ? $arrConfig['radarr_url'] : '';
-        $radarrApiKey = is_string($arrConfig['radarr_api_key'] ?? null) ? $arrConfig['radarr_api_key'] : '';
-
-        $provider = new \Phlix\Shared\Arr\TrashGuidesProvider();
-        $logger = new \Phlix\Common\Logger\StructuredLogger('arr-sync', []);
-
-        // An unconfigured Arr (Radarr) integration must be INACTIVE, never fatal.
-        // phlix-shared >=0.12.0 RadarrClient strictly validates the baseUrl scheme
-        // and throws on an empty/scheme-less URL. Since this controller is built
-        // eagerly during route registration (loadArrSyncRoutes() -> here), a fresh
-        // install with no Radarr URL configured would otherwise crash bootstrap.
-        // When no valid http/https URL is present we construct the client against a
-        // harmless localhost placeholder and disable the syncer so it never reaches
-        // out — the legitimate scheme validation for *configured* URLs is untouched.
-        $radarrScheme = $radarrUrl !== ''
-            ? parse_url($radarrUrl, PHP_URL_SCHEME)
-            : null;
-        $radarrConfigured = $radarrScheme === 'http' || $radarrScheme === 'https';
-
-        // Inject the non-blocking Swoole-coroutine transport so the *arr client
-        // does NOT fall back to phlix-shared's blocking CurlArrTransport. The
-        // server runs on Swoole's event loop with native-curl hooks deliberately
-        // OFF ({@see \Phlix\Server\Runtime\SwooleRuntime}), so a blocking
-        // curl_exec() would stall every coroutine on the worker until the (possibly
-        // slow/unreachable) Radarr instance responds. WorkermanArrTransport yields
-        // the coroutine instead. {@see \Phlix\Server\Arr\WorkermanArrTransport}
-        $arrTransport = new \Phlix\Server\Arr\WorkermanArrTransport();
-        $radarrClient = new \Phlix\Shared\Arr\RadarrClient(
-            $radarrConfigured ? $radarrUrl : 'http://localhost',
-            $radarrApiKey,
-            null,
-            30,
-            $arrTransport
-        );
-
-        $syncer = new \Phlix\Server\Arr\CustomFormatSyncer(
-            $radarrClient,
-            $provider,
-            $db,
-            $logger
-        );
-
-        // Keep the integration dormant until an operator configures a real
-        // Radarr URL; setEnabled(true) is the explicit opt-in path (admin
-        // PUT /api/v1/admin/sync/enable).
-        if (!$radarrConfigured) {
-            $syncer->setEnabled(false);
-        }
-
-        // NOT conditional on has(): the controller cannot exist without its gate.
-        /** @var \Phlix\Server\Http\Middleware\AdminMiddleware */
-        $adminMiddleware = $container->get(\Phlix\Server\Http\Middleware\AdminMiddleware::class);
-
-        return new \Phlix\Server\Http\Controllers\Arr\SyncController(
-            $syncer,
-            $adminMiddleware
-        );
+        return $controller;
     }
 
     /**

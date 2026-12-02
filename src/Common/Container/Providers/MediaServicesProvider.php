@@ -19,6 +19,7 @@ use Phlix\Collections\CollectionRepository;
 use Phlix\Common\Container\DegradedBuild;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Media\Library\BookProgressStore;
 use Phlix\Media\Library\FolderWatchScheduler;
 use Phlix\Media\Library\FolderWatcher;
@@ -93,6 +94,11 @@ use Phlix\Playlists\SmartPlaylistEngine;
 use Phlix\Playlists\SmartPlaylistRefreshHandler;
 use Phlix\Playlists\SmartPlaylistRefreshSubscriber;
 use Phlix\Playlists\SmartPlaylistRepository;
+use Phlix\Server\Arr\CustomFormatSyncer;
+use Phlix\Server\Arr\WorkermanArrTransport;
+use Phlix\Server\Http\Controllers\Arr\SyncController;
+use Phlix\Shared\Arr\RadarrClient;
+use Phlix\Shared\Arr\TrashGuidesProvider;
 use Phlix\Stats\StatsCollector;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -837,6 +843,78 @@ final class MediaServicesProvider implements ServiceProviderInterface
                 ->constructorParameter('priorityConfig', get(PriorityConfig::class))
                 ->constructorParameter('rateLimiter', get(SourceRateLimiter::class)),
 
+            // S-metadata-28 (finding phlix-server-metadata-031): the Arr
+            // (Radarr TRaSH-Guides) stack, previously `new`-ed inline in
+            // Application::getArrSyncController(), is built by DI here — the
+            // same composition convention every other subsystem uses. Every
+            // law from the inline original travels verbatim:
+            //
+            // An unconfigured Arr (Radarr) integration must be INACTIVE, never
+            // fatal. phlix-shared >=0.12.0 RadarrClient strictly validates the
+            // baseUrl scheme and throws on an empty/scheme-less URL. The syncer
+            // is built eagerly during route registration
+            // (Application::loadArrSyncRoutes() -> container->get(SyncController)),
+            // so a fresh install with no Radarr URL configured would otherwise
+            // crash bootstrap. With no valid http/https URL the client is built
+            // against a harmless localhost placeholder and the syncer disabled
+            // so it never reaches out — scheme validation for *configured*
+            // URLs is untouched.
+            //
+            // The WorkermanArrTransport is injected so the *arr client does NOT
+            // fall back to phlix-shared's blocking CurlArrTransport. The server
+            // runs on Swoole's event loop with native-curl hooks deliberately
+            // OFF ({@see \Phlix\Server\Runtime\SwooleRuntime}); a blocking
+            // curl_exec() would stall every coroutine on the worker. The
+            // transport yields the coroutine instead.
+            CustomFormatSyncer::class => factory(
+                static function (ContainerInterface $c): CustomFormatSyncer {
+                    $arrConfig = self::arrConfig();
+                    $radarrUrl = is_string($arrConfig['radarr_url'] ?? null) ? $arrConfig['radarr_url'] : '';
+                    $radarrApiKey = is_string($arrConfig['radarr_api_key'] ?? null) ? $arrConfig['radarr_api_key'] : '';
+                    $radarrScheme = $radarrUrl !== ''
+                        ? parse_url($radarrUrl, PHP_URL_SCHEME)
+                        : null;
+                    $radarrConfigured = $radarrScheme === 'http' || $radarrScheme === 'https';
+
+                    /** @var WorkermanArrTransport $transport */
+                    $transport = $c->get(WorkermanArrTransport::class);
+                    /** @var Connection $db */
+                    $db = $c->get(Connection::class);
+
+                    $radarr = new RadarrClient(
+                        $radarrConfigured ? $radarrUrl : 'http://localhost',
+                        $radarrApiKey,
+                        null,
+                        30,
+                        $transport
+                    );
+
+                    $syncer = new CustomFormatSyncer(
+                        $radarr,
+                        new TrashGuidesProvider(),
+                        $db,
+                        new StructuredLogger('arr-sync', [])
+                    );
+
+                    // Dormant until an operator configures a real Radarr URL;
+                    // setEnabled(true) is the explicit opt-in path (admin
+                    // PUT /api/v1/admin/sync/enable).
+                    if (!$radarrConfigured) {
+                        $syncer->setEnabled(false);
+                    }
+
+                    return $syncer;
+                }
+            ),
+
+            WorkermanArrTransport::class => autowire(),
+
+            // S323 stays structural: the controller's AdminMiddleware ctor
+            // parameter is required and resolved by autowiring, so a container
+            // that cannot build the gate cannot build the controller either.
+            SyncController::class => autowire()
+                ->constructorParameter('syncer', get(CustomFormatSyncer::class)),
+
             // F2b — the host-side subscriber wired into the library-scan worker's
             // ListenerRegistry at onWorkerStart (start.php). It enqueues on
             // MediaItemAdded (no HTTP) and drains off a re-arming Workerman timer.
@@ -1480,6 +1558,37 @@ final class MediaServicesProvider implements ServiceProviderInterface
         $out = [];
         /** @var mixed $v */
         foreach ($cfg as $k => $v) {
+            if (is_string($k)) {
+                $out[$k] = $v;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Load `config/arr.php` (S-metadata-28).
+     *
+     * A direct `@include` mirroring the theme-music / background-enrichment
+     * patterns in this file: config/arr.php is not composed into
+     * config/server.php, and the keys the Arr stack reads are the flat
+     * `radarr_url` / `radarr_api_key` an operator writes there (the shipped
+     * file's nested `radarr.url` stubs are read by no code path). An absent or
+     * unreadable file yields an empty array, which keeps the syncer DORMANT —
+     * the exact posture the pre-DI Application code enforced.
+     *
+     * @return array<string, mixed>
+     */
+    private static function arrConfig(): array
+    {
+        /** @var mixed $included */
+        $included = @include __DIR__ . '/../../../../config/arr.php';
+        if (!is_array($included)) {
+            return [];
+        }
+        /** @var array<string, mixed> $out */
+        $out = [];
+        /** @var mixed $v */
+        foreach ($included as $k => $v) {
             if (is_string($k)) {
                 $out[$k] = $v;
             }

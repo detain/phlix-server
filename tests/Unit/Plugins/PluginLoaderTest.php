@@ -25,6 +25,7 @@ use Phlix\Plugins\Manifest;
 use Phlix\Plugins\PluginLoader;
 use Phlix\Plugins\Repository\PluginRepository;
 use Phlix\Plugins\Signature\SignatureVerifier;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 
@@ -1568,6 +1569,225 @@ final class PluginLoaderTest extends TestCase
             ->with('phlix-plugin-fixture', false);
         $loader->disable('phlix-plugin-fixture');
     }
+
+    /**
+     * phlix-server-plugins-003/036 REPAIR: the three local-source gate tests
+     * below existed in this file already, but they had been appended INSIDE
+     * the GarbageHandlerPlugin fixture class beneath the real class close —
+     * dead code that PHPUnit could never list or run (the file tail anchor
+     * made lane additions land there silently). They are restored verbatim in
+     * the test class proper, where they execute as first-class gates.
+     */
+    public function test_install_catalog_sourced_refuses_local_source_even_when_pinned(): void
+    {
+        $this->installer->shouldNotReceive('install');
+        $this->composer->shouldNotReceive('install');
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('local file sources are never allowed');
+
+        $this->makeLoader()->install('file:///tmp/evil.tar.gz', str_repeat('a', 64), null, true);
+    }
+
+    public function test_install_local_source_outside_configured_roots_is_refused(): void
+    {
+        $other = sys_get_temp_dir() . '/phlix_loader_roots_' . uniqid('', true);
+        mkdir($other, 0700, true);
+
+        try {
+            HttpInstaller::setLocalSourcesRoots([$other]);
+
+            $this->installer->shouldNotReceive('install');
+            $this->composer->shouldNotReceive('install');
+
+            $this->expectException(PluginInstallException::class);
+            $this->expectExceptionMessage('outside the configured local plugin source roots');
+
+            $this->makeLoader()->install('file:///tmp/evil.tar.gz', str_repeat('a', 64));
+        } finally {
+            HttpInstaller::setLocalSourcesRoots(null);
+            @rmdir($other);
+        }
+    }
+
+    public function test_install_local_source_inside_configured_roots_still_installs(): void
+    {
+        $root = sys_get_temp_dir() . '/phlix_loader_inside_' . uniqid('', true);
+        mkdir($root, 0700, true);
+        $file = $root . '/plugin.tar.gz';
+        touch($file);
+
+        try {
+            HttpInstaller::setLocalSourcesRoots([$root]);
+
+            $manifest = $this->manifest();
+            $this->expect($this->installer, 'install')
+                ->once()
+                ->with('file://' . $file, null, null, false)
+                ->andReturn([$manifest, $this->stagedDir]);
+            $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
+            $this->expect($this->composer, 'install')->once();
+            $this->expect($this->repository, 'existsByName')->andReturn(false);
+            $this->expect($this->repository, 'upsert')
+                ->once()
+                ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
+
+            $returned = $this->makeLoader()->install('file://' . $file);
+            $this->assertSame($manifest, $returned);
+        } finally {
+            HttpInstaller::setLocalSourcesRoots(null);
+            @unlink($file);
+            @rmdir($root);
+        }
+    }
+
+    /**
+     * phlix-server-plugins-047: pins the DirectoryOwnership::matchToParent()
+     * miss INSIDE the install path as a warn-and-CONTINUE policy — a soft
+     * ownership miss must not fail a good install ("Best-effort — a soft
+     * ownership miss must not fail a good install"). The miss is forced
+     * deterministically with a directory that does not exist, so the pin
+     * never depends on who runs the suite: root CI normalises real trees, an
+     * unprivileged dev box cannot chown out of /tmp at all.
+     * Mutating the warn arm into a throw reddens this test.
+     */
+    public function test_install_warns_and_continues_when_ownership_cannot_be_normalized(): void
+    {
+        $manifest = $this->manifest();
+        $missing = $this->stagedDir . '/never-created';
+
+        $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $missing]);
+        $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
+        $this->expect($this->composer, 'install')->once()->with($missing);
+        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'upsert')
+            ->once()
+            ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
+
+        $this->expect($this->logger, 'warning')
+            ->atLeast()->once()
+            ->with(
+                Mockery::on(fn ($m) => is_string($m) && str_contains($m, 'ownership could not be normalized')),
+                Mockery::on(fn ($c) => is_array($c) && ($c['directory'] ?? null) === $missing),
+            );
+        $this->expect($this->logger, 'info')->withAnyArgs();
+
+        $returned = $this->makeLoader()->installFromDirectory('/x');
+        $this->assertSame($manifest, $returned);
+    }
+
+    /**
+     * phlix-server-plugins-047: the other half of the warn-vs-fail policy —
+     * when ownership DOES match the parent (a tree under a freshly created
+     * dir sharing its uid+gid: the normal in-worker install shape, and
+     * deterministic for root or unprivileged user alike) the install stays
+     * SILENT about ownership. An inverted guard or an unconditional warning
+     * reddens this pin.
+     */
+    public function test_install_is_silent_about_ownership_when_it_matches_parent(): void
+    {
+        $parent = sys_get_temp_dir() . '/phlix_loader_owner_' . uniqid('', true);
+        $staged = $parent . '/plugin';
+        mkdir($staged, 0775, true);
+
+        $ownershipNotices = [];
+        $this->expect($this->logger, 'warning')
+            ->zeroOrMoreTimes()
+            ->withArgs(function ($message) use (&$ownershipNotices): bool {
+                if (is_string($message) && str_contains($message, 'ownership could not be normalized')) {
+                    $ownershipNotices[] = $message;
+                }
+
+                return true;
+            });
+
+        try {
+            $manifest = $this->manifest();
+            $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $staged]);
+            $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
+            $this->expect($this->composer, 'install')->once()->with($staged);
+            $this->expect($this->repository, 'existsByName')->andReturn(false);
+            $this->expect($this->repository, 'upsert')
+                ->once()
+                ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
+
+            $returned = $this->makeLoader()->installFromDirectory('/x');
+            $this->assertSame($manifest, $returned);
+            $this->assertSame([], $ownershipNotices);
+        } finally {
+            @rmdir($staged);
+            @rmdir($parent);
+        }
+    }
+
+    /**
+     * Dataset for the three HARD-FAIL arms that sit beside the ownership warn
+     * arm, making the warn-vs-fail classification explicit in one place:
+     * integrity, version and composer failures stop the install AND clean the
+     * staged tree via RecursiveDelete; ownership misses degrade to a warning.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function hardFailArmsProvider(): array
+    {
+        return [
+            'unsupported_server_version' => ['unsupported_server_version', 'requires Phlix >= 99.99.0'],
+            'signature_invalid' => ['signature_invalid', 'signature did not verify'],
+            'composer_failure' => ['composer_failure', 'boom'],
+        ];
+    }
+
+    /**
+     * phlix-server-plugins-047: every hard-fail arm must throw AND remove the
+     * staged directory. The composer arm already pinned its cleanup; the
+     * version and signature arms removed the tree without any test asserting
+     * it — dropping the delete from either arm (throw kept, cleanup lost)
+     * leaves a half-installed plugin tree on disk, which these rows redden on.
+     */
+    #[DataProvider('hardFailArmsProvider')]
+    public function test_install_hard_fails_and_removes_the_staged_directory(string $arm, string $messageFragment): void
+    {
+        $manifest = $arm === 'unsupported_server_version'
+            ? Manifest::fromArray([
+                'name' => 'phlix-plugin-future',
+                'version' => '1.0.0',
+                'phlix_min_server_version' => '99.99.0',
+                'type' => 'notifier',
+                'entry' => FakeLifecyclePlugin::class,
+            ])
+            : $this->manifest();
+
+        $stagedDir = sys_get_temp_dir() . '/phlix_loader_hardfail_' . uniqid('', true);
+        mkdir($stagedDir, 0775, true);
+
+        $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $stagedDir]);
+
+        if ($arm === 'unsupported_server_version') {
+            $this->verifier->shouldNotReceive('verify');
+        } else {
+            $this->expect($this->verifier, 'verify')->andReturn(
+                $arm === 'signature_invalid'
+                    ? SignatureVerifier::RESULT_INVALID
+                    : SignatureVerifier::RESULT_VALID,
+            );
+        }
+
+        if ($arm === 'composer_failure') {
+            $this->expect($this->composer, 'install')->andThrow(new PluginInstallException('boom'));
+        } else {
+            $this->composer->shouldNotReceive('install');
+        }
+        $this->repository->shouldNotReceive('upsert');
+
+        try {
+            $this->makeLoader()->installFromDirectory('/x');
+            $this->fail('Expected PluginInstallException for hard-fail arm: ' . $arm);
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString($messageFragment, $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($stagedDir);
+    }
 }
 
 /**
@@ -1919,81 +2139,5 @@ final class GarbageHandlerPlugin implements LifecycleInterface
     private function malformedSubscriptions(): mixed
     {
         return [PlaybackStarted::class => 12345];
-    }
-
-    /**
-     * phlix-server-plugins-003/036: a catalog-sourced install never accepts a
-     * local file source — not even when pinned. The refusal happens in the
-     * loader gate, before the installer is touched.
-     */
-    public function test_install_catalog_sourced_refuses_local_source_even_when_pinned(): void
-    {
-        $this->installer->shouldNotReceive('install');
-        $this->composer->shouldNotReceive('install');
-
-        $this->expectException(PluginInstallException::class);
-        $this->expectExceptionMessage('local file sources are never allowed');
-
-        $this->makeLoader()->install('file:///tmp/evil.tar.gz', str_repeat('a', 64), null, true);
-    }
-
-    /**
-     * phlix-server-plugins-003: with local source roots configured, a local
-     * source outside every root is refused even when pinned (mutation tooth:
-     * the old "file:// always allowed" posture let exactly this through).
-     */
-    public function test_install_local_source_outside_configured_roots_is_refused(): void
-    {
-        $other = sys_get_temp_dir() . '/phlix_loader_roots_' . uniqid('', true);
-        mkdir($other, 0700, true);
-
-        try {
-            HttpInstaller::setLocalSourcesRoots([$other]);
-
-            $this->installer->shouldNotReceive('install');
-            $this->composer->shouldNotReceive('install');
-
-            $this->expectException(PluginInstallException::class);
-            $this->expectExceptionMessage('outside the configured local plugin source roots');
-
-            $this->makeLoader()->install('file:///tmp/evil.tar.gz', str_repeat('a', 64));
-        } finally {
-            HttpInstaller::setLocalSourcesRoots(null);
-            @rmdir($other);
-        }
-    }
-
-    /**
-     * phlix-server-plugins-003: with roots configured, a local source inside a
-     * root keeps the legacy operator posture — un-pinned install proceeds and
-     * the loader threads the operator-sourced (non-catalog) flag down.
-     */
-    public function test_install_local_source_inside_configured_roots_still_installs(): void
-    {
-        $root = sys_get_temp_dir() . '/phlix_loader_inside_' . uniqid('', true);
-        mkdir($root, 0700, true);
-        $file = $root . '/plugin.tar.gz';
-        touch($file);
-
-        try {
-            HttpInstaller::setLocalSourcesRoots([$root]);
-
-            $manifest = $this->manifest();
-            $this->expect($this->installer, 'install')
-                ->once()
-                ->with('file://' . $file, null, null, false)
-                ->andReturn([$manifest, $this->stagedDir]);
-            $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
-            $this->expect($this->composer, 'install')->once();
-            $this->expect($this->repository, 'existsByName')->andReturn(false);
-            $this->expect($this->repository, 'upsert')->once();
-
-            $returned = $this->makeLoader()->install('file://' . $file);
-            $this->assertSame($manifest, $returned);
-        } finally {
-            HttpInstaller::setLocalSourcesRoots(null);
-            @unlink($file);
-            @rmdir($root);
-        }
     }
 }

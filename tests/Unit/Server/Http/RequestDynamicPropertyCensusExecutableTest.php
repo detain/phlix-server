@@ -1582,7 +1582,15 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // remaining +3: PortForwardPendingActionTest.php,
     // AdminHubControllerPortForwardTest.php, HubClientHostnameCandidatesTest.php.
     // Reads/writes legs rotated from the same measured run in this same commit.
-    private const EXPECTED_PHP_FILES = 2248;
+    // S-server-platform-03 (2026-12-02) +3 2248->2251: BackupMaintenanceTask.php
+    // (src drainer) plus the two new test files (BackupMaintenanceTaskTest.php,
+    // BackupControllerQueueDoorTest.php). Reads/writes legs rotated from the same
+    // measured run; per-delta attribution lives on those entries.
+    // S-server-platform-03 rebase leg (2026-12-02) +1 2251->2252: sibling 9e96b3e9
+    // (S-server-stream-14) landed FfmpegRunnerBoundedCaptureTest.php mid-flight; the
+    // rebased tree measured this from red, reads/writes legs stayed green (those six
+    // commits carry no net Request-root delta).
+    private const EXPECTED_PHP_FILES = 2252;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1756,7 +1764,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Request-root read seeds landed unrotated after the 517 rotation, the same
     // drift class as the files leg above. The undeclared/dynamic posture legs
     // passed unmodified in the confirming run.
-    private const EXPECTED_DECLARED_READS = 521;
+    // S-server-platform-03 (2026-12-02) +4 521->525: measured from the phpunit red
+    // (525), not predicted. Split, attributed via a git-archive HEAD probe of the
+    // same commit this lands on (bd2a3f9a clean export measured 523 against the
+    // stale 521 pin): +2 foreign unrotated Request-root read seeds already lived
+    // at the baseline — same drift class named on the files leg — and this step
+    // adds +2: BackupController's two queued doors each read $request->userId.
+    // Undeclared/dynamic posture legs passed unmodified in the confirming run.
+    private const EXPECTED_DECLARED_READS = 525;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2169,7 +2184,16 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // AdminHubControllerPortForwardTest.php's request() helper seeds $request->body
     // once, the same idiom the sibling AdminHubControllerTest has long carried.
     // Both posture zeros re-verified untouched in the confirming green run.
-    private const EXPECTED_DECLARED_WRITES = 1390;
+    // S-server-platform-03 (2026-12-02) +16 1390->1406: measured from the phpunit red
+    // (1406), not predicted. Split, attributed via a git-archive HEAD probe of the
+    // same commit this lands on (bd2a3f9a clean export measured 1401 against the
+    // stale 1390 pin): +11 foreign unrotated Request-root writes already lived at
+    // the baseline — the exact drift class named by S-server-devices-15 two rows
+    // above — and this step adds +5: BackupControllerQueueDoorTest.php's request()
+    // helper assigns five declared members (method/path/userId/body/query), the
+    // same seed idiom this staircase has carried since its first re-pin.
+    // Both posture zeros re-verified untouched in the confirming green run.
+    private const EXPECTED_DECLARED_WRITES = 1406;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

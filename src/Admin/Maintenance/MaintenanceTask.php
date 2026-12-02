@@ -39,6 +39,16 @@ namespace Phlix\Admin\Maintenance;
  *    {@see MaintenanceQueueWorker} inside the `phlix-background-timers`
  *    process.
  *
+ * ## The backup pair is deliberately NOT in this vocabulary (platform-003)
+ *
+ * `backup-create` / `backup-restore` also ride `maintenance_jobs` under the same
+ * status machine, but they are queued from /admin/backup/* rather than being
+ * admin "run now" tasks, so they are absent from ALL — the coverage gate audits
+ * runner arms, routes, and handlers against ALL, and the queue worker fail-louds
+ * any claimed name outside it. {@see MaintenanceJobRepository} owns that pair as
+ * its RESERVED vocabulary (claimNext() skips it); {@see BackupMaintenanceTask}
+ * drains it from the same background-timers host.
+ *
  * @package Phlix\Admin\Maintenance
  * @since 1.9
  */

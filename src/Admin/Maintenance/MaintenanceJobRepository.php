@@ -41,6 +41,26 @@ class MaintenanceJobRepository
     public const MAX_RECENT_LIMIT = 200;
 
     /**
+     * The two queue names owned by the backup family (platform-003), kept HERE —
+     * outside {@see MaintenanceTask::ALL} — because the maintenance worker dispatches
+     * every ALL name through MaintenanceTaskRunner and markFailed()s anything else;
+     * the five-place coverage gate audits ALL, and the backup pair is a different
+     * contract. {@see \Phlix\Admin\Maintenance\BackupMaintenanceTask} drains them.
+     */
+    public const RESERVED_TASK_CREATE = 'backup-create';
+    public const RESERVED_TASK_RESTORE = 'backup-restore';
+
+    /** @var list<string> The reserved pair, as one list for in_array() gates. */
+    public const RESERVED_BACKUP_TASKS = [self::RESERVED_TASK_CREATE, self::RESERVED_TASK_RESTORE];
+
+    /**
+     * Upper bound on the OFFSET walk in {@see self::claimNext()} that skips reserved
+     * rows: a bounded scan can never loop the table, and a backup-starved queue
+     * self-heals as soon as the backup drainer empties the reserved prefix.
+     */
+    private const MAX_CLAIM_SCAN = 25;
+
+    /**
      * @param Connection $db Async MySQL connection used for every query here.
      */
     public function __construct(private readonly Connection $db)
@@ -70,7 +90,10 @@ class MaintenanceJobRepository
      * documented. {@see MaintenanceQueueWorker} runs one job at a time, so the
      * two never execute concurrently.
      *
-     * @param string               $task        A member of {@see MaintenanceTask::ALL}.
+     * @param string               $task        A member of {@see MaintenanceTask::ALL}, or of
+     *                                          {@see self::RESERVED_BACKUP_TASKS} (platform-003
+     *                                          backup pair — drained by BackupMaintenanceTask,
+     *                                          never by MaintenanceQueueWorker).
      * @param array<string, mixed> $params      Task parameters, stored as JSON.
      * @param string|null          $requestedBy `users.id` of the admin, if known.
      *
@@ -140,20 +163,83 @@ class MaintenanceJobRepository
     }
 
     /**
-     * Atomically claim the oldest `queued` job.
+     * Atomically claim the oldest `queued` job that belongs to THIS drainer.
      *
      * The conditional UPDATE is what makes a second drainer safe: the Workerman
      * MySQL client returns the affected-row count for an UPDATE, so a result
      * below 1 means another caller won the race and this call claimed nothing.
      * Mirrors {@see \Phlix\Media\Library\ScanJobRepository::claimNext()}.
      *
+     * Platform-003 exclusion: rows in {@see self::RESERVED_BACKUP_TASKS} are
+     * skipped by bounded OFFSET walk (the queue is short; the walk is capped at
+     * MAX_CLAIM_SCAN so it can never table-scan). The maintenance worker must
+     * markFailed() any name outside MaintenanceTask::ALL, so letting it claim a
+     * backup row would fail a perfectly good job on vocabulary grounds alone.
+     * A candidate row that carries no `task` key — the minimal shape test doubles
+     * hand back, and any future SELECT that thins the column set — is treated as
+     * claimable rather than silently dropped.
+     *
      * @return array<string, mixed>|null The claimed job, now `running`.
      */
     public function claimNext(): ?array
     {
+        for ($offset = 0; $offset < self::MAX_CLAIM_SCAN; $offset++) {
+            // $offset is a server-controlled int from a bounded for-loop, inlined
+            // per the CANONICAL LIMIT LAW above — never a request-derived value.
+            /** @var mixed $rows */
+            $rows = $this->db->query(
+                "SELECT id, task FROM maintenance_jobs WHERE status = 'queued'"
+                . ' ORDER BY queued_at ASC LIMIT 1 OFFSET ' . $offset,
+            );
+
+            if (!is_array($rows) || $rows === []) {
+                return null;
+            }
+
+            $candidate = $rows[0];
+            if (!is_array($candidate) || !is_string($candidate['id'] ?? null)) {
+                return null;
+            }
+
+            $task = $candidate['task'] ?? null;
+            if (is_string($task) && in_array($task, self::RESERVED_BACKUP_TASKS, true)) {
+                continue;
+            }
+            $jobId = $candidate['id'];
+
+            /** @var mixed $affected */
+            $affected = $this->db->query(
+                "UPDATE maintenance_jobs SET status = 'running', started_at = NOW()"
+                . " WHERE id = ? AND status = 'queued'",
+                [$jobId],
+            );
+
+            if (!is_int($affected) || $affected < 1) {
+                return null;
+            }
+
+            return $this->findById($jobId);
+        }
+
+        return null;
+    }
+
+    /**
+     * Atomically claim the oldest queued BACKUP job — the mirror leg of the
+     * platform-003 split: this drainer takes ONLY the reserved pair, the generic
+     * claimNext() takes everything EXCEPT it. Both keep the same conditional-UPDATE
+     * race law, so a maintenance worker and the backup drainer can run side by side
+     * without ever double-running a row.
+     *
+     * @return array<string, mixed>|null The claimed job, now `running`.
+     */
+    public function claimNextBackup(): ?array
+    {
         /** @var mixed $rows */
         $rows = $this->db->query(
-            "SELECT id FROM maintenance_jobs WHERE status = 'queued' ORDER BY queued_at ASC LIMIT 1",
+            "SELECT id FROM maintenance_jobs WHERE status = 'queued'"
+            . ' AND task IN (?, ?) ORDER BY queued_at ASC LIMIT 1',
+            [self::RESERVED_TASK_CREATE, self::RESERVED_TASK_RESTORE],
         );
 
         if (!is_array($rows) || $rows === []) {

@@ -53,6 +53,16 @@ class BackupManager
     /** Hard ceiling on copyDirectory() recursion (platform-012): nests beyond it are skipped. */
     private const MAX_COPY_DEPTH = 32;
 
+    /**
+     * The one literal rejection sentence for unusable labels. The inline executor
+     * throws it and the queued door (BackupController, platform-003) answers with
+     * it, so HTTP and manager arms cannot drift into two different refusals of the
+     * same input.
+     */
+    public const LABEL_REJECTION_MESSAGE =
+        'Backup label carries no usable characters — only letters, digits, spaces, '
+        . 'dots, dashes and underscores are allowed, with at least one letter or digit.';
+
     private Connection $db;
 
     private ?StructuredLogger $logger;
@@ -153,6 +163,12 @@ class BackupManager
     /**
      * Create a new backup archive.
      *
+     * The raw executor: it always runs the full mysqldump + tar inline, in the
+     * caller's context. Platform-003 moved the HTTP door upstream — BackupController
+     * enqueues a `backup-create` row (drained off-loop by BackupMaintenanceTask)
+     * whenever its queue seam is wired, so worker-capturing archive work never
+     * starts here from a request. Console callers are expected to block.
+     *
      * @param string|null $label Optional human-readable label
      * @return array{backup_id: string, file_path: string, size_bytes: int}
      * @throws Throwable On backup failure
@@ -163,10 +179,7 @@ class BackupManager
         // DB writes). A label that survives sanitization is always used sanitized below.
         $safeLabel = self::sanitizeLabel($label);
         if ($label !== null && $label !== '' && $safeLabel === null) {
-            throw new \InvalidArgumentException(
-                'Backup label carries no usable characters — only letters, digits, spaces, '
-                . 'dots, dashes and underscores are allowed, with at least one letter or digit.'
-            );
+            throw new \InvalidArgumentException(self::LABEL_REJECTION_MESSAGE);
         }
 
         $logger = $this->getLogger();
@@ -338,6 +351,10 @@ class BackupManager
 
     /**
      * Restore from a backup archive.
+     *
+     * The raw executor (platform-003): BackupController enqueues a `backup-restore`
+     * row instead of running this inline whenever its queue seam is wired; the
+     * BackupMaintenanceTask drainer then calls this from its allowed context.
      *
      * @param string $backupId Backup UUID to restore
      * @return RestoreResult Result of the restore operation

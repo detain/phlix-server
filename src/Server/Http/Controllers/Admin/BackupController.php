@@ -12,6 +12,8 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Controllers\Admin;
 
 use Phlix\Admin\BackupManager;
+use Phlix\Admin\Maintenance\BackupMaintenanceTask;
+use Phlix\Admin\Maintenance\MaintenanceJobRepository;
 use Phlix\Common\Database\ConnectionPool;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
@@ -50,11 +52,54 @@ class BackupController
     private BackupManager $backupManager;
 
     /**
-     * Creates a new BackupController instance.
+     * Queue seam (platform-003). When wired, create()/restore() ENQUEUE the archive
+     * work as `backup-create`/`backup-restore` maintenance jobs and answer with a
+     * queued reference, instead of capturing this HTTP worker for minutes.
+     *
+     * Same idiom as {@see MaintenanceController}'s injected repository: the HTTP
+     * layer owns the enqueue decision, the manager stays the raw executor, and
+     * BackupMaintenanceTask (on the background-timers host) does the blocking work.
+     * The DI binding that arms this is a server-core wiring row; while it is
+     * absent PHP-DI skips the optional parameter and both doors behave exactly as
+     * they always have — inline execution.
      */
-    public function __construct(BackupManager $backupManager)
+    private ?MaintenanceJobRepository $maintenanceJobs;
+
+    /**
+     * Creates a new BackupController instance.
+     *
+     * @param MaintenanceJobRepository|null $maintenanceJobs Optional maintenance-queue
+     *                                                       seam (platform-003).
+     */
+    public function __construct(BackupManager $backupManager, ?MaintenanceJobRepository $maintenanceJobs = null)
     {
         $this->backupManager = $backupManager;
+        $this->maintenanceJobs = $maintenanceJobs;
+    }
+
+    /**
+     * The queued-reference envelope (platform-003), shared by both doors.
+     *
+     * Status stays 200 with the existing `{success, message}` grammar — the 202
+     * migration and the request-timeout posture for these routes are http-group
+     * rows relayed by this step, not assumed here. No new wire error codes.
+     *
+     * @param array<string, mixed> $job The row repository::enqueue() returned
+     *                                  ({created:false} means a double-click echo).
+     *
+     * @return array{success: bool, queued: bool, task: string, job_id: string, message: string}
+     */
+    private function queuedEnvelope(string $task, array $job): array
+    {
+        $row = is_array($job['job'] ?? null) ? $job['job'] : [];
+
+        return [
+            'success' => true,
+            'queued' => true,
+            'task' => $task,
+            'job_id' => is_string($row['id'] ?? null) ? $row['id'] : '',
+            'message' => 'Queued for the background maintenance worker.',
+        ];
     }
 
     /**
@@ -90,6 +135,21 @@ class BackupController
                     'message' => 'Backup label may only contain letters, digits, spaces, dots, '
                         . 'dashes and underscores, and must carry at least one letter or number.',
                 ]);
+            }
+
+            // platform-003 (MODE_QUEUED): with the queue seam wired, never run the
+            // archive here — a multi-minute mysqldump on an HTTP worker stalls every
+            // connection it serves. Enqueue; the BackupMaintenanceTask drainer runs
+            // it off-loop and the admin polls the job row. Label validation already
+            // passed the 400 arms above, so only a usable label reaches the queue.
+            if ($this->maintenanceJobs !== null) {
+                $enqueued = $this->maintenanceJobs->enqueue(
+                    BackupMaintenanceTask::TASK_CREATE,
+                    is_string($label) && $label !== '' ? ['label' => $label] : [],
+                    $request->userId,
+                );
+
+                return (new Response())->json($this->queuedEnvelope(BackupMaintenanceTask::TASK_CREATE, $enqueued));
             }
 
             $result = $this->backupManager->createBackup($label);
@@ -201,6 +261,20 @@ class BackupController
                     'success' => false,
                     'error' => 'Missing backup ID',
                 ]);
+            }
+
+            // platform-003: same doctrine as create() — restore is the heavier
+            // sibling (download, extract, schema re-import). The job row records
+            // the RestoreResult outcome; a doomed backup_id fails on the job, not
+            // on the worker. Existence checking stays in restore() (one door).
+            if ($this->maintenanceJobs !== null) {
+                $enqueued = $this->maintenanceJobs->enqueue(
+                    BackupMaintenanceTask::TASK_RESTORE,
+                    ['backup_id' => $backupId],
+                    $request->userId,
+                );
+
+                return (new Response())->json($this->queuedEnvelope(BackupMaintenanceTask::TASK_RESTORE, $enqueued));
             }
 
             $result = $this->backupManager->restore($backupId);

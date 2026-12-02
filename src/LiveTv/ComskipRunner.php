@@ -35,6 +35,16 @@ class ComskipRunner
     private const TIMEOUT_SECONDS = 300;
 
     /**
+     * @var int Grace, in seconds, for the EDL file to appear after a clean exit.
+     *          The wait is bounded on the monotonic clock (see run()); counting
+     *          ticks instead made this promise a tenth of itself.
+     */
+    private const EDL_WAIT_SECONDS = 5;
+
+    /** @var float Interval, in seconds, between EDL-grace polls */
+    private const EDL_WAIT_TICK_SECONDS = 0.1;
+
+    /**
      * @var int Chunk reads allowed *per pipe* before the rest of that pipe's
      *          output is dropped. At 8 KB a read, that caps a pipe at ~1.6 MB —
      *          but only as an upper bound, since a short read costs a whole chunk
@@ -129,9 +139,16 @@ class ComskipRunner
             'edl_output' => $edlPath,
         ]);
 
+        // The binary path is quoted as a single shell argument. escapeshellcmd()
+        // escapes metacharacters but leaves spaces intact, so a path containing
+        // whitespace was handed to the shell as several words — the first
+        // fragment ran as the command and the rest became arguments (or, on an
+        // unbalanced quote, anything after it did). escapeshellarg is the tool
+        // for a whole argv element; the two directory/path arguments above
+        // already used it.
         $command = sprintf(
             '%s --quiet --output-dir %s %s 2>&1',
-            escapeshellcmd($this->comskipPath),
+            escapeshellarg($this->comskipPath),
             escapeshellarg(dirname($edlPath)),
             escapeshellarg($recordingPath)
         );
@@ -298,17 +315,15 @@ class ComskipRunner
             );
         }
 
-        // Wait a moment for the EDL file to be written
-        $maxWait = 5;
-        $waited = 0;
-        while (!file_exists($edlPath) && $waited < $maxWait) {
-            // Non-blocking sleep when in Swoole coroutine context
-            if (class_exists(\Swoole\Coroutine::class) && \Swoole\Coroutine::getCid() > 0) {
-                \Swoole\Coroutine::sleep(0.1);
-            } else {
-                usleep(100000);
-            }
-            $waited++;
+        // Wait for the EDL file to be written, bounded on the monotonic clock.
+        // The old loop counted five iterations of a 0.1s tick: five tenths of a
+        // second of grace wearing a five-second name, which lost any comskip
+        // that flushes its output slightly late. The deadline makes the wait the
+        // five seconds the constant promises; nonBlockingSleep() keeps the tick
+        // coroutine-yielding exactly as the inline arm it replaces did.
+        $graceDeadlineNanos = $this->monotonicNanos() + (self::EDL_WAIT_SECONDS * 1_000_000_000);
+        while (!file_exists($edlPath) && $this->monotonicNanos() < $graceDeadlineNanos) {
+            $this->nonBlockingSleep(self::EDL_WAIT_TICK_SECONDS);
         }
 
         if (!file_exists($edlPath)) {
@@ -437,13 +452,34 @@ class ComskipRunner
     }
 
     /**
+     * Read the monotonic clock, in nanoseconds.
+     *
+     * A seam so the EDL-grace deadline can be driven by a fake clock in tests
+     * instead of real wall time — the same reason {@see self::processStatus()}
+     * exists for the reap ordering. Production reads {@see hrtime()}, the
+     * monotonic clock every interval in this class is measured on.
+     *
+     * @return int Monotonic nanoseconds
+     *
+     * @since S-server-stream-29
+     */
+    protected function monotonicNanos(): int
+    {
+        return hrtime(true);
+    }
+
+    /**
      * Yield to event loop with non-blocking sleep.
+     *
+     * Protected so a test double can intercept the EDL-grace tick and advance a
+     * fake clock instead of burning wall time; {@see self::monotonicNanos()} is
+     * the matching reading side of that seam.
      *
      * @param float $seconds Sleep duration in seconds
      *
      * @since SV-4.3
      */
-    private function nonBlockingSleep(float $seconds): void
+    protected function nonBlockingSleep(float $seconds): void
     {
         if (class_exists(\Swoole\Coroutine::class) && \Swoole\Coroutine::getCid() > 0) {
             \Swoole\Coroutine::sleep($seconds);

@@ -482,6 +482,83 @@ SCRIPT);
         );
         $this->assertSame('stdout', $truncations[0]['context']['pipe']);
     }
+
+    /**
+     * The executable path must reach the shell as one quoted argument.
+     *
+     * escapeshellcmd() does not neutralise spaces inside a path, so a binary
+     * named with a space and a shell separator was word-split: the shell ran
+     * a truncated path (exit 127) and handed the remainder to itself as
+     * syntax. escapeshellarg() quotes the whole path, the script runs under
+     * its real hostile name, and the embedded redirect never executes.
+     */
+    public function testRunQuotesTheBinaryPathAsASingleShellArgument(): void
+    {
+        $this->requireExecutableFixtures();
+
+        $body = str_replace(
+            '__RAN__',
+            $this->tempDir . '/ran.txt',
+            <<<'SCRIPT'
+#!/bin/bash
+printf 'RAN' > '__RAN__'
+recording_path="${@: -1}"
+basename=$(basename "$recording_path" .ts)
+edl_dir=$(dirname "$recording_path")
+touch "$edl_dir/${basename}.edl"
+exit 0
+SCRIPT
+        );
+        // A space and a command separator in one file name (a single path
+        // segment — file names cannot contain slashes): both classes of
+        // breakage the previous quoting left open.
+        $hostileBinary = $this->tempDir . '/com skip;echo pwned >pwned.txt';
+        file_put_contents($hostileBinary, $body);
+        chmod($hostileBinary, 0755);
+
+        $runner = new ComskipRunner($hostileBinary, null, 10);
+        $recordingPath = $this->makeRecording();
+
+        $edlPath = $runner->run($recordingPath);
+
+        $this->assertFileExists($edlPath);
+        $this->assertSame('RAN', file_get_contents($this->tempDir . '/ran.txt'));
+        // The embedded redirect would land next to the runner's cwd if the
+        // shell ever interpreted it — it must not.
+        $this->assertFileDoesNotExist(getcwd() . '/pwned.txt');
+    }
+
+    /**
+     * The post-exit EDL grace must last the full 5 seconds the constant
+     * promises, bounded by the monotonic deadline — not a tick count that
+     * collapses to half a second of real waiting.
+     *
+     * The fake clock intercepts only the grace-loop's 0.1s tick, so the test
+     * observes the whole deadline without burning wall time. A loop that
+     * counts ticks instead of consulting the deadline never advances the fake
+     * clock and registers zero ticks — the old behavior this convicts.
+     */
+    public function testEdlWaitGraceIsBoundedByTheMonotonicDeadline(): void
+    {
+        $this->requireExecutableFixtures();
+
+        // Exits clean and never writes an EDL: the grace loop must run its
+        // deadline out before reporting the missing file.
+        $tempScript = $this->writeScript('comskip_no_edl', "#!/bin/bash\nexit 0\n");
+
+        $runner = new FakeClockComskipRunner($tempScript, null, 10);
+        $recordingPath = $this->makeRecording();
+
+        try {
+            $runner->run($recordingPath);
+            $this->fail('Expected a RuntimeException: no EDL file was produced.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Comskip completed but EDL file not found', $e->getMessage());
+        }
+
+        // 5 seconds at a 0.1s tick is exactly 50 ticks with the fake clock.
+        $this->assertGreaterThanOrEqual(50, $runner->graceTicks());
+    }
 }
 
 /**
@@ -593,5 +670,51 @@ class StatusSeamComskipRunner extends ComskipRunner
         }
 
         return $status;
+    }
+}
+
+/**
+ * ComskipRunner with a fake monotonic clock over the EDL grace window.
+ *
+ * The grace loop's 0.1s tick advances the fake clock and is counted instead of
+ * slept; every other sleep width (poll loop, exit-code wait) falls through to
+ * real time, so the rest of the run behaves normally. A wait loop that stops
+ * consulting monotonicNanos() never advances the fake clock and records zero
+ * ticks — which is exactly how the old tick-counted, half-second-effective
+ * loop is convicted without the test itself waiting five seconds.
+ *
+ * @since S-server-stream-29
+ */
+class FakeClockComskipRunner extends ComskipRunner
+{
+    /** @var int Fake monotonic clock in nanoseconds */
+    private int $fakeNanos = 0;
+
+    /** @var int Number of intercepted 0.1s grace ticks */
+    private int $graceTicks = 0;
+
+    /**
+     * Number of grace ticks the wait loop asked for.
+     */
+    public function graceTicks(): int
+    {
+        return $this->graceTicks;
+    }
+
+    protected function monotonicNanos(): int
+    {
+        return $this->fakeNanos;
+    }
+
+    protected function nonBlockingSleep(float $seconds): void
+    {
+        if (abs($seconds - 0.1) < 0.000_001) {
+            $this->graceTicks++;
+            $this->fakeNanos += (int) ($seconds * 1_000_000_000);
+
+            return;
+        }
+
+        usleep((int) ($seconds * 1_000_000));
     }
 }

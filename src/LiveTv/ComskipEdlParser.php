@@ -32,6 +32,24 @@ use Phlix\Media\Markers\ChapterMarker;
  */
 class ComskipEdlParser
 {
+    /**
+     * @var int Upper bound, in bytes, on the EDL file this parser will buffer.
+     *          A full EDL is a few hundred short tab-separated lines — even an
+     *          aggressive dense one stays orders of magnitude below a megabyte.
+     *          Anything past the cap is not comskip output worth reading, and
+     *          the uncapped file_get_contents let any file dressed up as an
+     *          .edl size the worker's memory.
+     */
+    private const MAX_EDL_BYTES = 1_048_576;
+
+    /**
+     * @var int Largest timestamp, in seconds, parseSeconds() accepts — one
+     *          year. Real recordings sit far below this; the clamp exists so
+     *          '1e400' and hundred-digit clock fields cannot lean on a
+     *          float-to-int cast whose overflow behaviour is undefined.
+     */
+    private const MAX_EDL_SECONDS = 31_536_000;
+
     /** @var int Minimum commercial length in seconds to consider */
     private int $minCommercialLength;
 
@@ -65,10 +83,25 @@ class ComskipEdlParser
             throw new \RuntimeException("EDL file not found: {$edlPath}");
         }
 
-        $content = file_get_contents($edlPath);
+        // Bounded read, the idiom every LiveTv body fetch shares: one byte over
+        // the cap is taken so "exactly at the limit" is distinguishable from
+        // "over it", and an oversized file can never be fully buffered.
+        $handle = @fopen($edlPath, 'rb');
 
-        if ($content === false) {
+        if ($handle === false) {
             throw new \RuntimeException("Failed to read EDL file: {$edlPath}");
+        }
+
+        try {
+            $content = BoundedBodyReader::read($handle, self::MAX_EDL_BYTES);
+        } finally {
+            fclose($handle);
+        }
+
+        if (strlen($content) > self::MAX_EDL_BYTES) {
+            throw new \RuntimeException(
+                "EDL file exceeds the " . self::MAX_EDL_BYTES . " byte read cap: {$edlPath}"
+            );
         }
 
         return $this->parseString($content);
@@ -125,8 +158,11 @@ class ComskipEdlParser
 
             // Type 3 indicates a detected commercial
             // Types 0, 1, 2 are cut, mute, scene change respectively
-            // We include all types as potential chapters
-            $type = is_numeric($typeStr) ? (int) $typeStr : 0;
+            // We include all types as potential chapters. An unreadable type
+            // used to fall back silently to 0, which dressed the row up as a
+            // 'Cut' the file never claimed; it now stays null and the title
+            // says the honest 'Segment'.
+            $type = $this->parseType($typeStr);
 
             $chapters[] = new ChapterMarker(
                 start_seconds: (int) $startSeconds,
@@ -153,27 +189,70 @@ class ComskipEdlParser
     {
         $value = trim($value);
 
-        // Already in seconds (integer or float as string)
+        // Already in seconds (integer or float as string). The old path ran
+        // every is_numeric() value through a direct float-to-int cast, where
+        // '1e400' becomes INF and the cast's overflow behaviour is undefined;
+        // negatives sailed through unclamped. Clamped to [0, MAX_EDL_SECONDS],
+        // out of range rejects the row rather than forging a marker.
         if (is_numeric($value)) {
-            return (int) floor((float) $value);
+            $seconds = (float) $value;
+
+            if (!is_finite($seconds) || $seconds < 0 || $seconds > self::MAX_EDL_SECONDS) {
+                return null;
+            }
+
+            return (int) floor($seconds);
         }
 
-        // HH:MM:SS or HH:MM:SS.mmm format
+        // HH:MM:SS or HH:MM:SS.mmm format. Accumulated as floats for the same
+        // reason: a hundred-digit hour field must not lean on an int cast.
         if (preg_match('/^(\d+):(\d+):(\d+(?:\.\d+)?)$/', $value, $matches)) {
-            $hours = (int) $matches[1];
-            $minutes = (int) $matches[2];
-            $seconds = (float) $matches[3];
+            $seconds = (float) $matches[1] * 3600 + (float) $matches[2] * 60 + (float) $matches[3];
 
-            return (int) floor($hours * 3600 + $minutes * 60 + $seconds);
+            if ($seconds > self::MAX_EDL_SECONDS) {
+                return null;
+            }
+
+            return (int) floor($seconds);
         }
 
         return null;
     }
 
     /**
+     * Parse the EDL type column without the silent fallback to 0.
+     *
+     * @param string $value Raw type field from the EDL line
+     *
+     * @return int|null The type code, or null when the field is not a usable
+     *                  non-negative integer (non-numeric, fractional, negative,
+     *                  or beyond the clamp)
+     *
+     * @since S-server-stream-29
+     */
+    private function parseType(string $value): ?int
+    {
+        $value = trim($value);
+
+        if (!is_numeric($value)) {
+            return null;
+        }
+
+        $type = (float) $value;
+
+        if (!is_finite($type) || $type < 0 || $type !== floor($type) || $type > self::MAX_EDL_SECONDS) {
+            return null;
+        }
+
+        return (int) $type;
+    }
+
+    /**
      * Build a human-readable chapter title.
      *
-     * @param int $type Commercial type (0=cut, 1=mute, 2=scene, 3=commercial)
+     * @param int|null $type Commercial type (0=cut, 1=mute, 2=scene, 3=commercial),
+     *                       or null when the row's type field was not usable —
+     *                       titled 'Segment' rather than borrowed from a known code
      * @param int $startSeconds Start time in seconds
      * @param int $endSeconds End time in seconds
      *
@@ -181,7 +260,7 @@ class ComskipEdlParser
      *
      * @since 0.12.0
      */
-    private function buildChapterTitle(int $type, int $startSeconds, int $endSeconds): string
+    private function buildChapterTitle(?int $type, int $startSeconds, int $endSeconds): string
     {
         $typeLabels = [
             0 => 'Cut',
@@ -190,7 +269,7 @@ class ComskipEdlParser
             3 => 'Commercial',
         ];
 
-        $typeLabel = $typeLabels[$type] ?? 'Segment';
+        $typeLabel = $type === null ? 'Segment' : ($typeLabels[$type] ?? 'Segment');
         $length = $endSeconds - $startSeconds;
         $startFormatted = $this->formatTimestamp($startSeconds);
 

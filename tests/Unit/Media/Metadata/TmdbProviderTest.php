@@ -850,6 +850,9 @@ class TmdbProviderTest extends TestCase
         $http->method('get')->willReturn(['results' => [
             // A key smuggling a query param is out of the safe charset → dropped.
             ['site' => 'YouTube', 'type' => 'Trailer', 'key' => 'x&list=PLmalicious', 'name' => 'Evil'],
+            // A key smuggling a query string ('?' form) hits the same predicate
+            // shared with extractPrimaryTrailer — dropped, never concatenated raw.
+            ['site' => 'YouTube', 'type' => 'Teaser', 'key' => 'x?autoplay=1&origin=evil', 'name' => 'Hijack'],
             ['site' => 'YouTube', 'type' => 'Trailer', 'key' => 'ABC', 'name' => 'Main Trailer'],
         ]]);
 
@@ -964,5 +967,113 @@ class TmdbProviderTest extends TestCase
 
         $this->assertSame('/got.png', $details['logo_path']);
         $this->assertSame('https://image.tmdb.org/t/p/original/got.png', $details['logo_url']);
+    }
+
+    public function testFallbackChainFetchesAtMostOncePerConfiguredLocale(): void
+    {
+        $http = $this->httpMock();
+        $fetchedLocales = [];
+        $http->method('get')->willReturnCallback(
+            static function (string $endpoint, array $params = []) use (&$fetchedLocales): array {
+                $locale = (string) ($params['language'] ?? '');
+                $fetchedLocales[] = $locale;
+
+                return match ($locale) {
+                    // Primary: title present, overview and tagline missing.
+                    'en-US' => ['id' => 603, 'title' => 'The Matrix'],
+                    // German fills the overview only; French fills nothing.
+                    'de-DE' => ['overview' => 'Die Matrix Handlung'],
+                    default => [],
+                };
+            }
+        );
+
+        $provider = new TmdbProvider('k', $http);
+        $chain = ['de-DE', 'fr-FR', 'de-DE', 'en-US'];
+        $details = $provider->getDetails('603', ['language_fallback_chain' => $chain]);
+        $secondCall = $provider->getDetails('603', ['language_fallback_chain' => $chain]);
+
+        $this->assertSame('The Matrix', $details['name']);
+        $this->assertSame('Die Matrix Handlung', $details['overview']);
+        $this->assertSame($details['overview'], $secondCall['overview']);
+
+        // Two getDetails calls cost exactly two primary fetches. The duplicate
+        // de-DE is walked once, the en-US chain entry equals the primary
+        // language and is skipped, and the second call reads de-DE/fr-FR from
+        // the memo instead of the wire (finding 019: no serial re-fetch per
+        // missing field-set per call).
+        $this->assertSame(['en-US', 'de-DE', 'fr-FR', 'en-US'], $fetchedLocales);
+    }
+
+    public function testLegacyPreferredLocaleWalksTheSharedChainWithoutRefetchingThePrimaryLanguage(): void
+    {
+        $http = $this->httpMock();
+        $fetchedLocales = [];
+        $http->method('get')->willReturnCallback(
+            static function (string $endpoint, array $params = []) use (&$fetchedLocales): array {
+                $locale = (string) ($params['language'] ?? '');
+                $fetchedLocales[] = $locale;
+
+                return match ($locale) {
+                    // Primary: localizable fields empty, Japanese original language.
+                    'en-US' => ['id' => 603, 'original_language' => 'ja'],
+                    'de-DE' => ['title' => 'Matrix Titel', 'overview' => 'Matrix Handlung'],
+                    'ja-US' => ['tagline' => 'システムはあなたに従う'],
+                    default => [],
+                };
+            }
+        );
+
+        $details = (new TmdbProvider('k', $http))->getDetails('603', ['preferred_locale' => 'de-DE']);
+
+        // The retired twin chain was [de-DE, en-US, ja-US] with en-US fetched
+        // despite the primary call already holding that exact response; the
+        // shared walker skips the primary language and fills the remaining
+        // fields from de-DE then ja-US (normalizeToLocale maps 2-letter codes
+        // to the *-US locale form).
+        $this->assertSame(['en-US', 'de-DE', 'ja-US'], $fetchedLocales);
+        $this->assertSame('Matrix Titel', $details['name']);
+        $this->assertSame('Matrix Handlung', $details['overview']);
+        $this->assertSame('システムはあなたに従う', $details['tagline']);
+    }
+
+    public function testFailedFallbackFetchesStayRetryableWhileSuccessesAreMemoized(): void
+    {
+        $http = $this->httpMock();
+        $fetchCounts = [];
+        $http->method('get')->willReturnCallback(
+            static function (string $endpoint, array $params = []) use (&$fetchCounts): ?array {
+                $locale = (string) ($params['language'] ?? '');
+                $fetchCounts[$locale] = ($fetchCounts[$locale] ?? 0) + 1;
+
+                if ($locale === 'en-US') {
+                    return ['id' => 603, 'title' => 'The Matrix'];
+                }
+                if ($locale === 'nl-NL') {
+                    // Successful response without usable fields — worth remembering.
+                    return [];
+                }
+
+                // de-DE: failure — must NOT be memoized, the next call retries.
+                return null;
+            }
+        );
+
+        $provider = new TmdbProvider('k', $http);
+        $chain = ['nl-NL', 'de-DE'];
+        $provider->getDetails('603', ['language_fallback_chain' => $chain]);
+        $provider->getDetails('603', ['language_fallback_chain' => $chain]);
+
+        $this->assertSame(2, $fetchCounts['en-US'], 'The primary call is fresh on every getDetails by design.');
+        $this->assertSame(1, $fetchCounts['nl-NL'], 'An empty-but-successful locale response is memoized.');
+        $this->assertSame(2, $fetchCounts['de-DE'], 'A failed locale fetch must stay retryable.');
+    }
+
+    public function testDeprecatedLocalizedFieldFallbackTwinIsDeleted(): void
+    {
+        $this->assertFalse(
+            method_exists(TmdbProvider::class, 'applyLocalizedFieldFallback'),
+            'The legacy fallback twin stays retired — the shared walker serves both option shapes (finding 019).'
+        );
     }
 }

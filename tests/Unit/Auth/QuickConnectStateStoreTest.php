@@ -179,6 +179,49 @@ final class QuickConnectStateStoreTest extends TestCase
         self::assertNull($noSecret->find('ACDFGH'));
     }
 
+    /**
+     * S-auth-32: the status poll's whole `expired` arm depends on this lookup
+     * reading PAST the TTL window — an `expires_at > NOW()` predicate here made
+     * the advertised {state:expired} answer unreachable (expired rows stayed
+     * invisible until swept, collapsing into the same 404 as never-was codes).
+     */
+    public function testFindSelectCarriesNoTtlGateAndReadsExpiredRows(): void
+    {
+        $captured = [];
+        $db = $this->db(selectRows: [[
+            'data' => json_encode(['secret' => 'sec', 'state' => 'pending', 'user_id' => null]),
+            'expires_epoch' => time() - 5,
+        ]], captured: $captured);
+
+        $pair = (new QuickConnectStateStore($db))->find('ACDFGH');
+
+        self::assertNotNull($pair, 'an expired-but-not-yet-swept row must stay readable');
+        self::assertTrue($pair->isExpired(time()));
+        self::assertStringNotContainsString('expires_at > NOW()', $captured['select']['sql']);
+        self::assertSame([QuickConnectStateStore::PROVIDER, 'ACDFGH'], $captured['select']['params']);
+    }
+
+    /**
+     * The redeem side (approve/consume through lockLiveRow) KEEPS its TTL gate:
+     * read-past-expiry is status-only — an expired pairing must never log a TV in.
+     */
+    public function testApproveLockStillCarriesTheTtlGate(): void
+    {
+        $captured = [];
+        $db = $this->db(
+            selectRows: $this->liveRow('sec', 'pending', null),
+            updateResult: 1,
+            captured: $captured,
+        );
+
+        self::assertSame(
+            QuickConnectStateStore::RESULT_APPROVED,
+            (new QuickConnectStateStore($db))->approve('ACDFGH', 'sec', 'user-9')
+        );
+        self::assertStringContainsString('expires_at > NOW()', $captured['select']['sql']);
+        self::assertStringContainsString('FOR UPDATE', $captured['select']['sql']);
+    }
+
     // -----------------------------------------------------------------
     // approve()
     // -----------------------------------------------------------------
@@ -531,6 +574,8 @@ final class QuickConnectStateStoreTest extends TestCase
                     $captured['update'] = ['sql' => $sql, 'params' => $params];
                 } elseif ($kind === 'delete' && $captured !== null) {
                     $captured['delete'] = ['sql' => $sql, 'params' => $params];
+                } elseif ($kind === 'select' && $captured !== null && !isset($captured['select'])) {
+                    $captured['select'] = ['sql' => $sql, 'params' => $params];
                 }
 
                 return match ($kind) {

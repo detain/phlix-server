@@ -156,7 +156,7 @@ final class QuickConnectStateStore implements QuickConnectStateStoreInterface
     {
         $result = $this->db->query(
             'SELECT data, UNIX_TIMESTAMP(expires_at) AS expires_epoch FROM oauth_state_store'
-            . ' WHERE provider = ? AND state_value = ? AND expires_at > NOW()',
+            . ' WHERE provider = ? AND state_value = ?',
             [self::PROVIDER, $code],
         );
 

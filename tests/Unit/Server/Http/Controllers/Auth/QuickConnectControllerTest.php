@@ -16,6 +16,9 @@ use Phlix\Auth\ProfileNotOwnedException;
 use Phlix\Auth\QuickConnectPair;
 use Phlix\Auth\QuickConnectStateStore;
 use Phlix\Auth\QuickConnectStateStoreInterface;
+use Phlix\Auth\RateLimitException;
+use Phlix\Common\RateLimit\RateLimiterInterface;
+use Phlix\Common\RateLimit\RateLimitState;
 use Phlix\Server\Http\Controllers\Auth\QuickConnectController;
 use Phlix\Server\Http\Request;
 use Phlix\Stats\ClientHeartbeatStoreInterface;
@@ -105,8 +108,79 @@ final class QuickConnectControllerTest extends TestCase
         $store->method('find')->willReturn($pair);
         $controller = $this->controller(pairs: $store);
 
-        $body = $this->jsonBody($controller->status($this->request(), ['code' => 'ACDFGH']));
-        self::assertSame('expired', $body['state']);
+        $response = $controller->status($this->request(), ['code' => 'ACDFGH']);
+
+        self::assertSame(200, $response->statusCode);
+        self::assertSame(
+            ['state' => 'expired'],
+            $this->jsonBody($response),
+            'the expired arm is the plain 200 state shape — never an error envelope'
+        );
+    }
+
+    /**
+     * S-auth-32: with the store reading past its TTL window, the advertised
+     * `expired` answer is LIVE — and it stays byte-distinct from the never-was
+     * answer: a past-window row hydrates to the 200 state shape, a code absent
+     * from SQL keeps the 404 `pairing_not_found` envelope.
+     */
+    public function testStatusExpiredAndNeverWasAnswersAreByteDistinct(): void
+    {
+        $expiredPair = new QuickConnectPair('ACDFGH', 's', QuickConnectPair::STATE_PENDING, null, time() - 1);
+        $store = $this->createMock(QuickConnectStateStoreInterface::class);
+        $store->method('find')->willReturnCallback(
+            static fn (string $code): ?QuickConnectPair => $code === 'ACDFGH' ? $expiredPair : null
+        );
+        $controller = $this->controller(pairs: $store);
+
+        $expiredResponse = $controller->status($this->request(), ['code' => 'ACDFGH']);
+        $unknownResponse = $controller->status($this->request(), ['code' => 'QRTVWX']);
+
+        self::assertSame(200, $expiredResponse->statusCode);
+        self::assertSame(['state' => 'expired'], $this->jsonBody($expiredResponse));
+        self::assertSame(404, $unknownResponse->statusCode);
+        self::assertSame('pairing_not_found', $this->jsonBody($unknownResponse)['code']);
+        self::assertNotSame((string) $expiredResponse->body, (string) $unknownResponse->body);
+    }
+
+    /**
+     * The anti-oracle budget stays charged on the expired path: the limiter
+     * runs before the store is consulted, so enumerating past-window codes
+     * costs budget like any other state answer.
+     */
+    public function testExpiredStatusRowStillConsumesStatusLimiterBudget(): void
+    {
+        $pair = new QuickConnectPair('ACDFGH', 's', QuickConnectPair::STATE_PENDING, null, time() - 1);
+        $store = $this->createMock(QuickConnectStateStoreInterface::class);
+        $store->method('find')->willReturn($pair);
+
+        $limiter = $this->createMock(RateLimiterInterface::class);
+        $limiter->expects(self::once())->method('hit')->with('qc-status:203.0.113.9')
+            ->willReturn(new RateLimitState(1, 9, time() + 60, false, 10));
+
+        $controller = $this->controller(pairs: $store, statusLimiter: $limiter);
+
+        $response = $controller->status($this->request(), ['code' => 'ACDFGH']);
+        self::assertSame(200, $response->statusCode);
+        self::assertSame('expired', $this->jsonBody($response)['state']);
+    }
+
+    /**
+     * A tripped status budget refuses BEFORE the store is consulted — the
+     * expired arm cannot be walked around, nor an oracle built underneath it.
+     */
+    public function testTrippedStatusLimiterRefusesBeforeConsultingStore(): void
+    {
+        $store = $this->createMock(QuickConnectStateStoreInterface::class);
+        $store->expects(self::never())->method('find');
+
+        $limiter = $this->createMock(RateLimiterInterface::class);
+        $limiter->method('hit')->willReturn(new RateLimitState(11, 0, time() + 60, true, 10));
+
+        $controller = $this->controller(pairs: $store, statusLimiter: $limiter);
+
+        $this->expectException(RateLimitException::class);
+        $controller->status($this->request(), ['code' => 'ACDFGH']);
     }
 
     public function testStatusNeverConsultsSqlForOffShapeCodes(): void
@@ -646,12 +720,15 @@ final class QuickConnectControllerTest extends TestCase
         ?QuickConnectStateStoreInterface $pairs = null,
         ?ClientHeartbeatStoreInterface $heartbeats = null,
         ?AuthManager $authManager = null,
+        ?RateLimiterInterface $statusLimiter = null,
         string $serverUrl = '',
     ): QuickConnectController {
         return new QuickConnectController(
             $authManager ?? $this->approvingAuthManager(),
             $pairs,
             $heartbeats,
+            null,
+            $statusLimiter,
             serverUrl: $serverUrl,
         );
     }

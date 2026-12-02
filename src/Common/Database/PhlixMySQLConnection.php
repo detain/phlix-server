@@ -169,12 +169,21 @@ class PhlixMySQLConnection extends Connection
      * Parameterisation stays injection-safe (PDO still quotes bound values) and
      * the connection charset is utf8mb4 (see the constructor).
      *
+     * TLS (S-server-platform-16, finding phlix-server-platform-025): the PDO
+     * construct now goes through {@see connectWithAttributes()} — a mirror of
+     * the vendor body that also merges the {@see sslAttributes()} map, because
+     * the PDO::MYSQL_ATTR_SSL_* options can ONLY be supplied at construct
+     * time. With no DB_SSL_* material in the environment the merged option set
+     * is exactly the vendor's, so the non-TLS path is unchanged in fact and in
+     * byte shape.
+     *
      * @return void
      */
     protected function connect()
     {
-        // PHP 8.5 emits E_DEPRECATED from workerman/mysql's parent::connect()
-        // (the PDO MySQL init-command attribute) on EVERY connect. That
+        // PHP 8.5 emits E_DEPRECATED from the PDO MySQL init-command attribute
+        // (workerman/mysql's parent::connect(), and the same constant read in
+        // our own connectWithAttributes() mirror below) on EVERY connect. That
         // deprecation would otherwise reach the process-global error handler and
         // — under the Swoole coroutine runtime, where set_error_handler() is not
         // coroutine-scoped — be captured by a concurrent coroutine's Monolog
@@ -203,7 +212,7 @@ class PhlixMySQLConnection extends Connection
         // fix, send walkor/mysql a PR guarded on `PHP_VERSION_ID >= 80400`.
         set_error_handler(static fn (): bool => true, E_DEPRECATED);
         try {
-            parent::connect();
+            $this->connectWithAttributes(self::sslAttributes());
         } finally {
             restore_error_handler();
         }
@@ -224,6 +233,146 @@ class PhlixMySQLConnection extends Connection
                 $this->warnFlavorDetectionFailed($e);
             }
         }
+    }
+
+    /**
+     * PDO constructor attributes for MySQL TLS, derived from the environment.
+     *
+     * Recognised keys (S-server-platform-16, finding phlix-server-platform-025):
+     *  - `DB_SSL_CA`   → `PDO::MYSQL_ATTR_SSL_CA` (CA bundle verifying the server cert)
+     *  - `DB_SSL_CAPATH` → `PDO::MYSQL_ATTR_SSL_CAPATH` (directory of CA certs)
+     *  - `DB_SSL_CERT` → `PDO::MYSQL_ATTR_SSL_CERT` (client certificate)
+     *  - `DB_SSL_KEY`  → `PDO::MYSQL_ATTR_SSL_KEY` (client key)
+     *  - `DB_SSL_CIPHER` → `PDO::MYSQL_ATTR_SSL_CIPHER` (allowed cipher list)
+     *  - `DB_SSL_VERIFY_SERVER_CERT` → `PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT`
+     *    (boolean; ABSENT means the mysqlnd default — strict verification ON;
+     *    only an explicit falsey value relaxes it, and that is an
+     *    operator-managed-network affordance, not a production posture)
+     *
+     * Precedence/latch law: read fresh on EVERY connect (which includes the
+     * transparent reconnect inside `execute()`), so a worker that started
+     * before the keys were exported picks them up on its next dial.
+     *
+     * Early exit: unset or blank string values are skipped per key; when NO
+     * material key survives, the whole map is empty — a lone
+     * `DB_SSL_VERIFY_SERVER_CERT` cannot start TLS (mysqlnd encrypts only when
+     * CA/CAPATH/CERT/KEY/CIPHER is present), so it is not silently half-applied.
+     *
+     * @return array<int, mixed> PDO constructor attributes (possibly empty)
+     */
+    public static function sslAttributes(): array
+    {
+        $material = [
+            \PDO::MYSQL_ATTR_SSL_CA => 'DB_SSL_CA',
+            \PDO::MYSQL_ATTR_SSL_CAPATH => 'DB_SSL_CAPATH',
+            \PDO::MYSQL_ATTR_SSL_CERT => 'DB_SSL_CERT',
+            \PDO::MYSQL_ATTR_SSL_KEY => 'DB_SSL_KEY',
+            \PDO::MYSQL_ATTR_SSL_CIPHER => 'DB_SSL_CIPHER',
+        ];
+
+        $attributes = [];
+        foreach ($material as $attribute => $key) {
+            $value = getenv($key);
+            if ($value === false || $value === '') {
+                continue;
+            }
+            $attributes[$attribute] = $value;
+        }
+
+        if ($attributes === []) {
+            return [];
+        }
+
+        $verify = getenv('DB_SSL_VERIFY_SERVER_CERT');
+        if ($verify !== false) {
+            $attributes[\PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = filter_var($verify, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return $attributes;
+    }
+
+    /**
+     * Final PDO constructor options: the vendor's init-command line merged
+     * with the TLS attribute map, in the shape the vendor itself would build.
+     *
+     * Single source for both the real dial ({@see connectWithAttributes()})
+     * and the options-capture pins (phlix-server-platform-025 acceptance):
+     * what this function returns IS the option array handed to `new PDO`, so
+     * capturing it captures the construct.
+     *
+     * @param array<string, mixed> $settings vendor connection settings (charset key read)
+     * @param array<int, mixed>    $attributes TLS attributes from {@see sslAttributes()}
+     * @return array<int, mixed>
+     */
+    public static function mergePdoOptions(array $settings, array $attributes): array
+    {
+        $charset = $settings['charset'] ?? '';
+        $options = $attributes;
+        $options[\PDO::MYSQL_ATTR_INIT_COMMAND] = 'SET NAMES '
+            . (!empty($charset) && is_string($charset) ? $charset : 'utf8');
+
+        return $options;
+    }
+
+    /**
+     * Mirror of the vendor `Connection::connect()`
+     * (vendor/workerman/mysql/src/Connection.php:1713-1724) that additionally
+     * merges the TLS attributes into the PDO CONSTRUCT options — the
+     * PDO::MYSQL_ATTR_SSL_* family cannot be applied via `setAttribute()`
+     * after the handle exists, and S314 forbids hand-editing the vendor file
+     * (see the note in {@see connect()}), so the vendor body is mirrored here
+     * instead. If a workerman/mysql bump changes that shape, re-sync this
+     * mirror with it — the three post-construct `setAttribute()` calls below
+     * are the vendor's own lines, verbatim.
+     *
+     * @param array<int, mixed> $attributes
+     */
+    protected function connectWithAttributes(array $attributes): void
+    {
+        $host = self::settingString($this->settings, 'host', '');
+        $port = self::settingInt($this->settings, 'port', 3306);
+        $dbname = self::settingString($this->settings, 'dbname', '');
+        $user = self::settingString($this->settings, 'user', '');
+        $password = self::settingString($this->settings, 'password', '');
+
+        $dsn = 'mysql:dbname=' . $dbname . ';host=' . $host . ';port=' . $port;
+        $this->pdo = new \PDO($dsn, $user, $password, self::mergePdoOptions($this->settings, $attributes));
+        $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        $this->pdo->setAttribute(\PDO::ATTR_STRINGIFY_FETCHES, false);
+        $this->pdo->setAttribute(\PDO::ATTR_EMULATE_PREPARES, false);
+    }
+
+    /**
+     * Narrow one vendor settings entry to a string (typed boundary parse, no
+     * blind mixed cast). The settings array is built by the constructor from
+     * scalar args, so anything but string/int is unexpected and degrades to
+     * the default rather than poisoning the DSN with a cast error.
+     *
+     * @param array<array-key, mixed> $settings
+     */
+    private static function settingString(array $settings, string $key, string $default): string
+    {
+        $value = $settings[$key] ?? null;
+        if (is_string($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        return $default;
+    }
+
+    /**
+     * Narrow one vendor settings entry to an int (typed boundary parse).
+     *
+     * @param array<array-key, mixed> $settings
+     */
+    private static function settingInt(array $settings, string $key, int $default): int
+    {
+        $value = $settings[$key] ?? null;
+
+        return is_numeric($value) ? (int) $value : $default;
     }
 
     /**

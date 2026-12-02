@@ -1040,8 +1040,12 @@ SQL
 
 # Export the credentials — do NOT one-line-prefix them. `FOO=bar php ...`
 # sets the variable for that one command only, and config/database.php
-# falls back to an EMPTY password (`getenv('DB_PASSWORD') ?: ''`) for
-# every later process. start.php additionally refuses to boot at all
+# falls back to an EMPTY password (`EnvConfig::text('DB_PASSWORD', '')`) for
+# every later process — which on the production tier (`PHLIX_ENV=production`,
+# the shipped systemd unit and the runtime Dockerfiles) now REFUSES the boot
+# outright (S-server-platform-16); `PHLIX_ALLOW_EMPTY_DB_PASSWORD=1` is the
+# documented opt-out for deliberate Unix-socket/tunnel local installs.
+# start.php additionally refuses to boot at all
 # without JWT_SECRET: it signs the JWTs and derives the media signed-URL
 # key, so an empty, shipped-default (`default-secret-change-me`), or
 # publicly-known placeholder value is fatal on every path, and under 32
@@ -1116,6 +1120,23 @@ which reads every parameter — `DB_HOST` / `DB_PORT` / `DB_DATABASE` / `DB_USER
 `install.sh` writes them to `/etc/phlix/env`; see the
 [Database & migrations](#database--migrations) census below.
 
+**MySQL transport security (S-server-platform-16).** If the MySQL server is not
+on the same host, the link is only as private as the path you give it: either
+dial over a **Unix socket / localhost, or inside an operator-managed tunnel**
+(SSH/IPsec — this was the estate's whole pre-TLS posture, stated here plainly),
+**or** configure transport TLS by exporting the `DB_SSL_*` material
+(`DB_SSL_CA`, optionally `DB_SSL_CAPATH` / `DB_SSL_CERT` / `DB_SSL_KEY` /
+`DB_SSL_CIPHER`; `DB_SSL_VERIFY_SERVER_CERT` defaults to strict verification
+and only an explicit falsey value relaxes it). The keys are read fresh on every
+connect by `PhlixMySQLConnection::sslAttributes()`, covering the pool, the
+`DB_POOL_ENABLED=0` fallback, and migrations alike. With no `DB_SSL_*` set,
+connections stay exactly what MySQL accepts by default — credentials and data
+in clear text on a networked link — so the tunnel/socket directive is not
+optional advice until the keys are in place. On the production tier an unset or
+empty `DB_PASSWORD` now refuses the boot outright;
+`PHLIX_ALLOW_EMPTY_DB_PASSWORD=1` is the opt-out reserved for deliberate
+socket/tunnel local installs (see the census rows below).
+
 ### Environment variables
 
 This is the **definitive census**: every environment variable the
@@ -1182,12 +1203,15 @@ every use; **n/a** = consumed by the CLI/shell layer, not the daemon. See
 | `DB_PORT` | `3306` | no | yes | `config/database.php` |
 | `DB_DATABASE` (alias `DB_NAME`) | `phlix` | no | yes | `config/database.php` (`DB_DATABASE` wins) |
 | `DB_USER` (alias `DB_USERNAME`) | `phlix` | no | yes | `config/database.php` (`DB_USER` wins) |
-| `DB_PASSWORD` | `` (empty) | **yes** | yes | `config/database.php` (production tier: an UNSET value now logs one boot-time warning — see `PHLIX_REQUIRE_DB_CREDENTIALS`) |
+| `DB_PASSWORD` | `` (empty) | **yes** | yes | `config/database.php` (production tier: unset OR empty now **refuses the boot** — opt out with `PHLIX_ALLOW_EMPTY_DB_PASSWORD=1`, see the two rows below; dev/CI tiers keep the silent empty default) |
 | `DB_POOL_ENABLED` | `1` (on) | no | yes | `config/database.php` → `PooledMySQLConnection` fleet |
 | `DB_POOL_SIZE` | `8` | no | yes | `config/database.php` |
 | `PHLIX_MIGRATIONS_DIR` | `migrations/` | no | n/a (CLI) | `bin/phlix`, `scripts/run-migrations.php` |
 | `PHLIX_MIGRATIONS_STRICT` | off | no | n/a (boot) | **docker-entrypoint shell only** — truthy inverts the migration-failure boot-continue into refuse-to-start; the PHP runtime never reads it |
-| `PHLIX_REQUIRE_DB_CREDENTIALS` | `0` | no | yes | **PHP boot guard** — `config/database.php`, production tier only (`PHLIX_ENV=production`): truthy turns missing-OR-empty `DB_PASSWORD` into a refused boot; unset/`0` keeps the warn-once behavior and the silent empty default for dev/test — **set it to `1` in production**: a DB that accepts the empty password yields a zero-credential install, and unlike the JWT-secret arm (hard refuse at boot) this tier stays opt-in until the owner ratifies flipping the default |
+| `PHLIX_REQUIRE_DB_CREDENTIALS` | (unset = inert) | no | yes | **PHP boot guard** — `config/database.php`, production tier only (`PHLIX_ENV=production`): refuses the boot on missing-OR-empty `DB_PASSWORD`. Since S-server-platform-16 the refusal is the **default posture**, so this knob is now an explicit strictness ALIAS (still honored; it **outranks** `PHLIX_ALLOW_EMPTY_DB_PASSWORD` when both are set) for installs that pinned it before the flip |
+| `PHLIX_ALLOW_EMPTY_DB_PASSWORD` | `0` | no | yes | **PHP boot guard opt-out** — `config/database.php`, production tier only: truthy restores the historic soft posture (one-time boot `E_USER_WARNING` when `DB_PASSWORD` unset; silence for explicit empty — exactly the pre-flip behavior). Intended ONLY for deliberate local installs whose MySQL is reached over a Unix socket or an operator-managed tunnel with no network path — a DB accepting the empty password yields a zero-credential install |
+| `DB_SSL_CA` / `DB_SSL_CAPATH` / `DB_SSL_CERT` / `DB_SSL_KEY` / `DB_SSL_CIPHER` | _unset_ (no TLS) | no (paths, not secrets; keep the KEY itself 0600) | yes | **MySQL transport TLS** — `PhlixMySQLConnection::sslAttributes()` merges them into the PDO construct options (`PDO::MYSQL_ATTR_SSL_*`) on every connect: pool, `DB_POOL_ENABLED=0` fallback and migrations all dial through that class. Any one unset/blank is skipped; with NO material set the connection stays cleartext (see the tunnel/Unix-socket directive above) |
+| `DB_SSL_VERIFY_SERVER_CERT` | _unset_ = mysqlnd strict default (verify ON) | no | yes | `PhlixMySQLConnection::sslAttributes()` → `PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT`; only rides along when TLS material is present; an explicit falsey value skips server-cert verification — an operator-managed-network affordance, never a production posture (auth-13 TLS-egress law: verify or tunnel, never silent trust) |
 
 #### Auth & secrets
 

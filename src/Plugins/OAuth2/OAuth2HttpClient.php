@@ -11,7 +11,6 @@ declare(strict_types=1);
 
 namespace Phlix\Plugins\OAuth2;
 
-use Phlix\Common\Http\EventLoopTls;
 use Phlix\Common\Runtime\WorkerContext;
 use Psr\Http\Message\ResponseInterface;
 use Workerman\Http\Client;
@@ -27,13 +26,16 @@ use Workerman\Http\Client;
  * {@see Client} request whose success/error callbacks push to a
  * {@see \Swoole\Coroutine\Channel} the caller `pop()`s — yielding to the event
  * loop instead of stalling the resident worker (CLAUDE.md "Async Patterns").
+ * (The Channel mechanism is shared; the https routing stated below is stricter
+ * than the siblings' loop-class gate.)
  *
- * When there is no running event loop / coroutine (CLI, tests) OR the URL is a
- * TLS endpoint that stalls under the Swoole loop ({@see EventLoopTls}), it
- * transparently falls back to a bounded, TLS-verifying blocking cURL request.
- * TLS peer + hostname verification are always enforced: an OAuth2 token/profile
- * response fetched over an unverified channel would let a MITM forge the
- * provider's identity.
+ * When there is no running event loop / coroutine (CLI, tests) it transparently
+ * falls back to a bounded blocking cURL request. Independent of the runtime
+ * context, EVERY https URL takes that cURL path: its TLS peer + hostname
+ * verification are always enforced there, while the async pool's connection
+ * context does not verify the peer at all. An OAuth2 token/profile (or OIDC
+ * JWKS) response fetched over an unverified channel would let a MITM forge the
+ * provider's identity, so https never rides the async arm (phlix-server-auth-004).
  *
  * Not `final`: the concrete class is injected into the OAuth2 providers so tests
  * can substitute a double and exercise the flow with no real network.
@@ -85,24 +87,53 @@ class OAuth2HttpClient
     }
 
     /**
-     * Route the request down the async or blocking-cURL path per the runtime
-     * context, exactly as {@see \Phlix\Media\Metadata\MetadataHttpClient::get()} does.
+     * Route the request down the async or the blocking-TLS-verifying cURL path
+     * per {@see self::usesBlockingPath()}.
      *
      * @param array<string, string> $headers
      */
     private function send(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
     {
-        // The async path waits on a Swoole\Coroutine\Channel, valid only inside a
-        // coroutine (getCid() > 0). Outside one, Channel::pop() returns false
-        // immediately, so we must use blocking cURL. And https + the Swoole event
-        // loop stalls TLS reads (see EventLoopTls), so those take blocking too.
-        $needsBlocking = !WorkerContext::isEventLoopRunning()
-            || !WorkerContext::inCoroutine()
-            || EventLoopTls::requiresBlockingCurl($url);
-
-        return $needsBlocking
+        return $this->usesBlockingPath($url)
             ? $this->requestCurl($method, $url, $body, $headers)
             : $this->requestAsync($method, $url, $body, $headers);
+    }
+
+    /**
+     * The branch decision for {@see self::send()} — public so the guard tests
+     * can pin both arms of the decision without a live event loop.
+     *
+     * Two independent reasons force the blocking cURL arm:
+     *
+     *  1. The async arm waits on a {@see \Swoole\Coroutine\Channel}, which only
+     *     makes progress inside a live worker coroutine — see
+     *     {@see self::asyncWaitAvailable()}. Outside that context cURL is the
+     *     only working path.
+     *  2. URL scheme: ALL https egress takes cURL regardless of context. The
+     *     async client is built with no SSL context and its vendor connection
+     *     pool defaults to verify_peer=false / verify_peer_name=false /
+     *     allow_self_signed=true; only the cURL arm sets CURLOPT_SSL_VERIFYPEER
+     *     and CURLOPT_SSL_VERIFYHOST. Routing an OAuth2/OIDC token, userinfo or
+     *     JWKS request through the unverified pool would let a MITM forge the
+     *     provider's identity (phlix-server-auth-004). The pre-fix gate asked
+     *     EventLoopTls::requiresBlockingCurl() instead, which returned false for
+     *     https under any event loop class other than Swoole — silently taking
+     *     the async arm on non-Swoole loops.
+     */
+    public function usesBlockingPath(string $url): bool
+    {
+        return !$this->asyncWaitAvailable() || stripos($url, 'https://') === 0;
+    }
+
+    /**
+     * True only while the worker event loop is running AND the call site sits
+     * inside a coroutine — the sole context where a Channel wait can resume.
+     * Tests override this seam to pin the routing decision as if they were a
+     * resident worker; nothing else may.
+     */
+    protected function asyncWaitAvailable(): bool
+    {
+        return WorkerContext::isEventLoopRunning() && WorkerContext::inCoroutine();
     }
 
     /**
@@ -157,7 +188,8 @@ class OAuth2HttpClient
     }
 
     /**
-     * Bounded, TLS-verifying blocking cURL fallback for CLI/test/https-under-Swoole.
+     * Bounded, TLS-verifying blocking cURL path: CLI/test contexts AND every
+     * https URL, regardless of runtime context.
      *
      * @param array<string, string> $headers
      */

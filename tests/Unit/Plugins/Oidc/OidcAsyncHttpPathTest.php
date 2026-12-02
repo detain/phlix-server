@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Plugins\Oidc;
 
 use Jose\Component\Core\JWKSet;
 use PHPUnit\Framework\TestCase;
+use Phlix\Plugins\OAuth2\OAuth2HttpClient;
 use Phlix\Plugins\Oidc\DiscoveryDocument;
 use Phlix\Plugins\Oidc\IdTokenValidator;
 use Phlix\Plugins\Oidc\OidcHttpClient;
@@ -13,6 +14,7 @@ use Phlix\Plugins\Oidc\OidcProvider;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use Workerman\Http\Response as WorkermanResponse;
+use Workerman\Worker;
 
 /**
  * Exercises the S44 async-I/O conversion: DiscoveryDocument, OidcProvider and
@@ -207,6 +209,103 @@ final class OidcAsyncHttpPathTest extends TestCase
 
         $this->assertFalse($result->isSuccess());
         $this->assertSame('missing_id_token', $result->error);
+    }
+
+    /**
+     * phlix-server-auth-004 guard: an https URL must NEVER be routed to the
+     * async workerman/http-client arm, whose connection context verifies no
+     * peer and no hostname. The probe client pretends to sit inside a live
+     * worker coroutine — the exact shape the pre-fix EventLoopTls gate could
+     * misroute under a non-Swoole event loop class.
+     */
+    public function test_https_egress_never_takes_the_unverified_async_branch(): void
+    {
+        $client = $this->pretendWorkerClient();
+
+        // Non-Swoole event loop: pre-fix, requiresBlockingCurl() answered
+        // false here and https silently rode the unverified pool.
+        $this->withEventLoopClass(
+            \Workerman\Events\Select::class,
+            function () use ($client): void {
+                $this->assertTrue($client->usesBlockingPath('https://idp.example/token'));
+                $this->assertTrue(
+                    $client->usesBlockingPath('HTTPS://idp.example/jwks'),
+                    'the https test is case-insensitive like the scheme itself',
+                );
+            },
+        );
+
+        // Swoole event loop (what production runs today): unchanged — the
+        // pre-fix gate already blocked https here; the cure must not regress it.
+        $this->withEventLoopClass(
+            \Workerman\Events\Swoole::class,
+            function () use ($client): void {
+                $this->assertTrue($client->usesBlockingPath('https://idp.example/token'));
+            },
+        );
+    }
+
+    /**
+     * Branch-coverage pin for the context term of the decision (acceptance
+     * mutation "drop the loop condition"): if the async-context check is ever
+     * removed, plain HTTP would pointlessly block the resident worker and this
+     * assertion goes red.
+     */
+    public function test_plain_http_egress_keeps_the_async_arm_in_worker_context(): void
+    {
+        $client = $this->pretendWorkerClient();
+
+        $this->withEventLoopClass(
+            \Workerman\Events\Select::class,
+            function () use ($client): void {
+                $this->assertFalse($client->usesBlockingPath('http://idp.example/token'));
+            },
+        );
+    }
+
+    /**
+     * The PHPUnit reality, pinned: with no live loop/coroutine BOTH schemes
+     * take the cURL arm — the branch OAuth2HttpClientTimeoutTest measures and
+     * the only one that works where ext-swoole is absent.
+     */
+    public function test_every_egress_blocks_without_a_live_worker_context(): void
+    {
+        $client = new OAuth2HttpClient(1);
+
+        $this->assertTrue($client->usesBlockingPath('https://idp.example/token'));
+        $this->assertTrue($client->usesBlockingPath('http://idp.example/token'));
+    }
+
+    /**
+     * A client reporting (via the {@see OAuth2HttpClient::asyncWaitAvailable()}
+     * seam) that it runs inside a live worker coroutine, as a resident Swoole
+     * or event-loop worker would. Only the routing decision under this fake is
+     * asserted; no request is ever issued through the returned client.
+     */
+    private function pretendWorkerClient(): OAuth2HttpClient
+    {
+        return new class extends OAuth2HttpClient {
+            protected function asyncWaitAvailable(): bool
+            {
+                return true;
+            }
+        };
+    }
+
+    /**
+     * Runs $body with Worker::$eventLoopClass forced to $loopClass, restoring
+     * the original in a finally so no later test can observe the fake — the
+     * same discipline as the S196 WithWorkerEventLoop harness.
+     */
+    private function withEventLoopClass(string $loopClass, callable $body): void
+    {
+        $original = Worker::$eventLoopClass;
+        Worker::$eventLoopClass = $loopClass;
+        try {
+            $body();
+        } finally {
+            Worker::$eventLoopClass = $original;
+        }
     }
 
     /**

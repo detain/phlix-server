@@ -14,8 +14,9 @@ use PHPUnit\Framework\Attributes\Group;
  * Proves the bound on accepted blocking-I/O exception #2 actually FIRES.
  *
  * `OAuth2HttpClient::send()` routes to `requestCurl()` when there is no running
- * event loop / no coroutine, or when {@see \Phlix\Common\Http\EventLoopTls}
- * flags the URL. Production https OIDC traffic takes that branch. An "accepted
+ * event loop / no coroutine, and — since phlix-server-auth-004 — ALWAYS for
+ * https, by the `usesBlockingPath()` decision pinned below. Production https
+ * OIDC traffic takes that branch. An "accepted
  * exception" with no enforced timeout is not bounded, so this file does not
  * assert that `CURLOPT_TIMEOUT` is *set* — it asserts that a request against a
  * peer which accepts the TCP connection and then never speaks actually RETURNS,
@@ -160,6 +161,35 @@ final class OAuth2HttpClientTimeoutTest extends TestCase
 
         $this->assertNull($response);
         $this->assertGreaterThanOrEqual(0.5, $elapsed);
+        $this->assertLessThan(8.0, $elapsed);
+    }
+
+    public function test_https_reaches_the_curl_branch_even_under_faked_worker_context(): void
+    {
+        // phlix-server-auth-004 behavioural pin: a client that REPORTS sitting
+        // inside a resident-worker coroutine (asyncWaitAvailable() seam forced
+        // true, as S196's harnesses fake the context) must still serve https
+        // through the bounded, TLS-verifying cURL arm. Were it mis-routed to
+        // the async pool, this call would instead build a Channel wait over an
+        // UNVERIFIED socket — on this host (no ext-swoole) that errors outright
+        // rather than returning the cURL branch's null shape asserted here.
+        $client = new class (1) extends OAuth2HttpClient {
+            protected function asyncWaitAvailable(): bool
+            {
+                return true;
+            }
+        };
+
+        $started = hrtime(true);
+        $response = $client->get($this->silentUrl('https'));
+        $elapsed = (hrtime(true) - $started) / 1e9;
+
+        $this->assertNull($response);
+        $this->assertGreaterThanOrEqual(
+            0.5,
+            $elapsed,
+            'returned before any real TLS-connect attempt — did not take the bounded cURL branch.',
+        );
         $this->assertLessThan(8.0, $elapsed);
     }
 

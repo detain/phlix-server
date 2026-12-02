@@ -27,6 +27,17 @@ class WebhookDispatcher
     private ?WebhookHttpClient $httpClient = null;
 
     /**
+     * One-shot guard for the non-bool `webhooks.enabled` warning
+     * (S-plugins-13 / phlix-server-plugins-030).
+     *
+     * isEnabled() sits on the per-event dispatch path, so a statically
+     * misconfigured kill switch must announce itself once per worker —
+     * loud enough for the operator to see, without flooding the log for
+     * every event the switch now (correctly) refuses to deliver.
+     */
+    private bool $enabledNonBoolWarned = false;
+
+    /**
      * Backoff config constants.
      *
      * S-plugins-12 (phlix-server-plugins-018): the retry ladder is
@@ -91,10 +102,35 @@ class WebhookDispatcher
     }
 
     /**
+     * Update a stored webhook's mutable fields.
+     *
      * @param array<string, mixed> $updateData keys: name, url, events (optional)
+     *
+     * @return bool FALSE when there was nothing to update.
+     *
+     * @throws InvalidArgumentException S-plugins-13 (phlix-server-plugins-034):
+     *         two config-time lies become loud refusals instead of quiet
+     *         behaviour. (1) A key outside name/url/events is REJECTED rather
+     *         than silently dropped -- `secret` included, because the update
+     *         path has no storage for it and a caller that believes it just
+     *         rotated the signing secret must be contradicted, not ignored.
+     *         (2) When a url changes, {@see SsrfGuard::assertPublicUrl()}
+     *         guards it BEFORE any write, exactly like register(): an edited
+     *         link-local/private/metadata target must be refused at config
+     *         time, not discovered at dispatch time (which is delivery-failure
+     *         theatre -- the poisoned row already exists by then, visible to
+     *         every other consumer of the webhooks table).
      */
     public function update(string $webhookId, array $updateData): bool
     {
+        $unknown = array_values(array_diff(array_keys($updateData), ['name', 'url', 'events']));
+        if ($unknown !== []) {
+            throw new InvalidArgumentException(
+                'Unknown webhook update key(s): ' . implode(', ', $unknown)
+                . '; only name, url and events can be updated'
+            );
+        }
+
         $sets = [];
         $params = [];
         if (isset($updateData['name'])) {
@@ -102,8 +138,13 @@ class WebhookDispatcher
             $params[] = $updateData['name'];
         }
         if (isset($updateData['url'])) {
+            // Guard the EXACT string that will be stored, so validation and
+            // persistence cannot diverge (non-scalars collapse to '' here and
+            // the guard refuses the empty URL with its typed error).
+            $url = $this->stringFromMixed($updateData['url']);
+            SsrfGuard::assertPublicUrl($url);
             $sets[] = 'url = ?';
-            $params[] = $updateData['url'];
+            $params[] = $url;
         }
         if (isset($updateData['events'])) {
             $sets[] = 'events_json = ?';
@@ -639,8 +680,18 @@ class WebhookDispatcher
      * fallback array returned when the config file was missing, and was never
      * read on any path. The toggle shipped in config and did nothing.
      *
-     * Defaults to TRUE when unset so an install that has never seen the key
-     * keeps delivering, exactly as it did before.
+     * Defaults to TRUE when unset (or null) so an install that has never seen
+     * the key keeps delivering, exactly as it did before.
+     *
+     * S-plugins-13 (phlix-server-plugins-030): the first consumer compared
+     * with `!== false`, which failed OPEN -- a raw config/env value of `0`
+     * or `'false'` is not the boolean `false` under strict comparison, so an
+     * operator who disabled webhooks that way kept delivering. The value is
+     * now normalised with FILTER_VALIDATE_BOOL: `'0'`/`'false'`/`''`/`'off'`/
+     * `'no'` and falsy scalars disable, `'1'`/`'true'`/`'on'`/`'yes'` enable,
+     * anything else is logged loudly (once, see {@see $enabledNonBoolWarned})
+     * and uninterpretable values fail CLOSED — a switch nobody can read is
+     * off, not on.
      *
      * @return bool
      *
@@ -648,7 +699,40 @@ class WebhookDispatcher
      */
     public function isEnabled(): bool
     {
-        return ($this->getConfig()['enabled'] ?? true) !== false;
+        $value = $this->getConfig()['enabled'] ?? true;
+
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        return $this->interpretNonBoolEnabled($value);
+    }
+
+    /**
+     * Normalise a non-bool `webhooks.enabled` value, and say so.
+     *
+     * @param mixed $value Raw configured value (config-file or env-shaped).
+     */
+    private function interpretNonBoolEnabled(mixed $value): bool
+    {
+        $normalized = filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+
+        // Uninterpretable (e.g. 'maybe', an array): fail CLOSED.
+        $decision = $normalized ?? false;
+
+        if (!$this->enabledNonBoolWarned) {
+            $this->enabledNonBoolWarned = true;
+            $this->getLogger()->warning(
+                'webhooks.enabled is not a boolean; normalising it (uninterpretable values fail closed)',
+                [
+                    'value_type'    => gettype($value),
+                    'interpreted_as' => $decision,
+                    'failed_closed' => $normalized === null,
+                ],
+            );
+        }
+
+        return $decision;
     }
 
     /**

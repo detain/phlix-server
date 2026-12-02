@@ -16,6 +16,7 @@ use InvalidArgumentException;
 use Phlix\Media\Library\PathDedupeRunner;
 use Phlix\Media\Library\PathDeduper;
 use Phlix\Media\Library\ScanJobRepository;
+use Phlix\Media\Subtitles\EmbeddedSubtitleCache;
 use Phlix\Media\Transcoding\TranscodeManager;
 use Phlix\Stats\StatsCollector;
 use Phlix\Stats\StorageSnapshotHelper;
@@ -36,13 +37,14 @@ use Workerman\MySQL\Connection;
  *
  * ## Collaborators are optional, and that is load-bearing
  *
- * {@see TranscodeManager} is the only dependency that can genuinely fail to
- * build (it needs ffmpeg config and a transcode root). A task whose
- * collaborator is missing answers a clear failure instead of taking the whole
- * controller down at construction — but note the trap: PHP-DI's `autowire()`
- * silently SKIPS optional constructor parameters, so an optional dependency is
- * exactly the kind that ends up `null` in production while every hand-wired
- * test passes. {@see \Phlix\Tests\Unit\Admin\Maintenance\MaintenanceContainerWiringTest}
+ * {@see TranscodeManager} and {@see EmbeddedSubtitleCache} are the two
+ * dependencies that can genuinely fail to build (ffmpeg config and a
+ * transcode root; a subtitle storage volume) — each exists to degrade one
+ * task, not to take the whole controller down at construction — but note the
+ * trap: PHP-DI's `autowire()` silently SKIPS optional constructor parameters,
+ * so an optional dependency is exactly the kind that ends up `null` in
+ * production while every hand-wired test passes.
+ * {@see \Phlix\Tests\Unit\Admin\Maintenance\MaintenanceContainerWiringTest}
  * resolves this class from the real container and asserts the field is set.
  *
  * @package Phlix\Admin\Maintenance
@@ -91,6 +93,24 @@ class MaintenanceTaskRunner
     public const MAX_DEDUPE_BATCH_SIZE = 5000;
 
     /**
+     * Task name for the embedded-subtitle VTT sweep (S-server-stream-32).
+     *
+     * RUNNER-LOCAL on purpose: the admin-facing vocabulary — the
+     * {@see MaintenanceTask} constant, its CATALOGUE row, the POST route and
+     * the controller handler — lives in files outside this task's locked
+     * change-set, and the four-place rollout is exactly what
+     * {@see \Phlix\Tests\Unit\Admin\Maintenance\MaintenanceTaskCoverageTest}
+     * audits as a unit; half-listing the name there would red the coverage
+     * gate for a quarter-wired feature. What is TRUE today: {@see self::run()}
+     * has the arm, so a `maintenance_jobs` row carrying this name (an operator
+     * insert, or the future vocabulary step) drains through the same single
+     * definition of "what the task does" as every queued task does, and
+     * {@see MaintenanceTask::mode()} already defaults names it does not know
+     * to MODE_QUEUED — the safe side, never the request path.
+     */
+    public const SWEEP_EMBEDDED_SUBTITLES = 'sweep-embedded-subtitles';
+
+    /**
      * The stats tables this cleanup touches, and the reference that makes a row
      * an orphan.
      *
@@ -118,19 +138,27 @@ class MaintenanceTaskRunner
      * @param PathDeduper           $pathDeduper      Duplicate-path scan + merge.
      * @param TranscodeManager|null $transcodeManager Transcode job store; null when
      *        it could not be built, which fails only the transcode reaper.
+     * @param EmbeddedSubtitleCache|null $embeddedSubtitleCache Embedded VTT cache for
+     *        the sweep task; the same optional-dependency posture as the manager
+     *        above — its PHP-DI definition lives outside this file's change-set,
+     *        so the sweep answers a clear failure rather than silently no-opping
+     *        until the provider names it.
      */
     public function __construct(
         private readonly Connection $db,
         private readonly ScanJobRepository $scanJobs,
         private readonly PathDeduper $pathDeduper,
         private readonly ?TranscodeManager $transcodeManager = null,
+        private readonly ?EmbeddedSubtitleCache $embeddedSubtitleCache = null,
     ) {
     }
 
     /**
      * Run one task.
      *
-     * @param string               $task   A member of {@see MaintenanceTask::ALL}.
+     * @param string               $task   A member of {@see MaintenanceTask::ALL},
+     *        or {@see self::SWEEP_EMBEDDED_SUBTITLES} (see that constant for why
+     *        it is runner-local).
      * @param array<string, mixed> $params Task parameters (already JSON-decoded).
      *
      * @return array<string, mixed> A JSON-ready summary of what the task did.
@@ -145,6 +173,7 @@ class MaintenanceTaskRunner
             MaintenanceTask::REAP_TRANSCODE_JOBS => $this->reapTranscodeJobs($params),
             MaintenanceTask::CLEANUP_ORPHANED_STATS => $this->cleanupOrphanedStats($params),
             MaintenanceTask::DEDUPE_PATHS => $this->dedupePaths($params),
+            self::SWEEP_EMBEDDED_SUBTITLES => $this->sweepEmbeddedSubtitles($params),
             default => throw new InvalidArgumentException('Unknown maintenance task: ' . $task),
         };
     }
@@ -346,6 +375,37 @@ class MaintenanceTaskRunner
         $batchSize = max(1, min(self::MAX_DEDUPE_BATCH_SIZE, $batchSize));
 
         return PathDedupeRunner::run($this->pathDeduper, $apply, $batchSize);
+    }
+
+    /**
+     * Reclaim TTL-expired embedded subtitle VTT entries (S-server-stream-32).
+     *
+     * QUEUED in nature: the sweep walks the operator's subtitle volume, which
+     * is filesystem I/O sized by how much has ever been extracted — never
+     * something to hand to the HTTP request path. {@see EmbeddedSubtitleCache}
+     * keeps the cache itself request-time fail-soft; the refusal to sweep
+     * without it is this class's own contract (a named task that silently
+     * removed nothing would be theater).
+     *
+     * @param array<string, mixed> $params `ttl_seconds`.
+     *
+     * @return array<string, mixed>
+     */
+    private function sweepEmbeddedSubtitles(array $params): array
+    {
+        if ($this->embeddedSubtitleCache === null) {
+            throw new \RuntimeException(
+                'EmbeddedSubtitleCache is unavailable, so expired embedded subtitle entries cannot be swept.'
+            );
+        }
+
+        $ttl = max(1, $this->intParam($params, 'ttl_seconds', EmbeddedSubtitleCache::DEFAULT_TTL_SECONDS));
+        $removed = $this->embeddedSubtitleCache->sweep($ttl);
+
+        return [
+            'removed' => $removed,
+            'ttl_seconds' => $ttl,
+        ];
     }
 
     // -----------------------------------------------------------------

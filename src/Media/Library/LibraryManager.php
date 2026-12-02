@@ -19,6 +19,7 @@ use Phlix\Common\Uuid;
 use Phlix\Media\Library\Dto\LibraryRow;
 use Phlix\Media\Music\MusicLibraryService;
 use Phlix\Media\Storage\ArtworkStorage;
+use Phlix\Media\Subtitles\EmbeddedSubtitleCache;
 use Phlix\Theming\ThemeMediaFinder;
 use Phlix\Theming\ThemeMediaRepository;
 use Workerman\MySQL\Connection;
@@ -75,6 +76,17 @@ class LibraryManager
      * back-compat; {@see self::clearArtwork()} throws when it is absent.
      */
     private ?ArtworkStorage $artworkStorage;
+
+    /**
+     * @var EmbeddedSubtitleCache|null Embedded-subtitle VTT cache cleared
+     * alongside each item's artwork purge (S-server-stream-32, the
+     * delete-path hook beside the artwork precedent). Optional/nullable for
+     * back-compat, and FAIL-SOFT by design — unlike {@see self::$artworkStorage}
+     * (whose absence makes the op's own named job impossible, hence the
+     * throw), a missing secondary cache must not veto the artwork cleanup the
+     * op was asked for; the sweep task still bounds its residue.
+     */
+    private ?EmbeddedSubtitleCache $embeddedSubtitleCache;
 
     /**
      * Provider-fetched `metadata_json` keys that {@see self::clearMetadata()}
@@ -200,6 +212,9 @@ class LibraryManager
      *     delete_all). Nullable for back-compat; those ops throw when it is absent.
      * @param ArtworkStorage|null $artworkStorage Optional local artwork cache for
      *     the clear_artwork op. Nullable for back-compat.
+     * @param EmbeddedSubtitleCache|null $embeddedSubtitleCache Optional embedded-subtitle
+     *     VTT cache purged with each item's artwork (S-server-stream-32). Nullable
+     *     for back-compat and fail-SOFT (skipped when absent), unlike artwork.
      */
     public function __construct(
         Connection $db,
@@ -208,7 +223,8 @@ class LibraryManager
         MusicLibraryService $musicLibraryService,
         ?StructuredLogger $logger = null,
         ?ItemRepository $itemRepository = null,
-        ?ArtworkStorage $artworkStorage = null
+        ?ArtworkStorage $artworkStorage = null,
+        ?EmbeddedSubtitleCache $embeddedSubtitleCache = null
     ) {
         $this->db = $db;
         $this->scanner = $scanner;
@@ -217,6 +233,7 @@ class LibraryManager
         $this->logger = $logger ?? $this->createDefaultLogger();
         $this->itemRepository = $itemRepository;
         $this->artworkStorage = $artworkStorage;
+        $this->embeddedSubtitleCache = $embeddedSubtitleCache;
     }
 
     /**
@@ -1230,7 +1247,11 @@ class LibraryManager
      *
      * For each item this removes the item's artwork directory via
      * {@see ArtworkStorage::deleteItemArtwork()} (which jails the path through the
-     * same sanitised `itemDir()` logic — no traversal) and, when an item's
+     * same sanitised `itemDir()` logic — no traversal) AND, when an embedded-VTT
+     * {@see EmbeddedSubtitleCache} is wired, purges the item's derived subtitle
+     * entries beside it (fail-soft — a missing secondary cache never vetoes this
+     * op; S-server-stream-32 closes the "extract then delete leaves residue"
+     * gap). When an item's
      * `poster_url` / `logo_url` points at the LOCAL served artwork endpoint
      * (`/api/v1/artwork/…`), NULLs just those two keys so they re-derive on the
      * next match. Remote provider URLs and all other metadata text are left
@@ -1274,6 +1295,13 @@ class LibraryManager
 
                 // Remove the on-disk cache (path-jailed inside ArtworkStorage).
                 $this->artworkStorage->deleteItemArtwork($id);
+
+                // S-server-stream-32: the same item purge also drops this item's
+                // derived embedded-VTT cache beside the artwork precedent —
+                // jail-safe and idempotent inside the cache; fail-SOFT here so a
+                // missing secondary cache never vetoes the artwork op. Without
+                // this, "extract then delete the item" orphaned VTTs forever.
+                $this->embeddedSubtitleCache?->deleteFor($id);
 
                 // NULL only LOCAL poster/logo URLs so they re-derive on re-match;
                 // remote URLs and every other metadata key are left untouched.

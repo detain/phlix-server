@@ -199,3 +199,22 @@ export function messagesForLocale(locale: string): PhlixMessagesConfig {
     const effective: SupportedLocale = isSupportedLocale(parsed) ? parsed : FALLBACK_LOCALE;
     return MESSAGE_CATALOGS[effective]();
 }
+
+/**
+ * The BCP-47 value to stamp on `document.documentElement.lang` for a resolved
+ * locale (finding phlix-server-once-045: assistive tech and crawlers must see
+ * the SAME language the UI renders in, not the static `<html lang="en">` the
+ * shell ships as its pre-boot default).
+ *
+ * Every registry key is already a legal language tag EXCEPT the Portuguese
+ * one: the catalog is keyed `pt_BR` (mirroring ui's `LOCALE_MESSAGES.pt_BR`
+ * export), and the underscore form is not valid BCP-47 — the attribute must
+ * read `pt-BR`. Normalising the separator is the entire rule, so a future
+ * region-keyed locale (zh_CN …) maps itself correctly with zero maintenance.
+ *
+ * Pure over the closed `SupportedLocale` union (Law 3): total on its input,
+ * nothing validated, nothing read from the environment.
+ */
+export function documentLangFor(locale: SupportedLocale): string {
+    return locale.replace(/_/g, '-');
+}

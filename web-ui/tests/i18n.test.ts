@@ -18,6 +18,7 @@ import type { PhlixMessagesConfig } from '@phlix/ui';
 import {
     resolveLocale,
     messagesForLocale,
+    documentLangFor,
     normalizeLocaleTag,
     isSupportedLocale,
     FALLBACK_LOCALE,
@@ -148,6 +149,26 @@ describe('messagesForLocale', () => {
     });
 });
 
+describe('documentLangFor (BCP-47 value for <html lang>)', () => {
+    it('maps the one underscore-keyed registry locale to its hyphenated tag', () => {
+        assert.equal(documentLangFor('pt_BR'), 'pt-BR');
+    });
+
+    it('is the identity for every single-subtag locale', () => {
+        for (const locale of SUPPORTED_LOCALES) {
+            if (locale === 'pt_BR') continue;
+            assert.equal(documentLangFor(locale), locale);
+        }
+    });
+
+    it('every supported locale yields a legal BCP-47 language tag (no underscores)', () => {
+        for (const locale of SUPPORTED_LOCALES) {
+            // language['-script']['-region'] shape as the registry can produce it.
+            assert.match(documentLangFor(locale), /^[a-z]{2,3}(-[A-Z]{2})?$/);
+        }
+    });
+});
+
 describe('registry parity with the @phlix/ui pin (drift guard)', () => {
     it('SUPPORTED_LOCALES minus en == exactly the tags ui LOCALE_MESSAGES ships', () => {
         const uiTags = Object.keys(LOCALE_MESSAGES).sort();
@@ -157,11 +178,32 @@ describe('registry parity with the @phlix/ui pin (drift guard)', () => {
 });
 
 describe('wiring source pins (mechanical proofs the seam is reachable)', () => {
-    it('main.ts boots createPhlixApp with the resolved locale messages', () => {
+    it('main.ts resolves the boot locale ONCE and threads it into both seam arms', () => {
         const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+        // One resolution — the "resolve ONCE" law in the config comment, now
+        // load-bearing for the lang stamp too (two arms, one source of truth).
+        const resolutions = main.match(/resolveLocale\(\)/g) ?? [];
+        assert.equal(resolutions.length, 1, 'main.ts must call resolveLocale() exactly once');
         assert.ok(
-            /messages:\s*messagesForLocale\(resolveLocale\(\)\)/.test(main),
-            'main.ts must pass messagesForLocale(resolveLocale()) into createPhlixApp',
+            /const bootLocale = resolveLocale\(\);/.test(main),
+            'main.ts must capture the resolved boot locale in a binding',
+        );
+        assert.ok(
+            /messages:\s*messagesForLocale\(bootLocale\)/.test(main),
+            'main.ts must pass messagesForLocale(bootLocale) into createPhlixApp',
+        );
+        // The document language must be stamped from the SAME binding, before
+        // mount — a page that renders first and fixes lang later lets assistive
+        // tech start reading under the wrong default (phlix-server-once-045).
+        assert.ok(
+            /document\.documentElement\.lang = documentLangFor\(bootLocale\);/.test(main),
+            'main.ts must stamp documentElement.lang from the resolved boot locale',
+        );
+        const stampPos = main.indexOf('document.documentElement.lang');
+        const mountPos = main.indexOf("app.mount('#phlix-app')");
+        assert.ok(
+            stampPos !== -1 && mountPos !== -1 && stampPos < mountPos,
+            'the lang stamp must execute before app.mount',
         );
     });
 

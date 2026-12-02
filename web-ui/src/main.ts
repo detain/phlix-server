@@ -21,7 +21,18 @@ import {
 } from '@phlix/ui';
 import '@phlix/ui/style.css';
 import '@phlix/ui/fonts.css';
-import { messagesForLocale, resolveLocale } from './i18n';
+import { messagesForLocale, resolveLocale, documentLangFor } from './i18n';
+
+// The boot locale is resolved ONCE and threaded through both arms of the i18n
+// seam: the catalog override in the config below, and the document language
+// stamped here. The static `<html lang="en">` in index.html is only the
+// pre-boot default — assistive tech and search engines must see the SAME
+// locale the UI actually renders in (finding phlix-server-once-045). Module
+// scripts are deferred by the browser, so `document.documentElement` exists
+// at this point; `documentLangFor` turns the registry key into a legal
+// BCP-47 tag (pt_BR → pt-BR).
+const bootLocale = resolveLocale();
+document.documentElement.lang = documentLangFor(bootLocale);
 
 const app = createPhlixApp({
     // i18n seam (config-time, @phlix/ui R6.5c): resolve the boot locale ONCE at
@@ -30,7 +41,7 @@ const app = createPhlixApp({
     // ui's mergeMessages lays OVER its English defaults. 'en' resolves to an
     // EMPTY override, so English rendering is byte-identical to omitting the
     // field entirely (see src/i18n/index.ts for the full law).
-    messages: messagesForLocale(resolveLocale()),
+    messages: messagesForLocale(bootLocale),
     // Top-bar nav. The shell replaces its default Browse/Settings links once a
     // `menu` is supplied, so they're restated here alongside the admin entry.
     // "Admin" is `requiresAdmin`, so the shell shows it only for an admin

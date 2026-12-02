@@ -16,7 +16,6 @@ use Phlix\Common\Fs\Mime;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Core\Application;
-use Phlix\Server\Http\Controllers\BookController;
 use Phlix\Server\Http\Controllers\TranscodeFileServer;
 use Phlix\Server\Http\ErrorPages;
 use Phlix\Media\Storage\ArtworkStorage;
@@ -1430,18 +1429,18 @@ final class HttpHandler
 
     private function dispatchBooks(Request $request, string $path): Response
     {
-        // phlix-server-http-001 (CRITICAL): the legacy `/books/{id}/cover` arm
-        // emitted raw controller bytes straight from the PAGE dispatcher — an
-        // anonymous GET that bypassed the auth/CSRF middleware chain gating
-        // the `/api/v1` spelling. The router already serves the gated API
-        // path, so the anonymous byte-dispatch arm is deleted (the plan-
-        // recorded default posture, not a mint-check): these paths now fall
-        // through to ErrorPages::notFound() below.
-        if (preg_match('#^/books/(?P<id>[^/]+)/download$#', $path, $m) === 1) {
-            /** @var BookController $api */
-            $api = $this->container->get(BookController::class);
-            return $api->downloadBook($request, ['id' => $m['id']]);
-        }
+        // phlix-server-http-001 (CRITICAL): the legacy `/books/{id}/cover`
+        // and `/books/{id}/download` arms emitted raw controller bytes
+        // straight from the PAGE dispatcher — anonymous GETs that bypassed
+        // the auth/CSRF middleware chain gating the `/api/v1` spellings. The
+        // download arm was the sharper hole: BookController::downloadBook's
+        // serve-time cap is documented to no-op without a userId, so an
+        // anonymous page hit collected the FULL EPUB/PDF/COMIC file bytes
+        // with no rating, schedule or expiry filtering at all. The router
+        // already serves the gated API paths (/api/v1/books/{id}/cover and
+        // /api/v1/books/{id}/download), so both anonymous byte-dispatch arms
+        // are deleted (the plan-recorded default posture, not a mint-check):
+        // these paths now fall through to ErrorPages::notFound() below.
         if (preg_match('#^/books/(?P<id>[^/]+)/read$#', $path, $m) === 1) {
             // Redirect to the Vue SPA reader page
             return $this->legacyRedirect($request, '/app/books/' . $m['id'] . '/read');

@@ -13,7 +13,6 @@ namespace Phlix\Tests\Unit\Server\Workerman;
 
 use Phlix\Auth\AuthManager;
 use Phlix\Server\Core\Application;
-use Phlix\Server\Http\Controllers\BookController;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestAuthenticator;
 use Phlix\Server\Http\Response;
@@ -23,34 +22,33 @@ use Psr\Container\ContainerInterface;
 use RuntimeException;
 
 /**
- * phlix-server-http-001 (CRITICAL): the page dispatcher used to serve three
- * raw byte-dispatch arms — `/books/{id}/cover` (BookController::getCover) and
+ * phlix-server-http-001 (CRITICAL): the page dispatcher used to serve four
+ * raw byte-dispatch arms — `/books/{id}/cover` and `/books/{id}/download`
+ * (BookController::getCover/downloadBook) plus
  * `/photo/photos/{id}/thumbnail` + `/photo/photos/{id}/full`
  * (PhotoController::getThumbnail/getFull) — for anonymous GETs that bypassed
- * the auth/CSRF chain gating the `/api/v1` spellings. The router already
- * serves the gated API paths, so the arms are DELETED (the plan-recorded
- * default posture): these paths now fall through to ErrorPages::notFound()
- * like every other unrouted page path.
+ * the auth/CSRF chain gating the `/api/v1` spellings. The download arm was
+ * the sharpest: its controller's serve-time cap no-ops without a userId, so
+ * an anonymous page hit collected the FULL book file bytes ungated. The
+ * router already serves the gated API paths, so all four arms are DELETED
+ * (the plan-recorded default posture): these paths now fall through to
+ * ErrorPages::notFound() like every other unrouted page path.
  *
- * The container mock THROWS on any get(): pre-fix, the three paths asked the
+ * The container mock THROWS on any get(): pre-fix, the four paths asked the
  * container for their controller and the pin convicts with a RuntimeException
  * (red at parent). Post-fix they 404 from the page dispatcher without ever
- * consulting it. The `/books/{id}/download` arm is outside part-1's deletion
- * enumeration (kept), so a survival guard pins it serves through
- * BookController::downloadBook exactly once.
+ * consulting it. The `/books/{id}/read` and `/photo/albums` SPA redirect
+ * arms legitimately survive the deletion and are pinned below.
  */
 final class HttpHandlerAnonPageDispatchPinTest extends TestCase
 {
-    private function makeHandler(?BookController $book = null): HttpHandler
+    private function makeHandler(): HttpHandler
     {
         $container = $this->createMock(ContainerInterface::class);
         $container->method('get')
             ->willReturnCallback(
                 /** @param class-string $id */
-                static function (string $id) use ($book): object {
-                    if ($book !== null && $id === BookController::class) {
-                        return $book;
-                    }
+                static function (string $id): object {
                     throw new RuntimeException('unexpected container get: ' . $id);
                 }
             );
@@ -64,14 +62,14 @@ final class HttpHandlerAnonPageDispatchPinTest extends TestCase
         );
     }
 
-    private function dispatchPath(string $path, ?BookController $book = null): Response
+    private function dispatchPath(string $path): Response
     {
         $request = new Request();
         $request->path = $path;
         $request->query = [];
 
         $m = new \ReflectionMethod(HttpHandler::class, 'dispatch');
-        $result = $m->invoke($this->makeHandler($book), $request);
+        $result = $m->invoke($this->makeHandler(), $request);
         self::assertInstanceOf(Response::class, $result);
 
         return $result;
@@ -103,25 +101,17 @@ final class HttpHandlerAnonPageDispatchPinTest extends TestCase
         self::assertStringContainsString('Page not found', $response->body);
     }
 
-    public function testBookDownloadArmStillServesThroughTheController(): void
+    public function testBookDownloadPath404sFromThePageDispatcher(): void
     {
-        // Over-deletion guard: the download arm stayed (outside part-1's
-        // enumerated cover/thumbnail/full set) and still routes once through
-        // BookController::downloadBook with the id parameter.
-        $sentinel = (new Response())->status(206);
+        // Pre-fix the same dispatch asked the container for BookController
+        // and streamed the FULL book file to the anonymous caller (the
+        // controller's serve-time cap no-ops without a userId) — the
+        // throwing mock above convicts that leg (red at parent). The gated
+        // /api/v1/books/{id}/download route remains the served surface.
+        $response = $this->dispatchPath('/books/42/download');
 
-        $book = $this->createMock(BookController::class);
-        $book->expects(self::once())
-            ->method('downloadBook')
-            ->with(
-                self::anything(),
-                self::callback(static fn(array $params): bool => $params === ['id' => '42'])
-            )
-            ->willReturn($sentinel);
-
-        $response = $this->dispatchPath('/books/42/download', $book);
-
-        self::assertSame(spl_object_id($sentinel), spl_object_id($response));
+        self::assertSame(404, $response->statusCode);
+        self::assertStringContainsString('Page not found', $response->body);
     }
 
     public function testBookReadRedirectArmSurvives(): void

@@ -250,6 +250,7 @@ final class HttpHandlerMetricsRecordingTest extends TestCase
         } finally {
             LoggerFactory::reset();
             @unlink($logFile);
+            @unlink(dirname($logFile) . '/logger.php');
             @rmdir(dirname($logFile));
         }
 

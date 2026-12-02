@@ -2251,6 +2251,7 @@ class TranscodeManagerTest extends TestCase
             'segment_params',   // ensureSegment() legacy single-variant encode params
             'subtitle_tracks',  // decodeSubtitleTracks()
             'variants',         // getJobVariants() / ensureSegment() ladder
+            'media_item_id',    // getJobMediaItemId() — parental over-cap gate (S-server-http-18)
         ];
         foreach ($required as $col) {
             $this->assertContains($col, $selected, "getJobRow() must SELECT `{$col}` — a caller reads it");

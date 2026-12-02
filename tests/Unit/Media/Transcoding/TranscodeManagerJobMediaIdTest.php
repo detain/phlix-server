@@ -38,7 +38,11 @@ class TranscodeManagerJobMediaIdTest extends TestCase
         $db->method('query')->willReturnCallback(
             function (string $sql, ?array $params = null) use (&$captured): array {
                 $captured[] = [$sql, $params ?? []];
-                if (str_contains($sql, 'SELECT media_item_id FROM transcode_jobs WHERE id = ?')) {
+                // S-server-http-18: the resolver rides the memoized job-row cache,
+                // so the SQL is the narrowed getJobRow() select — which now carries
+                // media_item_id among its columns (pinned required in
+                // TranscodeManagerTest::testNarrowedJobRowColumnsCoverEveryColumnCallersRead).
+                if (str_contains($sql, 'FROM transcode_jobs WHERE id = ?')) {
                     return [['media_item_id' => 'media-42']];
                 }
                 return [];

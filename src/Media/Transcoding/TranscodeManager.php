@@ -521,9 +521,16 @@ class TranscodeManager
      * Columns {@see getJobRow()} selects — the exact set its callers read. Narrowed
      * from `SELECT *` so the per-segment hot path never fetches the wide row under the
      * serialized DB mutex on a cache miss.
+     *
+     * S-server-http-18 (phlix-server-http-036): `media_item_id` joins the list so the
+     * parental over-cap re-check ({@see getJobMediaItemId()}) rides the same
+     * {@see jobRowEntry()} LRU instead of issuing its own uncached SELECT. The column
+     * never changes after job creation, so it cannot go stale through the epoch guard —
+     * status-write invalidations stay conservative (they only cost a refetch).
      */
     private const JOB_ROW_COLUMNS =
-        'id, status, input_path, hls_dir, duration_seconds, segment_seconds, segment_params, subtitle_tracks, variants';
+        'id, status, input_path, hls_dir, duration_seconds, segment_seconds, '
+        . 'segment_params, subtitle_tracks, variants, media_item_id';
 
     /**
      * Profile resolution caps used to decide downscaling for HLS jobs.
@@ -6188,8 +6195,11 @@ class TranscodeManager
      * to re-check a job's effective content rating at status/serve time — so a
      * capped profile that somehow presents a signed HLS/DASH URL for an over-cap
      * job (leaked/replayed token) is still denied, not just at the minting
-     * endpoints. The lookup is a single parameterized `SELECT`; the job row's
-     * media_item_id never changes after creation, so no caching subtlety applies.
+     * endpoints. The lookup rides {@see jobRowEntry()}'s memoized job-row cache —
+     * the narrowed select carries the immutable `media_item_id` column
+     * (S-server-http-18), so a capped profile streaming N segments of one job
+     * pays exactly one SELECT instead of one per segment, and the epoch guard
+     * covers it like every other cached column.
      *
      * @param string $jobId Transcode job id.
      *
@@ -6202,12 +6212,8 @@ class TranscodeManager
             return null;
         }
 
-        $result = $this->db->query(
-            "SELECT media_item_id FROM transcode_jobs WHERE id = ?",
-            [$jobId]
-        );
-        $rows = RowMap::listFromMixed($result);
-        $mediaId = $rows[0]['media_item_id'] ?? null;
+        $row = $this->getJobRow($jobId);
+        $mediaId = $row['media_item_id'] ?? null;
 
         return is_string($mediaId) && $mediaId !== '' ? $mediaId : null;
     }

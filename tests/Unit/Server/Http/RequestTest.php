@@ -46,6 +46,67 @@ class RequestTest extends TestCase
         $this->assertNull($request->getHeader('X-Custom-Header'));
     }
 
+    /**
+     * S-server-http-18 (phlix-server-http-029): the new O(1) keyed dig must return
+     * EXACTLY what the legacy strcasecmp-scan + $_SERVER-fallback body returned, for
+     * every header-array shape the parsers can produce and every name spelling in
+     * play. The reference closure below is a verbatim copy of the pre-dig getHeader()
+     * body; the property arm-pairs it against the live method over the cross product
+     * of shapes x names x $_SERVER fallback arms. Any dig/scan divergence fails
+     * naming the exact triple. The one shape where dig and scan would legitimately
+     * diverge — a non-canonical mixed-case key ordered before its canonical twin —
+     * is unreachable through the parsers and is documented as a boundary in
+     * Request::getHeader() rather than asserted here.
+     */
+    public function testGetHeaderDirectDigIsEquivalentToTheLegacyScanForEveryShape(): void
+    {
+        /** @param array<array-key, mixed> $headers */
+        $reference = static function (array $headers, string $name): ?string {
+            foreach ($headers as $key => $value) {
+                if (strcasecmp((string) $key, $name) === 0) {
+                    return $value;
+                }
+            }
+            $key = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
+            $value = $_SERVER[$key] ?? null;
+            return is_string($value) ? $value : null;
+        };
+
+        $shapes = [
+            // The parser-normalized form both production constructors emit.
+            'canonical upper' => ['IF-NONE-MATCH' => 'etag-7', 'CONTENT-TYPE' => 'text/plain'],
+            'single lower spelling' => ['if-none-match' => 'etag-7'],
+            'single exact spelling' => ['If-None-Match' => 'etag-7'],
+            // Two case-insensitively equal spellings, both canonical candidates:
+            // only the insertion-ordered scan is authoritative — the dig must
+            // abstain and fall through.
+            'ambiguous duplicate' => ['IF-NONE-MATCH' => 'first', 'if-none-match' => 'second'],
+            'unrelated keys' => ['AUTHORIZATION' => 'Bearer t'],
+            'empty' => [],
+        ];
+        $names = ['If-None-Match', 'IF-NONE-MATCH', 'if-none-match', 'Content-Type', 'X-Missing', 'Authorization', 'X-Custom-Header'];
+        $serverArms = ['no server fallback' => [], 'server fallback armed' => ['HTTP_X_CUSTOM_HEADER' => 'server-value']];
+
+        foreach ($serverArms as $serverLabel => $serverValues) {
+            unset($_SERVER['HTTP_X_CUSTOM_HEADER']);
+            foreach ($serverValues as $k => $v) {
+                $_SERVER[$k] = $v;
+            }
+            foreach ($shapes as $label => $headers) {
+                foreach ($names as $name) {
+                    $request = new Request();
+                    $request->headers = $headers;
+                    $this->assertSame(
+                        $reference($headers, $name),
+                        $request->getHeader($name),
+                        "dig/scan divergence: [{$serverLabel}] shape '{$label}', name '{$name}'"
+                    );
+                }
+            }
+        }
+        unset($_SERVER['HTTP_X_CUSTOM_HEADER']);
+    }
+
     public function testIsMethods(): void
     {
         $_SERVER['REQUEST_METHOD'] = 'POST';

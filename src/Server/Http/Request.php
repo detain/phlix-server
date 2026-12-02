@@ -492,11 +492,46 @@ class Request
      * Searches headers case-insensitively, first checking the
      * parsed headers array, then falling back to $_SERVER.
      *
+     * S-server-http-18 (phlix-server-http-029): the parsed-array lookup leads with
+     * an O(1) keyed dig over the header name's canonical spellings; the strcasecmp
+     * scan stays verbatim underneath as the authority for everything the dig cannot
+     * disambiguate. Both production header sources uppercase every key BEFORE
+     * assignment (`IF-NONE-MATCH`), so arrays they build hit the dig with exactly
+     * one candidate — and a single case-insensitively-matching key is what the scan
+     * would have returned anyway (parser assignment folds duplicate spellings into
+     * one key, so those arrays cannot even carry a collision). Zero or several dig
+     * candidates (plain misses, hand-built arrays carrying two colliding spellings
+     * among the candidates) keep the insertion-ordered scan's answer. Documented
+     * boundary: a hand-built array carrying BOTH a canonical and a non-canonical
+     * spelling of one header (e.g. `If-None-Match` and `IF-NONE-MATCH` together)
+     * registers only the canonical one in the dig — no parser can produce that
+     * shape and no estate caller hand-builds it.
+     *
      * @param string $name The header name to retrieve
      * @return string|null The header value, or null if not found
      */
     public function getHeader(string $name): ?string
     {
+        // O(1) dig: short-circuit only when exactly one canonical spelling of the
+        // name is present. array_unique keeps the probe cheap when the spellings
+        // collapse (an already-canonical $name).
+        $dig = null;
+        foreach (array_unique([$name, strtoupper($name), strtolower($name)]) as $spelling) {
+            if (!array_key_exists($spelling, $this->headers)) {
+                continue;
+            }
+            if ($dig !== null) {
+                // Two spellings coexist — only the insertion-ordered scan is
+                // authoritative for which value wins.
+                $dig = null;
+                break;
+            }
+            $dig = $spelling;
+        }
+        if ($dig !== null) {
+            return $this->headers[$dig];
+        }
+
         // Case-insensitive lookup in parsed headers
         foreach ($this->headers as $key => $value) {
             if (strcasecmp($key, $name) === 0) {

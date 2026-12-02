@@ -1590,7 +1590,10 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (S-server-stream-14) landed FfmpegRunnerBoundedCaptureTest.php mid-flight; the
     // rebased tree measured this from red, reads/writes legs stayed green (those six
     // commits carry no net Request-root delta).
-    private const EXPECTED_PHP_FILES = 2252;
+    // S-server-http-18 (2026-12-02) +1 2252->2253: TranscodeManagerCappedProfileMemoTest.php
+    // (new conviction test for the job-row memo). Reads/writes legs rotated from the
+    // same measured run; attribution lives on those entries.
+    private const EXPECTED_PHP_FILES = 2253;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1771,7 +1774,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // at the baseline — same drift class named on the files leg — and this step
     // adds +2: BackupController's two queued doors each read $request->userId.
     // Undeclared/dynamic posture legs passed unmodified in the confirming run.
-    private const EXPECTED_DECLARED_READS = 525;
+    // S-server-http-18 (2026-12-02) +2 525->527: measured from the phpunit red
+    // (527), not predicted. Request::getHeader()'s new O(1) dig reads $this->headers
+    // twice more — the array_key_exists probe inside the candidate loop and the
+    // keyed-dig return — while the legacy insertion-ordered scan read stays verbatim.
+    // Whole delta is this step's own; posture legs passed unmodified.
+    private const EXPECTED_DECLARED_READS = 527;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2193,7 +2201,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // helper assigns five declared members (method/path/userId/body/query), the
     // same seed idiom this staircase has carried since its first re-pin.
     // Both posture zeros re-verified untouched in the confirming green run.
-    private const EXPECTED_DECLARED_WRITES = 1406;
+    // S-server-http-18 (2026-12-02) +1 1406->1407: measured from the phpunit red
+    // (1407), not predicted. RequestTest's new dig-equivalence property seeds
+    // $request->headers directly (a declared member), the same fixture-seed idiom
+    // this staircase has carried since its first re-pin. Posture zeros untouched.
+    private const EXPECTED_DECLARED_WRITES = 1407;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

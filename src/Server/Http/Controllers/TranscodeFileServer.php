@@ -158,7 +158,11 @@ trait TranscodeFileServer
         // in-progress playlist could receive a 304 for the same second in which
         // ENDLIST was appended and keep the unfinished copy. A finished playlist
         // is validated by its ETag alone, which covers size and inode as well.
-        $ifNoneMatchPresent = $request->getHeader('If-None-Match') !== null;
+        // S-server-http-18 (phlix-server-http-029): the conditional header is read
+        // ONCE here and reused by both arms below — the old shape paid a second
+        // full getHeader() lookup for the exact same value.
+        $ifNoneMatch = $request->getHeader('If-None-Match');
+        $ifNoneMatchPresent = $ifNoneMatch !== null;
         $isPlaylist = strtolower(pathinfo($file, PATHINFO_EXTENSION)) === 'm3u8';
         if ($cacheControl !== 'no-cache' && !$isPlaylist && $lastModified !== null && !$ifNoneMatchPresent) {
             $ims = $request->getHeader('If-Modified-Since');
@@ -175,7 +179,7 @@ trait TranscodeFileServer
 
         // ETag revalidation for a finished VOD playlist (#13c): a matching
         // If-None-Match answers 304 without re-sending the playlist.
-        if ($etag !== null && self::ifNoneMatchMatches($request->getHeader('If-None-Match'), $etag)) {
+        if ($etag !== null && self::ifNoneMatchMatches($ifNoneMatch, $etag)) {
             return self::withValidator(
                 (new Response())
                     ->status(304)
@@ -448,6 +452,10 @@ trait TranscodeFileServer
             return false;
         }
 
+        // S-server-http-18 (phlix-server-http-036): this runs per requested segment, so
+        // the job→media lookup must not hammer the DB. getJobMediaItemId() now rides the
+        // manager's memoized job-row cache (the narrow select gained media_item_id):
+        // the first decision for a job pays one SELECT, every later one is a cache hit.
         $mediaId = $transcodeManager->getJobMediaItemId($jobId);
         if ($mediaId === null) {
             return false;

@@ -11,6 +11,10 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Library;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Logger\StructuredLogger;
+
 /**
  * AudioScanner discovers and indexes audio files and harvests ID3/MP4 tags.
  *
@@ -36,6 +40,33 @@ class AudioScanner extends MediaScanner
         'opus' => ['opus'],
         'wav' => ['wav'],
         'wma' => ['wma'],
+    ];
+
+    /**
+     * Ceiling for a single MP4 tag payload in bytes.
+     *
+     * A 'data' atom's declared length is attacker-influenced; every payload
+     * read is clamped to this bound (the same 64 KiB clamp idiom as
+     * AudiobookScanner::CHUNK_SIZE) so an oversized declaration can never
+     * drive an unbounded allocation.
+     */
+    private const MP4_MAX_TAG_BYTES = 65536;
+
+    /** @var list<string> Atom types the bounded descent records offsets for */
+    private const MP4_MAP_TYPES = ['moov', 'udta', 'meta', 'ilst', 'mvhd', 'trak'];
+
+    /**
+     * @var list<string> iTunes-style metadata item types: every MP4 atom type
+     *                   is exactly 4 bytes — the copyright-prefixed codes
+     *                   carry the real 0xA9 byte (nam/ART/alb/day/gen/trk/
+     *                   wrt/cmt) and aART/disk are plain. The old list used
+     *                   single-quoted '\xA9' four-char literals plus bogus
+     *                   5-byte '\xA9trkn'/'\xA9disk'/'\xA9aART' names, so no
+     *                   item ever matched and the harvest was blind.
+     */
+    private const MP4_TAG_TYPES = [
+        "\xA9nam", "\xA9ART", "\xA9alb", "aART", "\xA9day",
+        "\xA9gen", "\xA9trk", "disk", "\xA9wrt", "\xA9cmt",
     ];
 
     /**
@@ -1019,7 +1050,10 @@ class AudioScanner extends MediaScanner
     /**
      * Harvests tags from an M4A/AAC file (MP4 container).
      *
-     * Reads the 'moov' atom and parses 'ilst' items.
+     * Descends the 'moov' > 'udta' > 'meta' > 'ilst' atom tree with bounded,
+     * start-anchored box walks, parses 'ilst' items, and reads duration from
+     * the 'mvhd' box (the old dangling fopen in the mvhd branch discarded its
+     * handle without ever parsing anything).
      *
      * @param string $path Path to the M4A file
      * @return array<string, mixed> Parsed tag data
@@ -1037,23 +1071,27 @@ class AudioScanner extends MediaScanner
             // Find moov atom
             $atomMap = $this->findMp4Atoms($handle);
 
+            $fileSize = filesize($path);
+            if ($fileSize === false) {
+                return $tags;
+            }
+
             if (isset($atomMap['moov'])) {
                 fseek($handle, $atomMap['moov']);
 
                 // Parse moov atom
-                $fileSize = filesize($path);
-                if ($fileSize !== false) {
-                    $tags = $this->parseMoovAtom($handle, $fileSize);
+                $tags = $this->parseMoovAtom($handle, $fileSize);
+            }
+
+            // Get duration from mvhd atom (inside moov, reached by descent)
+            if (isset($atomMap['mvhd'])) {
+                $duration = $this->parseMp4Duration($handle, $atomMap['mvhd'], $fileSize);
+                if ($duration !== null) {
+                    $tags['duration_secs'] = $duration;
                 }
             }
         } finally {
             fclose($handle);
-        }
-
-        // Get duration from mvhd atom
-        if (isset($atomMap['mvhd'])) {
-            fopen($path, 'rb');
-            // mvhd parsing would give us exact duration
         }
 
         return $tags;
@@ -1061,6 +1099,12 @@ class AudioScanner extends MediaScanner
 
     /**
      * Finds MP4 atoms by scanning the file.
+     *
+     * Walks top-level boxes and descends into 'moov' (then 'udta'/'meta'/
+     * 'ilst') so that 'mvhd' and the item atoms are actually reachable - the
+     * old flat top-level scan could never record them, and a 64-bit box
+     * (size==1) fell into the sub-header-size bail, silently blinding the
+     * whole walk. Malformed headers now log instead of vanishing.
      *
      * @param resource $handle File handle
      * @return array<string, int> Map of atom names to offsets
@@ -1078,39 +1122,146 @@ class AudioScanner extends MediaScanner
             return $atoms;
         }
 
-        fseek($handle, 0);
-
-        while (ftell($handle) < $fileSize - 8) {
-            $header = fread($handle, 8);
-            if ($header === false || strlen($header) < 8) {
-                break;
-            }
-
-            $size = unpack('N', substr($header, 0, 4))[1] ?? 0;
-            $type = substr($header, 4, 4);
-
-            if ($size === 0) {
-                $size = $fileSize - ftell($handle) + 8;
-            }
-
-            if ($size < 8) {
-                break;
-            }
-
-            $offset = ftell($handle) - 8;
-
-            if (in_array($type, ['moov', 'udta', 'meta', 'ilst', 'mvhd', 'trak'])) {
-                $atoms[$type] = $offset;
-            }
-
-            fseek($handle, $offset + $size);
-        }
+        $this->descendMp4Atoms($handle, 0, $fileSize, 0, $atoms);
 
         return $atoms;
     }
 
     /**
+     * Walks one level of the MP4 atom tree, recording metadata offsets.
+     *
+     * Every seek is anchored to the box start (never to a drifted ftell()
+     * after a child parse), and every boundary is clamped to the enclosing
+     * container, so a corrupted length cannot skip past or beyond its parent.
+     *
+     * @param resource $handle File handle
+     * @param int $childStart Offset of the first child box at this level
+     * @param int $endPos Exclusive end boundary of the enclosing container
+     * @param int $depth Descent depth (0 = top level)
+     * @param array<string, int> $atoms Collected atom offsets (by reference)
+     */
+    private function descendMp4Atoms($handle, int $childStart, int $endPos, int $depth, array &$atoms): void
+    {
+        if (fseek($handle, $childStart) !== 0) {
+            return;
+        }
+
+        while (true) {
+            $box = $this->readMp4Box($handle, $endPos);
+            if ($box === null) {
+                return;
+            }
+
+            if (in_array($box['type'], self::MP4_MAP_TYPES, true)) {
+                $atoms[$box['type']] = $box['start'];
+            }
+
+            if ($depth === 0 && $box['type'] === 'moov') {
+                $this->descendMp4Atoms($handle, $box['start'] + 8, $box['end'], $depth + 1, $atoms);
+            } elseif ($depth === 1 && ($box['type'] === 'udta' || $box['type'] === 'ilst')) {
+                $this->descendMp4Atoms($handle, $box['start'] + 8, $box['end'], $depth + 1, $atoms);
+            } elseif ($depth === 1 && $box['type'] === 'meta') {
+                // 'meta' is a full box: its children start past version/flags.
+                $this->descendMp4Atoms($handle, $box['start'] + 12, $box['end'], $depth + 1, $atoms);
+            }
+
+            if (fseek($handle, $box['end']) !== 0 || ftell($handle) <= $box['start']) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Reads the next MP4 box header at the current stream position.
+     *
+     * Honors both special size forms: size 0 means "extends to the end of
+     * the enclosing box" and size 1 means the real 64-bit length follows in
+     * an 8-byte largesize field (consumed exactly once). Any header smaller
+     * than its own footprint, larger than the space remaining in the parent,
+     * or otherwise nonsensical logs a warning and stops the walk - callers
+     * never read past an atom boundary and never allocate from an
+     * unvalidated length.
+     *
+     * @param resource $handle File handle positioned at the box header
+     * @param int $endPos Exclusive end boundary of the enclosing container
+     * @return array{start: int, end: int, type: string}|null
+     */
+    private function readMp4Box($handle, int $endPos): ?array
+    {
+        $start = ftell($handle);
+        if ($start === false || $endPos - $start < 8) {
+            return null;
+        }
+
+        $header = fread($handle, 8);
+        if ($header === false || strlen($header) < 8) {
+            return null;
+        }
+
+        $size = $this->unpackUint32($header, 0);
+        $type = substr($header, 4, 4);
+        $remaining = $endPos - $start;
+
+        if ($size === 1) {
+            $wide = fread($handle, 8);
+            if ($wide === false || strlen($wide) < 8) {
+                $this->logMalformedMp4Box($type, $start, 1);
+                return null;
+            }
+
+            $size = unpack('J', $wide)[1] ?? 0;
+            if ($size < 16 || $size > $remaining) {
+                $this->logMalformedMp4Box($type, $start, $size);
+                return null;
+            }
+        } elseif ($size === 0) {
+            $size = $remaining;
+        } elseif ($size < 8 || $size > $remaining) {
+            $this->logMalformedMp4Box($type, $start, $size);
+            return null;
+        }
+
+        return ['start' => $start, 'end' => $start + $size, 'type' => $type];
+    }
+
+    /**
+     * Records a malformed MP4 box so a corrupted container is visible in the
+     * log instead of silently truncating the tag walk.
+     *
+     * @param string $type Declared atom type
+     * @param int $offset Box start offset
+     * @param int $declaredSize Nonsensical declared length
+     */
+    private function logMalformedMp4Box(string $type, int $offset, int $declaredSize): void
+    {
+        $this->mp4Logger()->warning('Malformed MP4 atom header', [
+            'atom' => $type,
+            'offset' => $offset,
+            'declared_size' => $declaredSize,
+        ]);
+    }
+
+    /**
+     * The shared MEDIA-channel logger for MP4 parse warnings.
+     *
+     * `LoggerFactory::get()` returns one cached instance per channel, so
+     * calling this from the walk loop is cheap.
+     *
+     * @return StructuredLogger
+     */
+    private function mp4Logger(): StructuredLogger
+    {
+        return LoggerFactory::get(LogChannels::MEDIA);
+    }
+
+    /**
      * Parses the moov atom for metadata.
+     *
+     * The handle is expected to be positioned at the moov header. Children
+     * of the udta/meta/ilst chain are walked with start-anchored, boundary-
+     * clamped reads; the old loop bounded itself by `startPos + 0xFFFFFFFF`
+     * and treated plain 'udta' as a full box, skipping 4 phantom bytes off
+     * its first child's header and breaking the walk.
      *
      * @param resource $handle File handle
      * @param int $fileSize Total file size
@@ -1119,183 +1270,269 @@ class AudioScanner extends MediaScanner
     private function parseMoovAtom($handle, int $fileSize): array
     {
         $tags = [];
-        $startPos = ftell($handle);
 
-        while (ftell($handle) < $startPos + 0xFFFFFFFF && ftell($handle) < $fileSize - 8) {
-            $header = fread($handle, 8);
-            if ($header === false || strlen($header) < 8) {
-                break;
-            }
-
-            $size = unpack('N', substr($header, 0, 4))[1] ?? 0;
-            $type = substr($header, 4, 4);
-
-            if ($size === 0) {
-                $size = $fileSize - ftell($handle) + 8;
-            }
-
-            if ($size < 8) {
-                break;
-            }
-
-            if ($type === 'udta' || $type === 'meta') {
-                // Parse user data or metadata
-                $atomEnd = ftell($handle) - 8 + $size;
-                $this->parseMetaAtom($handle, $atomEnd, $tags);
-            } elseif ($type === 'ilst') {
-                $this->parseIlstAtom($handle, $tags);
-            }
-
-            fseek($handle, ftell($handle) - 8 + $size);
+        $moov = $this->readMp4Box($handle, $fileSize);
+        if ($moov === null) {
+            return $tags;
         }
 
-        return $tags;
+        fseek($handle, $moov['start'] + 8);
+        while (true) {
+            $container = $this->readMp4Box($handle, $moov['end']);
+            if ($container === null) {
+                return $tags;
+            }
+
+            if ($container['type'] === 'udta' || $container['type'] === 'ilst') {
+                $this->parseMp4Container($handle, $container['start'] + 8, $container['end'], $tags);
+            } elseif ($container['type'] === 'meta') {
+                // 'meta' is a full box: its children start past version/flags.
+                $this->parseMp4Container($handle, $container['start'] + 12, $container['end'], $tags);
+            }
+
+            if (fseek($handle, $container['end']) !== 0 || ftell($handle) <= $container['start']) {
+                return $tags;
+            }
+        }
     }
 
     /**
-     * Parses the meta atom for metadata.
+     * Walks one metadata container level (udta/meta below moov) for ilst.
+     *
+     * Nesting shrinks the bound strictly (every box costs at least its own
+     * 8-byte header), so recursion terminates on any input.
      *
      * @param resource $handle File handle
-     * @param int $endPos End position of meta atom
-     * @param array<string, mixed> $tags Current tags array
-     * @return void
+     * @param int $childStart Offset of the first child box
+     * @param int $endPos Exclusive end boundary of the container
+     * @param array<string, mixed> $tags Collected tags (by reference)
      */
-    private function parseMetaAtom($handle, int $endPos, array &$tags): void
+    private function parseMp4Container($handle, int $childStart, int $endPos, array &$tags): void
     {
-        // Skip 4 bytes after 'meta' (version/flags)
-        fread($handle, 4);
+        if (fseek($handle, $childStart) !== 0) {
+            return;
+        }
 
-        while (ftell($handle) < $endPos - 8) {
-            $header = fread($handle, 8);
-            if ($header === false || strlen($header) < 8) {
-                break;
+        while (true) {
+            $box = $this->readMp4Box($handle, $endPos);
+            if ($box === null) {
+                return;
             }
 
-            $size = unpack('N', substr($header, 0, 4))[1] ?? 0;
-            $type = substr($header, 4, 4);
-
-            if ($size === 0) {
-                $size = $endPos - ftell($handle) + 8;
+            if ($box['type'] === 'ilst') {
+                $this->parseIlstAtom($handle, $box['start'], $box['end'], $tags);
+            } elseif ($box['type'] === 'udta' || $box['type'] === 'meta') {
+                $nestedStart = $box['type'] === 'meta' ? $box['start'] + 12 : $box['start'] + 8;
+                $this->parseMp4Container($handle, $nestedStart, $box['end'], $tags);
             }
 
-            if ($size < 8) {
-                break;
+            if (fseek($handle, $box['end']) !== 0 || ftell($handle) <= $box['start']) {
+                return;
             }
-
-            if ($type === 'ilst') {
-                $this->parseIlstAtom($handle, $tags);
-            }
-
-            fseek($handle, ftell($handle) - 8 + $size);
         }
     }
 
     /**
      * Parses the ilst (item list) atom.
      *
+     * Bounded to the ilst box itself: the old walk ran to EOF with a drifted
+     * file pointer, and its item list used single-quoted '\xA9' literals -
+     * four characters that can never match the real 0xA9 byte in an atom
+     * type, so every known item was silently skipped.
+     *
      * @param resource $handle File handle
+     * @param int $ilstStart Offset of the ilst box header
+     * @param int $ilstEnd Exclusive end boundary of the ilst box
      * @param array<string, mixed> $tags Current tags array
-     * @return void
      */
-    private function parseIlstAtom($handle, array &$tags): void
+    private function parseIlstAtom($handle, int $ilstStart, int $ilstEnd, array &$tags): void
     {
-        while (!feof($handle)) {
-            $header = fread($handle, 8);
-            if ($header === false || strlen($header) < 8) {
-                break;
+        if (fseek($handle, $ilstStart + 8) !== 0) {
+            return;
+        }
+
+        while (true) {
+            $box = $this->readMp4Box($handle, $ilstEnd);
+            if ($box === null) {
+                return;
             }
 
-            $size = unpack('N', substr($header, 0, 4))[1] ?? 0;
-            $type = substr($header, 4, 4);
-
-            if ($size === 0 || $size < 8) {
-                break;
+            if (in_array($box['type'], self::MP4_TAG_TYPES, true)) {
+                $this->parseMp4Item($handle, $box['end'], $box['type'], $tags);
             }
 
-            // Check if it's a known mean/iles pair
-            if (
-                in_array($type, ['\xA9' . 'nam', '\xA9' . 'ART', '\xA9' . 'alb', '\xA9' . 'aART',
-                '\xA9' . 'day', '\xA9' . 'gen', '\xA9' . 'trkn', '\xA9' . 'disk',
-                '\xA9' . 'wrt', '\xA9' . 'cmt'])
-            ) {
-                $this->parseMp4Item($handle, $type, $tags);
+            if (fseek($handle, $box['end']) !== 0 || ftell($handle) <= $box['start']) {
+                return;
             }
-
-            fseek($handle, ftell($handle) - 8 + $size);
         }
     }
 
     /**
      * Parses an individual MP4 metadata item.
      *
-     * @param resource $handle File handle
+     * Reads the 'data' child within the item's own boundary: the value
+     * begins after the data box header (8), version/flags (4) and locale (4)
+     * - 16 bytes from the data box start. The old code skipped only 4 of the
+     * 8 prefix bytes, then subtracted the 8-byte header once from an already
+     * half-consumed size, so the payload started four bytes late and could
+     * overrun the atom. Reads here are clamped to MP4_MAX_TAG_BYTES, so an
+     * over-large declaration never drives an unbounded allocation.
+     *
+     * @param resource $handle File handle positioned at the item's first child
+     * @param int $itemEnd Exclusive end boundary of the item box
      * @param string $type Atom type
      * @param array<string, mixed> $tags Current tags array
-     * @return void
      */
-    private function parseMp4Item($handle, string $type, array &$tags): void
+    private function parseMp4Item($handle, int $itemEnd, string $type, array &$tags): void
     {
-        // Read data atom header
-        $dataHeader = fread($handle, 8);
-        if ($dataHeader === false || strlen($dataHeader) < 8) {
-            return;
+        while (true) {
+            $box = $this->readMp4Box($handle, $itemEnd);
+            if ($box === null) {
+                return;
+            }
+
+            if ($box['type'] === 'data') {
+                $payloadStart = $box['start'] + 16;
+                if ($box['end'] >= $payloadStart) {
+                    $length = min($box['end'] - $payloadStart, self::MP4_MAX_TAG_BYTES);
+                    if (fseek($handle, $payloadStart) === 0 && $length > 0) {
+                        $value = fread($handle, $length);
+                        if (is_string($value) && $value !== '') {
+                            $this->mapMp4ItemValue($type, $value, $tags);
+                        }
+                    }
+                }
+
+                return;
+            }
+
+            // 'mean'/'name' qualifier children precede the data box.
+            if (fseek($handle, $box['end']) !== 0 || ftell($handle) <= $box['start']) {
+                return;
+            }
         }
+    }
 
-        $dataSize = $this->unpackUint32($dataHeader, 0);
-
-        // Skip locale (4 bytes) at start of data
-        fread($handle, 4);
-        $dataSize -= 8;
-
-        if ($dataSize <= 0) {
-            return;
-        }
-
-        $value = fread($handle, $dataSize);
-        if ($value === false) {
-            return;
-        }
-
-        // Map to our tags
+    /**
+     * Maps a decoded item payload onto the tag keys.
+     *
+     * Numeric iTunes trkn/disk payloads are 8 bytes: 2 padding, 2 value,
+     * 2 total, 2 padding - the number lives at offset 2, not offset 0.
+     *
+     * @param string $type Atom type (real 0xA9 byte prefix)
+     * @param string $value Raw payload (header and locale prefix removed)
+     * @param array<string, mixed> $tags Current tags array
+     */
+    private function mapMp4ItemValue(string $type, string $value, array &$tags): void
+    {
         switch ($type) {
-            case '\xA9' . 'nam':
+            case "\xA9" . 'nam':
                 $tags['title'] = trim($value);
                 break;
-            case '\xA9' . 'ART':
+            case "\xA9" . 'ART':
                 $tags['artist'] = trim($value);
                 break;
-            case '\xA9' . 'alb':
+            case "\xA9" . 'alb':
                 $tags['album'] = trim($value);
                 break;
-            case '\xA9' . 'aART':
+            case 'aART':
                 $tags['album_artist'] = trim($value);
                 break;
-            case '\xA9' . 'day':
+            case "\xA9" . 'day':
                 $tags['year'] = trim($value);
                 break;
-            case '\xA9' . 'gen':
+            case "\xA9" . 'gen':
                 $tags['genre'] = [trim($value)];
                 break;
-            case '\xA9' . 'wrt':
+            case "\xA9" . 'wrt':
                 $tags['composer'] = trim($value);
                 break;
-            case '\xA9' . 'cmt':
+            case "\xA9" . 'cmt':
                 $tags['comment'] = trim($value);
                 break;
-            case '\xA9' . 'trkn':
-                // Track number is stored as big-endian short
+            case "\xA9" . 'trk':
                 if (strlen($value) >= 4) {
-                    $trackNum = unpack('n', substr($value, 0, 2))[1] ?? 0;
-                    $tags['track_number'] = $trackNum;
+                    $trackNum = unpack('n', substr($value, 2, 2))[1] ?? 0;
+                    if ($trackNum > 0) {
+                        $tags['track_number'] = $trackNum;
+                    }
                 }
                 break;
-            case '\xA9' . 'disk':
-                if (strlen($value) >= 2) {
-                    $discNum = unpack('n', substr($value, 0, 2))[1] ?? 0;
-                    $tags['disc_number'] = $discNum;
+            case 'disk':
+                if (strlen($value) >= 4) {
+                    $discNum = unpack('n', substr($value, 2, 2))[1] ?? 0;
+                    if ($discNum > 0) {
+                        $tags['disc_number'] = $discNum;
+                    }
                 }
                 break;
         }
+    }
+
+    /**
+     * Extracts the play duration (seconds) from an mvhd box.
+     *
+     * Version 0 stores 32-bit timescale/duration at payload offsets 12/16;
+     * version 1 stores 64-bit creation/modification times, a 32-bit
+     * timescale at offset 20 and a 64-bit duration at 24. The read is
+     * bounded by the box's declared end. Replaces the dead fopen branch the
+     * old code ran after the real handle was already closed.
+     *
+     * @param resource $handle File handle
+     * @param int $mvhdStart Offset of the mvhd box header
+     * @param int $fileSize Total file size
+     * @return float|null Duration in seconds, or null when unavailable
+     */
+    private function parseMp4Duration($handle, int $mvhdStart, int $fileSize): ?float
+    {
+        if (fseek($handle, $mvhdStart) !== 0) {
+            return null;
+        }
+
+        $box = $this->readMp4Box($handle, $fileSize);
+        if ($box === null) {
+            return null;
+        }
+
+        if ($box['type'] === 'meta') {
+            return $this->parseMp4Duration($handle, $box['start'] + 12, $box['end']);
+        }
+
+        if ($box['type'] === 'udta' || $box['type'] === 'ilst') {
+            return $this->parseMp4Duration($handle, $box['start'] + 8, $box['end']);
+        }
+
+        $payload = $box['end'] - $box['start'] - 8;
+        if ($payload < 12) {
+            return null;
+        }
+
+        $buffer = fread($handle, min($payload, 48));
+        if (!is_string($buffer) || $buffer === '') {
+            return null;
+        }
+
+        $version = ord($buffer[0]);
+        if ($version === 1) {
+            if (strlen($buffer) < 32) {
+                return null;
+            }
+            $timescale = $this->unpackUint32($buffer, 20);
+            $duration = unpack('J', substr($buffer, 24, 8))[1] ?? 0;
+        } else {
+            if (strlen($buffer) < 20) {
+                return null;
+            }
+            $timescale = $this->unpackUint32($buffer, 12);
+            $duration = $this->unpackUint32($buffer, 16);
+        }
+
+        if ($timescale <= 0 || $duration <= 0) {
+            return null;
+        }
+
+        $seconds = $duration / $timescale;
+        return is_finite($seconds) ? (float) $seconds : null;
     }
 
     /**

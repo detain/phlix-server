@@ -666,4 +666,206 @@ class AudioScannerTest extends TestCase
         unlink($tempDir . '/cover.png');
         rmdir($tempDir);
     }
+
+    /**
+     * Builds a 32-bit-sized MP4 box.
+     */
+    private function mp4Box(string $type, string $payload = ''): string
+    {
+        return pack('N', 8 + strlen($payload)) . $type . $payload;
+    }
+
+    /**
+     * Builds a 64-bit (largesize) MP4 box: size field 1 + 8-byte largesize.
+     */
+    private function mp4Box64(string $type, string $payload = '', ?int $declaredSize = null): string
+    {
+        $size = $declaredSize ?? 16 + strlen($payload);
+        return pack('N', 1) . $type . pack('J', $size) . $payload;
+    }
+
+    /**
+     * Builds an iTunes metadata item (type box containing one data box).
+     */
+    private function mp4Item(string $type, string $value, int $locale = 0): string
+    {
+        return $this->mp4Box($type, $this->mp4Box('data', pack('N', 0) . pack('N', $locale) . $value));
+    }
+
+    /**
+     * Wraps items in an ilst box.
+     */
+    private function mp4Ilst(string ...$items): string
+    {
+        return $this->mp4Box('ilst', implode('', $items));
+    }
+
+    /**
+     * Wraps children in a full 'meta' box (4-byte version/flags header).
+     */
+    private function mp4Meta(string $inner): string
+    {
+        return $this->mp4Box('meta', pack('N', 0) . $inner);
+    }
+
+    /**
+     * Builds a version 0 mvhd box with the given timescale/duration.
+     */
+    private function mp4Mvhd(int $timescale, int $duration): string
+    {
+        return $this->mp4Box(
+            'mvhd',
+            pack('N', 0) . pack('N', 0) . pack('N', 0) . pack('N', $timescale) . pack('N', $duration)
+        );
+    }
+
+    /**
+     * Assembles a complete M4A file: ftyp, optional prefix boxes, moov, mdat.
+     */
+    private function mp4File(string $moov, string $prefix = ''): string
+    {
+        return $this->mp4Box('ftyp', 'M4A ' . pack('N', 0) . 'M4A mp4a')
+            . $prefix
+            . $moov
+            . $this->mp4Box('mdat', 'x');
+    }
+
+    /**
+     * Writes bytes to a temp .m4a, harvests its tags, cleans up, returns tags.
+     */
+    private function writeAndHarvestMp4(string $bytes): array
+    {
+        $tempDir = sys_get_temp_dir() . '/phlix_test_' . uniqid();
+        mkdir($tempDir, 0755, true);
+        $filePath = $tempDir . '/test.m4a';
+        file_put_contents($filePath, $bytes);
+
+        try {
+            return $this->scanner->harvestTags($filePath);
+        } finally {
+            unlink($filePath);
+            rmdir($tempDir);
+        }
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4LocalePrefixedTrknDiskRoundTrip(): void
+    {
+        // iTunes trkn/disk payloads: 2 pad bytes, 2 value bytes, 2 total
+        // bytes, 2 pad bytes - and the data box carries a 4-byte locale
+        // prefix that must be consumed exactly (not shifted into the value).
+        $items = $this->mp4Ilst(
+            $this->mp4Item("\xA9nam", ' Round Trip '),
+            $this->mp4Item("\xA9ART", 'Singer'),
+            $this->mp4Item("\xA9trk", "\x00\x00\x00\x07\x00\x0F\x00\x00", 15),
+            $this->mp4Item("disk", "\x00\x00\x00\x02\x00\x00\x00\x00", 15)
+        );
+        $moov = $this->mp4Box('moov', $this->mp4Box('udta', $this->mp4Meta($items)));
+
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov));
+
+        $this->assertSame('Round Trip', $tags['title'] ?? null);
+        $this->assertSame('Singer', $tags['artist'] ?? null);
+        $this->assertSame(7, $tags['track_number'] ?? null);
+        $this->assertSame(2, $tags['disc_number'] ?? null);
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4SixtyFourBitAtomDoesNotBlindWalk(): void
+    {
+        // A valid 64-bit 'free' box (size==1 + largesize) ahead of moov must
+        // be stepped over, not treated as a sub-header-size box that breaks
+        // the whole atom walk.
+        $items = $this->mp4Ilst($this->mp4Item("\xA9nam", 'After64'));
+        $moov = $this->mp4Box('moov', $this->mp4Box('udta', $this->mp4Meta($items)));
+        $prefix = $this->mp4Box64('free', str_repeat("\0", 256));
+
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov, $prefix));
+
+        $this->assertSame('After64', $tags['title'] ?? null);
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4BogusHugeLargesizeTerminatesWithoutAllocation(): void
+    {
+        // Declares ~140 TB via largesize: the walk must stop (bail-out-
+        // logged), never honoring the declared length with an unbounded read.
+        $bogus = pack('N', 1) . 'free' . pack('J', 0x7FFFFFFF0000);
+        $items = $this->mp4Ilst($this->mp4Item("\xA9nam", 'AfterBogus'));
+        $moov = $this->mp4Box('moov', $this->mp4Box('udta', $this->mp4Meta($items)));
+
+        memory_reset_peak_usage();
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov, $bogus));
+
+        $this->assertSame([], $tags);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage());
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4OversizedDataAtomIsClamped(): void
+    {
+        // A real 128 KB comment payload must be clamped to the tag cap
+        // (MP4_MAX_TAG_BYTES = 65536) and the walk must continue.
+        $huge = str_repeat('A', 131072);
+        $items = $this->mp4Ilst(
+            $this->mp4Item("\xA9cmt", $huge),
+            $this->mp4Item("\xA9nam", 'AfterHuge')
+        );
+        $moov = $this->mp4Box('moov', $this->mp4Box('udta', $this->mp4Meta($items)));
+
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov));
+
+        $this->assertSame(65536, strlen($tags['comment'] ?? ''));
+        $this->assertSame('AfterHuge', $tags['title'] ?? null);
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4DataAtomOverclaimBeyondItemRejected(): void
+    {
+        // The data box declares 40 MB while its enclosing item exists for
+        // only 28 bytes: reads are bounded by the item, never by the
+        // declaration, and the following item must still parse.
+        $oversizeData = pack('N', 40000000) . 'data' . pack('N', 0) . pack('N', 0) . 'tail';
+        $overItem = pack('N', 28) . "\xA9cmt" . $oversizeData;
+        $items = $this->mp4Ilst(
+            $overItem,
+            $this->mp4Item("\xA9nam", 'AfterOverclaim')
+        );
+        $moov = $this->mp4Box('moov', $this->mp4Box('udta', $this->mp4Meta($items)));
+
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov));
+
+        $this->assertArrayNotHasKey('comment', $tags);
+        $this->assertSame('AfterOverclaim', $tags['title'] ?? null);
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4MvhdDurationExtracted(): void
+    {
+        // mvhd lives inside moov: the old flat top-level scan could never
+        // see it, and the dangling fopen in the mvhd branch discarded its
+        // handle without parsing anything.
+        $items = $this->mp4Ilst($this->mp4Item("\xA9nam", 'Duration'));
+        $mvhd = $this->mp4Mvhd(1000, 12500);
+        $moov = $this->mp4Box('moov', $mvhd . $this->mp4Box('udta', $this->mp4Meta($items)));
+
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov));
+
+        $this->assertSame(12.5, $tags['duration_secs'] ?? null);
+        $this->assertSame('Duration', $tags['title'] ?? null);
+    }
+
+    #[Test]
+    public function testHarvestTagsMp4PlainUdtaParsesChildren(): void
+    {
+        // 'udta' is a plain container: the old code skipped 4 phantom
+        // version/flags bytes off its first child's header, corrupting the
+        // size read and breaking the walk (only 'meta' is a full box).
+        $items = $this->mp4Ilst($this->mp4Item("\xA9nam", 'PlainUdta'));
+        $moov = $this->mp4Box('moov', $this->mp4Box('udta', $items));
+
+        $tags = $this->writeAndHarvestMp4($this->mp4File($moov));
+
+        $this->assertSame('PlainUdta', $tags['title'] ?? null);
+    }
 }

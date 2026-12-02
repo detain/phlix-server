@@ -39,7 +39,9 @@ use Workerman\Http\Client;
  * **Retry with backoff (SV-3.5):** HTTP 429 and 5xx responses trigger jittered
  * exponential backoff retry ({@see RETRY_MAX_RETRIES}) so rate-limiting and
  * transient server errors are honored instead of silently producing empty
- * results.
+ * results. The delay comes from {@see computeBackoffDelayMs()} and is applied
+ * through the {@see sleepBeforeRetry()} seam, so tests can drive multi-attempt
+ * flows and observe the backoff without waiting out real wall-clock sleeps.
  *
  * **Failure visibility:** {@see getResult()} returns a {@see MetadataHttpResult}
  * carrying the HTTP status and any provider-level status code. This exists
@@ -475,8 +477,10 @@ class MetadataHttpClient
                         'attempt' => $attempt + 1,
                         'delay_ms' => $delayMs,
                     ]);
-                    // Use usleep for cooperative yield in coroutine context.
-                    usleep((int) ($delayMs * 1_000));
+                    // The sleep goes through a seam so tests can record the
+                    // backoff and drive multi-attempt flows without wall-clock
+                    // waits — same substitution idiom as requestCurl() below.
+                    $this->sleepBeforeRetry($delayMs);
                     continue;
                 }
 
@@ -759,12 +763,31 @@ class MetadataHttpClient
      *
      * @return float Delay in milliseconds (float for usleep compatibility).
      */
-    private function computeBackoffDelayMs(int $attempt): float
+    protected function computeBackoffDelayMs(int $attempt): float
     {
         $delay = min(self::RETRY_BASE_DELAY_MS * (2 ** $attempt), self::RETRY_MAX_DELAY_MS);
         // Uniform jitter in [0, delay].
         $jitter = mt_rand(0, (int) $delay);
         return (float) ($delay + $jitter);
+    }
+
+    /**
+     * Sleep the computed backoff before the next retry attempt.
+     *
+     * Protected to provide a seam: a test can substitute this to record the
+     * delays the real loop chose (and prove the loop reached the sleep at all)
+     * without the suite paying tens of seconds of wall-clock time per
+     * exhausted-retry scenario — the same substitution idiom as
+     * {@see \Phlix\Webhooks\WebhookDispatcher::sleepMilliseconds()} and the
+     * {@see requestCurl()} transport seam in this class. In production it
+     * behaves exactly as the inline usleep it replaced: cooperative yield in
+     * coroutine context, blocking elsewhere.
+     *
+     * @param float $delayMs Delay in milliseconds from {@see computeBackoffDelayMs()}.
+     */
+    protected function sleepBeforeRetry(float $delayMs): void
+    {
+        usleep((int) ($delayMs * 1_000));
     }
 
     /**

@@ -18,9 +18,13 @@ use Workerman\Http\Response;
 /**
  * Exercises the real {@see MetadataHttpClient::getResult()} status handling.
  *
- * Only the transport is replaced, so the status classification, caching, and
- * health-tracking wiring under test is the production code path — this is the
- * exact layer where an HTTP 401 body was being returned as if it were data.
+ * Only the transport is replaced — by a per-attempt script (one canned
+ * [status, body] step consumed per call) — so the status classification,
+ * caching, and health-tracking wiring under test is the production code path.
+ * This is the exact layer where an HTTP 401 body was being returned as if it
+ * were data, and the script-per-call shape is what lets multi-attempt retry
+ * flows be driven at all (phlix-server-metadata-008; the retry pins live in
+ * {@see MetadataHttpClientRetryTest}).
  * The lower half of the file drives the same production store/eviction path
  * for the cache's dual ceilings (entry count and serialized bytes) and its
  * opportunistic expiry purge, and the final section observes the wire-facing
@@ -45,7 +49,60 @@ class MetadataHttpClientStatusTest extends TestCase
     }
 
     /**
-     * Build a client whose transport returns a canned status + body.
+     * Build a client whose transport follows a per-attempt script.
+     *
+     * The status seam used to answer every call with one canned Response,
+     * which kept the retry loop invisible to assertions
+     * (phlix-server-metadata-008): a single repeated answer cannot tell
+     * "served once" from "retried and recovered". The scripted seam consumes
+     * one [status, body] step per transport call, so a test controls exactly
+     * what each attempt sees — and running out of steps fails loudly rather
+     * than repeating a stale answer in silence, which additionally convicts
+     * any accidental extra transport call (a non-retryable status growing
+     * retries it must never have had).
+     *
+     * @param list<array{0: int, 1: string}> $script Steps consumed per transport call.
+     * @param ProviderHealthTracker|null     $health Optional tracker under test.
+     */
+    private function clientRunningScript(array $script, ?ProviderHealthTracker $health = null): MetadataHttpClient
+    {
+        return new class ('https://api.themoviedb.org/3', 'k', 10, $health, $script) extends MetadataHttpClient {
+            /** @var list<array{0: int, 1: string}> */
+            private array $steps;
+
+            /**
+             * @param list<array{0: int, 1: string}> $steps
+             */
+            public function __construct(
+                string $baseUrl,
+                string $apiKey,
+                int $timeout,
+                ?ProviderHealthTracker $health,
+                array $steps,
+            ) {
+                parent::__construct($baseUrl, $apiKey, $timeout, $health);
+                $this->steps = $steps;
+            }
+
+            protected function requestCurl(string $url, array $headers): ResponseInterface
+            {
+                $step = array_shift($this->steps);
+                if ($step === null) {
+                    throw new \LogicException(
+                        'canned response script exhausted — more transport calls than script steps'
+                    );
+                }
+
+                return new Response($step[0], [], $step[1]);
+            }
+        };
+    }
+
+    /**
+     * Build a client whose transport answers its (single) scripted step.
+     *
+     * Callers that exercise more than one transport call list their steps
+     * explicitly through {@see clientRunningScript()}.
      *
      * @param int    $status HTTP status to return.
      * @param string $body   Raw response body.
@@ -55,23 +112,7 @@ class MetadataHttpClientStatusTest extends TestCase
         string $body,
         ?ProviderHealthTracker $health = null
     ): MetadataHttpClient {
-        return new class ('https://api.themoviedb.org/3', 'k', 10, $health, $status, $body) extends MetadataHttpClient {
-            public function __construct(
-                string $baseUrl,
-                string $apiKey,
-                int $timeout,
-                ?ProviderHealthTracker $health,
-                private readonly int $cannedStatus,
-                private readonly string $cannedBody,
-            ) {
-                parent::__construct($baseUrl, $apiKey, $timeout, $health);
-            }
-
-            protected function requestCurl(string $url, array $headers): ResponseInterface
-            {
-                return new Response($this->cannedStatus, [], $this->cannedBody);
-            }
-        };
+        return $this->clientRunningScript([[$status, $body]], $health);
     }
 
     public function testInvalidApiKeyBodyIsNotReturnedAsData(): void
@@ -151,7 +192,13 @@ class MetadataHttpClientStatusTest extends TestCase
     public function testAuthFailureIsNotCached(): void
     {
         $health = new ProviderHealthTracker();
-        $client = $this->clientReturning(401, json_encode(['status_code' => 7]), $health);
+        // Two explicit steps: the seam is consumed per transport call, so a
+        // third call — an accidental retry of a non-retryable status — would
+        // exhaust the script and fail loudly instead of quietly repeating.
+        $client = $this->clientRunningScript([
+            [401, json_encode(['status_code' => 7])],
+            [401, json_encode(['status_code' => 7])],
+        ], $health);
 
         $client->getResult('/search/movie', ['query' => 'a']);
         $client->getResult('/search/movie', ['query' => 'a']);
@@ -197,38 +244,17 @@ class MetadataHttpClientStatusTest extends TestCase
 
     /**
      * Build a client whose transport returns one canned 200 body per request,
-     * popping a queue — so several distinct keys can be stored through one
-     * client and the store's eviction behaviour observed end-to-end.
+     * consuming the bodies in order — the script machinery with every step at
+     * 200, so several distinct keys can be stored through one client and the
+     * store's eviction behaviour observed end-to-end.
      *
      * @param list<string> $bodies Raw response bodies, consumed in order.
      */
     private function clientReturningQueue(array $bodies): MetadataHttpClient
     {
-        return new class ('https://api.themoviedb.org/3', 'k', 10, $bodies) extends MetadataHttpClient {
-            /** @var list<string> */
-            private array $bodies;
-
-            /**
-             * @param list<string> $bodies
-             */
-            public function __construct(string $baseUrl, string $apiKey, int $timeout, array $bodies)
-            {
-                parent::__construct($baseUrl, $apiKey, $timeout);
-                $this->bodies = $bodies;
-            }
-
-            protected function requestCurl(string $url, array $headers): ResponseInterface
-            {
-                $body = array_shift($this->bodies);
-                if ($body === null) {
-                    throw new \LogicException(
-                        'canned body queue exhausted — more transport calls than bodies provided'
-                    );
-                }
-
-                return new Response(200, [], $body);
-            }
-        };
+        return $this->clientRunningScript(
+            array_map(static fn (string $body): array => [200, $body], $bodies)
+        );
     }
 
     /**

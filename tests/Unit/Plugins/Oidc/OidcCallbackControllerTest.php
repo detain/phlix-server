@@ -90,7 +90,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -109,7 +109,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -145,7 +145,7 @@ final class OidcCallbackControllerTest extends TestCase
 
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -172,6 +172,7 @@ final class OidcCallbackControllerTest extends TestCase
             $registry,
             $this->createMock(UserRepository::class),
             $this->createMock(JwtHandler::class),
+            new InMemoryOidcStateStore(),
         );
 
         $request = new Request();
@@ -274,6 +275,7 @@ final class OidcCallbackControllerTest extends TestCase
             $this->makeRegistryWithCachedDiscovery(),
             $this->createMock(UserRepository::class),
             $this->createMock(JwtHandler::class),
+            new InMemoryOidcStateStore(),
         );
 
         $request = new Request(); // no Host
@@ -360,7 +362,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -379,7 +381,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -398,7 +400,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -420,7 +422,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -512,7 +514,7 @@ final class OidcCallbackControllerTest extends TestCase
         $registry = new AuthProviderRegistry();
         $userRepository = $this->createMock(UserRepository::class);
         $jwtHandler = $this->createMock(JwtHandler::class);
-        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler);
+        $controller = new OidcCallbackController($registry, $userRepository, $jwtHandler, new InMemoryOidcStateStore());
 
         $request = new Request();
         $request->headers['Host'] = 'phlix.test';
@@ -946,7 +948,7 @@ final class OidcCallbackControllerTest extends TestCase
             $registry,
             $this->createMock(UserRepository::class),
             $this->createMock(JwtHandler::class),
-            null,
+            new InMemoryOidcStateStore(),
             null,
             $bootstrapper,
         );
@@ -991,7 +993,7 @@ final class OidcCallbackControllerTest extends TestCase
             $registry,
             $this->createMock(UserRepository::class),
             $this->createMock(JwtHandler::class),
-            null,
+            new InMemoryOidcStateStore(),
             null,
             $bootstrapper,
         );
@@ -1019,6 +1021,7 @@ final class OidcCallbackControllerTest extends TestCase
             new AuthProviderRegistry(),
             $this->createMock(UserRepository::class),
             $this->createMock(JwtHandler::class),
+            new InMemoryOidcStateStore(),
         );
 
         $request = new Request();
@@ -2403,6 +2406,25 @@ final class OidcCallbackControllerTest extends TestCase
         $this->assertSame(302, $response->statusCode);
         $this->assertSame('/app/home?error=auth.signups_disabled', $response->headers['Location']);
         $this->assertNoSessionCookies($response, 'a closed signup must never mint a session');
+    }
+
+    /**
+     * S-server-auth-08 (finding auth-043): a construction wired with NEITHER a
+     * state store NOR a DB handle is a deployment defect and must fail LOUD.
+     * Reverting this arm to the old silent per-process InMemoryOidcStateStore
+     * fallback reddens this pin — that store was invisible across the resident
+     * Workerman workers (authorize worker != callback worker) and grew unbounded.
+     */
+    public function test_constructing_without_state_store_wiring_throws(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('OidcCallbackController has no state store wired');
+
+        $registry = new AuthProviderRegistry();
+        $userRepository = $this->createMock(UserRepository::class);
+        $jwtHandler = $this->createMock(JwtHandler::class);
+
+        new OidcCallbackController($registry, $userRepository, $jwtHandler);
     }
 }
 

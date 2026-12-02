@@ -14,7 +14,6 @@ namespace Phlix\Plugins\Oidc\Controller;
 use Phlix\Plugins\OAuth2\CallbackUrl;
 use Phlix\Plugins\OAuth2\StateCorrelation;
 use Phlix\Plugins\Oidc\DbOidcStateStore;
-use Phlix\Plugins\Oidc\InMemoryOidcStateStore;
 use Phlix\Plugins\Oidc\OidcProvider;
 use Phlix\Plugins\Oidc\OidcStateStore;
 use Phlix\Plugins\Oidc\Plugin as OidcPlugin;
@@ -188,10 +187,18 @@ final class OidcCallbackController
         } elseif ($db !== null) {
             $this->stateStore = new DbOidcStateStore($db);
         } else {
-            // Fallback for test backwards compatibility. In production,
-            // DI autowiring injects Connection automatically, so this
-            // fallback should never be hit in normal operation.
-            $this->stateStore = new InMemoryOidcStateStore();
+            // S-server-auth-08 (finding auth-043): fail LOUD on missing wiring.
+            // The old silent fallback minted a process-local InMemoryOidcStateStore;
+            // under Workerman that store is invisible to the other resident workers
+            // (the authorize worker is never the callback worker), so it both loses
+            // the CSRF/PKCE state across the round trip and grows without bound.
+            // Production DI always binds `db` (AuthServicesProvider), so only a
+            // hand-built construction passing neither dep reaches this arm — a
+            // deployment defect, surfaced as a 500 by the router, never a wire code.
+            throw new \RuntimeException(
+                'OidcCallbackController has no state store wired: pass an explicit '
+                . '$stateStore or a $db Connection (DI binds the DB-backed store).',
+            );
         }
     }
 

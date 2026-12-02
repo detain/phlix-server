@@ -124,7 +124,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(400, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('missing_identity_id', $body['error']);
+        $this->assertSame('identity.missing_id', $body['code']);
+        $this->assertSame('An identity ID is required', $body['error']);
     }
 
     /**
@@ -158,7 +159,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(404, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('identity_not_found', $body['error']);
+        $this->assertSame('identity.not_found', $body['code']);
+        $this->assertSame('No such linked identity', $body['error']);
     }
 
     /**
@@ -194,7 +196,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(409, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('last_sign_in_method', $body['error']);
+        $this->assertSame('identity.last_sign_in_method', $body['code']);
+        $this->assertSame('Cannot remove your only sign-in method', $body['error']);
     }
 
     /**
@@ -318,7 +321,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(400, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('missing_credentials', $body['error']);
+        $this->assertSame('auth.missing_credentials', $body['code']);
+        $this->assertSame('Username and password are required', $body['error']);
     }
 
     public function test_link_ldap_provider_not_registered_returns_503(): void
@@ -339,6 +343,7 @@ final class AccountLinkControllerTest extends TestCase
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
         $this->assertSame('provider_unavailable', $body['code']);
+        $this->assertSame('LDAP provider is not available', $body['error']);
     }
 
     public function test_link_ldap_links_verified_identity_on_successful_bind(): void
@@ -397,7 +402,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(401, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('Invalid credentials.', $body['message']);
+        $this->assertSame('auth.invalid_credentials', $body['code']);
+        $this->assertSame('Invalid credentials', $body['error']);
     }
 
     public function test_link_ldap_conflict_when_identity_owned_by_another_user(): void
@@ -427,7 +433,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(409, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('identity_already_linked', $body['error']);
+        $this->assertSame('identity.already_linked', $body['code']);
+        $this->assertSame('This external identity is already linked to another account', $body['error']);
     }
 
     public function test_link_ldap_idempotent_when_already_linked_to_same_user(): void
@@ -535,7 +542,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(409, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('identity_already_linked', $body['error']);
+        $this->assertSame('identity.already_linked', $body['code']);
+        $this->assertSame('This external identity is already linked to another account', $body['error']);
     }
 
     /**
@@ -883,7 +891,8 @@ final class AccountLinkControllerTest extends TestCase
         $this->assertSame(503, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('provider_unavailable', $body['error']);
+        $this->assertSame('provider_unavailable', $body['code']);
+        $this->assertSame('LDAP provider is not available', $body['error']);
     }
 
     /**

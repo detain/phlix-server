@@ -210,10 +210,7 @@ final class AccountLinkController
 
         $identityId = $params['id'] ?? '';
         if ($identityId === '') {
-            return (new Response())->status(400)->json([
-                'error' => 'missing_identity_id',
-                'message' => 'An identity ID is required.',
-            ]);
+            return (new Response())->error(400, 'identity.missing_id', 'An identity ID is required');
         }
 
         // Resolve the target WITHIN the caller's own identities — this is the
@@ -229,10 +226,7 @@ final class AccountLinkController
         }
 
         if ($target === null) {
-            return (new Response())->status(404)->json([
-                'error' => 'identity_not_found',
-                'message' => 'No such linked identity.',
-            ]);
+            return (new Response())->error(404, 'identity.not_found', 'No such linked identity');
         }
 
         // Last-sign-in-method guard. If removing this identity would leave the
@@ -243,10 +237,8 @@ final class AccountLinkController
             ? $this->userRepository->hasLocalPassword($userId)
             : false; // fail SAFE when the repository is unavailable
         if (!$hasPassword && $otherIdentityCount <= 0) {
-            return (new Response())->status(409)->json([
-                'error' => 'last_sign_in_method',
-                'message' => 'Cannot remove your only sign-in method.',
-            ]);
+            return (new Response())
+                ->error(409, 'identity.last_sign_in_method', 'Cannot remove your only sign-in method');
         }
 
         // Delete by the target's own row id. Ownership is ALREADY established: the
@@ -294,10 +286,7 @@ final class AccountLinkController
         $username = is_string($body['username'] ?? null) ? $body['username'] : '';
         $password = is_string($body['password'] ?? null) ? $body['password'] : '';
         if ($username === '' || $password === '') {
-            return (new Response())->status(400)->json([
-                'error' => 'missing_credentials',
-                'message' => 'Username and password are required.',
-            ]);
+            return (new Response())->error(400, 'auth.missing_credentials', 'Username and password are required');
         }
 
         // S44 Finding 3 — reconcile THIS worker's registry with the persisted
@@ -331,10 +320,7 @@ final class AccountLinkController
             }
             // invalid_credentials / user_not_found / missing_* all collapse to a
             // single generic 401 so we never confirm whether an LDAP user exists.
-            return (new Response())->status(401)->json([
-                'error' => 'invalid_credentials',
-                'message' => 'Invalid credentials.',
-            ]);
+            return (new Response())->error(401, 'auth.invalid_credentials', 'Invalid credentials');
         }
 
         // The identity to link is the provider-verified `ldap.<dn>`, NEVER a
@@ -573,26 +559,17 @@ final class AccountLinkController
 
     private function identityConflict(): Response
     {
-        return (new Response())->status(409)->json([
-            'error' => 'identity_already_linked',
-            'message' => 'This external identity is already linked to another account.',
-        ]);
+        return (new Response())
+            ->error(409, 'identity.already_linked', 'This external identity is already linked to another account');
     }
 
     private function unauthorized(): Response
     {
-        return (new Response())->status(401)->json([
-            'error' => 'Unauthorized',
-            'code' => 'auth.required',
-        ]);
+        return (new Response())->error(401, 'auth.required', 'Unauthorized');
     }
 
     private function providerUnavailable(): Response
     {
-        return (new Response())->status(503)->json([
-            'error' => 'provider_unavailable',
-            'code' => 'provider_unavailable',
-            'message' => 'LDAP provider is not available.',
-        ]);
+        return (new Response())->error(503, 'provider_unavailable', 'LDAP provider is not available');
     }
 }

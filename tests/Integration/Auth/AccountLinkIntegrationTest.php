@@ -148,7 +148,7 @@ final class AccountLinkIntegrationTest extends TestCase
      * check and A's commit), so B's request proceeds into `create()` and hits the
      * real migration-092 UNIQUE index. The genuine duplicate-key throw is caught
      * and re-classified by re-reading: the row belongs to A, not B, so the
-     * outcome is 409 `identity_already_linked`.
+     * outcome is 409 `identity.already_linked` with the human sentence in `error`.
      */
     public function testCrossUserDbUniqueConflictMapsTo409OneRowOwnedByA(): void
     {
@@ -207,7 +207,8 @@ final class AccountLinkIntegrationTest extends TestCase
         );
         /** @var array<string, mixed> $bodyB */
         $bodyB = json_decode($respB->body, true);
-        $this->assertSame('identity_already_linked', $bodyB['error'] ?? null);
+        $this->assertSame('identity.already_linked', $bodyB['code'] ?? null);
+        $this->assertSame('This external identity is already linked to another account', $bodyB['error'] ?? null);
 
         // The pre-check really was forced to miss, so create() really ran and the
         // DB really rejected it — this is the backstop, not the pre-check path.

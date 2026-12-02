@@ -423,6 +423,12 @@ class UserRepository
             'UPDATE users SET tokens_not_valid_after = NOW() WHERE id = ?',
             [$id]
         );
+
+        // S-server-auth-06: the watermark is a write to the users row and the
+        // cached full copy carries tokens_not_valid_after (UserRow::forWire
+        // keeps the column) — without the docket a warmed row would serve the
+        // stale watermark for the rest of the TTL.
+        $this->forgetUserRow($id);
     }
 
     /**

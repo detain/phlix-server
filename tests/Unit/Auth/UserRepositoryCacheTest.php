@@ -559,6 +559,45 @@ final class UserRepositoryCacheTest extends TestCase
         $this->assertSame(2, $seen);
     }
 
+    public function testRevokeTokensBeforeNowInvalidatesCachedRow(): void
+    {
+        $seen = 0;
+        $this->db->method('query')
+            ->willReturnCallback(
+                function (string $sql, array $params = []) use (&$seen): mixed {
+                    if (str_contains($sql, 'SELECT * FROM users WHERE id = ?')) {
+                        $seen++;
+                        $watermark = $seen === 1 ? null : 'revoked';
+                        return [['id' => 'user-1', 'username' => 'testuser', 'tokens_not_valid_after' => $watermark]];
+                    }
+                    if (str_contains($sql, 'UPDATE users SET tokens_not_valid_after')) {
+                        return true;
+                    }
+                    return [];
+                }
+            );
+
+        $first = $this->repo->findById('user-1');
+        $this->assertNotNull($first);
+        $this->assertNull($first['tokens_not_valid_after'], 'Precondition: warmed copy carries no watermark');
+
+        // revokeTokensBeforeNow stamps the watermark on the same row the cache
+        // stores; UserRow::forWire keeps the column, so a cached copy can serve
+        // a revoked user's stale (NULL) watermark until the 60s TTL expires.
+        $this->repo->revokeTokensBeforeNow('user-1');
+
+        // RED AT ANCHOR (no docket on this write path): the cached copy
+        // survived the revocation and the next read never reached the DB.
+        $rows = (new ReflectionProperty(UserRepository::class, 'cacheById'))->getValue($this->repo);
+        $this->assertArrayNotHasKey('user-1', $rows, 'The revocation write must forget the cached copy');
+
+        $second = $this->repo->findById('user-1');
+        $this->assertNotNull($second);
+        $secondWatermark = $second['tokens_not_valid_after'];
+        $this->assertSame('revoked', $secondWatermark, 'Post-revocation read must observe the fresh watermark');
+        $this->assertSame(2, $seen, 'A fresh SELECT must be issued after revocation');
+    }
+
     public function testUsernamePathReReadsByUsernameSqlNotByIdAfterInvalidation(): void
     {
         $counts = ['update' => 0, 'username' => 0, 'id' => 0];

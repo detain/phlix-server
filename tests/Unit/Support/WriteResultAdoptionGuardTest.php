@@ -75,12 +75,13 @@ use RecursiveIteratorIterator;
  * **103 `INSERT`/`REPLACE` `->query()` call tokens** (literal-first calls and
  * `$sql`-variable statements alike — including the try/catch retry arms of the
  * two ScanJobRepository sites, of the Device-M1 casting_sessions register and
- * of MusicLibraryScanner's upsertTrack pair), of which **21 consume the
- * result** (17 logical sites; four of the 21 tokens are try/retry arms sharing
+ * of MusicLibraryScanner's upsertTrack pair), of which **22 consume the
+ * result** (18 logical sites; four of the 22 tokens are try/retry arms sharing
  * one consumption verdict — S331's `ensurePlaceholderArtist()` contributed one
  * logical site, and the device-M1 lane's 2026-10-02 reading of 20 consumed
- * (18 logical sites) was overtaken by the deferred-#54 re-pin 20→21 and the
- * CP-029 total re-pin 101→103, each measured from its phpunit red). The plan
+ * (18 logical sites) was overtaken by the deferred-#54 re-pin 20→21, the
+ * CP-029 total re-pin 101→103 and the S-server-auth-21 registerStream
+ * conditional-INSERT re-pin 21→22, each measured from its phpunit red). The plan
  * recorded 86/11; this scan is what a faithful token walk of the tree actually
  * finds, and it is pinned below so a change to the landscape reddens here
  * rather than silently drifting the inventory.

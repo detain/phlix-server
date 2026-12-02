@@ -15,6 +15,8 @@ use Phlix\Hub\HttpClient;
 use Phlix\Hub\HttpClientInterface;
 use Phlix\Hub\HttpResponse;
 use Phlix\Hub\HubClientException;
+use Phlix\Hub\HubJwtValidatorInterface;
+use Phlix\Hub\HubUserClaims;
 use Phlix\Hub\RelayStateStore;
 use Phlix\Hub\StoredEnrollment;
 use Phlix\Shared\Hub\HeartbeatDto;
@@ -278,20 +280,119 @@ class HubClientTest extends TestCase
             ->pollClaimStatus('claim-7', 'https://hub.example.com/');
     }
 
-    public function test_pollClaimStatus_warns_on_cleartext_non_loopback_hub(): void
+    public function test_pollClaimStatus_refuses_cleartext_non_loopback_hub(): void
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
+        // Fail-closed posture (phlix-server-devices-012): the poll must not
+        // even dial a cleartext non-loopback hub.
+        $httpClient->expects($this->never())->method('get');
+        $logger = $this->createMock(StructuredLogger::class);
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+
+        try {
+            $client->pollClaimStatus('claim-7', 'http://hub.example.com');
+            $this->fail('Expected cleartext non-loopback polling to be refused');
+        } catch (HubClientException $e) {
+            $this->assertStringContainsString('cleartext', $e->getMessage());
+            $this->assertSame('CLEARTEXT_PAIRING_REFUSED', $e->getErrorCode());
+        }
+    }
+
+    public function test_pollClaimStatus_cleartext_opt_out_warns_and_proceeds(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient->method('get')
+            ->willReturn(new HttpResponse(200, [], ['status' => 'pending']));
         $logger = $this->createMock(StructuredLogger::class);
         $logger->expects($this->once())
             ->method('warning')
             ->with($this->stringContains('cleartext'));
 
-        $httpClient->method('get')
-            ->willReturn(new HttpResponse(200, [], ['status' => 'pending']));
+        putenv('PHLIX_HUB_PAIRING_REQUIRE_TLS=0');
+        try {
+            $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+            $result = $client->pollClaimStatus('claim-7', 'http://hub.example.com');
+        } finally {
+            putenv('PHLIX_HUB_PAIRING_REQUIRE_TLS');
+        }
 
-        (new HubClient($keyManager, $httpClient, $logger, $this->tmpDir))
-            ->pollClaimStatus('claim-7', 'http://hub.example.com');
+        $this->assertEquals(ClaimStatusResult::STATUS_PENDING, $result->status);
+    }
+
+    public function test_pollClaimStatus_rejects_malformed_server_id(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        // A hub (or an opted-out on-path attacker) must not be able to hand us
+        // a path-traversal server_id that later reaches the heartbeat/renew URL.
+        $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
+            'status' => 'claimed',
+            'enrollment_jwt' => 'eyJ.enrollment.jwt',
+            'hub_jwks_url' => 'https://hub.example.com/.well-known/jwks.json',
+            'server_id' => '../evil',
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+
+        try {
+            $client->pollClaimStatus('claim-uuid', 'https://hub.example.com');
+            $this->fail('Expected malformed server_id to be rejected');
+        } catch (HubClientException $e) {
+            $this->assertStringContainsString('Invalid server ID', $e->getMessage());
+            $this->assertSame('INVALID_SERVER_ID', $e->getErrorCode());
+        }
+    }
+
+    public function test_pollClaimStatus_rejects_off_origin_hub_jwks_url(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        // JWKS URL on a foreign host would move the trust anchor off the
+        // operator-dialed pairing origin (persist-and-use pinning).
+        $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
+            'status' => 'claimed',
+            'enrollment_jwt' => 'eyJ.enrollment.jwt',
+            'hub_jwks_url' => 'https://evil.example.com/.well-known/jwks.json',
+            'server_id' => 'server-uuid-456',
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+
+        try {
+            $client->pollClaimStatus('claim-uuid', 'https://hub.example.com');
+            $this->fail('Expected off-origin hub_jwks_url to be refused');
+        } catch (HubClientException $e) {
+            $this->assertStringContainsString('off the pairing origin', $e->getMessage());
+            $this->assertSame('HUB_ORIGIN_MISMATCH', $e->getErrorCode());
+        }
+    }
+
+    public function test_pollClaimStatus_accepts_same_origin_hub_jwks_url(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        // Control: host match with a different port still passes (host-only pin).
+        $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
+            'status' => 'claimed',
+            'enrollment_jwt' => 'eyJ.enrollment.jwt',
+            'hub_jwks_url' => 'https://hub.example.com:8443/.well-known/jwks.json',
+            'server_id' => 'server-uuid-456',
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+        $result = $client->pollClaimStatus('claim-uuid', 'https://hub.example.com');
+
+        $this->assertEquals(ClaimStatusResult::STATUS_CLAIMED, $result->status);
+        $this->assertEquals('server-uuid-456', $result->serverId);
     }
 
     public function test_pollClaimStatus_pending_when_not_yet_claimed(): void
@@ -1178,14 +1279,92 @@ class HubClientTest extends TestCase
         return [new HubClient(new Ed25519KeyManager($this->keyPath), $httpClient, $logger, $this->tmpDir), $logger];
     }
 
-    public function test_initiatePairing_warns_on_cleartext_non_loopback_hub(): void
+    public function test_initiatePairing_refuses_cleartext_non_loopback_hub(): void
     {
         $records = [];
         [$client] = $this->clientWithCapturingLogger($records);
-        $client->initiatePairing('http://hub.example.com', 'Test Server');
 
-        $warnings = array_filter($records, static fn(array $r): bool => $r[0] === 'warning' && str_contains($r[1], 'cleartext'));
+        // Behavior change (phlix-server-devices-012): cleartext pairing to a
+        // non-loopback hub now FAILS instead of warning — the exchange carries
+        // our public key and later defines the trust anchor.
+        try {
+            $client->initiatePairing('http://hub.example.com', 'Test Server');
+            $this->fail('Expected cleartext non-loopback pairing to be refused');
+        } catch (HubClientException $e) {
+            $this->assertStringContainsString('cleartext', $e->getMessage());
+            $this->assertSame('CLEARTEXT_PAIRING_REFUSED', $e->getErrorCode());
+        }
+
+        $warnings = array_filter($records, static fn(array $r): bool => $r[0] === 'warning');
+        $this->assertCount(0, $warnings);
+    }
+
+    public function test_initiatePairing_cleartext_opt_out_warns_and_proceeds(): void
+    {
+        $records = [];
+        [$client] = $this->clientWithCapturingLogger($records);
+
+        putenv('PHLIX_HUB_PAIRING_REQUIRE_TLS=0');
+        try {
+            $result = $client->initiatePairing('http://hub.example.com', 'Test Server');
+        } finally {
+            putenv('PHLIX_HUB_PAIRING_REQUIRE_TLS');
+        }
+
+        $this->assertSame('ABCD-1234', $result->claimCode);
+        $warnings = array_filter(
+            $records,
+            static fn(array $r): bool => $r[0] === 'warning' && str_contains($r[1], 'cleartext')
+        );
         $this->assertCount(1, $warnings);
+    }
+
+    public function test_initiatePairing_refuses_off_origin_hub_base_url(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        // The claim reply's hubBaseUrl is persisted-and-used (heartbeat/renew
+        // target); a foreign host would redirect enrollment traffic off the
+        // origin the operator dialed.
+        $httpClient->method('post')->willReturn(new HttpResponse(200, [], [
+            'claimCode' => 'ABCD-1234',
+            'expiresIn' => 600,
+            'claimId' => 'claim-uuid-123',
+            'hubBaseUrl' => 'https://evil.example.com',
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+
+        try {
+            $client->initiatePairing('https://hub.example.com', 'Test Server');
+            $this->fail('Expected off-origin hubBaseUrl to be refused');
+        } catch (HubClientException $e) {
+            $this->assertStringContainsString('off the pairing origin', $e->getMessage());
+            $this->assertSame('HUB_ORIGIN_MISMATCH', $e->getErrorCode());
+        }
+    }
+
+    public function test_initiatePairing_accepts_same_host_different_port_base_url(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        // Control: the pin compares hosts only, so reverse-proxied hubs that
+        // advertise another port keep working.
+        $httpClient->method('post')->willReturn(new HttpResponse(200, [], [
+            'claimCode' => 'ABCD-1234',
+            'expiresIn' => 600,
+            'claimId' => 'claim-uuid-123',
+            'hubBaseUrl' => 'https://hub.example.com:8443',
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+        $result = $client->initiatePairing('https://hub.example.com', 'Test Server');
+
+        $this->assertSame('ABCD-1234', $result->claimCode);
     }
 
     public function test_initiatePairing_does_not_warn_for_https_or_loopback_hub(): void
@@ -1193,10 +1372,206 @@ class HubClientTest extends TestCase
         $records = [];
         [$client] = $this->clientWithCapturingLogger($records);
         $client->initiatePairing('https://hub.example.com', 'Test Server');
-        $client->initiatePairing('http://127.0.0.1:8080', 'Test Server');
+
+        // Loopback leg gets its own client: the reply below omits hubBaseUrl,
+        // so the dialed-URL fallback keeps the origin pin satisfied.
+        $loopbackLogger = $this->createMock(StructuredLogger::class);
+        $loopbackLogger->method('warning')->willReturnCallback(
+            static function (string|\Stringable $message) use (&$records): void {
+                $records[] = ['warning', (string) $message];
+            }
+        );
+        $loopbackHttp = $this->createMock(HttpClientInterface::class);
+        $loopbackHttp->method('post')->willReturn(new HttpResponse(200, [], [
+            'claimCode' => 'ABCD-1234',
+            'expiresIn' => 600,
+            'claimId' => 'claim-uuid-123',
+        ]));
+        $loopbackClient = new HubClient(
+            new Ed25519KeyManager($this->keyPath),
+            $loopbackHttp,
+            $loopbackLogger,
+            $this->tmpDir
+        );
+        $loopbackClient->initiatePairing('http://127.0.0.1:8080', 'Test Server');
 
         $warnings = array_filter($records, static fn(array $r): bool => $r[0] === 'warning');
         $this->assertCount(0, $warnings);
+    }
+
+    public function test_storeEnrollment_refuses_off_origin_jwks_and_never_persists(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+        $validator = new PersistCountingJwtValidator();
+
+        // Never-persist boundary: the hub-complete admin route and CLI script
+        // can hand us raw values that never passed through pollClaimStatus.
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir, jwtValidator: $validator);
+
+        try {
+            $client->storeEnrollment(
+                'eyJ.enrollment.jwt',
+                'https://evil.example.com/.well-known/jwks.json',
+                'server-uuid',
+                'https://hub.example.com',
+            );
+            $this->fail('Expected off-origin hub_jwks_url to be refused at the persist boundary');
+        } catch (HubClientException $e) {
+            $this->assertSame('HUB_ORIGIN_MISMATCH', $e->getErrorCode());
+        }
+
+        $this->assertFileDoesNotExist($this->tmpDir . '/hub-enrollment.json');
+        $this->assertSame(0, $validator->invalidations);
+    }
+
+    public function test_storeEnrollment_refuses_malformed_server_id_and_never_persists(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+
+        try {
+            $client->storeEnrollment(
+                'eyJ.enrollment.jwt',
+                'https://hub.example.com/.well-known/jwks.json',
+                '../evil',
+                'https://hub.example.com',
+            );
+            $this->fail('Expected malformed server_id to be rejected at the persist boundary');
+        } catch (HubClientException $e) {
+            $this->assertStringContainsString('Invalid server ID', $e->getMessage());
+            $this->assertSame('INVALID_SERVER_ID', $e->getErrorCode());
+        }
+
+        $this->assertFileDoesNotExist($this->tmpDir . '/hub-enrollment.json');
+    }
+
+    public function test_storeEnrollment_persists_same_origin_triple_and_invalidates_jwks(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+        $validator = new PersistCountingJwtValidator();
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir, jwtValidator: $validator);
+        $client->storeEnrollment(
+            'eyJ.enrollment.jwt',
+            'https://hub.example.com/.well-known/jwks.json',
+            'server-uuid_456-abc',
+            'https://hub.example.com',
+        );
+
+        $this->assertFileExists($this->tmpDir . '/hub-enrollment.json');
+        // devices-013 deferred this wiring leg to devices-014: a fresh
+        // enrollment must invalidate cached hub keys exactly once.
+        $this->assertSame(1, $validator->invalidations);
+    }
+
+    public function test_storeEnrollment_survives_validator_refusal_best_effort(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $records = [];
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('warning')->willReturnCallback(
+            static function (string|\Stringable $message) use (&$records): void {
+                $records[] = (string) $message;
+            }
+        );
+        $validator = new PersistCountingJwtValidator();
+        $validator->throws = true;
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir, jwtValidator: $validator);
+        $client->storeEnrollment(
+            'eyJ.enrollment.jwt',
+            'https://hub.example.com/.well-known/jwks.json',
+            'server-uuid',
+            'https://hub.example.com',
+        );
+
+        // A JWKS hiccup must never undo a successfully persisted enrollment.
+        $this->assertFileExists($this->tmpDir . '/hub-enrollment.json');
+        $this->assertCount(
+            1,
+            array_filter($records, static fn(string $m): bool => str_contains($m, 'JWKS invalidation'))
+        );
+    }
+
+    public function test_storeEnrollment_without_validator_seam_stays_inert(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $logger = new StructuredLogger('hub', []);
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+        $client->storeEnrollment(
+            'eyJ.enrollment.jwt',
+            'https://hub.example.com/.well-known/jwks.json',
+            'server-uuid',
+            'https://hub.example.com',
+        );
+
+        $this->assertFileExists($this->tmpDir . '/hub-enrollment.json');
+    }
+
+    public function test_sendHeartbeat_refuses_invalid_server_id_on_disk(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient->expects($this->never())->method('post');
+        $logger = new StructuredLogger('hub', []);
+
+        // Enrollment files predate the persist-gate (or can be edited); the
+        // heartbeat dialer must re-check before path interpolation.
+        file_put_contents($this->tmpDir . '/hub-enrollment.json', json_encode([
+            'enrollment_jwt' => 'eyJ.enrollment.jwt',
+            'hub_jwks_url' => 'https://hub.example.com/.well-known/jwks.json',
+            'server_id' => '../evil',
+            'hub_base_url' => 'https://hub.example.com',
+            'enrolled_at' => time(),
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+        $result = $client->sendHeartbeat();
+
+        $this->assertFalse($result->ok);
+        $this->assertSame('INVALID_SERVER_ID', $result->errorCode);
+    }
+
+    public function test_reEnrollIfNeeded_refuses_invalid_server_id_on_disk(): void
+    {
+        $keyManager = new Ed25519KeyManager($this->keyPath);
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient->expects($this->never())->method('post');
+        $records = [];
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('warning')->willReturnCallback(
+            static function (string|\Stringable $message) use (&$records): void {
+                $records[] = (string) $message;
+            }
+        );
+
+        // Age inside the renewal window so the guard is the deciding gate.
+        file_put_contents($this->tmpDir . '/hub-enrollment.json', json_encode([
+            'enrollment_jwt' => 'eyJ.enrollment.jwt',
+            'hub_jwks_url' => 'https://hub.example.com/.well-known/jwks.json',
+            'server_id' => '../evil',
+            'hub_base_url' => 'https://hub.example.com',
+            'enrolled_at' => time() - 561600, // 6.5 days: inside the renewal window
+        ]));
+
+        $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
+        $renewed = $client->reEnrollIfNeeded();
+
+        $this->assertFalse($renewed);
+        $this->assertCount(
+            1,
+            array_filter($records, static fn(string $m): bool => str_contains($m, 'invalid server_id'))
+        );
     }
 }
 
@@ -1227,5 +1602,31 @@ final class RecordingTimerHubClient extends HubClient
     protected function cancelTimer(int $timerId): void
     {
         $this->canceled[] = $timerId;
+    }
+}
+
+/**
+ * HubJwtValidator test double for the enrollment-persist seam
+ * (phlix-server-devices-012/-013): counts refreshJwks() calls and can simulate
+ * an unreliable JWKS backend to pin the best-effort contract.
+ */
+final class PersistCountingJwtValidator implements HubJwtValidatorInterface
+{
+    public int $invalidations = 0;
+
+    public bool $throws = false;
+
+    public function validate(string $jwt): ?HubUserClaims
+    {
+        return null;
+    }
+
+    public function refreshJwks(): void
+    {
+        if ($this->throws) {
+            throw new \RuntimeException('simulated JWKS refresh failure');
+        }
+
+        $this->invalidations++;
     }
 }

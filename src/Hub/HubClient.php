@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Hub;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Network\PortForwardService;
 use Phlix\Shared\Hub\ClaimRequest;
@@ -31,6 +32,14 @@ use Throwable;
  * 5. **Re-enrollment** — automatically re-enrolls when the enrollment JWT expires.
  *
  * Heartbeat loop is managed by a Workerman timer and runs every 60 seconds.
+ *
+ * Trust posture (phlix-server-devices-012): hub-reported endpoints are
+ * persisted-and-used values, so they are accepted ONLY when the host matches
+ * the operator-dialed pairing origin (`persist-and-use` pinning); the
+ * hub-assigned server ID is shape-gated before it reaches any URL path; and
+ * cleartext pairing to a non-loopback hub fails closed (mirroring the
+ * `PHLIX_HUB_JWKS_REQUIRE_TLS` opt-out posture of the JWKS fetch, here as
+ * `PHLIX_HUB_PAIRING_REQUIRE_TLS`).
  *
  * @package Phlix\Hub
  * @since 0.11.0
@@ -56,6 +65,16 @@ class HubClient
      * the claim-poll path.
      */
     private const CLAIM_ID_PATTERN = '/^[A-Za-z0-9_-]+$/';
+
+    /**
+     * Shape gate for the hub-assigned server ID before it reaches a URL path.
+     * Server IDs are UUID-shaped opaque tokens handed out by the hub; the
+     * heartbeat and renew paths interpolate the stored value directly into
+     * `/api/v1/servers/{id}/...`, so anything with slashes, dot segments,
+     * whitespace, or control bytes must never reach the request line
+     * (phlix-server-devices-012 — mirrors the claim-ID gate above).
+     */
+    private const SERVER_ID_PATTERN = '/^[A-Za-z0-9_-]+$/';
 
     /**
      * Claim-code validity window (seconds) the pairing flow assumes when the
@@ -133,6 +152,18 @@ class HubClient
     private ?RelayStateStore $stateStore = null;
 
     /**
+     * @var HubJwtValidatorInterface|null JWKS trust anchor bound to the stored
+     *      enrollment. When supplied, {@see storeEnrollment()} invalidates the
+     *      cached hub keys after persisting fresh enrollment material (the
+     *      renewal-success wiring leg deferred by phlix-server-devices-013):
+     *      enrollment rotation and JWKS cache state must not diverge, or the
+     *      next hub JWT is verified against a key set the hub may already have
+     *      rotated away. Null keeps the client inert (default construction,
+     *      tests, and callers outside the DI wiring).
+     */
+    private ?HubJwtValidatorInterface $jwtValidator = null;
+
+    /**
      * Creates a new HubClient.
      *
      * @param Ed25519KeyManager    $keyManager  Key manager for Ed25519 operations.
@@ -152,6 +183,11 @@ class HubClient
      *                                            `hub-heartbeat.state.json` for the health
      *                                            endpoints to read (S40). Optional — omitting it
      *                                            (e.g. in tests) simply disables the state write.
+     * @param HubJwtValidatorInterface|null $jwtValidator
+     *                                            JWKS trust anchor whose cached hub keys are
+     *                                            invalidated after each successful enrollment
+     *                                            store (phlix-server-devices-012/-013 wiring leg);
+     *                                            null (default) disables the invalidation call.
      */
     public function __construct(
         Ed25519KeyManager $keyManager,
@@ -164,6 +200,7 @@ class HubClient
         ?\Closure $librariesProvider = null,
         int $renewalThreshold = 518400,
         ?RelayStateStore $stateStore = null,
+        ?HubJwtValidatorInterface $jwtValidator = null,
     ) {
         $this->keyManager = $keyManager;
         $this->httpClient = $httpClient;
@@ -176,6 +213,7 @@ class HubClient
         $this->processStartTime = time();
         $this->renewalThreshold = $renewalThreshold;
         $this->stateStore = $stateStore;
+        $this->jwtValidator = $jwtValidator;
     }
 
     /**
@@ -208,11 +246,12 @@ class HubClient
             protocolVersion: self::PROTOCOL_VERSION,
         ))->toPayload();
 
-        if (HubUrlPolicy::isCleartextNonLoopback($hubUrl)) {
-            $this->logger->warning('Hub pairing over cleartext http:// to a non-loopback host', [
-                'hub_url' => $hubUrl,
-            ]);
-        }
+        // Cleartext pairing to a non-loopback hub fails closed (the claim flow
+        // hands the hub our public key and later accepts its enrollment JWT —
+        // an on-path attacker could pair against its own hub and become our
+        // trust anchor). Operator opt-out mirrors the JWKS-fetch posture from
+        // phlix-server-devices-013; see requireTlsForPairing().
+        $this->requireTlsForPairing($hubUrl, 'pairing');
 
         $this->logger->info('Initiating pairing with hub', [
             'hub_url' => $hubUrl,
@@ -266,6 +305,21 @@ class HubClient
 
         $claim = ClaimResponse::fromPayload($body);
 
+        // Persist-and-use pinning: the claim reply's hub base URL is stored and
+        // later dialed (heartbeat/renew), so a hub — or an on-path attacker on
+        // an opted-out cleartext leg — advertising a different origin would
+        // redirect enrollment traffic. Accept it only when the host matches the
+        // operator-dialed pairing origin (phlix-server-devices-012). A reply
+        // that omits the field keeps the pre-filled fallback above, which is
+        // the dialed URL itself.
+        if ($claim->hubBaseUrl !== '' && !self::sameHubHostAs($claim->hubBaseUrl, $hubUrl)) {
+            throw new HubClientException(
+                'Hub returned a base URL off the pairing origin: ' . substr($claim->hubBaseUrl, 0, 128),
+                0,
+                'HUB_ORIGIN_MISMATCH',
+            );
+        }
+
         return new ClaimInitiateResult(
             claimCode: $claim->claimCode,
             expiresIn: $claim->expiresIn,
@@ -298,11 +352,10 @@ class HubClient
             );
         }
 
-        if (HubUrlPolicy::isCleartextNonLoopback($hubUrl)) {
-            $this->logger->warning('Hub claim-status poll over cleartext http:// to a non-loopback host', [
-                'hub_url' => $hubUrl,
-            ]);
-        }
+        // Cleartext claim-status polls hand us the enrollment JWT, so they fail
+        // closed on non-loopback hubs exactly like pairing initiation does
+        // (phlix-server-devices-012; see requireTlsForPairing()).
+        $this->requireTlsForPairing($hubUrl, 'claim-status poll');
 
         // Absolute URL — the injected client has an empty placeholder base.
         $response = $this->httpClient->get(
@@ -316,6 +369,33 @@ class HubClient
             $enrollmentJwt = is_string($body['enrollment_jwt'] ?? null) ? $body['enrollment_jwt'] : '';
             $hubJwksUrl = is_string($body['hub_jwks_url'] ?? null) ? $body['hub_jwks_url'] : '';
             $serverId = is_string($body['server_id'] ?? null) ? $body['server_id'] : '';
+
+            // Shape-gate the hub-assigned server ID at this parse boundary —
+            // callers persist it and it is interpolated into the heartbeat/renew
+            // URL paths (phlix-server-devices-012; mirrors the claim-ID gate
+            // above). Strict: a claimed reply without an opaque-token-shaped ID
+            // is a hub misbehaving, not a state to propagate.
+            if (preg_match(self::SERVER_ID_PATTERN, $serverId) !== 1) {
+                throw new HubClientException(
+                    'Invalid server ID: must match [A-Za-z0-9_-]+, got: ' . substr($serverId, 0, 64),
+                    0,
+                    'INVALID_SERVER_ID',
+                );
+            }
+
+            // Persist-and-use pinning: the JWKS URL becomes the trust anchor's
+            // fetch target, so it may only live on the pairing origin the
+            // operator dialed (phlix-server-devices-012). An absent/empty field
+            // stays tolerated here — AdminHubController already refuses bad
+            // schemes and older hubs omit the field; the guards in
+            // storeEnrollment() re-check at the persist boundary.
+            if ($hubJwksUrl !== '' && !self::sameHubHostAs($hubJwksUrl, $hubUrl)) {
+                throw new HubClientException(
+                    'Hub returned a JWKS URL off the pairing origin: ' . substr($hubJwksUrl, 0, 128),
+                    0,
+                    'HUB_ORIGIN_MISMATCH',
+                );
+            }
 
             return new ClaimStatusResult(
                 status: ClaimStatusResult::STATUS_CLAIMED,
@@ -348,6 +428,13 @@ class HubClient
      * @param string $hubBaseUrl    Hub's base URL for heartbeat.
      *
      * @return void
+     *
+     * @throws HubClientException If the server ID is not token-shaped, or the
+     *                            JWKS URL lives on a different host than the
+     *                            hub base URL it is persisted beside
+     *                            (never-persist boundary for callers that take
+     *                            the triple from a client, not from
+     *                            pollClaimStatus — phlix-server-devices-012).
      */
     public function storeEnrollment(
         string $enrollmentJwt,
@@ -355,6 +442,27 @@ class HubClient
         string $serverId,
         string $hubBaseUrl,
     ): void {
+        // Never-persist boundary: the stored triple is what every later
+        // heartbeat/renew request is built from, so re-check both the ID shape
+        // and the origin pin here regardless of which call path arrived
+        // (pollClaimStatus gates the same properties; the hub-complete admin
+        // route and the CLI script can hand us raw client-supplied values).
+        if (preg_match(self::SERVER_ID_PATTERN, $serverId) !== 1) {
+            throw new HubClientException(
+                'Invalid server ID: must match [A-Za-z0-9_-]+, got: ' . substr($serverId, 0, 64),
+                0,
+                'INVALID_SERVER_ID',
+            );
+        }
+
+        if ($hubJwksUrl !== '' && !self::sameHubHostAs($hubJwksUrl, $hubBaseUrl)) {
+            throw new HubClientException(
+                'Hub returned a JWKS URL off the pairing origin: ' . substr($hubJwksUrl, 0, 128),
+                0,
+                'HUB_ORIGIN_MISMATCH',
+            );
+        }
+
         $data = [
             'enrollment_jwt' => $enrollmentJwt,
             'hub_jwks_url' => $hubJwksUrl,
@@ -382,6 +490,80 @@ class HubClient
             'server_id' => $serverId,
             'hub_base_url' => $hubBaseUrl,
         ]);
+
+        // Renewal-success wiring leg deferred by phlix-server-devices-013:
+        // fresh enrollment material means the trust anchor may move with it, so
+        // invalidate the cached hub keys (bounded ceiling + forced refetch on
+        // next use). Best-effort by contract — a JWKS hiccup must never undo a
+        // successfully persisted enrollment, so every Throwable degrades to a
+        // warning and the old cache simply ages out under its own ceiling.
+        if ($this->jwtValidator !== null) {
+            try {
+                $this->jwtValidator->refreshJwks();
+            } catch (Throwable $e) {
+                $this->logger->warning('JWKS invalidation after enrollment store failed', [
+                    'exception' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Enforces the TLS posture for the pairing exchange (phlix-server-devices-012).
+     *
+     * Pairing is where the server hands the hub its public key and later trusts
+     * the hub's enrollment JWT and its advertised endpoints; an http:// leg to a
+     * non-loopback host exposes all of that to an on-path attacker. This FAILS
+     * CLOSED (behavior change from the previous warn-only posture) unless the
+     * operator opts out via `PHLIX_HUB_PAIRING_REQUIRE_TLS=0`, mirroring the
+     * `PHLIX_HUB_JWKS_REQUIRE_TLS` knob shipped by phlix-server-devices-013 —
+     * the opt-out downgrades to a warning and proceeds.
+     *
+     * @param string $hubUrl The operator-dialed hub URL.
+     * @param string $action Human label for the refused action (log/message).
+     *
+     * @throws HubClientException With code CLEARTEXT_PAIRING_REFUSED when the
+     *                            cleartext non-loopback leg is not opted out.
+     */
+    private function requireTlsForPairing(string $hubUrl, string $action): void
+    {
+        if (!HubUrlPolicy::isCleartextNonLoopback($hubUrl)) {
+            return;
+        }
+
+        if (EnvConfig::boolOptOut('PHLIX_HUB_PAIRING_REQUIRE_TLS')) {
+            throw new HubClientException(
+                'Refusing ' . $action . ' over cleartext http:// to a non-loopback host'
+                    . ' (set PHLIX_HUB_PAIRING_REQUIRE_TLS=0 to allow - not recommended)',
+                0,
+                'CLEARTEXT_PAIRING_REFUSED',
+            );
+        }
+
+        $this->logger->warning(
+            'Hub ' . $action . ' over cleartext http:// to a non-loopback host'
+                . ' (allowed by PHLIX_HUB_PAIRING_REQUIRE_TLS=0 opt-out)',
+            ['hub_url' => $hubUrl],
+        );
+    }
+
+    /**
+     * Host-only origin comparison for the persist-and-use pin above.
+     *
+     * Compares parsed hosts (brackets stripped, lower-cased) only — scheme and
+     * port stay operator-chosen so reverse-proxied hubs (different port or
+     * scheme advertised) keep working while a different HOST never passes. A URL
+     * without a parseable host fails.
+     */
+    private static function sameHubHostAs(string $url, string $origin): bool
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+        $originHost = parse_url($origin, PHP_URL_HOST);
+        if (!is_string($host) || $host === '' || !is_string($originHost) || $originHost === '') {
+            return false;
+        }
+
+        return strtolower(trim($host, '[]')) === strtolower(trim($originHost, '[]'));
     }
 
     /**
@@ -731,6 +913,14 @@ class HubClient
             return new HeartbeatResult(false, 'Not enrolled', 'NOT_ENROLLED');
         }
 
+        // The enrollment file can predate this gate (or be edited by hand), and
+        // server_id is interpolated straight into the heartbeat path below —
+        // refuse to dial or to rebuild the enrollment-scoped client with a
+        // non-token-shaped ID (phlix-server-devices-012).
+        if (preg_match(self::SERVER_ID_PATTERN, $enrollment->serverId) !== 1) {
+            return new HeartbeatResult(false, 'Enrollment file carries an invalid server_id', 'INVALID_SERVER_ID');
+        }
+
         // Ensure the HTTP client targets the hub with the enrollment token.
         // The injected $this->httpClient is an empty-base placeholder; the
         // heartbeat LOOP swaps it for an enrollment-scoped client, but a DIRECT
@@ -886,6 +1076,17 @@ class HubClient
 
         // Not yet within the renewal window: nothing to do.
         if ($age < $this->renewalThreshold) {
+            return false;
+        }
+
+        // Same path-shape law as sendHeartbeat(): a stored server_id that could
+        // never be dialed safely must not reach the renew path either
+        // (phlix-server-devices-012).
+        if (preg_match(self::SERVER_ID_PATTERN, $enrollment->serverId) !== 1) {
+            $this->logger->warning('Cannot renew enrollment: invalid server_id on disk', [
+                'server_id' => substr($enrollment->serverId, 0, 64),
+            ]);
+
             return false;
         }
 

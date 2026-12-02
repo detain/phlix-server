@@ -1245,7 +1245,8 @@ class AuthManager
      *        it here would charge every client into one global throttle bucket
      *        (S-server-auth-01). Null keeps the legacy $_SERVER fallback for
      *        non-HTTP callers (CLI/tests) only — never route an HTTP login
-     *        through it.
+     *        through it. S-server-http-02: the SAME value is recorded on every
+     *        failed-auth audit row, so forensics never inherit the frozen peer.
      * @param string $userAgent The client's User-Agent header ('' when unknown),
      *        threaded into the {@see UserLoggedIn} event's forensic fields.
      *
@@ -1295,9 +1296,13 @@ class AuthManager
         if (!$this->passwordMethodAvailable()) {
             $this->userRepository->burnPasswordVerifyTime($password);
             $this->recordFailedAttempt($clientIp, $accountKey);
+            // S-server-http-02: the failed-auth audit row carries the SAME
+            // trusted client IP the throttle was charged on — under resident
+            // workers an audit line without it is dead forensics.
             $this->auditLogger->logFailedAuth('auth_method_disabled', [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
             throw new AuthMethodDisabledException();
         }
@@ -1318,6 +1323,7 @@ class AuthManager
             $this->auditLogger->logFailedAuth('invalid_credentials', [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
             throw new \InvalidArgumentException('Invalid username or password');
         }
@@ -1326,6 +1332,7 @@ class AuthManager
             $this->auditLogger->logFailedAuth('invalid_credentials', [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
             throw new \InvalidArgumentException('Invalid username or password');
         }
@@ -1346,6 +1353,7 @@ class AuthManager
             $this->auditLogger->logFailedAuth('account_' . $status, [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
             throw AccountInactiveException::forStatus($status);
         }
@@ -1357,6 +1365,7 @@ class AuthManager
             $this->auditLogger->logFailedAuth('password_change_required', [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
             throw new PasswordChangeRequiredException();
         }
@@ -1552,6 +1561,7 @@ class AuthManager
             $this->auditLogger->logFailedAuth($result->error ?? 'provider_auth_failed', [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
             throw new \InvalidArgumentException($result->error ?? 'Authentication failed');
         }
@@ -1607,6 +1617,7 @@ class AuthManager
             $this->auditLogger->logFailedAuth('password_change_required', [
                 'username' => $username,
                 'device_id' => $deviceId,
+                'ip_address' => $clientIp,
             ]);
 
             throw new PasswordChangeRequiredException();

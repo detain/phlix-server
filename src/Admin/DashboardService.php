@@ -188,27 +188,34 @@ class DashboardService
         $since = $days !== null ? new DateTime("-{$days} days") : null;
         $statsData = $this->stats->getTopUsers($limit, $since);
 
+        // S-platform-12: the prefetch face of the leaderboard — one username
+        // IN-query and one avatar IN-query instead of the historical per-row
+        // WHERE id = ? pair (N rows used to cost 2N queries). StatsCollector::
+        // getTopUsers() normalises user_id to string, so raw-key map misses
+        // below match the old helper's null contract exactly.
+        $userIds = array_map(static fn (array $row): string => $row['user_id'], $statsData);
+        $usernamesById = $this->usernamesByIds($userIds);
+        $avatarUrlsById = $this->avatarUrlsByIds($userIds);
+
         $result = [];
         foreach ($statsData as $row) {
-            $username = $this->getUsernameById($row['user_id']);
+            $username = $usernamesById[$row['user_id']] ?? null;
 
             // S14 orphan guard (defense-in-depth). StatsCollector::getTopUsers()
             // already INNER JOINs users so deleted-account events are dropped at
-            // the query level; a null username here means the account was removed
-            // in the TOCTOU window, so skip it rather than surface a blank
-            // leaderboard row.
+            // the query level; a map miss here means the account was removed in
+            // the TOCTOU window — the same null the per-id lookup returned — so
+            // skip it rather than surface a blank leaderboard row.
             if ($username === null) {
                 continue;
             }
-
-            $avatarUrl = $this->getUserAvatarUrl($row['user_id']);
 
             $result[] = [
                 'user_id' => $row['user_id'],
                 'username' => $username,
                 'total_watch_time' => $row['total_watch_time'],
                 'play_count' => $row['play_count'],
-                'avatar_url' => $avatarUrl,
+                'avatar_url' => $avatarUrlsById[$row['user_id']] ?? null,
             ];
         }
 
@@ -574,6 +581,14 @@ class DashboardService
             [$limit]
         );
 
+        // S-platform-12: batch the username resolution — one id-keyed IN query
+        // per page replaces the historical per-row WHERE id = ? lookup; a map
+        // miss renders null exactly as the per-id contract did (the shape's
+        // username is string|null and this feed never skips rows).
+        $usernamesById = $this->usernamesByIds(
+            array_map(fn (array $row): string => $this->toString($row['user_id']), $rows)
+        );
+
         $result = [];
         foreach ($rows as $row) {
             $details = [];
@@ -589,7 +604,7 @@ class DashboardService
                 'event_type' => $this->toString($row['change_type']),
                 'category' => 'library',
                 'user_id' => $this->toString($row['user_id']),
-                'username' => $this->getUsernameById($this->toString($row['user_id'])),
+                'username' => $usernamesById[$this->toString($row['user_id'])] ?? null,
                 'details' => $details,
                 'occurred_at' => $this->toString($row['changed_at']),
             ];
@@ -631,6 +646,11 @@ class DashboardService
             [$limit]
         );
 
+        // S-platform-12: batched usernames, same contract as the library feed.
+        $usernamesById = $this->usernamesByIds(
+            array_map(fn (array $row): string => $this->toString($row['user_id']), $rows)
+        );
+
         $result = [];
         foreach ($rows as $row) {
             $details = [];
@@ -649,43 +669,13 @@ class DashboardService
                 'event_type' => $this->toString($row['activity_type']),
                 'category' => 'auth',
                 'user_id' => $this->toString($row['user_id']),
-                'username' => $this->getUsernameById($this->toString($row['user_id'])),
+                'username' => $usernamesById[$this->toString($row['user_id'])] ?? null,
                 'details' => $details,
                 'occurred_at' => $this->toString($row['occurred_at']),
             ];
         }
 
         return $result;
-    }
-
-    /**
-     * Get username by user ID.
-     *
-     * @param string $userId User UUID
-     * @return string|null Username or null if not found
-     */
-    private function getUsernameById(string $userId): ?string
-    {
-        if ($userId === '') {
-            return null;
-        }
-
-        /** @var array<array<string, mixed>> $result */
-        $result = $this->db->query(
-            "SELECT username FROM users WHERE id = ?",
-            [$userId]
-        );
-
-        if (count($result) === 0) {
-            return null;
-        }
-
-        $row = $result[0];
-        if (!is_array($row)) {
-            return null;
-        }
-
-        return $this->toString($row['username'] ?? null);
     }
 
     /**
@@ -726,10 +716,11 @@ class DashboardService
     /**
      * Batch-resolve usernames in ONE query.
      *
-     * M10 (srphp major 3): replaces the per-row getUsernameById() loop on the
-     * batched dashboard surfaces. A deleted/unknown account maps to null — the
-     * per-id lookup's own contract — so the S14/S220 orphan-skip law is kept
-     * exactly.
+     * M10 (srphp major 3): replaces the historical per-row username loop on
+     * the batched dashboard surfaces (S-platform-12 retired the per-id method
+     * once the Top-Users and library/auth activity feeds migrated). A
+     * deleted/unknown account maps to null — the per-id lookup's own
+     * contract — so the S14/S220 orphan-skip law is kept exactly.
      *
      * @param array<int, string> $ids
      *
@@ -769,33 +760,49 @@ class DashboardService
     }
 
     /**
-     * Get user avatar URL.
+     * Batch-resolve user avatar URLs in ONE query.
      *
-     * @param string $userId User UUID
-     * @return string|null Avatar URL or null
+     * S-platform-12: batched face of the Top-Users leaderboard's avatar
+     * lookup, mirroring {@see self::usernamesByIds()} exactly. A
+     * deleted/unknown account maps to null (the per-id lookup's contract);
+     * an existing user whose avatar_url is NULL renders through toString()
+     * as the historical '' value, so the wire shape is byte-identical.
+     *
+     * @param array<int, string> $ids
+     *
+     * @return array<string, string|null>
      */
-    private function getUserAvatarUrl(string $userId): ?string
+    private function avatarUrlsByIds(array $ids): array
     {
-        if ($userId === '') {
-            return null;
+        $unique = [];
+        foreach ($ids as $id) {
+            if ($id !== '' && !isset($unique[$id])) {
+                $unique[$id] = true;
+            }
+        }
+        $byId = array_fill_keys(array_keys($unique), null);
+        if ($byId === []) {
+            return $byId;
         }
 
+        $placeholders = implode(',', array_fill(0, count($byId), '?'));
         /** @var array<array<string, mixed>> $result */
         $result = $this->db->query(
-            "SELECT avatar_url FROM users WHERE id = ?",
-            [$userId]
+            "SELECT id, avatar_url FROM users WHERE id IN ({$placeholders})",
+            array_keys($byId)
         );
 
-        if (count($result) === 0) {
-            return null;
+        foreach ($result as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $id = $row['id'] ?? null;
+            if (is_string($id) && array_key_exists($id, $byId)) {
+                $byId[$id] = $this->toString($row['avatar_url'] ?? null);
+            }
         }
 
-        $row = $result[0];
-        if (!is_array($row)) {
-            return null;
-        }
-
-        return $this->toString($row['avatar_url'] ?? null);
+        return $byId;
     }
 
     /**

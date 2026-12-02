@@ -168,15 +168,23 @@ class DashboardServiceTest extends TestCase
         $mockConnection = $this->createMockConnection();
         $mockConnection->method('query')
             ->willReturnCallback(function (string $sql, array $params = []): array {
-                // Return user data based on the user ID being queried
-                $userId = $params[0] ?? '';
-                if ($userId === 'user-123') {
-                    return [['id' => 'user-123', 'username' => 'alice', 'avatar_url' => '/avatar1.png']];
+                // S-platform-12: the leaderboard hydrates via batched IN
+                // queries (one username, one avatar). The fake answers every
+                // requested id it knows, mirroring real users-table rows.
+                if (strpos($sql, 'WHERE id IN') === false) {
+                    return [];
                 }
-                if ($userId === 'user-456') {
-                    return [['id' => 'user-456', 'username' => 'bob', 'avatar_url' => '/avatar2.png']];
+                $known = [
+                    'user-123' => ['id' => 'user-123', 'username' => 'alice', 'avatar_url' => '/avatar1.png'],
+                    'user-456' => ['id' => 'user-456', 'username' => 'bob', 'avatar_url' => '/avatar2.png'],
+                ];
+                $rows = [];
+                foreach ($params as $id) {
+                    if (is_string($id) && isset($known[$id])) {
+                        $rows[] = $known[$id];
+                    }
                 }
-                return [];
+                return $rows;
             });
 
         $mockStatsCollector = $this->createMockStatsCollector();
@@ -333,17 +341,25 @@ class DashboardServiceTest extends TestCase
     {
         // S14 orphan guard (analogous, user side). A watch-time row whose user
         // account has since been deleted must NOT surface as a blank (no-name)
-        // leaderboard entry: getTopUsers() skips any row whose username lookup
-        // returns null (the users SELECT comes back empty for a removed row).
+        // leaderboard entry: getTopUsers() skips any row whose username map
+        // entry is null (the batched users SELECT carries no row for a removed
+        // account — the same null the per-id lookup used to return).
         $mockConnection = $this->createMockConnection();
         $mockConnection->method('query')
             ->willReturnCallback(function (string $sql, array $params = []): array {
-                $userId = $params[0] ?? '';
-                if ($userId === 'user-live') {
-                    return [['id' => 'user-live', 'username' => 'alice', 'avatar_url' => '/avatar1.png']];
+                // S-platform-12: both hydration queries are batched IN
+                // queries; the deleted user simply has no row to answer with,
+                // so both the username and avatar maps miss its key.
+                if (strpos($sql, 'WHERE id IN') === false) {
+                    return [];
                 }
-                // Deleted user — both the username and avatar lookups miss.
-                return [];
+                $rows = [];
+                foreach ($params as $id) {
+                    if ($id === 'user-live') {
+                        $rows[] = ['id' => 'user-live', 'username' => 'alice', 'avatar_url' => '/avatar1.png'];
+                    }
+                }
+                return $rows;
             });
 
         $mockStatsCollector = $this->createMockStatsCollector();
@@ -378,6 +394,68 @@ class DashboardServiceTest extends TestCase
         $this->assertSame(7200, $result[0]['total_watch_time']);
         $this->assertSame(5, $result[0]['play_count']);
         $this->assertSame('/avatar1.png', $result[0]['avatar_url']);
+    }
+
+    /**
+     * S-platform-12 law-pin: the N-row leaderboard hydrates names + avatars
+     * in O(1) total queries, not O(N). Before this step every row cost its
+     * own pair of per-id lookups (`SELECT username … WHERE id = ?` +
+     * `SELECT avatar_url … WHERE id = ?`); now the page costs exactly TWO
+     * user-table queries (one username IN + one avatar IN). The counting
+     * fake also holds the S14 survivor shape — all five users resolve, so
+     * the whole page renders with batched fields intact.
+     */
+    public function test_get_top_users_uses_batched_query_count(): void
+    {
+        $userQueries = 0;
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')
+            ->willReturnCallback(function (string $sql, array $params = []) use (&$userQueries): array {
+                if (strpos($sql, 'FROM users') === false) {
+                    return [];
+                }
+                $userQueries++;
+                // One id-keyed row per requested id — what a real
+                // users-table IN lookup returns for existing accounts.
+                $rows = [];
+                foreach ($params as $id) {
+                    if (is_string($id)) {
+                        $rows[] = [
+                            'id' => $id,
+                            'username' => 'name-' . $id,
+                            'avatar_url' => '/a-' . $id . '.png',
+                        ];
+                    }
+                }
+                return $rows;
+            });
+
+        $mockStatsCollector = $this->createMockStatsCollector();
+        $mockStatsCollector->method('getTopUsers')->willReturn([
+            ['user_id' => 'user-1', 'total_watch_time' => 500, 'play_count' => 5],
+            ['user_id' => 'user-2', 'total_watch_time' => 400, 'play_count' => 4],
+            ['user_id' => 'user-3', 'total_watch_time' => 300, 'play_count' => 3],
+            ['user_id' => 'user-4', 'total_watch_time' => 200, 'play_count' => 2],
+            ['user_id' => 'user-5', 'total_watch_time' => 100, 'play_count' => 1],
+        ]);
+
+        $service = new DashboardService(
+            $mockStatsCollector,
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $this->createMockItemRepository(),
+            $mockConnection
+        );
+
+        $result = $service->getTopUsers(10, 30);
+
+        // The full page survives (all resolve) with batch-hydrated fields.
+        $this->assertCount(5, $result);
+        $this->assertSame('name-user-3', $result[2]['username']);
+        $this->assertSame('/a-user-3.png', $result[2]['avatar_url']);
+
+        // O(1): 5 rows cost exactly 2 user queries (was 2N = 10).
+        $this->assertSame(2, $userQueries, 'N-row leaderboard must issue a constant 2 user queries');
     }
 
     public function test_get_storage_summary_aggregates_by_type(): void
@@ -568,11 +646,14 @@ class DashboardServiceTest extends TestCase
                 if (strpos($sql, 'FROM users') !== false) {
                     // S220: getRecentPlaybackEvents() now applies the S14 HIDE
                     // decision — a playback row is surfaced only while its user
-                    // resolves. M10 batches that lookup (SELECT id, username …
-                    // WHERE id IN), so the row must carry its id; the per-id
-                    // auth/library lookups ignore the extra key. Mirror the
-                    // resolvable-user mock the S14 Top-Users orphan test uses,
-                    // so this feed's survivor stays listed.
+                    // resolves. M10 (playback) and S-platform-12 (library/auth
+                    // feeds) batch every username lookup into one id-keyed
+                    // SELECT id, username … WHERE id IN per surface, so the
+                    // fake row must carry its id; user-456 (the library event)
+                    // is deliberately absent and renders username null, the
+                    // map-miss contract. Mirror the resolvable-user mock the
+                    // S14 Top-Users orphan test uses, so this feed's survivor
+                    // stays listed.
                     return [['id' => 'user-123', 'username' => 'alice']];
                 }
                 return [];
@@ -620,6 +701,123 @@ class DashboardServiceTest extends TestCase
         // S220: a surfaced row carries a resolved identity on both axes.
         $this->assertSame('alice', $playbackEvent['username']);
         $this->assertSame('Test Movie', $playbackEvent['details']['media_title']);
+    }
+
+    /**
+     * S-platform-12 law-pin: recent-activity username hydration is O(1) per
+     * feed. Playback was batched at M10; the library and auth feeds join it
+     * here — each page costs exactly ONE `WHERE id IN` username query. The
+     * counting fake asserts 3 user queries for a 9-event (3 per feed) page
+     * and ZERO queries of the per-row `WHERE id = ?` shape.
+     */
+    public function test_get_recent_activity_uses_batched_query_count(): void
+    {
+        $userQueries = 0;
+        $perRow = 0;
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')
+            ->willReturnCallback(function (string $sql, array $params = []) use (&$userQueries, &$perRow): array {
+                if (strpos($sql, 'FROM users') !== false) {
+                    $userQueries++;
+                    if (strpos($sql, 'WHERE id = ?') !== false) {
+                        $perRow++;
+                    }
+                    $rows = [];
+                    foreach ($params as $id) {
+                        if (is_string($id)) {
+                            $rows[] = ['id' => $id, 'username' => 'name-' . $id];
+                        }
+                    }
+                    return $rows;
+                }
+                if (strpos($sql, 'stats_playback_events') !== false) {
+                    return [
+                        [
+                            'id' => 'p-1', 'user_id' => 'u-1', 'media_item_id' => 'm-1',
+                            'duration_seconds' => 10, 'completed' => 1,
+                            'started_at' => '2024-01-15 10:00:00', 'ended_at' => '2024-01-15 10:01:00',
+                        ],
+                        [
+                            'id' => 'p-2', 'user_id' => 'u-2', 'media_item_id' => 'm-2',
+                            'duration_seconds' => 20, 'completed' => 0,
+                            'started_at' => '2024-01-15 09:00:00', 'ended_at' => '2024-01-15 09:02:00',
+                        ],
+                        [
+                            'id' => 'p-3', 'user_id' => 'u-3', 'media_item_id' => 'm-1',
+                            'duration_seconds' => 30, 'completed' => 1,
+                            'started_at' => '2024-01-15 08:00:00', 'ended_at' => '2024-01-15 08:03:00',
+                        ],
+                    ];
+                }
+                if (strpos($sql, 'stats_library_changes') !== false) {
+                    return [
+                        [
+                            'id' => 'l-1', 'change_type' => 'add', 'media_item_id' => 'm-1',
+                            'library_id' => 'lib-1', 'user_id' => 'u-1',
+                            'changed_at' => '2024-01-15 07:00:00', 'details_json' => null,
+                        ],
+                        [
+                            'id' => 'l-2', 'change_type' => 'remove', 'media_item_id' => 'm-2',
+                            'library_id' => 'lib-1', 'user_id' => 'u-2',
+                            'changed_at' => '2024-01-15 06:00:00', 'details_json' => null,
+                        ],
+                        [
+                            'id' => 'l-3', 'change_type' => 'add', 'media_item_id' => 'm-3',
+                            'library_id' => 'lib-2', 'user_id' => 'u-4',
+                            'changed_at' => '2024-01-15 05:00:00', 'details_json' => null,
+                        ],
+                    ];
+                }
+                if (strpos($sql, 'stats_user_activity') !== false) {
+                    return [
+                        [
+                            'id' => 'a-1', 'user_id' => 'u-3', 'activity_type' => 'login',
+                            'occurred_at' => '2024-01-15 04:00:00', 'ip_address' => null, 'details_json' => null,
+                        ],
+                        [
+                            'id' => 'a-2', 'user_id' => 'u-5', 'activity_type' => 'logout',
+                            'occurred_at' => '2024-01-15 03:00:00', 'ip_address' => '10.0.0.5', 'details_json' => null,
+                        ],
+                        [
+                            'id' => 'a-3', 'user_id' => 'u-1', 'activity_type' => 'login',
+                            'occurred_at' => '2024-01-15 02:00:00', 'ip_address' => null, 'details_json' => null,
+                        ],
+                    ];
+                }
+                return [];
+            });
+
+        $mockItemRepository = $this->createMockItemRepository();
+        $mockItemRepository->method('findByIds')->willReturn([
+            ['id' => 'm-1', 'name' => 'Movie One', 'metadata' => []],
+            ['id' => 'm-2', 'name' => 'Movie Two', 'metadata' => []],
+            ['id' => 'm-3', 'name' => 'Movie Three', 'metadata' => []],
+        ]);
+
+        $service = new DashboardService(
+            $this->createMockStatsCollector(),
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $mockItemRepository,
+            $mockConnection
+        );
+
+        $result = $service->getRecentActivity(20);
+
+        // Nothing skipped: all 9 events render, usernames resolved from the
+        // batched maps on every feed.
+        $this->assertCount(9, $result);
+        $byId = [];
+        foreach ($result as $event) {
+            $byId[$event['id']] = $event;
+        }
+        $this->assertSame('name-u-1', $byId['p-1']['username']);
+        $this->assertSame('name-u-4', $byId['l-3']['username']);
+        $this->assertSame('name-u-5', $byId['a-2']['username']);
+
+        // O(1): three feeds cost exactly 3 user queries (was 1 + N + M).
+        $this->assertSame(3, $userQueries, 'the three activity feeds must issue a constant 3 user queries total');
+        $this->assertSame(0, $perRow, 'no username lookup may use the per-row WHERE id = ? shape');
     }
 
     /**

@@ -18,9 +18,19 @@ use RuntimeException;
  * Parses the operator-configured trusted-signature allowlist fed to
  * {@see SignatureVerifier}.
  *
+ * **Naming honesty:** entries here are CONTENT DIGESTS an operator
+ * pinned out-of-band — they are not public keys and they certify no
+ * publisher identity. A match proves "the manifest bytes are exactly
+ * what the operator recorded", which is what catches a vetted bundle
+ * being swapped after the fact. Widening this to a `contentDigest`
+ * rename (env seams and manifest field together) is held as a
+ * plugin-host wire-contract decision with the owner; until then,
+ * documentation and logs must not imply key-based trust.
+ *
  * Before this class existed the container wiring passed a hardcoded
  * empty array into the verifier, making its allowlist arm dead code:
- * signed-but-unknown digests were optimistically accepted whenever
+ * self-asserted digests that matched their own content were
+ * optimistically accepted whenever
  * `PHLIX_PLUGINS_REQUIRE_SIGNATURE` was off (the shipped default).
  * The allowlist is now operator-configurable through two env seams:
  *
@@ -32,14 +42,15 @@ use RuntimeException;
  *
  * Both sources merge (deduplicated, env-list first). An entry that is
  * not a well-formed digest throws — a typo in a SECURITY allowlist must
- * halt the boot, not silently drop a trusted key. The lowercase
+ * halt the boot, not silently drop a pinned digest. The lowercase
  * `sha256:` prefix is required exactly as the manifest JSON Schema
  * emits it; the hex digits are case-insensitive because the verifier
  * digest-compares case-normalized.
  *
  * Neither seam set -> empty allowlist -> the verifier keeps its
- * documented legacy behavior (optimistic content-match accept while
- * `PHLIX_PLUGINS_REQUIRE_SIGNATURE` is false).
+ * documented legacy behavior (accepting a content-digest match while
+ * `PHLIX_PLUGINS_REQUIRE_SIGNATURE` is false — content integrity, not
+ * a trust verdict).
  *
  * @package Phlix\Plugins\Signature
  * @since 0.75.0

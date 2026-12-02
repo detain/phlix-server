@@ -14,9 +14,26 @@ namespace Phlix\Plugins\Signature;
 use Phlix\Plugins\Manifest;
 
 /**
- * Verifies the optional `signature` field of a {@see Manifest} against
- * a trusted-key allowlist AND against the on-disk content of the
- * staged plugin.
+ * Inspects the optional `signature` field of a {@see Manifest} — a
+ * SELF-ASSERTED sha256 content digest over the plugin's `plugin.json`
+ * bytes — and classifies whether it passes content-integrity and
+ * operator-policy checks.
+ *
+ * **What this does NOT prove.** There is no keypair and no publisher
+ * identity anywhere in this scheme: the plugin author computes the
+ * digest over their own manifest, so producing a "matching signature"
+ * requires no authority whatsoever. A digest match proves tamper
+ * detection only — the `plugin.json` on disk is byte-identical to what
+ * the manifest claims. Allowlist membership adds one honest tier: the
+ * operator pinned this exact digest out-of-band, so swapping or
+ * editing a vetted bundle after the fact is caught. It never
+ * identifies WHO shipped the plugin. The real supply-chain anchor for
+ * this estate is the catalog `artifactSha256` pin enforced at the
+ * download layer (the SV-S1b/S2b guards), not this field. Renaming the
+ * manifest key to `contentDigest` is held as a plugin-host wire
+ * contract with the owner; until that lands the legacy field name
+ * stays, and logs/errors must use honest words: a digest match is
+ * never "verified" publisher trust.
  *
  * **Allowlist sourcing:** the container wiring builds this verifier
  * with the operator's configured allowlist via
@@ -24,12 +41,14 @@ use Phlix\Plugins\Manifest;
  * `PHLIX_PLUGINS_TRUSTED_SIGNATURES` and/or the JSON-array file at
  * `PHLIX_PLUGINS_TRUSTED_SIGNATURES_FILE`. When neither seam is
  * configured the
- * allowlist is empty, which preserves the legacy default: signed-but-
- * unknown digests are optimistically accepted while
+ * allowlist is empty, which preserves the legacy default: a self-
+ * asserted digest that matches its own content is accepted (content-
+ * integrity only — no trust claim) while
  * `PHLIX_PLUGINS_REQUIRE_SIGNATURE` stays false. Operators who want
- * trust-on-allowlist installs configure the list (and/or flip the
- * require flag, which with an empty allowlist rejects everything —
- * the explicit trusted-only opt-in below). Plugins without a
+ * pinned-digest-only
+ * installs configure the list (and/or flip the require flag — with an
+ * empty allowlist that rejects every signature, the explicit
+ * pinned-digests-only opt-in below). Plugins without a
  * signature are accepted with a warning (the loader logs on the
  * `plugins` channel). Plugins WITH a signature must:
  *
@@ -37,19 +56,19 @@ use Phlix\Plugins\Manifest;
  *     compared byte-for-byte against `hash_file('sha256', plugin.json)`.
  *     A mismatch ALWAYS returns `invalid`, regardless of allowlist
  *     contents, because it indicates the manifest on disk was tampered
- *     with after signing.
+ *     with after the declared digest was computed.
  *  2. If the operator configured a non-empty allowlist, the signature
  *     must also be on it; otherwise the verifier returns `invalid`.
  *  3. If the allowlist is empty and `requireSignature` is false, a
- *     content-matching signature is treated as `valid` (optimistic
- *     accept).
+ *     content-matching signature is treated as `valid` — meaning the
+ *     self-asserted digest matched its own content, nothing more.
  *  4. If `requireSignature` is true with an empty allowlist, every
  *     signature is rejected — the operator has explicitly opted into
- *     trusted-only installs.
+ *     pinned-digests-only installs.
  *
  * Signatures are `sha256:<64-hex>` strings — the JSON Schema enforces
  * the format. The "content hash" we compare against is computed over
- * the bytes of `plugin.json` (the manifest the user actually signed).
+ * the bytes of `plugin.json` (the manifest bytes the author declared).
  *
  * @package Phlix\Plugins\Signature
  * @since 0.10.0
@@ -66,9 +85,15 @@ class SignatureVerifier
     public const SIGNATURE_PREFIX = 'sha256:';
 
     /**
-     * @param list<string> $trustedSignatures Allowlist of trusted `sha256:<hex>` digests.
+     * @param list<string> $trustedSignatures Operator-pinned `sha256:<hex>` content
+     *                                        digests. Entries are content pins, not
+     *                                        keys: membership proves the manifest
+     *                                        bytes match what the operator recorded
+     *                                        out-of-band, never publisher identity.
      * @param bool $requireSignature When true, unsigned plugins return RESULT_INVALID
-     *                               and empty-allowlist + signed always returns INVALID.
+     *                               and, with an empty allowlist, every signed plugin
+     *                               returns INVALID too (pinned-digests-only posture:
+     *                               nothing can pass when nothing is pinned).
      */
     public function __construct(
         private readonly array $trustedSignatures = [],
@@ -81,7 +106,9 @@ class SignatureVerifier
      *
      *  - {@see self::RESULT_VALID}    — signature is well-formed, matches
      *    the sha256 of the on-disk `plugin.json`, AND (when the allowlist
-     *    is non-empty) appears on it.
+     *    is non-empty) appears on it. This proves content integrity and
+     *    policy conformance only: the digest is self-asserted, so a VALID
+     *    result is never publisher-identity verification.
      *  - {@see self::RESULT_INVALID}  — manifest is signed but the digest
      *    does not match disk content, or the signature is not on the
      *    allowlist (when one is configured), or signing is required and

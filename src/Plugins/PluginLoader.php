@@ -55,7 +55,10 @@ use Throwable;
  *
  *  - {@see HttpInstaller}   — downloads sources, validates manifest.
  *  - {@see ComposerRunner}  — resolves per-plugin `vendor/`.
- *  - {@see SignatureVerifier} — checks `sha256:` signatures.
+ *  - {@see SignatureVerifier} — checks the manifest's SELF-ASSERTED
+ *    `sha256:` content digest against the on-disk bytes and the
+ *    operator's pinned allowlist (tamper detection / operator pin —
+ *    never publisher identity).
  *  - {@see PluginRepository} — CRUD for the `plugins` table.
  *  - {@see ListenerRegistry} — PSR-14 subscribe / unsubscribe facade.
  *  - {@see ContainerInterface} — resolves the plugin entry class via
@@ -207,12 +210,26 @@ class PluginLoader
         if ($signatureResult === SignatureVerifier::RESULT_INVALID) {
             RecursiveDelete::remove($directory);
             throw new PluginInstallException(sprintf(
-                'Plugin %s signature did not verify against the trusted-key allowlist.',
+                'Plugin %s signature did not verify: the manifest signature is a self-asserted '
+                . 'sha256 content digest that must match the on-disk plugin.json, must appear '
+                . 'on the configured trusted-signature allowlist when one is set, and is always '
+                . 'refused when signature enforcement is enabled with an empty allowlist.',
                 $manifest->name,
             ));
         }
         if ($signatureResult === SignatureVerifier::RESULT_UNSIGNED) {
             $this->logger()->warning('installing unsigned plugin', [
+                'plugin' => $manifest->name,
+                'source' => $source,
+            ]);
+        }
+        if ($signatureResult === SignatureVerifier::RESULT_VALID) {
+            // phlix-server-plugins-015 honest vocabulary: RESULT_VALID means a
+            // SELF-ASSERTED content digest matched the on-disk manifest (plus
+            // operator-allowlist membership when one is configured). It is
+            // tamper detection / an operator pin — never publisher-identity
+            // verification — so the acceptance log says exactly that.
+            $this->logger()->info('plugin manifest content digest matched', [
                 'plugin' => $manifest->name,
                 'source' => $source,
             ]);

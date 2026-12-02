@@ -74,26 +74,6 @@ final readonly class HardwareAccelerator
     }
 
     /**
-     * Returns the accelerator name as a FFmpeg hwaccel device argument.
-     *
-     * For most accelerators this returns '-hwaccel <name>'. For qsv and vaapi
-     * which require a device path, it appends the default device.
-     *
-     * @return string FFmpeg hwaccel flag argument(s)
-     *
-     * @since 0.36.0
-     */
-    public function toFfFlag(): string
-    {
-        return match ($this->name) {
-            'qsv'    => '-hwaccel qsv -qsv_device /dev/dri/renderD128',
-            'vaapi'  => '-hwaccel vaapi -hwaccel_device /dev/dri/renderD128',
-            'videotoolbox' => '-hwaccel videotoolbox',
-            default  => '-hwaccel ' . $this->name,
-        };
-    }
-
-    /**
      * Returns a debug-friendly array representation.
      *
      * @return array{name: string, encoders: array<string>, isHardware: bool}

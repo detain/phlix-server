@@ -19,6 +19,16 @@ class SubtitleBurnerTest extends TestCase
         return $this->createMock(FfmpegRunner::class);
     }
 
+    protected function setUp(): void
+    {
+        putenv(SubtitleBurner::RENDER_DEVICE_ENV);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv(SubtitleBurner::RENDER_DEVICE_ENV);
+    }
+
     public function test_detect_subtitle_tracks(): void
     {
         $ffmpeg = $this->createMockFfmpegRunner();
@@ -179,6 +189,10 @@ class SubtitleBurnerTest extends TestCase
         $this->assertLessThan($formatPos, $subtitlesPos, 'subtitles= must come before format=nv12');
         $this->assertLessThan($hwuploadPos, $formatPos, 'format=nv12 must come before hwupload');
         $this->assertContains('-vaapi_device', $args);
+
+        $deviceIndex = array_search('-vaapi_device', $args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD128', $args[$deviceIndex + 1]);
     }
 
     public function test_get_burn_in_args_nvenc_software_fallback(): void
@@ -220,6 +234,98 @@ class SubtitleBurnerTest extends TestCase
         // QSV uses software subtitles filter (vpp subtitle support is limited)
         $this->assertStringContainsString('subtitles=', implode(' ', $args));
         $this->assertContains('-qsv_device', $args);
+
+        $deviceIndex = array_search('-qsv_device', $args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD128', $args[$deviceIndex + 1]);
+    }
+
+    public function test_get_burn_in_args_vaapi_explicit_device(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::SRT,
+            path: '/var/subtitles/movie.srt'
+        );
+
+        $args = $burner->getBurnInArgs($track, 'vaapi', [], '/dev/dri/renderD130');
+
+        $deviceIndex = array_search('-vaapi_device', $args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD130', $args[$deviceIndex + 1]);
+        $this->assertNotContains('/dev/dri/renderD128', $args);
+    }
+
+    public function test_get_burn_in_args_qsv_explicit_device(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::SRT,
+            path: '/var/subtitles/movie.srt'
+        );
+
+        $args = $burner->getBurnInArgs($track, 'qsv', [], '/dev/dri/renderD130');
+
+        $deviceIndex = array_search('-qsv_device', $args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD130', $args[$deviceIndex + 1]);
+        $this->assertNotContains('/dev/dri/renderD128', $args);
+    }
+
+    public function test_get_burn_in_args_vaapi_env_device(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::SRT,
+            path: '/var/subtitles/movie.srt'
+        );
+
+        putenv(SubtitleBurner::RENDER_DEVICE_ENV . '=/dev/dri/renderD131');
+
+        $args = $burner->getBurnInArgs($track, 'vaapi');
+
+        $deviceIndex = array_search('-vaapi_device', $args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD131', $args[$deviceIndex + 1]);
+        $this->assertNotContains('/dev/dri/renderD128', $args);
+    }
+
+    public function test_get_burn_in_args_qsv_env_device(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::SRT,
+            path: '/var/subtitles/movie.srt'
+        );
+
+        putenv(SubtitleBurner::RENDER_DEVICE_ENV . '=/dev/dri/renderD131');
+
+        $args = $burner->getBurnInArgs($track, 'qsv');
+
+        $deviceIndex = array_search('-qsv_device', $args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD131', $args[$deviceIndex + 1]);
+        $this->assertNotContains('/dev/dri/renderD128', $args);
     }
 
     public function test_get_burn_in_args_software(): void

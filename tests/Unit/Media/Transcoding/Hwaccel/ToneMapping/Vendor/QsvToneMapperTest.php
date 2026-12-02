@@ -14,7 +14,13 @@ class QsvToneMapperTest extends TestCase
 
     protected function setUp(): void
     {
+        putenv(QsvToneMapper::RENDER_DEVICE_ENV);
         $this->toneMapper = new QsvToneMapper();
+    }
+
+    protected function tearDown(): void
+    {
+        putenv(QsvToneMapper::RENDER_DEVICE_ENV);
     }
 
     public function test_vendor_name(): void
@@ -75,6 +81,47 @@ class QsvToneMapperTest extends TestCase
         $this->assertContains('qsv', $chain->ffmpeg_args);
         $this->assertContains('-qsv_device', $chain->ffmpeg_args);
         $this->assertContains('/dev/dri/renderD128', $chain->ffmpeg_args);
+        $deviceIndex = array_search('-qsv_device', $chain->ffmpeg_args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD128', $chain->ffmpeg_args[$deviceIndex + 1]);
+    }
+
+    public function test_injected_device_replaces_the_default_render_node(): void
+    {
+        $hdr = new HdrMetadata(
+            color_space: 'bt2020nc',
+            color_transfer: 'smpte2084',
+            color_primaries: 'bt2020',
+            max_luminance: 1000.0,
+            avg_luminance: 200.0
+        );
+
+        $chain = (new QsvToneMapper('/dev/dri/renderD130'))->getFilterChain($hdr);
+
+        $deviceIndex = array_search('-qsv_device', $chain->ffmpeg_args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD130', $chain->ffmpeg_args[$deviceIndex + 1]);
+        $this->assertNotContains('/dev/dri/renderD128', $chain->ffmpeg_args);
+    }
+
+    public function test_env_configured_device_is_honored(): void
+    {
+        $hdr = new HdrMetadata(
+            color_space: 'bt2020nc',
+            color_transfer: 'smpte2084',
+            color_primaries: 'bt2020',
+            max_luminance: 1000.0,
+            avg_luminance: 200.0
+        );
+
+        putenv(QsvToneMapper::RENDER_DEVICE_ENV . '=/dev/dri/renderD131');
+
+        $chain = (new QsvToneMapper())->getFilterChain($hdr);
+
+        $deviceIndex = array_search('-qsv_device', $chain->ffmpeg_args, true);
+        $this->assertIsInt($deviceIndex);
+        $this->assertSame('/dev/dri/renderD131', $chain->ffmpeg_args[$deviceIndex + 1]);
+        $this->assertNotContains('/dev/dri/renderD128', $chain->ffmpeg_args);
     }
 
     public function test_zscale_fallback_in_metadata(): void

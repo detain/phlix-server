@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Transcoding\Subtitles;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Media\Transcoding\FfmpegRunner;
 
 /**
@@ -41,6 +42,33 @@ class SubtitleBurner
     public function __construct(
         private readonly FfmpegRunner $ffmpeg
     ) {
+    }
+
+    /**
+     * Environment variable carrying the configured render node for hardware
+     * subtitle burn-in (the same vendor-neutral knob the hwaccel tone mappers
+     * honor). Unset or empty resolves to {@see self::DEFAULT_RENDER_DEVICE}.
+     */
+    public const RENDER_DEVICE_ENV = 'PHLIX_HWACCEL_RENDER_DEVICE';
+
+    /**
+     * Historical default render node — the fallback when no device is
+     * configured (env) and none is injected by the caller.
+     */
+    public const DEFAULT_RENDER_DEVICE = '/dev/dri/renderD128';
+
+    /**
+     * Resolves the render node for a hardware burn-in branch: explicitly
+     * injected device wins, else the configured environment value, else the
+     * historical default (byte-identical to the pre-configuration behavior).
+     *
+     * @param string|null $device Caller-injected device override
+     *
+     * @return string The render node path to pass to FFmpeg
+     */
+    private function resolveDevice(?string $device): string
+    {
+        return $device ?? EnvConfig::nullableText(self::RENDER_DEVICE_ENV) ?? self::DEFAULT_RENDER_DEVICE;
     }
 
     /**
@@ -274,13 +302,21 @@ class SubtitleBurner
      *     position?: string,
      *     margin?: int
      * } $style_options Style overrides
+     * @param string|null $device Render node override for the vaapi/qsv branches
+     *                            (e.g. '/dev/dri/renderD130'); null honors the
+     *                            PHLIX_HWACCEL_RENDER_DEVICE environment setting,
+     *                            falling back to the historical '/dev/dri/renderD128'
      *
      * @return array<string> FFmpeg argument array for subtitle burn-in
      *
      * @since 0.11.0
      */
-    public function getBurnInArgs(SubtitleTrack $track, string $vendor, array $style_options = []): array
-    {
+    public function getBurnInArgs(
+        SubtitleTrack $track,
+        string $vendor,
+        array $style_options = [],
+        ?string $device = null
+    ): array {
         $filter = $this->getBurnInFilter($track, $style_options);
         $escaped_path = $this->filtergraphEscape($track->path);
 
@@ -298,13 +334,13 @@ class SubtitleBurner
                 // VAAPI encoding. Mirrors the nvenc branch's ordering below
                 // (software filter, then hwupload).
                 '-vf', sprintf("subtitles=%s,format=nv12,hwupload", $escaped_path),
-                '-vaapi_device', '/dev/dri/renderD128',
+                '-vaapi_device', $this->resolveDevice($device),
             ],
             'qsv' => [
                 // QSV: limited subtitle support via vpp submodule
                 // For full subtitle support, use software burn-in
                 '-vf', sprintf("subtitles=%s", $escaped_path),
-                '-qsv_device', '/dev/dri/renderD128',
+                '-qsv_device', $this->resolveDevice($device),
             ],
             'videotoolbox', 'amf', 'v4l2' => [
                 // These vendors don't support hardware subtitle - use software

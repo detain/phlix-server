@@ -509,6 +509,14 @@ class CustomFormatSyncerTest extends TestCase
         $prunes = $this->statementsMatching($statements, 'DELETE FROM trash_guides_sync_log');
         $this->assertCount(1, $prunes, 'every completed run must prune expired log rows exactly once');
         $this->assertStringContainsString('INTERVAL 90 DAY', (string) $prunes[0]['sql']);
+        // Comparator pin: the predicate must select only rows OLDER than the
+        // window. Flipping `synced_at <` to `>` (or dropping the WHERE) is a
+        // retention-semantics regression (metadata-032) caught right here.
+        $this->assertStringContainsString(
+            'WHERE synced_at < NOW() - INTERVAL 90 DAY',
+            (string) $prunes[0]['sql'],
+            'retention predicate must prune only rows older than the window'
+        );
 
         $logIndex = -1;
         $pruneIndex = count($statements);

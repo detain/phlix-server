@@ -1195,11 +1195,11 @@ final class UpsertSyntaxAdoptionTest extends TestCase
         'src/Plugins/Repository/PluginSettingsRepository.php:146#1' => ['src/Plugins/Repository/PluginSettingsRepository.php', '\'INSERT INTO plugin_settings (plugin_name, settings_json, updated_at) \'
             . \'VALUES (?, ?, ?) AS new_row \'
             . \'ON DUPLICATE KEY UPDATE settings_json = new_row.settings_json, updated_at = new_row.updated_at\''],
-        'src/Server/Arr/CustomFormatSyncer.php:363#1' => ['src/Server/Arr/CustomFormatSyncer.php', '\'INSERT INTO custom_format_sync \'
-                . \'(id, sync_type, remote_id, remote_name, trash_version, synced_at) \'
-                . \'VALUES (?, ?, ?, ?, ?, NOW()) AS new_row \'
-                . \'ON DUPLICATE KEY UPDATE remote_name = new_row.remote_name, \'
-                . \'trash_version = new_row.trash_version, synced_at = NOW()\''],
+        'src/Server/Arr/CustomFormatSyncer.php:432#1' => ['src/Server/Arr/CustomFormatSyncer.php', '\'INSERT INTO custom_format_sync \'
+                    . \'(id, sync_type, remote_id, remote_name, trash_version, synced_at) \'
+                    . \'VALUES \' . $placeholders . \' AS new_row \'
+                    . \'ON DUPLICATE KEY UPDATE remote_name = new_row.remote_name, \'
+                    . \'trash_version = new_row.trash_version, synced_at = NOW()\''],
         'src/Server/Integrations/Lastfm/LastfmSessionRepository.php:84#1' => ['src/Server/Integrations/Lastfm/LastfmSessionRepository.php', '\'INSERT INTO lastfm_sessions (user_id, session_key, connected_at)
              VALUES (?, ?, NOW())
               AS new_row

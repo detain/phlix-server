@@ -853,10 +853,21 @@ final class AdminHubController
                 ]);
             }
 
-            return (new Response())->json([
+            // r2-m2: queued:true is only the truth while a drain timer exists;
+            // the §4f-bis worker never spawns under auto=false, so the wire says
+            // so — action recorded, not scheduled. Existing keys keep their
+            // meaning; no new error codes, failure envelope untouched.
+            $autoEnabled = $service->isAutoEnabled();
+            $payload = [
                 'success' => true,
-                'queued' => true,
-            ]);
+                'queued' => $autoEnabled,
+            ];
+            if (!$autoEnabled) {
+                $payload['message'] = 'port_forwarding.auto is disabled: the action is recorded '
+                    . 'and will run when auto is re-enabled.';
+            }
+
+            return (new Response())->json($payload);
         } catch (Throwable $e) {
             return $this->internalFailure('port-forward enable', 'Failed to enable port forwarding.', $e);
         }
@@ -889,10 +900,18 @@ final class AdminHubController
                 ]);
             }
 
-            return (new Response())->json([
+            // r2-m2 mirror of the enable arm — see its comment.
+            $autoEnabled = $service->isAutoEnabled();
+            $payload = [
                 'success' => true,
-                'queued' => true,
-            ]);
+                'queued' => $autoEnabled,
+            ];
+            if (!$autoEnabled) {
+                $payload['message'] = 'port_forwarding.auto is disabled: the action is recorded '
+                    . 'and will run when auto is re-enabled.';
+            }
+
+            return (new Response())->json($payload);
         } catch (Throwable $e) {
             return $this->internalFailure('port-forward disable', 'Failed to disable port forwarding.', $e);
         }
@@ -957,15 +976,33 @@ final class AdminHubController
     /**
      * Single seam for the port-forward service (R-006 fold, S-server-devices-15).
      *
-     * Previously each of the four port-forward endpoints carried its own raw
-     * `new PortForwardService(...)`; consolidating them here gives the http
-     * lane's DI wiring one target: inject via the constructor and this method
-     * returns the injected instance (the raw-new branch then goes away).
+     * Resolution order: injected instance (tests / DI wiring) → container-owned
+     * service → ctor-default instance. r1-C1: the pre-cure fallback raw-news
+     * `new PortForwardService(..., $this->configDir)`, and production
+     * `$configDir` (ROOT/config) resolves through getConfigFilePath() to
+     * ROOT/config/config/port-forward.json while the §4f-bis maintenance worker
+     * drains the CONTAINER-bound service (autowired ctor default) — two
+     * different files in EVERY filesystem state, so the queue handoff this step
+     * ships would have been a permanent silent no-op in production. The queue
+     * only works when both sides poll the SAME path, hence: take the container
+     * service when present (it is the very instance the worker pattern builds),
+     * and fall back to the ctor default (the same path resolution), never the
+     * bare config dir.
      */
     private function makePortForwardService(): PortForwardService
     {
-        return $this->injectedPortForwardService
-            ?? new PortForwardService(null, null, null, null, 32400, true, $this->configDir);
+        if ($this->injectedPortForwardService !== null) {
+            return $this->injectedPortForwardService;
+        }
+
+        if ($this->container !== null && $this->container->has(PortForwardService::class)) {
+            $service = $this->container->get(PortForwardService::class);
+            if ($service instanceof PortForwardService) {
+                return $service;
+            }
+        }
+
+        return new PortForwardService();
     }
 
     /**

@@ -521,6 +521,20 @@ TEXT;
     }
 
     /**
+     * Whether port-forward automation is enabled for this wiring (the ctor's
+     * autoEnabled value). S-server-devices-15 r2-m2: the admin endpoints must
+     * not answer queued:true when no drain timer can ever consume the queue —
+     * the §4f-bis worker (and its drain tick) only spawns when auto is on, and
+     * the container-bound service is the instance that carries the configured
+     * value (NetworkServicesProvider binds constructorParameter 'autoEnabled'
+     * from config).
+     */
+    public function isAutoEnabled(): bool
+    {
+        return $this->autoEnabled;
+    }
+
+    /**
      * Returns the current port forwarding status.
      *
      * @return array{enabled: bool, method: string|null, external_ip: string|null, port: int, endpoint: string|null}
@@ -959,20 +973,64 @@ TEXT;
             return false;
         }
 
-        $existing = $this->loadConfig();
-        $merged = $existing !== null ? array_merge($existing, $config) : $config;
-
-        $written = @file_put_contents(
-            $configFile,
-            json_encode($merged, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
-            LOCK_EX
-        );
-        if ($written === false) {
+        // r1-m1 (S-server-devices-15): the read, merge and write happen under ONE
+        // exclusive flock on a single handle. The previous loadConfig() (unlocked)
+        // → array_merge → file_put_contents(LOCK_EX) sequence let a queue write
+        // landing between the read and the write vanish: the HTTP worker answered
+        // 200 {queued:true} for an action the merged snapshot silently dropped.
+        // LOCK_EX on the write alone serialized bytes, not the read-modify-write.
+        $handle = @fopen($configFile, 'c+');
+        if ($handle === false) {
             $this->logger->warning('Port-forward config write failed', ['file' => $configFile]);
             return false;
         }
 
-        return true;
+        try {
+            if (!flock($handle, LOCK_EX)) {
+                $this->logger->warning('Port-forward config write failed (lock refused)', ['file' => $configFile]);
+                return false;
+            }
+
+            $existing = [];
+            $stat = fstat($handle);
+            $size = $stat !== false ? (int) ($stat['size'] ?? 0) : 0;
+            if ($size > 0) {
+                $raw = fread($handle, $size);
+                $decoded = json_decode($raw === false ? '' : $raw, true);
+                if (is_array($decoded)) {
+                    foreach ($decoded as $key => $value) {
+                        if (is_string($key)) {
+                            $existing[$key] = $value;
+                        }
+                    }
+                }
+            }
+
+            $merged = array_merge($existing, $config);
+            $payload = json_encode($merged, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if (!is_string($payload)) {
+                $this->logger->warning('Port-forward config encode failed', ['file' => $configFile]);
+                return false;
+            }
+
+            if (!ftruncate($handle, 0) || !rewind($handle)) {
+                $this->logger->warning('Port-forward config write failed', ['file' => $configFile]);
+                return false;
+            }
+
+            $written = fwrite($handle, $payload);
+            fflush($handle);
+            flock($handle, LOCK_UN);
+
+            if ($written === false || $written !== strlen($payload)) {
+                $this->logger->warning('Port-forward config write failed', ['file' => $configFile]);
+                return false;
+            }
+
+            return true;
+        } finally {
+            fclose($handle);
+        }
     }
 
     /**

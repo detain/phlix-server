@@ -306,4 +306,105 @@ class PortForwardPendingActionTest extends TestCase
         $this->assertSame('public', $candidates[0]['type']);
         $this->assertSame('http://203.0.113.9:32400', $candidates[0]['url']);
     }
+
+    /**
+     * r1-m1 (S-server-devices-15 r2): the state write is a read-modify-write
+     * across TWO processes (HTTP worker enqueues, §4f-bis maintenance worker
+     * drains). Pre-cure, persistConfig read WITHOUT the lock the write took, so
+     * an interleaved update vanished — the operator's 200 {queued:true} could
+     * mean an action silently dropped. This pin runs a genuine second process
+     * hammering the same state file while this one writes, and asserts NO key
+     * and NO value is lost: with one flock covering read+merge+write every
+     * iteration is atomic, so the final file must hold both writers' last
+     * values. (Conviction against the pre-fix shape is statistical by nature —
+     * recorded via the scratch probe in the r2 commit body; the green side of a
+     * lock is deterministic, which is what belongs in CI.)
+     */
+    public function testConcurrentCrossProcessStateWritesLoseNothing(): void
+    {
+        $iterations = 150;
+        $autoload = \dirname(__DIR__, 3) . '/vendor/autoload.php';
+        $this->assertFileExists($autoload);
+
+        $script = $this->tmpDir . '/pf-contention-child.php';
+        file_put_contents(
+            $script,
+            "<?php\n"
+            . "require '{$autoload}';\n"
+            . '$service = new Phlix\\Network\\PortForwardService(' . "\n"
+            . "    null,\n"
+            . "    null,\n"
+            . "    null,\n"
+            . "    new Psr\\Log\\NullLogger(),\n"
+            . "    32400,\n"
+            . "    true,\n"
+            . "    \$argv[1],\n"
+            . ");\n"
+            . "// Ready marker right before the loop: the parent waits on it, so\n"
+            . "// both loops contend for the whole run (unsynced, the parent used\n"
+            . "// to finish long before the child's vendor bootstrap wrote a byte\n"
+            . "// — a vacuous green).\n"
+            . "touch(\$argv[1] . '/.child-ready');\n"
+            . "for (\$i = 0; \$i < (int) \$argv[3]; \$i++) {\n"
+            . "    \$service->mergeState([\$argv[2] => \$i]);\n"
+            . "}\n"
+        );
+
+        $process = proc_open(
+            [\PHP_BINARY, $script, $this->tmpDir, 'child_key', (string) $iterations],
+            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($process);
+
+        try {
+            // Parent contends the same file the whole time the child runs.
+            // mergeState() is pure file I/O; the real clients never fire.
+            $service = new PortForwardService(
+                $this->createMock(UpnpIgdClient::class),
+                $this->createMock(StunClient::class),
+                $this->createMock(NatPmpClient::class),
+                new NullLogger(),
+                32400,
+                true,
+                $this->tmpDir
+            );
+            $deadline = microtime(true) + 10.0;
+            while (!file_exists($this->tmpDir . '/.child-ready') && microtime(true) < $deadline) {
+                usleep(2000);
+            }
+            $this->assertFileExists(
+                $this->tmpDir . '/.child-ready',
+                'contention child never started; the lost-update pin would be vacuous'
+            );
+
+            for ($i = 0; $i < $iterations; $i++) {
+                $this->assertTrue($service->mergeState(['parent_key' => $i]));
+            }
+
+            $status = proc_get_status($process);
+            while ($status['running'] && microtime(true) < $deadline) {
+                usleep(2000);
+                $status = proc_get_status($process);
+            }
+        } finally {
+            if (proc_get_status($process)['running']) {
+                proc_terminate($process);
+            }
+            proc_close($process);
+        }
+
+        $state = $this->readState();
+        $this->assertIsArray($state);
+        $this->assertSame(
+            $iterations - 1,
+            $state['parent_key'] ?? null,
+            'cross-process lost-update: parent writes vanished from the final snapshot'
+        );
+        $this->assertSame(
+            $iterations - 1,
+            $state['child_key'] ?? null,
+            'cross-process lost-update: child writes vanished from the final snapshot'
+        );
+    }
 }

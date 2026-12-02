@@ -175,6 +175,96 @@ final class AdminHubControllerPortForwardTest extends TestCase
         ], $this->decode($response->body));
         self::assertSame([], $service->inlineChainCalls);
     }
+
+    /**
+     * Reflection probe of the private seam — the exact comparison r1-C1 says was
+     * missing: the HTTP-side construction form and the maintenance-worker-side
+     * construction form must resolve THE SAME state file, or the queue is a
+     * silent dead end (enqueue into file B, drain-poll file A forever).
+     */
+    private function seamService(AdminHubController $controller): PortForwardService
+    {
+        $method = new \ReflectionMethod($controller, 'makePortForwardService');
+        $method->setAccessible(true);
+
+        /** @var PortForwardService $service */
+        $service = $method->invoke($controller);
+
+        return $service;
+    }
+
+    private function stateFilePath(PortForwardService $service): string
+    {
+        $method = new \ReflectionMethod($service, 'getConfigFilePath');
+        $method->setAccessible(true);
+
+        return (string) $method->invoke($service);
+    }
+
+    public function testControllerWithContainerResolvesTheContainerOwnedStateFile(): void
+    {
+        // The §4f-bis worker drains the CONTAINER-bound service (start.php gets
+        // it via $container->get). Production configDir is ROOT/config — the
+        // pre-cure raw-new form appended CONFIG_FILE onto it and landed on a
+        // different file, making every queued action undrainable.
+        $worker = new PortForwardService();
+        $container = new class ($worker) implements \Psr\Container\ContainerInterface {
+            public function __construct(private readonly PortForwardService $bound)
+            {
+            }
+
+            public function get(string $id)
+            {
+                return $this->bound;
+            }
+
+            public function has(string $id): bool
+            {
+                return $id === PortForwardService::class;
+            }
+        };
+        $rootConfig = \dirname(__DIR__, 6) . '/config';
+
+        $controller = new AdminHubController($container, $rootConfig);
+
+        self::assertSame(
+            $this->stateFilePath($worker),
+            $this->stateFilePath($this->seamService($controller)),
+            'HTTP controller and maintenance worker resolved DIFFERENT port-forward state files (split-brain)'
+        );
+    }
+
+    public function testControllerFallbackFormResolvesTheSameStateFileAsTheWorker(): void
+    {
+        // Container-less construction (tests, degraded wiring): the fallback
+        // must still match the worker's autowire-default resolution — never the
+        // bare config dir (r1-C1).
+        $worker = new PortForwardService();
+        $rootConfig = \dirname(__DIR__, 6) . '/config';
+
+        $controller = new AdminHubController(null, $rootConfig);
+
+        self::assertSame(
+            $this->stateFilePath($worker),
+            $this->stateFilePath($this->seamService($controller)),
+            'Controller fallback construction split from the worker state file (split-brain)'
+        );
+    }
+
+    public function testEnableAnswersHonestQueuedFalseWhenAutoDisabled(): void
+    {
+        // r1-m2: with port_forwarding.auto=false no drain timer is ever spawned,
+        // so a 200 {queued:true} would be theater. The wire must say the action
+        // is recorded but not scheduled.
+        $service = new ChainRefusingPortForwardService($this->dir, false);
+        $response = $this->double($service)->portForwardEnable($this->request(), []);
+
+        self::assertSame(200, $response->statusCode);
+        $decoded = $this->decode($response->body);
+        self::assertTrue($decoded['success']);
+        self::assertFalse($decoded['queued'], 'queued:true while no drain timer can ever run');
+        self::assertArrayHasKey('message', $decoded);
+    }
 }
 
 /**
@@ -187,9 +277,9 @@ final class ChainRefusingPortForwardService extends PortForwardService
     /** @var list<string> */
     public array $inlineChainCalls = [];
 
-    public function __construct(string $configDir)
+    public function __construct(string $configDir, bool $autoEnabled = true)
     {
-        parent::__construct(null, null, null, null, 32400, true, $configDir);
+        parent::__construct(null, null, null, null, 32400, $autoEnabled, $configDir);
     }
 
     public function autoConfigure(): array

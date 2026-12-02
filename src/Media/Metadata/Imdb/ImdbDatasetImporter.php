@@ -641,6 +641,16 @@ class ImdbDatasetImporter
      * never inline in an HTTP request handler, so the curl/sleep here does not
      * block the resident worker event loop.
      *
+     * metadata-011 (group-wide response-size law): the bounded-memory rule for
+     * the metadata HTTP family is that no response body is ever buffered in
+     * RAM past MAX_RESPONSE_BYTES. This transport honours the same law by
+     * never buffering at all: the download streams straight to a file handle
+     * via {@see CURLOPT_FILE} (a gigabyte-scale dataset is disk-sized, never
+     * RSS-sized), and the parse path consumes it record-by-record through
+     * gzgets(). The byte cap therefore has no in-memory quantity to guard here
+     * — adding one would bound the on-disk artifact instead, which the
+     * importer's whole purpose (downloading these dumps) requires be unbounded.
+     *
      * @param string $url         Source URL.
      * @param string $destination Local destination path.
      * @param int    $maxRetries  Maximum attempts.

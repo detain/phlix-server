@@ -303,4 +303,52 @@ final class LastfmApiTest extends TestCase
         $this->assertStringContainsString('@file_get_contents', $src);
         $this->assertStringNotContainsString("'ssl'", $src);
     }
+
+    /**
+     * metadata-011: the group-wide response-size cap is pinned to the estate
+     * precedent (phlix-shared TrashGuidesProvider MAX_RESPONSE_BYTES), and the
+     * default stream transport itself must bound the read (maxlen argument) —
+     * not just reject the payload after an unbounded fetch.
+     */
+    public function testResponseSizeCapMatchesTheEstatePrecedentAndBoundsTheRead(): void
+    {
+        $cap = (new \ReflectionClassConstant(LastfmApi::class, 'MAX_RESPONSE_BYTES'))->getValue();
+        $this->assertSame(33_554_432, $cap);
+
+        $src = file_get_contents(
+            __DIR__ . '/../../../../../src/Server/Integrations/Lastfm/LastfmApi.php'
+        );
+        $this->assertIsString($src);
+        $this->assertStringContainsString(
+            'self::MAX_RESPONSE_BYTES + 1',
+            $src,
+            'the default transport must read at most cap+1 bytes, not the whole wire'
+        );
+    }
+
+    /**
+     * metadata-011: an oversized 2xx body is refused as a transport-classified
+     * failure (null) without reaching the JSON decoder or the error-posture
+     * latches — nother throttled nor session-disconnected is inferred from an
+     * upstream that simply talks too loud.
+     */
+    public function testOversizedBodyIsRefusedWithoutDecodingOrPosture(): void
+    {
+        // 65-byte valid JSON, cap seam shrunk to 64 so the fixture stays tiny.
+        $http = static function (): array {
+            return ['status' => 200, 'body' => '{"a":"' . str_repeat('x', 58) . '"}'];
+        };
+
+        $api = new class ('API_KEY', 'SHARED_SECRET', null, $http) extends LastfmApi {
+            protected function maxResponseBytes(): int
+            {
+                return 64;
+            }
+        };
+
+        $this->assertNull($api->getSession('TOKEN'));
+        $this->assertSame([], $api->getErrorCountsByClass(), 'the cap must never reach noteBodyOutcome');
+        $this->assertFalse($api->isThrottled());
+        $this->assertFalse($api->isSessionDisconnected());
+    }
 }

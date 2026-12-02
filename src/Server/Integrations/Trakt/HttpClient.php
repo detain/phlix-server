@@ -32,6 +32,18 @@ use Workerman\Http\Client;
  */
 class HttpClient implements HttpClientInterface
 {
+    /**
+     * Hard ceiling on the bytes this client will buffer from one response.
+     *
+     * Group-wide response-size law (finding metadata-011): every metadata HTTP
+     * transport bounds the body it accepts from a single provider call. The
+     * value mirrors the estate precedent in phlix-shared's TrashGuidesProvider
+     * (MAX_RESPONSE_BYTES = 33_554_432). An oversized body aborts as a
+     * transport-classified TraktApiException — never truncated into the JSON
+     * decoder, never handed to status handling.
+     */
+    private const MAX_RESPONSE_BYTES = 33_554_432;
+
     /** @var Client|null Async HTTP client instance (lazy initialized). */
     private ?Client $asyncClient = null;
 
@@ -183,6 +195,18 @@ class HttpClient implements HttpClientInterface
         $httpCode = $response->getStatusCode();
         $raw = (string) $response->getBody();
 
+        // metadata-011: refuse an oversized body before any status or decode
+        // handling. The check sits at the transport-neutral choke (not only in
+        // requestCurl) because the async path hands back a fully-buffered
+        // PSR-7 body that bypasses the cURL write seam entirely. Oversized is
+        // the transport failure family (TraktApiException, no HTTP code),
+        // never a 4xx/401 misclassification off a garbage prefix.
+        if (strlen($raw) > $this->maxResponseBytes()) {
+            throw new TraktApiException(
+                'Trakt HTTP response exceeded ' . $this->maxResponseBytes() . '-byte cap'
+            );
+        }
+
         if ($httpCode === 401) {
             throw new TraktAuthenticationException('Unauthorized - token invalid or expired');
         }
@@ -299,6 +323,44 @@ class HttpClient implements HttpClientInterface
     }
 
     /**
+     * Response-body byte cap in force for this client (metadata-011).
+     *
+     * Protected seam: a test subclass lowers it so oversized-body fixtures
+     * stay kilobytes instead of 32 MiB, exercising the real handling paths
+     * without memory theater.
+     */
+    protected function maxResponseBytes(): int
+    {
+        return self::MAX_RESPONSE_BYTES;
+    }
+
+    /**
+     * Append $chunk to $buffer only while the accumulated size stays within
+     * $cap bytes; returns the byte count cURL may treat as written.
+     *
+     * Returning 0 makes cURL abort the transfer with CURLE_WRITE_ERROR the
+     * instant the cap would be crossed. Shared, pure write-accounting contract
+     * with {@see \Phlix\Media\Metadata\MetadataHttpClient::writeBoundedChunk()};
+     * public (static) so it is unit-testable without reflection.
+     *
+     * @param string $chunk  One receive buffer from the transport.
+     * @param string $buffer Accumulated body (by reference).
+     * @param int    $cap    Hard byte ceiling for the whole body.
+     *
+     * @return int strlen($chunk) when accepted, 0 when the cap is crossed.
+     */
+    public static function writeBoundedChunk(string $chunk, string &$buffer, int $cap): int
+    {
+        if (strlen($buffer) + strlen($chunk) > $cap) {
+            return 0;
+        }
+
+        $buffer .= $chunk;
+
+        return strlen($chunk);
+    }
+
+    /**
      * Fallback synchronous cURL request for CLI/testing/https-under-Swoole.
      *
      * Captures response headers so Retry-After remains available on 429, and
@@ -337,7 +399,6 @@ class HttpClient implements HttpClientInterface
         }
 
         curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
 
@@ -360,18 +421,39 @@ class HttpClient implements HttpClientInterface
             return $length;
         });
 
-        $raw = curl_exec($ch);
+        // metadata-011: bounded accumulation instead of RETURNTRANSFER, so an
+        // oversized response aborts mid-transfer (CURLE_WRITE_ERROR) rather
+        // than after the whole body is resident in memory. Same accounting
+        // contract as the metadata client family.
+        $cap = $this->maxResponseBytes();
+        $buffer = '';
+        $overflow = false;
+        curl_setopt(
+            $ch,
+            CURLOPT_WRITEFUNCTION,
+            static function ($handle, string $chunk) use (&$buffer, $cap, &$overflow): int {
+                $written = self::writeBoundedChunk($chunk, $buffer, $cap);
+                if ($written === 0) {
+                    $overflow = true;
+                }
+
+                return $written;
+            }
+        );
+
+        $result = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError = curl_error($ch);
 
-        if ($raw === false) {
+        if ($overflow) {
+            // Our own write abort, not a transport accident: say so.
+            throw new TraktApiException('Trakt HTTP response exceeded ' . $cap . '-byte cap');
+        }
+
+        if ($result === false) {
             throw new TraktApiException('cURL error: ' . ($curlError !== '' ? $curlError : 'Unknown error'));
         }
 
-        if (!is_string($raw)) {
-            throw new TraktApiException('cURL error: Unexpected non-string response');
-        }
-
-        return new \Workerman\Http\Response((int) $httpCode, $responseHeaders, $raw);
+        return new \Workerman\Http\Response((int) $httpCode, $responseHeaders, $buffer);
     }
 }

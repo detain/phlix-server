@@ -342,4 +342,76 @@ PHP;
 
         return $port;
     }
+
+    /**
+     * metadata-011: the group-wide response-size cap is pinned to the estate
+     * precedent (phlix-shared TrashGuidesProvider MAX_RESPONSE_BYTES).
+     */
+    public function testResponseSizeCapMatchesTheEstatePrecedent(): void
+    {
+        $cap = (new \ReflectionClassConstant(HttpClient::class, 'MAX_RESPONSE_BYTES'))->getValue();
+
+        $this->assertSame(33_554_432, $cap);
+    }
+
+    /**
+     * metadata-011: the cURL write seam accumulates only while the body fits;
+     * the shared accounting contract with the metadata client family.
+     */
+    public function testWriteBoundedChunkAccumulatesUntilTheCapThenAborts(): void
+    {
+        $buffer = '';
+
+        $this->assertSame(3, HttpClient::writeBoundedChunk('abc', $buffer, 5));
+        $this->assertSame('abc', $buffer);
+
+        $this->assertSame(0, HttpClient::writeBoundedChunk('def', $buffer, 5));
+        $this->assertSame('abc', $buffer, 'the over-cap chunk must not be partially appended');
+
+        $this->assertSame(2, HttpClient::writeBoundedChunk('de', $buffer, 5));
+        $this->assertSame('abcde', $buffer, 'exactly reaching the cap is within bounds');
+    }
+
+    /**
+     * metadata-011: an oversized body throws the transport family
+     * (TraktApiException itself) before the 429 mapping can turn garbage into
+     * a RateLimit, and before any decode. The cap seam is shrunk so the
+     * fixture stays bytes, not 32 MiB.
+     */
+    public function testOversizedBodyThrowsTheTransportFamilyBeforeStatusMapping(): void
+    {
+        $client = new class extends HttpClient {
+            public function __construct()
+            {
+                parent::__construct(10);
+            }
+
+            protected function requestCurl(
+                string $method,
+                string $url,
+                ?string $body,
+                array $headers,
+            ): ResponseInterface {
+                // 429 + Retry-After is the decoy: an unmapped garbage body must
+                // never be classified as a rate limit off its prefix.
+                return new Response(429, ['Retry-After' => '1'], str_repeat('x', 65));
+            }
+
+            protected function maxResponseBytes(): int
+            {
+                return 64;
+            }
+        };
+
+        try {
+            $client->get('/users/me');
+            $this->fail('expected TraktApiException for an oversized response body');
+        } catch (TraktApiException $exception) {
+            // Exact class, not a subclass: TraktRateLimitException/
+            // TraktAuthenticationException also descend from TraktApiException,
+            // and either here would mean the cap check lost the race.
+            $this->assertSame(TraktApiException::class, $exception::class);
+            $this->assertStringContainsString('exceeded 64-byte cap', $exception->getMessage());
+        }
+    }
 }

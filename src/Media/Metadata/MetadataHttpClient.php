@@ -168,6 +168,20 @@ class MetadataHttpClient
     private const RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504];
 
     /**
+     * Hard ceiling on the bytes this client will buffer from one response.
+     *
+     * Group-wide response-size law (finding metadata-011): every metadata HTTP
+     * transport bounds the body it accepts from a single provider call, so a
+     * hostile or misconfigured upstream cannot force an unbounded in-memory
+     * read on the resident worker. The value mirrors the estate precedent in
+     * phlix-shared's TrashGuidesProvider (MAX_RESPONSE_BYTES = 33_554_432):
+     * comfortably above the largest legitimate metadata payload, small enough
+     * to cap the damage. An oversized body aborts as a transport-classified
+     * failure — it is never truncated into the JSON decoder and never cached.
+     */
+    private const MAX_RESPONSE_BYTES = 33_554_432;
+
+    /**
      * Transport auth modes for {@see getResult()}'s credential handling.
      *
      * AUTH_QUERY_PARAM (the default, every pre-existing construction site)
@@ -463,6 +477,23 @@ class MetadataHttpClient
 
             $statusCode = $response->getStatusCode();
             $body = (string) $response->getBody();
+
+            // metadata-011: refuse an oversized body outright before any status
+            // or decoder handling. The check lives at the transport-neutral
+            // choke (not only inside requestCurl) because the async path hands
+            // back a fully-buffered PSR-7 body that bypasses the cURL write
+            // seam entirely. Oversized = transport-classified failure, never a
+            // truncated decode, never a cache write.
+            if (strlen($body) > $this->maxResponseBytes()) {
+                return $this->finishFailure(
+                    MetadataHttpResult::fromTransportError(
+                        null,
+                        'response body exceeds ' . $this->maxResponseBytes() . '-byte cap',
+                    ),
+                    $endpoint,
+                    $url
+                );
+            }
 
             // SV-3.5: check retryable status before processing body. If we have
             // more attempts left, sleep with jittered backoff and retry.
@@ -881,6 +912,45 @@ class MetadataHttpClient
     }
 
     /**
+     * Response-body byte cap in force for this client (metadata-011).
+     *
+     * Protected seam: a test subclass lowers it so oversized-body fixtures
+     * stay kilobytes instead of 32 MiB, exercising the real transport code
+     * paths without memory theater.
+     */
+    protected function maxResponseBytes(): int
+    {
+        return self::MAX_RESPONSE_BYTES;
+    }
+
+    /**
+     * Append $chunk to $buffer only while the accumulated size stays within
+     * $cap bytes; returns the byte count cURL may treat as written.
+     *
+     * Returning 0 makes cURL abort the transfer with CURLE_WRITE_ERROR the
+     * instant the cap would be crossed — the oversized remainder is never
+     * buffered. Pure and public (static) so it is unit-testable without
+     * reflection or a live socket, matching the buildStreamContextOptions()
+     * exposure idiom.
+     *
+     * @param string     $chunk  One receive buffer from the transport.
+     * @param string     $buffer Accumulated body (by reference).
+     * @param int        $cap    Hard byte ceiling for the whole body.
+     *
+     * @return int strlen($chunk) when accepted, 0 when the cap is crossed.
+     */
+    public static function writeBoundedChunk(string $chunk, string &$buffer, int $cap): int
+    {
+        if (strlen($buffer) + strlen($chunk) > $cap) {
+            return 0;
+        }
+
+        $buffer .= $chunk;
+
+        return strlen($chunk);
+    }
+
+    /**
      * Fallback synchronous cURL request for CLI/testing contexts where no
      * Workerman event loop is running.
      *
@@ -913,14 +983,43 @@ class MetadataHttpClient
         }
 
         curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
 
-        $body = curl_exec($ch);
+        // metadata-011: accumulate through a bounded write callback instead of
+        // RETURNTRANSFER, so an oversized response aborts mid-transfer (the
+        // moment cap+1 bytes would exist) rather than after the whole body is
+        // already resident in memory.
+        $cap = $this->maxResponseBytes();
+        $buffer = '';
+        $overflow = false;
+        curl_setopt(
+            $ch,
+            CURLOPT_WRITEFUNCTION,
+            static function ($handle, string $chunk) use (&$buffer, $cap, &$overflow): int {
+                $written = self::writeBoundedChunk($chunk, $buffer, $cap);
+                if ($written === 0) {
+                    $overflow = true;
+                }
+
+                return $written;
+            }
+        );
+
+        $result = curl_exec($ch);
         $statusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
-        if (!is_string($body)) {
+        if ($overflow) {
+            // The transfer died on our own write-error abort: report the cap,
+            // not the generic write message, so the log says what happened.
+            $this->lastTransportDiagnostic = [
+                'errno' => curl_errno($ch),
+                'error' => 'response body exceeds ' . $cap . '-byte cap',
+            ];
+            return null;
+        }
+
+        if ($result === false) {
             // The failed transfer's reason (NXDOMAIN vs TLS rejection vs
             // timeout vs refused connect are all operationally different)
             // must survive into the result — a bare null discarded them and
@@ -932,7 +1031,7 @@ class MetadataHttpClient
             return null;
         }
 
-        return new \Workerman\Http\Response($statusCode, [], $body);
+        return new \Workerman\Http\Response($statusCode, [], $buffer);
     }
 
     /**

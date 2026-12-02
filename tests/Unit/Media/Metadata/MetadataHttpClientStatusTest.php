@@ -624,4 +624,75 @@ class MetadataHttpClientStatusTest extends TestCase
             'the constructor key must reach the client, not stay provider-only'
         );
     }
+
+    /**
+     * metadata-011: the group-wide response-size cap is pinned to the estate
+     * precedent (phlix-shared TrashGuidesProvider MAX_RESPONSE_BYTES). A silent
+     * widening here would re-open the unbounded-buffering finding, so the exact
+     * byte count is asserted, not a range.
+     */
+    public function testResponseSizeCapMatchesTheEstatePrecedent(): void
+    {
+        $cap = (new ReflectionClassConstant(MetadataHttpClient::class, 'MAX_RESPONSE_BYTES'))->getValue();
+
+        $this->assertSame(33_554_432, $cap);
+    }
+
+    /**
+     * metadata-011: the cURL write seam accumulates only while the body fits.
+     *
+     * A chunk that would cross the cap is neither appended nor partially
+     * appended — a truncated JSON body decoded as data is worse than a failed
+     * fetch — and the return 0 is what makes cURL abort with WRITE_ERROR.
+     */
+    public function testWriteBoundedChunkAccumulatesUntilTheCapThenAborts(): void
+    {
+        $buffer = '';
+
+        $this->assertSame(3, MetadataHttpClient::writeBoundedChunk('abc', $buffer, 5));
+        $this->assertSame('abc', $buffer);
+
+        $this->assertSame(0, MetadataHttpClient::writeBoundedChunk('def', $buffer, 5));
+        $this->assertSame('abc', $buffer, 'the over-cap chunk must not be partially appended');
+
+        $this->assertSame(2, MetadataHttpClient::writeBoundedChunk('de', $buffer, 5));
+        $this->assertSame('abcde', $buffer, 'exactly reaching the cap is within bounds');
+    }
+
+    /**
+     * metadata-011: an oversized body aborts as a transport-classified failure
+     * before any status handling — even a retryable 503 gets exactly one
+     * transport call, and the failure never masquerades as an HTTP answer.
+     */
+    public function testOversizedBodyAbortsAsTransportFailureBeforeStatusHandling(): void
+    {
+        $client = new class ('https://api.themoviedb.org/3', 'k', 10) extends MetadataHttpClient {
+            /** @var int Transport calls actually made. */
+            public int $attempts = 0;
+
+            protected function requestCurl(string $url, array $headers): ResponseInterface
+            {
+                $this->attempts++;
+
+                // 503 is retryable by status alone: if the size check did not
+                // precede the retry arm, this seam would be consumed 6 times.
+                return new Response(503, [], str_repeat('x', 65));
+            }
+
+            protected function maxResponseBytes(): int
+            {
+                return 64;
+            }
+        };
+
+        $result = $client->getResult('/search/movie', ['query' => 'a']);
+
+        $this->assertTrue($result->isFailure());
+        $this->assertSame(MetadataFailureKind::Transport, $result->kind);
+        $this->assertNull($result->httpStatus, 'a refused body is never reported as an HTTP status');
+        $this->assertNull($result->body());
+        $this->assertIsString($result->curlError);
+        $this->assertStringContainsString('64-byte cap', $result->curlError);
+        $this->assertSame(1, $client->attempts, 'cap abort must not enter the retry loop');
+    }
 }

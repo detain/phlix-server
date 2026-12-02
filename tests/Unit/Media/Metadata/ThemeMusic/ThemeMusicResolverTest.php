@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Media\Metadata\ThemeMusic;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Media\Metadata\ThemeMusic\StreamThemeMusicFetcher;
 use Phlix\Media\Metadata\ThemeMusic\ThemeMusicConfig;
 use Phlix\Media\Metadata\ThemeMusic\ThemeMusicFetcherInterface;
 use Phlix\Media\Metadata\ThemeMusic\ThemeMusicResolver;
@@ -326,5 +327,166 @@ final class ThemeMusicResolverTest extends TestCase
             $fetcher,
             'the fetcher must cite the curated hook-allowlist basis for its coroutine safety'
         );
+    }
+
+    /**
+     * metadata-011: the fetcher's byte cap is pinned to the estate precedent
+     * (phlix-shared TrashGuidesProvider MAX_RESPONSE_BYTES).
+     */
+    public function testFetcherResponseSizeCapMatchesTheEstatePrecedent(): void
+    {
+        $cap = (new \ReflectionClassConstant(StreamThemeMusicFetcher::class, 'MAX_RESPONSE_BYTES'))->getValue();
+
+        $this->assertSame(33_554_432, $cap);
+    }
+
+    /**
+     * metadata-011: over the cap the real stream transport returns null — the
+     * fetcher's transport-failure surface — and a body of exactly the cap is
+     * still accepted. This is the group-wide cap made live: the read is bounded
+     * at cap+1 bytes, and the surplus byte convicts the response. The cache-
+     * write refusal is the resolver's existing fetch-null arm (a null fetch
+     * never reaches file_put_contents), which this closes end to end.
+     */
+    public function testOversizedFetchReturnsNullAndExactCapBodyIsAccepted(): void
+    {
+        $this->startByteServer();
+
+        try {
+            $fetcher = new StreamThemeMusicFetcher(null, 64);
+
+            $oversized = $fetcher->fetch("http://127.0.0.1:{$this->byteServerPort}/bytes?n=69", 5);
+            $this->assertNull($oversized, 'cap+5 bytes on the wire must abort the fetch');
+
+            $atCap = $fetcher->fetch("http://127.0.0.1:{$this->byteServerPort}/bytes?n=64", 5);
+            $this->assertIsString($atCap);
+            $this->assertSame(64, strlen($atCap), 'exactly the cap is within bounds');
+        } finally {
+            $this->stopByteServer();
+        }
+    }
+
+    /** @var resource|null */
+    private $byteServerProc = null;
+
+    private int $byteServerPort = 0;
+
+    private string $byteServerDir = '';
+
+    private function startByteServer(): void
+    {
+        $this->byteServerDir = sys_get_temp_dir() . '/phlix_themusic_cap_' . uniqid('', true);
+        mkdir($this->byteServerDir, 0775, true);
+        file_put_contents($this->byteServerDir . '/router.php', $this->byteRouterScript());
+
+        $lastError = '';
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $port = $this->freeTcpPort();
+            $out = $this->byteServerDir . "/server-{$attempt}.out";
+
+            // `exec ` is load-bearing (house S315 law): without it
+            // proc_terminate() would signal the shell while php -S keeps serving.
+            $cmd = 'exec ' . implode(' ', array_map('escapeshellarg', [
+                PHP_BINARY,
+                '-S',
+                "127.0.0.1:{$port}",
+                $this->byteServerDir . '/router.php',
+            ]));
+
+            $proc = proc_open(
+                $cmd,
+                [0 => ['file', '/dev/null', 'r'], 1 => ['file', $out, 'w'], 2 => ['file', $out, 'a']],
+                $pipes,
+            );
+            $this->assertIsResource($proc, 'proc_open() refused to start the byte-cap fixture server');
+            $this->byteServerProc = $proc;
+            $this->byteServerPort = $port;
+
+            if ($this->waitForByteReady()) {
+                return;
+            }
+
+            $lastError = "port {$port}: " . (is_file($out) ? (string) file_get_contents($out) : '(no output)');
+            $this->stopByteServer();
+        }
+
+        $this->fail("the byte-cap fixture server never became ready.\n{$lastError}");
+    }
+
+    private function byteRouterScript(): string
+    {
+        return <<<'PHP'
+<?php
+$uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?? '';
+if ($uri === '/bytes') {
+    header('Content-Type: application/octet-stream');
+    echo str_repeat('a', max(0, (int) ($_GET['n'] ?? 0)));
+    exit;
+}
+if ($uri === '/ready') {
+    echo 'PAYLOAD-OK';
+    exit;
+}
+http_response_code(500);
+echo 'unexpected arm';
+PHP;
+    }
+
+    private function waitForByteReady(): bool
+    {
+        $deadline = microtime(true) + 10.0;
+        $context = stream_context_create(['http' => ['timeout' => 1.0, 'ignore_errors' => true]]);
+        while (microtime(true) < $deadline) {
+            if ($this->byteServerProc !== null && proc_get_status($this->byteServerProc)['running'] === false) {
+                return false;
+            }
+            $body = @file_get_contents("http://127.0.0.1:{$this->byteServerPort}/ready", false, $context);
+            if ($body === 'PAYLOAD-OK') {
+                return true;
+            }
+            usleep(100_000);
+        }
+
+        return false;
+    }
+
+    private function stopByteServer(): void
+    {
+        if ($this->byteServerProc !== null) {
+            $status = proc_get_status($this->byteServerProc);
+            if ($status['running'] === true) {
+                proc_terminate($this->byteServerProc, SIGTERM);
+                $deadline = microtime(true) + 5.0;
+                while (microtime(true) < $deadline && proc_get_status($this->byteServerProc)['running'] === true) {
+                    usleep(50_000);
+                }
+                if (proc_get_status($this->byteServerProc)['running'] === true) {
+                    proc_terminate($this->byteServerProc, SIGKILL);
+                    usleep(200_000);
+                }
+            }
+            proc_close($this->byteServerProc);
+            $this->byteServerProc = null;
+        }
+
+        if ($this->byteServerDir !== '') {
+            foreach (glob($this->byteServerDir . '/*') ?: [] as $file) {
+                unlink($file);
+            }
+            @rmdir($this->byteServerDir);
+            $this->byteServerDir = '';
+        }
+    }
+
+    private function freeTcpPort(): int
+    {
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertIsResource($socket, "could not reserve a port: {$errstr} ({$errno})");
+        $name = (string) stream_socket_get_name($socket, false);
+        fclose($socket);
+        $port = (int) substr($name, (int) strrpos($name, ':') + 1);
+        $this->assertGreaterThan(0, $port);
+
+        return $port;
     }
 }

@@ -81,6 +81,17 @@ class LastfmApi
     /** Last.fm code read as an offline posture. */
     private const OFFLINE_ERROR_CODE = 10;
 
+    /**
+     * Hard ceiling on the bytes this client will accept from one response.
+     *
+     * Group-wide response-size law (finding metadata-011): every metadata HTTP
+     * transport bounds the body it accepts from a single provider call. The
+     * value mirrors the estate precedent in phlix-shared's TrashGuidesProvider
+     * (MAX_RESPONSE_BYTES = 33_554_432). Oversized bodies are refused as a
+     * transport-classified failure (null), never decoded.
+     */
+    private const MAX_RESPONSE_BYTES = 33_554_432;
+
     private LoggerInterface $logger;
 
     /**
@@ -362,6 +373,17 @@ class LastfmApi
     }
 
     /**
+     * Response-body byte cap in force for this client (metadata-011).
+     *
+     * Protected seam: a test subclass lowers it so oversized-body fixtures
+     * stay kilobytes instead of 32 MiB.
+     */
+    protected function maxResponseBytes(): int
+    {
+        return self::MAX_RESPONSE_BYTES;
+    }
+
+    /**
      * Execute one Last.fm API call via POST and decode the JSON body.
      *
      * Returns null on any non-2xx status, a transport failure, or an
@@ -385,6 +407,23 @@ class LastfmApi
         $result = ($this->http)(self::API_ROOT, $body, $headers);
         $status = $result['status'] ?? 0;
         $payload = $result['body'] ?? '';
+
+        // metadata-011: group-wide response-size cap. Both the injected test
+        // runner and the default stream transport hand the body over before
+        // it reaches here, so this is the last gate before the JSON decoder
+        // (the default transport additionally bounds the read itself). An
+        // oversized body is a transport-classified failure: null, with the
+        // existing non-2xx/transport warning posture — never decoded, and it
+        // deliberately does not reach noteBodyOutcome() (an upstream that
+        // talks too loud is not an API error family).
+        if (strlen($payload) > $this->maxResponseBytes()) {
+            $this->logger->warning('Last.fm API response exceeded byte cap', [
+                'bytes' => strlen($payload),
+                'cap' => $this->maxResponseBytes(),
+                'method' => $params['method'] ?? null,
+            ]);
+            return null;
+        }
 
         if ($status < 200 || $status >= 300) {
             $this->logger->warning('Last.fm API returned non-2xx', [
@@ -428,7 +467,11 @@ class LastfmApi
                     'ignore_errors' => true,
                 ],
             ]);
-            $response = @file_get_contents($url, false, $context);
+            // metadata-011: read at most cap+1 bytes so a runaway response
+            // cannot buffer unboundedly in the first place; the extra byte
+            // trips the cap check in call() and the request fails as a
+            // transport error instead of an out-of-memory worker.
+            $response = @file_get_contents($url, false, $context, 0, self::MAX_RESPONSE_BYTES + 1);
             $statusLine = isset($http_response_header[0]) && is_string($http_response_header[0])
                 ? $http_response_header[0]
                 : '';

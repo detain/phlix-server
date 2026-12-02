@@ -1561,7 +1561,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // AccountInactiveHttpBoundaryTest.php — git show --name-status). b10055b5
     // (once-045) moves no PHP path, so this commit's value is measured at the
     // final tip too. Reads leg 517 and both posture zeros re-verified untouched.
-    private const EXPECTED_PHP_FILES = 2240;
+    private const EXPECTED_PHP_FILES = 2243;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

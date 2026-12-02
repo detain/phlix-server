@@ -11,8 +11,13 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Updates;
 
+use Closure;
+use Phlix\Common\Http\EventLoopTls;
+use Phlix\Common\Http\TlsStreamContext;
+use RuntimeException;
 use Throwable;
 use Workerman\Http\Client;
+use Workerman\Http\Response;
 
 /**
  * The production {@see VersionMarkerFetcherInterface}: a `workerman/http-client`
@@ -58,6 +63,26 @@ use Workerman\Http\Client;
  * with both messages combined. The ref is taken from the primary URL, so a
  * dev-channel (master) marker stays a master marker.
  *
+ * ## Blocking cURL arm (phlix-server-platform-001)
+ *
+ * Under `Worker::$eventLoopClass === Workerman\Events\Swoole`, client-side TLS
+ * over `AsyncTcpConnection` stalls after the handshake (the EventLoopTls
+ * header documents the defect; this is accepted blocking-I/O exception #2 in
+ * `docs/dev/BLOCKING_IO_EXCEPTIONS.md`). The fetcher therefore honours
+ * {@see EventLoopTls::requiresBlockingCurl()} exactly like
+ * {@see \Phlix\Admin\S3Client} does: an `https` marker under that loop takes a
+ * single bounded blocking cURL GET (≤ `timeoutSeconds`), with the SAME
+ * api.github.com fallback leg on transport failure. Every other environment —
+ * including the plain-http and default-loop cases the async design was built
+ * for — keeps the non-blocking path above.
+ *
+ * On BOTH arms the response's HTTP status is checked before the body is
+ * handed on (phlix-server-platform-041): a 404 captive-portal body completes
+ * with `update check: version marker HTTP status 404`, not with HTML the
+ * downstream `MARKER_PATTERN` would reject with a less honest message. The
+ * status text is persisted verbatim into `updates.last_error`, so an operator
+ * sees what actually happened.
+ *
  * @package Phlix\Server\Updates
  * @since   S74 (core update check)
  */
@@ -97,16 +122,24 @@ final class AsyncVersionMarkerFetcher implements VersionMarkerFetcherInterface
     /**
      * @param int         $timeoutSeconds Socket timeout handed to the client.
      * @param Client|null $client         Pre-built client (tests inject a double).
+     * @param Closure|null $curlFetch     Seam for the blocking leg:
+     *        `fn(string $url, array<string,string> $headers, int $timeoutSeconds): object`
+     *        returning a response exposing `getStatusCode()`/`getBody()` and
+     *        throwing on transport failure. Defaults to the real bounded cURL
+     *        GET ({@see self::curlFetch()}); tests inject a double.
      */
     public function __construct(
         private readonly int $timeoutSeconds = 10,
         ?Client $client = null,
+        private readonly ?\Closure $curlFetch = null,
     ) {
         $this->client = $client;
     }
 
     /**
-     * Issue the non-blocking GET, with one Fastly fallback leg on failure.
+     * Issue the marker GET — non-blocking, or bounded blocking cURL when the
+     * event loop requires it (see the class docblock) — with one Fastly
+     * fallback leg on failure.
      *
      * Every failure mode — a synchronous throw from `parseAddress()`, a
      * transport error, an oversized body — is funnelled into `$onDone`'s error
@@ -136,11 +169,109 @@ final class AsyncVersionMarkerFetcher implements VersionMarkerFetcherInterface
         };
 
         try {
-            $client = $this->client ??= new Client(['timeout' => $this->timeoutSeconds]);
+            if (EventLoopTls::requiresBlockingCurl($url)) {
+                $this->requestViaCurl($url, $complete);
+                return;
+            }
+
+            $client = $this->client ??= new Client([
+                'timeout' => $this->timeoutSeconds,
+                'context' => TlsStreamContext::verified(),
+            ]);
             $this->requestMarker($client, $url, $complete);
         } catch (Throwable $e) {
             $complete(null, $e->getMessage());
         }
+    }
+
+    /**
+     * The blocking-curl arm: one bounded GET, then at most the one
+     * api.github.com fallback leg, mirroring {@see requestMarker()}'s error
+     * semantics exactly — the fallback runs only on a transport failure, a
+     * non-200 completes through `readBody()`'s status check, and every leg
+     * funnels into the same single-shot `$complete`.
+     *
+     * @param string                                  $url      Primary marker URL.
+     * @param callable(string|null, string|null):void  $complete Single-shot completion latch.
+     */
+    private function requestViaCurl(string $url, callable $complete): void
+    {
+        $fetch = $this->curlFetch
+            ?? static fn (string $u, array $h, int $t): object => self::curlFetch($u, $h, $t);
+
+        try {
+            [$body, $error] = self::readBody($fetch($url, [], $this->timeoutSeconds));
+            $complete($body, $error);
+            return;
+        } catch (Throwable $e) {
+            $primaryError = self::describe($e);
+        }
+
+        $fallback = self::apiContentsFallback($url);
+        if ($fallback === null) {
+            $complete(null, $primaryError);
+            return;
+        }
+
+        try {
+            [$body, $error] = self::readBody(
+                $fetch($fallback, ['Accept' => self::GITHUB_RAW_ACCEPT], $this->timeoutSeconds)
+            );
+            $complete($body, $error);
+        } catch (Throwable $e) {
+            $complete(null, $primaryError . ' (fallback: ' . self::describe($e) . ')');
+        }
+    }
+
+    /**
+     * The real blocking GET behind {@see requestViaCurl()}: bounded by
+     * `timeoutSeconds` for both connect and transfer, handle always closed.
+     * Returns a `workerman/http-client` Response so `readBody()` treats both
+     * arms identically; a transport failure throws.
+     *
+     * @param string                 $url            Absolute URL.
+     * @param array<string, string>  $headers        Request headers.
+     * @param int                    $timeoutSeconds Bound for connect AND transfer.
+     *
+     * @return Response
+     */
+    private static function curlFetch(string $url, array $headers, int $timeoutSeconds): Response
+    {
+        if ($url === '') {
+            throw new RuntimeException('update check: version marker URL is empty');
+        }
+
+        $ch = curl_init();
+        if ($ch === false) {
+            throw new RuntimeException('update check: cURL unavailable for version marker fetch');
+        }
+
+        try {
+            $headerLines = [];
+            foreach ($headers as $key => $value) {
+                $headerLines[] = "$key: $value";
+            }
+
+            curl_setopt($ch, CURLOPT_URL, $url);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeoutSeconds);
+            curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSeconds);
+
+            $responseBody = curl_exec($ch);
+            $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+
+            if (!is_string($responseBody)) {
+                $reason = curl_error($ch);
+                throw new RuntimeException(
+                    $reason !== '' ? $reason : 'update check: version marker fetch failed'
+                );
+            }
+        } finally {
+            curl_close($ch);
+        }
+
+        return new Response($statusCode, [], $responseBody);
     }
 
     /**
@@ -245,6 +376,11 @@ final class AsyncVersionMarkerFetcher implements VersionMarkerFetcherInterface
     /**
      * Normalise a PSR-7-ish response into `[body, error]`.
      *
+     * A `getStatusCode()` the response exposes is checked FIRST (phlix-server-
+     * platform-041): only 200 is a marker, and the status number rides in the
+     * error text that lands in `updates.last_error`. Responses without the
+     * method (test doubles written before this law) keep the body-only path.
+     *
      * @param mixed $response Whatever the client handed the success callback.
      *
      * @return array{0: string|null, 1: string|null}
@@ -253,6 +389,14 @@ final class AsyncVersionMarkerFetcher implements VersionMarkerFetcherInterface
     {
         if (!is_object($response) || !method_exists($response, 'getBody')) {
             return [null, 'update check: unexpected response object'];
+        }
+
+        if (method_exists($response, 'getStatusCode')) {
+            /** @var mixed $status */
+            $status = $response->getStatusCode();
+            if (is_int($status) && $status !== 200) {
+                return [null, 'update check: version marker HTTP status ' . $status];
+            }
         }
 
         try {

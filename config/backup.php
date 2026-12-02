@@ -63,7 +63,7 @@ return [
         /**
          * S3 endpoint URL.
          * Leave empty for AWS S3, set for MinIO/Backblaze/etc.
-         * Example: 'http://minio:9000'
+         * Example: 'https://minio:9000'
          */
         'endpoint' => '',
 

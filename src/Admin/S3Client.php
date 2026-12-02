@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Admin;
 
+use Phlix\Common\Http\TlsStreamContext;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use Workerman\Coroutine;
@@ -24,6 +25,16 @@ use Workerman\Http\Client;
  *
  * Supports: upload, download, listObjects, deleteObject operations against
  * any S3-compatible service (AWS S3, MinIO, Backblaze B2, etc.).
+ *
+ * ## Endpoint scheme law (phlix-server-platform-038)
+ *
+ * An endpoint without a scheme defaults to `https`; a bare `http` endpoint is
+ * UPGRADED to `https` unless the operator explicitly opts into cleartext
+ * transport with the constructor's `allowInsecure` flag (e.g. a MinIO instance
+ * on a private network without certs). A foreign scheme (`ftp://`, `s3://`) is
+ * a configuration error and throws. Async legs run over
+ * {@see TlsStreamContext::verified()} — the vendor pool otherwise dials with
+ * certificate verification OFF.
  *
  * @package Phlix\Admin
  */
@@ -42,17 +53,60 @@ class S3Client
      * @param string $accessKey AWS access key ID
      * @param string $secretKey AWS secret access key
      * @param string $endpoint S3 endpoint URL (empty for AWS S3, set for MinIO/Backblaze)
+     * @param bool $allowInsecure Explicit opt-in to cleartext http transport.
+     *        Without it, a bare host gets https and an http:// endpoint is
+     *        upgraded to https:// (see the class docblock's endpoint scheme law).
      */
     public function __construct(
         string $region,
         string $accessKey,
         string $secretKey,
         string $endpoint = '',
+        bool $allowInsecure = false,
     ) {
         $this->region = $region;
         $this->accessKey = $accessKey;
         $this->secretKey = $secretKey;
-        $this->endpoint = rtrim($endpoint, '/');
+        $this->endpoint = self::normalizeEndpoint($endpoint, $allowInsecure);
+    }
+
+    /**
+     * Apply the endpoint scheme law (see the class docblock): scheme-less hosts
+     * default to https, http stays cleartext only under the explicit
+     * allow-insecure flag, and any other scheme is a fail-loud configuration
+     * error.
+     *
+     * @param string $endpoint Raw operator-configured endpoint.
+     * @param bool $allowInsecure Whether cleartext transport was opted into.
+     *
+     * @return string The endpoint with a verified-transport scheme enforced.
+     */
+    private static function normalizeEndpoint(string $endpoint, bool $allowInsecure): string
+    {
+        $endpoint = rtrim($endpoint, '/');
+        if ($endpoint === '') {
+            return '';
+        }
+
+        // `://` (not just `:`) is the scheme test: a bare `minio:9000` carries
+        // a colon but no scheme and must default to https, not parse as one.
+        if (preg_match('#^([a-z][a-z0-9+.\-]*)://#i', $endpoint, $m) !== 1) {
+            return 'https://' . $endpoint;
+        }
+
+        $scheme = strtolower($m[1]);
+        if ($scheme === 'https') {
+            return $endpoint;
+        }
+
+        if ($scheme === 'http') {
+            return $allowInsecure ? $endpoint : 'https' . substr($endpoint, 4);
+        }
+
+        throw new RuntimeException(
+            'S3 endpoint scheme must be https, or http with the allow-insecure'
+            . ' flag, or no scheme at all; got ' . $endpoint
+        );
     }
 
     /**
@@ -63,6 +117,7 @@ class S3Client
         if ($this->asyncClient === null) {
             $this->asyncClient = new Client([
                 'timeout' => 60,
+                'context' => TlsStreamContext::verified(),
             ]);
         }
         return $this->asyncClient;

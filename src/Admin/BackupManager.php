@@ -54,6 +54,12 @@ class BackupManager
     private const MAX_COPY_DEPTH = 32;
 
     /**
+     * platform-016: sane ceiling on the 'retention_days' config key (10 years) —
+     * a typo'd TTL collapses to this bound instead of silently bloating the sink.
+     */
+    private const MAX_RETENTION_DAYS = 3650;
+
+    /**
      * The one literal rejection sentence for unusable labels. The inline executor
      * throws it and the queued door (BackupController, platform-003) answers with
      * it, so HTTP and manager arms cannot drift into two different refusals of the
@@ -71,16 +77,27 @@ class BackupManager
 
     private BackupConfig $config;
 
+    /** platform-015 test seam: when set, createS3Client() returns it outright. */
+    private ?S3Client $s3Client;
+
+    /** platform-016: days from 'retention_days'; 0 (or absent) = never expires. */
+    private int $retentionDays = 0;
+
     /**
      * @param Connection $db Database connection
      * @param StructuredLogger|null $logger Optional logger for operations
      * @param AuditLogger|null $auditLogger Optional audit logger for security events
      */
-    public function __construct(Connection $db, ?StructuredLogger $logger = null, ?AuditLogger $auditLogger = null)
-    {
+    public function __construct(
+        Connection $db,
+        ?StructuredLogger $logger = null,
+        ?AuditLogger $auditLogger = null,
+        ?S3Client $s3Client = null
+    ) {
         $this->db = $db;
         $this->logger = $logger;
         $this->auditLogger = $auditLogger;
+        $this->s3Client = $s3Client;
         $this->config = $this->loadConfig();
     }
 
@@ -102,7 +119,34 @@ class BackupManager
             return BackupConfig::defaults();
         }
         /** @var array<string, mixed> $raw */
+        // platform-016: read the TTL from the raw array BEFORE the typed DTO —
+        // BackupConfig strips unknown keys by design, and the write leg needs it.
+        $this->retentionDays = $this->parseRetentionDays($raw);
+
         return BackupConfig::fromArray($raw);
+    }
+
+    /**
+     * platform-016: read the TTL from the raw config array. Only a positive
+     * integer (or digit-string) counts; everything else — absent, zero, negative,
+     * float, junk — collapses to 0 = never expire, so a typo can never silently
+     * schedule deletion.
+     *
+     * @param array<string, mixed> $raw
+     */
+    private function parseRetentionDays(array $raw): int
+    {
+        $value = $raw['retention_days'] ?? null;
+
+        if (is_int($value) && $value > 0) {
+            return min($value, self::MAX_RETENTION_DAYS);
+        }
+
+        if (is_string($value) && ctype_digit($value) && (int) $value > 0) {
+            return min((int) $value, self::MAX_RETENTION_DAYS);
+        }
+
+        return 0;
     }
 
     /**
@@ -317,22 +361,46 @@ class BackupManager
 
         $backup = $rows[0];
 
-        // If S3 backup, delete from S3 first
+        // If S3 backup, the remote delete MUST be confirmed before the row goes
+        // (platform-015). The old code skipped silently when no client could be
+        // built and discarded deleteObject()'s return either way, then dropped the
+        // row regardless — every such delete billed an orphan object that no row
+        // would ever list or reap again. Now: client unavailability or a failed
+        // remote delete keeps the row (the listing stays truthful, the next cleanup
+        // tick or admin retries knowingly).
         if ($this->rowBool($backup, 'is_s3')) {
             $s3Client = $this->createS3Client();
-            if ($s3Client !== null) {
-                $s3Key = $this->getS3KeyFromPath($this->rowString($backup, 'file_path'));
-                $s3Client->deleteObject($this->config->s3->bucket, $s3Key);
+            if ($s3Client === null) {
+                $logger?->warning('Cannot delete S3 backup: no S3 client available — row kept', [
+                    'backup_id' => $backupId,
+                ]);
+                return false;
+            }
+
+            $s3Key = $this->getS3KeyFromPath($this->rowString($backup, 'file_path'));
+            if (!$s3Client->deleteObject($this->config->s3->bucket, $s3Key)) {
+                $logger?->warning('S3 object deletion failed — row kept for a later retry', [
+                    'backup_id' => $backupId,
+                ]);
+                return false;
             }
         } else {
             // Delete local file — but only inside the configured sink. The file_path column
             // is DB data (platform-003): a row pointing at /etc, another user's home or a
             // sibling deployment's data must never be unlinked by an admin delete. The row
             // itself is still removed so the listing stays truthful.
+            // platform-015 (local half): a FAILED unlink used to delete the row anyway,
+            // turning the file into an unlisted sink orphan; an in-sink file that cannot
+            // be removed keeps its row so the truth survives.
             $filePath = $this->rowString($backup, 'file_path');
             if ($filePath !== '' && file_exists($filePath)) {
                 if (self::pathResolvesWithin($filePath, $this->config->localPath)) {
-                    unlink($filePath);
+                    if (!@unlink($filePath)) {
+                        $logger?->warning('Local backup file deletion failed — row kept', [
+                            'backup_id' => $backupId,
+                        ]);
+                        return false;
+                    }
                 } else {
                     $logger?->warning('Skipped deleting backup file outside the configured backup directory', [
                         'backup_id' => $backupId,
@@ -375,10 +443,22 @@ class BackupManager
         }
 
         $backup = $rows[0];
+        $originalPath = $this->rowString($backup, 'file_path');
+        $localPath = $originalPath;
+
+        // platform-005: the temp paths are hoisted BEFORE the try, and the finally
+        // below sweeps them on EVERY exit — success, early failure return, or thrown
+        // — because the old shape cleaned up only on the happy path, so each failed
+        // restore leaked its 0755 /tmp/phlix_restore_<id>/ extraction dir (staged
+        // configs readable to every local user for the host's lifetime) plus the
+        // temp archive. $downloadedToTemp gates the archive sweep so a row whose
+        // file_path merely coincides with the temp name can never lose its bytes.
+        $extractDir = sys_get_temp_dir() . '/phlix_restore_' . $backupId;
+        $tempArchive = $extractDir . '.tar.gz';
+        $downloadedToTemp = false;
 
         try {
             // If S3 backup, download first
-            $localPath = $this->rowString($backup, 'file_path');
             if ($this->rowBool($backup, 'is_s3')) {
                 $s3Client = $this->createS3Client();
                 if ($s3Client === null) {
@@ -386,13 +466,15 @@ class BackupManager
                 }
 
                 $s3Key = $this->getS3KeyFromPath($localPath);
-                $tempPath = sys_get_temp_dir() . '/phlix_restore_' . $backupId . '.tar.gz';
 
-                if (!$s3Client->download($this->config->s3->bucket, $s3Key, $tempPath)) {
+                if (!$s3Client->download($this->config->s3->bucket, $s3Key, $tempArchive)) {
+                    @unlink($tempArchive); // a failed transfer may still have left partial bytes
                     return RestoreResult::failure('S3 download failed', "Failed to download backup from S3: {$s3Key}");
                 }
 
-                $localPath = $tempPath;
+                $localPath = $tempArchive;
+                $downloadedToTemp = true;
+                @chmod($tempArchive, 0600); // platform-005: the archive carries the full DB dump
             }
 
             // Verify checksum
@@ -409,24 +491,28 @@ class BackupManager
             }
 
             // Extract archive
-            $extractDir = sys_get_temp_dir() . '/phlix_restore_' . $backupId;
             $this->extractTarArchive($localPath, $extractDir);
 
-            // Run database import
+            // platform-028: an archive legitimately WITHOUT the dump used to skip the
+            // import silently and return SUCCESS — the admin pressing "restore"
+            // believed the database had been rolled back when nothing had run. A
+            // backup whose archive carries no database.sql is a failed backup, and
+            // the restore must say so. (A distinct config-only archive TYPE would
+            // need a manifest/row marker to be typed honestly — follow-up row in the
+            // step register; until then the absence is unconditional failure.)
             $dbDumpPath = $extractDir . '/database.sql';
-            if (file_exists($dbDumpPath)) {
-                $this->importDatabaseDump($dbDumpPath);
+            if (!is_file($dbDumpPath)) {
+                return RestoreResult::failure(
+                    'Backup archive contains no database dump',
+                    "database.sql is absent from {$originalPath} — refusing a restore that would import nothing"
+                );
             }
+
+            // Run database import
+            $this->importDatabaseDump($dbDumpPath);
 
             // Restore config files
             $this->restoreConfigs($extractDir);
-
-            // Cleanup
-            $this->cleanupTempDir($extractDir);
-            $originalPath = $this->rowString($backup, 'file_path');
-            if ($localPath !== $originalPath && str_contains($localPath, 'phlix_restore_')) {
-                @unlink($localPath);
-            }
 
             $logger?->info('Backup restored successfully', ['backup_id' => $backupId]);
 
@@ -440,6 +526,11 @@ class BackupManager
             ]);
 
             return RestoreResult::failure('Restore failed', $e->getMessage());
+        } finally {
+            $this->cleanupTempDir($extractDir);
+            if ($downloadedToTemp) {
+                @unlink($tempArchive);
+            }
         }
     }
 
@@ -493,6 +584,30 @@ class BackupManager
             [$s3Path, $backupId]
         );
 
+        // platform-014: a verified upload made the object remote truth, but the local
+        // copy stayed behind as a permanent orphan — double-counted by listings that
+        // read file paths off disk, and never deleted by anything (deleteBackup
+        // follows the flipped row to S3). S3Client::upload() IS the verification: it
+        // recomputes the local digest before shipping and requires a 2xx response to
+        // the payload-digest-checked request, so `true` here means remote-confirmed.
+        // The flip lands first, deliberately: a crash between the two leaves at worst
+        // a reclaimable duplicate, never a row pointing at a local file already gone.
+        // Removal honors the same sink containment deleteBackup enforces. The
+        // earlier existence gate already proved the file was present; a raced-away
+        // copy needs no warning, so warn only when the unlink failed AND bytes are
+        // still there.
+        if (self::pathResolvesWithin($localPath, $this->config->localPath)) {
+            if (!@unlink($localPath) && file_exists($localPath)) {
+                $logger?->warning('Backup uploaded to S3 but the local copy could not be removed', [
+                    'backup_id' => $backupId,
+                ]);
+            }
+        } else {
+            $logger?->warning('Backup uploaded to S3; local copy left in place outside the configured sink', [
+                'backup_id' => $backupId,
+            ]);
+        }
+
         $logger?->info('Backup uploaded to S3', [
             'backup_id' => $backupId,
             's3_path' => $s3Path,
@@ -540,6 +655,30 @@ class BackupManager
         $localPath = $this->config->localPath . '/' . basename($s3Key);
 
         if (!$s3Client->download($bucket, $s3Key, $localPath)) {
+            return false;
+        }
+
+        // platform-040: the flip used to follow the write immediately, so one
+        // truncated or wrong-object download permanently rewrote the row to a local
+        // path whose bytes fail the very checksum restore() enforces — the backup
+        // looked local and healthy but could never be restored. Verify against the
+        // stored digest BEFORE the row moves; an unverified download is removed and
+        // the row stays S3-side for a retry. An empty stored checksum is likewise
+        // unverifiable (restore() would reject those bytes too, so accepting them
+        // here only relocates the failure into a silently poisoned row).
+        $actualChecksum = $this->computeChecksum($localPath);
+        $expectedChecksum = $this->rowString($backup, 'checksum_sha256');
+        if (
+            $actualChecksum === false
+            || $expectedChecksum === ''
+            || strtolower($actualChecksum) !== strtolower($expectedChecksum)
+        ) {
+            @unlink($localPath);
+            $logger?->warning('Downloaded backup failed checksum verification; row kept S3-side', [
+                'backup_id' => $backupId,
+                'expected' => $expectedChecksum,
+                'actual' => $actualChecksum === false ? 'uncomputable' : $actualChecksum,
+            ]);
             return false;
         }
 
@@ -592,7 +731,7 @@ class BackupManager
     }
 
     /**
-     * Cleanup old backups beyond retention count.
+     * Cleanup expired and over-retention backups.
      *
      * Single bounded pass: the `LIMIT 1000 OFFSET ?` is a hard internal batch
      * ceiling (an unbounded load is the resident-worker OOM hazard
@@ -601,10 +740,32 @@ class BackupManager
      * backlog past retention+1000 is collected by the next cleanup run, not
      * silently dropped). Not routed through PageLimit: its MAX (100) is an
      * HTTP page-size contract, and this number is a worker-side I/O budget.
+     *
+     * platform-016 (prune leg): rows whose stamped expires_at has passed come
+     * out FIRST, on their own bounded query. The retention-count leg below only
+     * reaps newest-ordered overflow, so an old row kept under the count by newer
+     * backups used to live forever despite a long-past TTL — the entire expiry
+     * contract. Failed deleteBackup() legs keep their row (platform-015) and are
+     * simply retried by the next tick.
      */
     public function cleanupOldBackups(): void
     {
         $logger = $this->getLogger();
+
+        /** @var array<array<string, mixed>> $expired */
+        $expired = $this->db->query(
+            'SELECT id, file_path, is_s3 FROM backups'
+            . ' WHERE expires_at IS NOT NULL AND expires_at < NOW()'
+            . ' ORDER BY created_at ASC LIMIT 1000'
+        );
+
+        foreach ($expired as $row) {
+            $expiredId = $this->rowString($row, 'id');
+            if ($expiredId !== '') {
+                $this->deleteBackup($expiredId);
+            }
+        }
+
         $retentionCount = $this->config->retentionCount;
 
         // Get backups beyond retention count
@@ -936,6 +1097,13 @@ class BackupManager
             }
 
             copy($file, $target);
+
+            // platform-005 (0600 half): these staged copies ARE the credential set —
+            // database.php, the S3 block, scrobbler OAuth tokens under secrets/.
+            // copy() inherits process umask for new files and preserves source mode
+            // over existing ones; pin owner-only either way so a restore can never
+            // leave a world-readable secret behind.
+            @chmod($target, 0600);
         }
     }
 
@@ -1034,7 +1202,9 @@ class BackupManager
     private function extractTarArchive(string $archivePath, string $extractDir): void
     {
         if (!is_dir($extractDir)) {
-            mkdir($extractDir, 0755, true);
+            // platform-005: this dir briefly holds the extracted DB dump and the
+            // staged config set; 0700 keeps every other local user out of it.
+            mkdir($extractDir, 0700, true);
         }
 
         $result = Bounded::capture(
@@ -1083,6 +1253,16 @@ class BackupManager
 
     /**
      * Store backup metadata in database.
+     *
+     * platform-016 (write leg): the backups table shipped expires_at +
+     * idx_backups_expires in 021_backups.sql, but no writer ever filled the
+     * column and no reader pruned on it — a dead affordance pretending TTL
+     * retention existed. Creation now stamps the TTL from the config key
+     * 'retention_days' (0/absent = NULL = never expires, preserving the exact
+     * pre-fix behavior for every existing deployment). The expiry instant is
+     * computed DB-side — DATE_ADD on NOW(), the same clock the prune leg's
+     * `expires_at < NOW()` compares against — so host/DB timezone drift cannot
+     * skew it. No migration: the column and index already exist.
      */
     private function storeBackupMetadata(
         string $id,
@@ -1092,9 +1272,9 @@ class BackupManager
         string $checksum
     ): void {
         $this->db->query(
-            'INSERT INTO backups (id, label, file_path, size_bytes, checksum_sha256, is_s3, created_at)
-             VALUES (?, ?, ?, ?, ?, FALSE, NOW())',
-            [$id, $label, $filePath, $sizeBytes, $checksum]
+            'INSERT INTO backups (id, label, file_path, size_bytes, checksum_sha256, is_s3, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, FALSE, NOW(), IF(? > 0, DATE_ADD(NOW(), INTERVAL ? DAY), NULL))',
+            [$id, $label, $filePath, $sizeBytes, $checksum, $this->retentionDays, $this->retentionDays]
         );
     }
 
@@ -1200,6 +1380,12 @@ class BackupManager
      */
     private function createS3Client(): ?S3Client
     {
+        // platform-015 seam: an injected client wins outright over the
+        // credentials gate — unit tests drive the S3 legs without a bucket.
+        if ($this->s3Client !== null) {
+            return $this->s3Client;
+        }
+
         $s3 = $this->config->s3;
 
         if (!$s3->hasCredentials()) {

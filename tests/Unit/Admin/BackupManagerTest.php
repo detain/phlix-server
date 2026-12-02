@@ -5,6 +5,7 @@ namespace Phlix\Tests\Unit\Admin;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\Admin\BackupManager;
+use Phlix\Admin\S3Client;
 use Phlix\Admin\Dto\DbConnectionConfig;
 use Phlix\Admin\RestoreResult;
 use Workerman\MySQL\Connection;
@@ -348,8 +349,32 @@ class BackupManagerTest extends TestCase
         $this->assertFalse($result);
     }
 
+    /**
+     * platform-015 (positive law): an S3 delete only drops the row once the remote
+     * object deletion is CONFIRMED. The pre-fix version asserted row deletion with
+     * no S3 client in play at all — it encoded the silent-skip bug. The fake client
+     * (the ctor's injection seam) answers deleteObject() with true, so the row may
+     * go; the two failure legs (client unavailable, deleteObject false) are pinned
+     * by the keep-row cases below.
+     */
     public function testDeleteBackupDeletesS3ObjectWhenS3Backup(): void
     {
+        $s3 = new class extends S3Client {
+            public bool $deleteCalled = false;
+
+            public function __construct()
+            {
+            }
+
+            #[\Override]
+            public function deleteObject(string $bucket, string $key): bool
+            {
+                $this->deleteCalled = true;
+
+                return true;
+            }
+        };
+
         $this->db->expects($this->exactly(2))
             ->method('query')
             ->willReturnOnConsecutiveCalls(
@@ -362,9 +387,12 @@ class BackupManagerTest extends TestCase
                 [] // DELETE query
             );
 
-        $result = $this->backupManager->deleteBackup('s3-backup-id');
+        $manager = new BackupManager($this->db, null, null, $s3);
+
+        $result = $manager->deleteBackup('s3-backup-id');
 
         $this->assertTrue($result);
+        $this->assertTrue($s3->deleteCalled, 'the remote object delete must be attempted before the row goes');
     }
 
     /**
@@ -768,5 +796,446 @@ class BackupManagerTest extends TestCase
 
         $this->assertTrue($manager->deleteBackup('b2'));
         $this->assertFileExists($outsideFile, 'a row aimed outside the sink must never delete that file');
+    }
+
+    /**
+     * platform-014: a verified upload flipped the row to S3 and left the local
+     * archive behind as a permanent orphan — unlisted (deleteBackup now follows the
+     * flipped row to S3), yet double-counted by anything reading the sink off disk.
+     * S3Client::upload() is the verification gate (local digest recomputed before
+     * shipping, 2xx required on the payload-digest-checked request), so once it
+     * answers true and the row is flipped, the in-sink local copy must be removed.
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testUploadToS3VerifiedRemovesLocalCopy(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('up_cfg_');
+        $sinkDir = $this->scratchDir('up_sink_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => $sinkDir,
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        $localPath = $sinkDir . '/b.tar.gz';
+        file_put_contents($localPath, 'bytes');
+
+        $s3 = new class extends S3Client {
+            public bool $uploadCalled = false;
+
+            public function __construct()
+            {
+            }
+
+            #[\Override]
+            public function upload(string $bucket, string $key, string $filePath, string $checksum): bool
+            {
+                $this->uploadCalled = true;
+
+                return true;
+            }
+        };
+
+        /** @var array<int, array{0: string, 1: mixed}> $calls */
+        $calls = [];
+        $row = [['file_path' => $localPath, 'checksum_sha256' => (string) hash_file('sha256', $localPath)]];
+        $this->db->method('query')->willReturnCallback(
+            static function ($sql, $args = null) use (&$calls, $row) {
+                $calls[] = [(string) $sql, $args];
+                $first = count($calls) === 1;
+
+                return $first ? $row : [];
+            }
+        );
+
+        $manager = new BackupManager($this->db, null, null, $s3);
+
+        $this->assertTrue($manager->uploadToS3('up-backup-id'));
+        $this->assertTrue($s3->uploadCalled, 'the verified upload leg must actually run');
+
+        $this->assertCount(2, $calls, 'SELECT then the is_s3 flip UPDATE');
+        $this->assertStringContainsString('UPDATE backups', $calls[1][0]);
+        $this->assertIsArray($calls[1][1]);
+        $this->assertStringStartsWith('s3://', (string) $calls[1][1][0], 'the row flipped to an S3 path');
+
+        $this->assertFileDoesNotExist($localPath, 'a verified upload must not leave the local copy behind');
+    }
+
+    /**
+     * platform-015: deleteObject() returning false used to be discarded, the row
+     * dropped anyway — billing an orphan object no listing would ever show or reap.
+     * A refused remote delete keeps the row so the next tick or admin retries it.
+     */
+    public function testDeleteBackupKeepsRowWhenRemoteDeleteFails(): void
+    {
+        $s3 = new class extends S3Client {
+            public function __construct()
+            {
+            }
+
+            #[\Override]
+            public function deleteObject(string $bucket, string $key): bool
+            {
+                return false;
+            }
+        };
+
+        $this->db->expects($this->exactly(1))
+            ->method('query')
+            ->willReturn([['file_path' => 's3://bucket/prefix/backup.tar.gz', 'is_s3' => true]]);
+
+        $manager = new BackupManager($this->db, null, null, $s3);
+
+        $this->assertFalse($manager->deleteBackup('s3-fail-id'), 'an unconfirmed remote delete must keep the row');
+    }
+
+    /**
+     * platform-015: the silent-skip half. With no client buildable for an is_s3
+     * row the old code STILL dropped the row; now unavailability is a refusal, not
+     * a fiction — the row survives for an operator to resolve S3 config.
+     */
+    public function testDeleteBackupKeepsS3RowWhenClientUnavailable(): void
+    {
+        $this->db->expects($this->exactly(1))
+            ->method('query')
+            ->willReturn([['file_path' => 's3://bucket/prefix/backup.tar.gz', 'is_s3' => true]]);
+
+        $this->assertFalse($this->backupManager->deleteBackup('s3-no-client-id'));
+    }
+
+    /**
+     * platform-016 (prune leg): cleanupOldBackups queried only the newest-ordered
+     * retention overflow, so a row stamped (by the new write leg) with a passed
+     * expires_at survived forever whenever newer backups held it under the count.
+     * Expired rows now come out on their own bounded pass, files and all.
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testCleanupOldBackupsPrunesExpiredRows(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('exp_cfg_');
+        $sinkDir = $this->scratchDir('exp_sink_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => $sinkDir,
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        $expiredFile = $sinkDir . '/expired.tar.gz';
+        file_put_contents($expiredFile, 'x');
+
+        $this->db->expects($this->exactly(4))
+            ->method('query')
+            ->willReturnOnConsecutiveCalls(
+                // expiry pass: one stale row inside the sink
+                [['id' => 'expired-1', 'file_path' => $expiredFile, 'is_s3' => false]],
+                // deleteBackup's own row SELECT (it runs inside the expiry loop)
+                [['file_path' => $expiredFile, 'is_s3' => false]],
+                // deleteBackup's DELETE
+                [],
+                // retention-count pass: nothing over the limit
+                []
+            );
+
+        $manager = new BackupManager($this->db);
+
+        $manager->cleanupOldBackups();
+
+        $this->assertFileDoesNotExist($expiredFile, 'a TTL-expired row must have its archive reaped too');
+    }
+
+    /**
+     * platform-028: restore() skipped the import whenever the archive lacked
+     * database.sql and returned SUCCESS — the admin pressing "restore" believed the
+     * database had rolled back when nothing had run. A config-less-dump archive is
+     * a failed backup, said so, and the finally sweep (platform-005) proves no
+     * extraction residue survives the early refusal.
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testRestoreFailsWhenArchiveLacksDatabaseDump(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('nodump_cfg_');
+        $sinkDir = $this->scratchDir('nodump_sink_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => $sinkDir,
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        $stage = $sinkDir . '/stage';
+        mkdir($stage . '/config', 0755, true);
+        file_put_contents($stage . '/config/x.php', "<?php return [];");
+        $archive = $sinkDir . '/no-dump.tar.gz';
+        exec('tar -czf ' . escapeshellarg($archive) . ' -C ' . escapeshellarg($stage) . ' .', $out, $rc);
+        self::assertSame(0, $rc, 'test fixture must produce a real tar.gz: ' . implode("\n", $out));
+
+        $backupId = 'aaaa0000-0000-4000-8000-000000000028';
+
+        $this->db->expects($this->exactly(1))
+            ->method('query')
+            ->willReturn([[
+                'file_path' => $archive,
+                'checksum_sha256' => (string) hash_file('sha256', $archive),
+                'is_s3' => false,
+            ]]);
+
+        $manager = new BackupManager($this->db);
+
+        $result = $manager->restore($backupId);
+
+        $this->assertFalse($result->success, 'an archive with no database.sql must never report a restored DB');
+        $this->assertStringContainsString('database.sql', $result->error);
+        $this->assertDirectoryDoesNotExist(
+            sys_get_temp_dir() . '/phlix_restore_' . $backupId,
+            'the refusal exit must sweep the extraction dir (finally law)'
+        );
+    }
+
+    /**
+     * platform-005: every failure exit of restore() leaked its 0755 extraction dir
+     * (staged DB credentials readable to every local user) plus the temp archive.
+     * A throw from the import leg — closed-port mysql client, the venue trick the
+     * L1 dump test uses — must still leave NOTHING behind.
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testRestoreFailureLeavesNoTempResidue(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('res_cfg_');
+        $sinkDir = $this->scratchDir('res_sink_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => $sinkDir,
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+        file_put_contents($configDir . '/database.php', "<?php\nreturn " . var_export([
+            'connections' => [
+                'mysql' => [
+                    'host' => '127.0.0.1',
+                    'port' => 1,
+                    'username' => 'probe',
+                    'password' => 'probe',
+                    'database' => 'probe',
+                ],
+            ],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        $stage = $sinkDir . '/stage';
+        mkdir($stage . '/config', 0755, true);
+        file_put_contents($stage . '/database.sql', '-- nothing to import');
+        file_put_contents($stage . '/config/x.php', "<?php return [];");
+        $archive = $sinkDir . '/imports.tar.gz';
+        exec('tar -czf ' . escapeshellarg($archive) . ' -C ' . escapeshellarg($stage) . ' .', $out, $rc);
+        self::assertSame(0, $rc, 'test fixture must produce a real tar.gz: ' . implode("\n", $out));
+
+        $backupId = 'aaaa0000-0000-4000-8000-000000000005';
+
+        $this->db->expects($this->exactly(1))
+            ->method('query')
+            ->willReturn([[
+                'file_path' => $archive,
+                'checksum_sha256' => (string) hash_file('sha256', $archive),
+                'is_s3' => false,
+            ]]);
+
+        $manager = new BackupManager($this->db);
+
+        $result = $manager->restore($backupId);
+
+        $this->assertFalse($result->success, 'the closed-port import must fail the restore');
+        $this->assertDirectoryDoesNotExist(
+            sys_get_temp_dir() . '/phlix_restore_' . $backupId,
+            'a thrown restore must sweep its extraction dir'
+        );
+    }
+
+    /**
+     * platform-040: a successful download flipped the row to local immediately, so
+     * one truncated or wrong-object transfer permanently relocated the row onto
+     * bytes that fail the very checksum restore() enforces — healthy-looking,
+     * unrestoreable. The flip now requires a matching stored digest; mismatches are
+     * removed and the row stays S3-side (exactly(1) query: any UPDATE fails the pin).
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testDownloadFromS3ChecksumMismatchKeepsRowS3Side(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('dl_cfg_');
+        $sinkDir = $this->scratchDir('dl_sink_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => $sinkDir,
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        $s3 = new class extends S3Client {
+            public bool $downloadCalled = false;
+
+            public function __construct()
+            {
+            }
+
+            #[\Override]
+            public function download(string $bucket, string $key, string $destination): bool
+            {
+                $this->downloadCalled = true;
+                file_put_contents($destination, 'GARBAGE');
+
+                return true;
+            }
+        };
+
+        $this->db->expects($this->exactly(1))
+            ->method('query')
+            ->willReturn([[
+                'file_path' => 's3://bucket/prefix/backup.tar.gz',
+                'checksum_sha256' => str_repeat('0', 64),
+                'is_s3' => true,
+            ]]);
+
+        $manager = new BackupManager($this->db, null, null, $s3);
+
+        $this->assertFalse(
+            $manager->downloadFromS3('dl-mismatch-id'),
+            'an unverifiable download must be refused with the row kept S3-side'
+        );
+        $this->assertTrue($s3->downloadCalled, 'the download leg must have run before the verdict');
+        $this->assertFileDoesNotExist(
+            $sinkDir . '/backup.tar.gz',
+            'the refused download bytes must not linger in the sink'
+        );
+    }
+
+    /**
+     * platform-016 (write leg): the INSERT now carries expires_at stamped from the
+     * config key 'retention_days' (DB-side DATE_ADD on NOW(), the same clock the
+     * prune leg compares). Zero/absent keeps the pre-fix semantics exactly: NULL,
+     * never expires. Reflection into the private writer is the established seam
+     * here (see the command-builder cases above); the mock records the statement.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testStoreBackupMetadataStampsExpiresAtFromRetentionDays(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('ttl_cfg_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => '/var/phlix/backups',
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            'retention_days' => 3,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        /** @var array<int, array{0: string, 1: mixed}> $calls */
+        $calls = [];
+        $this->db->method('query')->willReturnCallback(
+            static function ($sql, $args = null) use (&$calls) {
+                $calls[] = [(string) $sql, $args];
+
+                return [];
+            }
+        );
+
+        $manager = new BackupManager($this->db);
+        $store = new \ReflectionMethod(BackupManager::class, 'storeBackupMetadata');
+        $store->invoke($manager, 'id-1', 'lbl', '/var/phlix/backups/a.tar.gz', 10, 'checksum');
+
+        $this->assertCount(1, $calls, 'the writer must issue exactly one INSERT');
+        $this->assertStringContainsString('expires_at', $calls[0][0]);
+        $this->assertIsArray($calls[0][1]);
+        $this->assertCount(7, $calls[0][1], 'five metadata columns plus is_s3 FALSE plus the TTL pair');
+        $this->assertSame(3, $calls[0][1][5], 'retention_days feeds the IF() guard');
+        $this->assertSame(3, $calls[0][1][6], 'retention_days feeds the INTERVAL');
+    }
+
+    /**
+     * platform-016: the absent-key leg of the TTL law — no 'retention_days' means
+     * the guard parameter is 0 and the DB writes NULL (never expires), byte-for-byte
+     * the pre-fix observable behavior for every existing deployment.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testStoreBackupMetadataWithoutRetentionDaysStampsZero(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $configDir = $this->scratchDir('ttl0_cfg_');
+
+        file_put_contents($configDir . '/backup.php', "<?php\nreturn " . var_export([
+            'enabled' => true,
+            'local_path' => '/var/phlix/backups',
+            'retention_count' => 5,
+            'auto_backup_interval_days' => 0,
+            's3' => ['enabled' => false],
+        ], true) . ";\n");
+
+        define('PHLIX_CONFIG_DIR', $configDir);
+
+        /** @var array<int, array{0: string, 1: mixed}> $calls */
+        $calls = [];
+        $this->db->method('query')->willReturnCallback(
+            static function ($sql, $args = null) use (&$calls) {
+                $calls[] = [(string) $sql, $args];
+
+                return [];
+            }
+        );
+
+        $manager = new BackupManager($this->db);
+        $store = new \ReflectionMethod(BackupManager::class, 'storeBackupMetadata');
+        $store->invoke($manager, 'id-1', 'lbl', '/var/phlix/backups/a.tar.gz', 10, 'checksum');
+
+        $this->assertCount(1, $calls);
+        $this->assertIsArray($calls[0][1]);
+        $this->assertSame(0, $calls[0][1][5], 'absent key must never schedule expiry');
+        $this->assertSame(0, $calls[0][1][6]);
     }
 }

@@ -722,6 +722,14 @@ class AuthManager
 
     /**
      * Get the client IP address for rate limiting.
+     *
+     * LEGACY FALLBACK ONLY — for non-HTTP callers (CLI, tests). Under
+     * Workerman's resident workers $_SERVER['REMOTE_ADDR'] is FROZEN to the
+     * worker's first peer (typically 127.0.0.1), so every HTTP path must thread
+     * the request's trusted IP instead: the controller reads
+     * {@see \Phlix\Server\Http\Request::getTrustedClientIp()} and passes it to
+     * login()/loginWithProvider()/logout() (S-server-auth-01; same law recorded
+     * on {@see self::verifyCredentialsThrottled()}).
      */
     private function getClientIp(): string
     {
@@ -1229,6 +1237,17 @@ class AuthManager
      * @param string $username User's username
      * @param string $password User's password
      * @param string $deviceId Unique identifier for the device/app
+     * @param string|null $clientIp The request's TRUSTED client IP, supplied by
+     *        the HTTP boundary via {@see \Phlix\Server\Http\Request::getTrustedClientIp()}
+     *        (same law as {@see self::verifyCredentialsThrottled()}). Under
+     *        Workerman's resident workers $_SERVER['REMOTE_ADDR'] is FROZEN to
+     *        the worker's first peer (typically 127.0.0.1), so a login that read
+     *        it here would charge every client into one global throttle bucket
+     *        (S-server-auth-01). Null keeps the legacy $_SERVER fallback for
+     *        non-HTTP callers (CLI/tests) only — never route an HTTP login
+     *        through it.
+     * @param string $userAgent The client's User-Agent header ('' when unknown),
+     *        threaded into the {@see UserLoggedIn} event's forensic fields.
      *
      * @return array<string, mixed> Authentication response with access_token,
      *         refresh_token, token_type, expires_in, and user data
@@ -1247,9 +1266,18 @@ class AuthManager
      * $result = $authManager->login('john_doe', 'secure_pass123', 'device-uuid-123');
      * ```
      */
-    public function login(string $username, string $password, string $deviceId): array
-    {
-        $clientIp = $this->getClientIp();
+    public function login(
+        string $username,
+        string $password,
+        string $deviceId,
+        ?string $clientIp = null,
+        string $userAgent = ''
+    ): array {
+        // S-server-auth-01: the HTTP boundary threads the TRUSTED client IP
+        // (Request::getTrustedClientIp()). The $_SERVER read survives only as the
+        // non-HTTP fallback — under resident Workerman workers it is frozen and
+        // would collapse every client into one throttle bucket.
+        $clientIp ??= $this->getClientIp();
         // SH-017: the account budget is keyed on the SUBMITTED identifier,
         // computed before any lookup so unknown identifiers are charged too.
         $accountKey = self::accountThrottleKey($username);
@@ -1344,7 +1372,7 @@ class AuthManager
 
         $this->recordActivity($userId, 'login', $clientIp);
 
-        $this->dispatchUserLoggedIn($userId, $deviceId);
+        $this->dispatchUserLoggedIn($userId, $deviceId, $clientIp, $userAgent);
 
         return $this->createAuthResponse($userId);
     }
@@ -1471,6 +1499,12 @@ class AuthManager
      * @param array<string, mixed> $credentials Provider-specific credentials (e.g. id_token,
      *                            authorization_code) or password for fallback.
      * @param string $deviceId   Unique identifier for the device/app.
+     * @param string|null $clientIp The request's TRUSTED client IP, supplied by
+     *        the HTTP boundary via {@see \Phlix\Server\Http\Request::getTrustedClientIp()}
+     *        — same stale-$_SERVER law as {@see self::login()} (S-server-auth-01).
+     *        Null keeps the legacy fallback for non-HTTP callers only.
+     * @param string $userAgent The client's User-Agent header ('' when unknown),
+     *        threaded into the {@see UserLoggedIn} event's forensic fields.
      *
      * @return array<string, mixed> Authentication response with access_token,
      *         refresh_token, token_type, expires_in, and user data.
@@ -1480,8 +1514,13 @@ class AuthManager
      *
      * @since 0.12.0 (Step D.1)
      */
-    public function loginWithProvider(string $username, array $credentials, string $deviceId): array
-    {
+    public function loginWithProvider(
+        string $username,
+        array $credentials,
+        string $deviceId,
+        ?string $clientIp = null,
+        string $userAgent = ''
+    ): array {
         $providerManager = $this->providerManager;
         if ($providerManager === null) {
             throw new \RuntimeException(
@@ -1498,8 +1537,10 @@ class AuthManager
         // share one budget per window. checkRateLimit() throws
         // RateLimitException (→ central 429 mapping) when either window is
         // over budget.
-        // (Local var used so the method calls below don't re-widen the property.)
-        $clientIp = $this->getClientIp();
+        // (Local var kept so the method calls below don't re-widen the property.)
+        // S-server-auth-01: trusted IP threaded by the HTTP boundary; $_SERVER
+        // fallback is for non-HTTP callers only (frozen under resident workers).
+        $clientIp ??= $this->getClientIp();
         $accountKey = self::accountThrottleKey($username);
         $this->checkRateLimit($clientIp, $accountKey);
 
@@ -1582,7 +1623,7 @@ class AuthManager
 
         $this->recordActivity($userId, 'login', $clientIp);
 
-        $this->dispatchUserLoggedIn($userId, $deviceId);
+        $this->dispatchUserLoggedIn($userId, $deviceId, $clientIp, $userAgent);
 
         return $this->createAuthResponse($userId);
     }
@@ -2563,6 +2604,11 @@ class AuthManager
      *                          {@see UserLoggedOut::REASON_EXPIRED},
      *                          {@see UserLoggedOut::REASON_REVOKED}.
      *                          Defaults to "explicit".
+     * @param string|null $clientIp The request's TRUSTED client IP threaded by
+     *                          the HTTP boundary (S-server-auth-01 — forensic
+     *                          activity IP, never the stale $_SERVER under
+     *                          resident Workerman workers). Null falls back to
+     *                          it for non-HTTP callers only.
      *
      * @return void
      *
@@ -2571,7 +2617,8 @@ class AuthManager
     public function logout(
         string $userId,
         string $sessionId,
-        string $reason = UserLoggedOut::REASON_EXPLICIT
+        string $reason = UserLoggedOut::REASON_EXPLICIT,
+        ?string $clientIp = null
     ): void {
         // The watermark + device-session teardown belong to the explicit-user
         // intent paths. REASON_EXPIRED/REASON_REVOKED are bookkeeping emissions
@@ -2588,7 +2635,7 @@ class AuthManager
             'session_id' => $sessionId,
             'reason' => $reason,
         ]);
-        $this->recordActivity($userId, 'logout', $this->getClientIp());
+        $this->recordActivity($userId, 'logout', $clientIp ?? $this->getClientIp());
         $this->dispatchUserLoggedOut($userId, $sessionId, $reason);
     }
 
@@ -2789,26 +2836,32 @@ class AuthManager
     /**
      * Emit {@see UserLoggedIn}.
      *
-     * IP address and user-agent are not yet plumbed through AuthManager
-     * (HTTP request context is created by the controller, not the
-     * manager). They are passed as empty strings for now; Phase B will
-     * route the request context through.
+     * S-server-auth-01 shipped the Phase-B plumbing: the HTTP boundary threads
+     * the request's TRUSTED client IP and User-Agent through login() /
+     * loginWithProvider() so the event carries real forensics instead of the
+     * legacy empty strings.
      *
      * @param string $userId    UUID of the user logging in.
      * @param string $sessionId Session / device identifier.
+     * @param string $ipAddress Trusted client IP charged for this login.
+     * @param string $userAgent Client User-Agent header ('' when unknown).
      *
      * @return void
      */
-    private function dispatchUserLoggedIn(string $userId, string $sessionId): void
-    {
+    private function dispatchUserLoggedIn(
+        string $userId,
+        string $sessionId,
+        string $ipAddress,
+        string $userAgent
+    ): void {
         if ($this->eventDispatcher === null) {
             return;
         }
         $this->eventDispatcher->dispatch(new UserLoggedIn(
             userId: $userId,
             sessionId: $sessionId,
-            ipAddress: '',
-            userAgent: '',
+            ipAddress: $ipAddress,
+            userAgent: $userAgent,
         ));
     }
 

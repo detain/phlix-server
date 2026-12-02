@@ -273,6 +273,15 @@ class AuthController
 
         $deviceId = $request->getHeader('X-Device-Id') ?? 'unknown';
 
+        // S-server-auth-01: the throttle/audit IP is the TRUSTED client IP
+        // (trusted-proxy-aware; a forged X-Forwarded-For cannot mint a fresh
+        // bucket — SV-4.15 HIGH) — NOT $_SERVER, which is stale under
+        // Workerman's resident workers and would collapse every client's login
+        // budget into one global 127.0.0.1 bucket. The User-Agent rides along
+        // for the UserLoggedIn event's forensic fields.
+        $clientIp = $request->getTrustedClientIp();
+        $userAgent = (string) ($request->getHeader('User-Agent') ?? '');
+
         // S44: LDAP login path (Path A). An `ldap:`-prefixed identifier is
         // routed through the external-provider flow (ProviderManager's prefix
         // dispatch) rather than the local password store. The LDAP provider must
@@ -280,11 +289,11 @@ class AuthController
         // loginWithProvider() throws and we answer 503 rather than a misleading
         // "invalid credentials".
         if (str_starts_with($username, 'ldap:')) {
-            return $this->ldapLogin($username, $password, $deviceId, $isBrowser, $cookieMode);
+            return $this->ldapLogin($username, $password, $deviceId, $isBrowser, $cookieMode, $clientIp, $userAgent);
         }
 
         try {
-            $result = $this->authManager->login($username, $password, $deviceId);
+            $result = $this->authManager->login($username, $password, $deviceId, $clientIp, $userAgent);
             if ($isBrowser) {
                 return $this->browserAuthResponse($result, '/', $cookieMode === CookiePolicy::MODE_COOKIE);
             }
@@ -348,6 +357,9 @@ class AuthController
      *                           or a JSON token blob (API client).
      * @param string $cookieMode The classifyRequest() custody decision
      *                           (CookiePolicy::MODE_*), same as the local arm.
+     * @param string $clientIp   Trusted client IP threaded by login() for the
+     *                           provider throttle + audit (S-server-auth-01).
+     * @param string $userAgent  User-Agent threaded for the UserLoggedIn event.
      */
     private function ldapLogin(
         string $identifier,
@@ -355,6 +367,8 @@ class AuthController
         string $deviceId,
         bool $isBrowser,
         string $cookieMode,
+        string $clientIp,
+        string $userAgent
     ): Response {
         $localUsername = substr($identifier, strlen('ldap:'));
 
@@ -371,6 +385,8 @@ class AuthController
                 'ldap:' . $localUsername,
                 ['username' => $localUsername, 'password' => $password],
                 $deviceId,
+                $clientIp,
+                $userAgent,
             );
 
             if ($isBrowser) {
@@ -570,12 +586,14 @@ class AuthController
         // teardown: per-user JWT revocation watermark + endAllUserSessions
         // (via AuthManager::logout). An anonymous hit (already logged out,
         // or a stray cookie) keeps the old pure-clear behaviour.
+        // S-server-auth-01: the activity-log IP is the trusted client IP too.
         $userId = $request->userId;
         if (is_string($userId) && $userId !== '') {
             $this->authManager->logout(
                 $userId,
                 (string) ($request->tokenSessionId ?? ''),
-                UserLoggedOut::REASON_EXPLICIT
+                UserLoggedOut::REASON_EXPLICIT,
+                $request->getTrustedClientIp()
             );
         }
 
@@ -637,7 +655,8 @@ class AuthController
             $this->authManager->logout(
                 $userId,
                 (string) ($request->tokenSessionId ?? ''),
-                UserLoggedOut::REASON_EXPLICIT
+                UserLoggedOut::REASON_EXPLICIT,
+                $request->getTrustedClientIp()
             );
         }
 

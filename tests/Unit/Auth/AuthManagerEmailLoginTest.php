@@ -17,6 +17,11 @@ use PHPUnit\Framework\TestCase;
  * identifier: it tries findByUsername first, then falls back to findByEmail.
  * This is what lets the SPA "Username or email" login field work when the user
  * types the email they registered with.
+ *
+ * The 3-arg login() calls here are load-bearing as-is (S-server-auth-01): with
+ * no threaded client IP they exercise the LEGACY $_SERVER fallback that only
+ * non-HTTP callers may take. The threaded path is pinned in
+ * {@see AuthManagerClientIpThreadingTest}.
  */
 final class AuthManagerEmailLoginTest extends TestCase
 {

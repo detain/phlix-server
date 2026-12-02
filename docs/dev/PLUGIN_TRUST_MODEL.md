@@ -40,10 +40,22 @@ plugin's own PHP code, which runs unrestricted once the plugin is enabled.
 The supply-chain controls help an operator choose **what** to trust; they do
 not limit **what** trusted code can do:
 
-- `PHLIX_PLUGINS_ALLOW_UNVERIFIED` is default-deny; without it, only
-  artifacts on the pinned operator allowlist load.
-- `SignatureVerifier` is tamper detection / an operator pin — never
-  publisher identity (see its class doc).
+- The default-deny gate fires at the **install chokepoint**
+  (`PluginLoader::install()` → `assertVerifiedOrOverride()`), which both the
+  admin UI and the auto-updater inherit. Without
+  `PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`, a remote install requires the catalog
+  entry's pinned artifact sha256 (SV-S1b/S2b) to be verified against the
+  downloaded bytes. Local sources (`file://` or a bare path) are exempt from
+  this env gate but bound by the phlix-server-plugins-003/036 rules — they
+  must land inside the configured local source roots
+  (`PHLIX_PLUGINS_LOCAL_SOURCES` / `local_sources_roots`).
+- The operator trusted-signature allowlist (`PHLIX_PLUGINS_TRUSTED_SIGNATURES`
+  / `..._FILE`, read by `SignatureVerifier`) is a **separate
+  manifest-content seam** — tamper detection / an operator pin, never
+  publisher identity (see its class doc). It is not what the env gate above
+  consults.
+- None of these controls narrows runtime reach — they all act at install
+  time only.
 
 ## What a manifest can and cannot declare
 

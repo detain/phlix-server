@@ -821,6 +821,137 @@ class DashboardServiceTest extends TestCase
     }
 
     /**
+     * S-platform-12 fix (review r1 issue 1) — the empty-id-list law, two-sided.
+     *
+     * The empty-page guards in usernamesByIds() and avatarUrlsByIds() are the
+     * sole defense that keeps an empty dashboard page from ever building a
+     * users query: a zero-id page that skips a guard issues the bare
+     * "WHERE id IN ()" shape, which real MySQL rejects as a syntax error —
+     * i.e. "admin dashboard 500s on a fresh/empty install". Before this test
+     * the guards were unpinned: with BOTH deleted the entire tests/Unit/Admin
+     * directory stayed green (verdict executed, 274T/1280A RC=0).
+     *
+     * The counting fake (a) answers every FROM users query with [], (b) fails
+     * the test the moment any received SQL carries the bare "IN ()" shape
+     * (the auth feed's IN ('login', 'logout') must never match), and asserts
+     * (c) ZERO user-table queries for an empty leaderboard page — getTopUsers
+     * calls the username helper and the avatar helper back to back before any
+     * loop, so this arm convicts the username strip AND the avatar strip —
+     * and for an activity page whose three feed SELECTs all return [].
+     */
+    public function test_empty_dashboard_pages_never_reach_the_users_table(): void
+    {
+        $userQueries = 0;
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')
+            ->willReturnCallback(function (string $sql) use (&$userQueries): array {
+                if (strpos($sql, 'FROM users') === false) {
+                    return [];
+                }
+                $userQueries++;
+                if (preg_match('/IN\s*\(\s*\)/', $sql) === 1) {
+                    $this->fail(
+                        'An empty id list reached the database as a bare "IN ()" query: the'
+                        . ' empty-page guard in usernamesByIds()/avatarUrlsByIds() must return'
+                        . ' before any SQL is built (real MySQL rejects the shape).'
+                    );
+                }
+                return [];
+            });
+
+        $mockStatsCollector = $this->createMockStatsCollector();
+        $mockStatsCollector->method('getTopUsers')->willReturn([]);
+
+        $service = new DashboardService(
+            $mockStatsCollector,
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $this->createMockItemRepository(),
+            $mockConnection
+        );
+
+        $this->assertSame([], $service->getTopUsers(10, 30), 'empty stats data renders an empty leaderboard');
+        $this->assertSame(
+            0,
+            $userQueries,
+            'an empty leaderboard page must never touch the users table'
+            . ' (convicts a stripped usernamesByIds guard and a stripped avatarUrlsByIds guard)'
+        );
+
+        // Every feed SELECT answers [] (the fake default): an empty page costs
+        // zero user queries because each feed's id list is empty.
+        $this->assertSame([], $service->getRecentActivity(20), 'empty feeds render an empty activity page');
+        $this->assertSame(
+            0,
+            $userQueries,
+            'an empty activity page must never touch the users table'
+        );
+    }
+
+    /**
+     * S-platform-12 fix (review r1 issue 1) — the empty-string-id arm.
+     *
+     * Both helpers drop the empty string during de-duplication before their
+     * guard, so a page whose only user id is '' still arrives at the guard
+     * with an empty map and must never build a WHERE id IN (...) query. The
+     * library feed keeps the row (it never skips) and renders username null —
+     * the map-miss contract — while the users table stays untouched.
+     */
+    public function test_empty_string_user_id_renders_null_username_with_zero_id_queries(): void
+    {
+        $userQueries = 0;
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')
+            ->willReturnCallback(function (string $sql) use (&$userQueries): array {
+                if (strpos($sql, 'FROM users') !== false) {
+                    $userQueries++;
+                    if (preg_match('/IN\s*\(\s*\)/', $sql) === 1) {
+                        $this->fail(
+                            'A page whose only user id is the empty string reached the database'
+                            . ' as a bare "IN ()" query.'
+                        );
+                    }
+                    return [];
+                }
+                if (strpos($sql, 'stats_library_changes') !== false) {
+                    return [[
+                        'id' => 'event-blank-user',
+                        'change_type' => 'item_added',
+                        'media_item_id' => 'media-1',
+                        'library_id' => 'lib-1',
+                        'user_id' => '',
+                        'changed_at' => '2024-01-15 07:00:00',
+                        'details_json' => null,
+                    ]];
+                }
+                return [];
+            });
+
+        $service = new DashboardService(
+            $this->createMockStatsCollector(),
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $this->createMockItemRepository(),
+            $mockConnection
+        );
+
+        $events = $service->getRecentActivity(20);
+
+        $this->assertCount(
+            1,
+            $events,
+            'the library feed never skips rows: a blank user id renders, it does not vanish'
+        );
+        $this->assertSame('', $events[0]['user_id']);
+        $this->assertNull($events[0]['username'], 'a blank user id resolves to the null per-id contract');
+        $this->assertSame(
+            0,
+            $userQueries,
+            'a page whose only id is the empty string must never query the users table'
+        );
+    }
+
+    /**
      * E-09 cohort 5a legacy oracle: the three DashboardService row-decode legs
      * (getTopMedia int legs, getStorageSummary isset+is_numeric legs,
      * getRecentPlaybackEvents duration/completed legs) transcribed verbatim

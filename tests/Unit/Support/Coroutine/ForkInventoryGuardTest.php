@@ -137,10 +137,20 @@ final class ForkInventoryGuardTest extends TestCase
         'src/Plugins/OAuth2/OAuth2HttpClient.php' => [
             'tests/Unit/Plugins/OAuth2/OAuth2HttpClientCoroutineForkTest.php',
         ],
-        'src/Roku/RemoteRokuClient.php' => ['tests/Unit/Roku/RemoteRokuClientTest.php'],
         'src/Roku/RokuEcpClient.php' => ['tests/Unit/Roku/RokuEcpClientTest.php'],
         'src/Server/Integrations/Trakt/HttpClient.php' => [
             'tests/Unit/Server/Integrations/Trakt/HttpClientCoroutineForkTest.php',
+        ],
+        // S-server-devices-10 (2026-12-02): cure of a PRE-EXISTING standing red —
+        // the metadata-030 coroutine-sleep fix added this file's guarded fork
+        // (coroutineAwareSleep, TraktApi.php:882) without blessing the roster; a
+        // read-only replica scan at 722d0364 proved scan(29) vs roster(28) before
+        // this lane touched anything. TraktApiRefreshSingleFlightTest's
+        // testConcurrentCoroutinesPostExactlyOnce EXECUTES the arm: two live
+        // coroutines, the waiter polls while the holder yields 80ms inside the
+        // POST, so the follower passes through the inCoroutine() sleep.
+        'src/Server/Integrations/Trakt/TraktApi.php' => [
+            'tests/Unit/Server/Integrations/Trakt/TraktApiRefreshSingleFlightTest.php',
         ],
         'src/Webhooks/WebhookHttpClient.php' => ['tests/Unit/Webhooks/WebhookHttpClientCoroutineForkTest.php'],
     ];

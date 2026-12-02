@@ -3785,48 +3785,4 @@ final class RelayConsumer
 
         return is_array($decoded) ? $decoded : [];
     }
-
-    /**
-     * Register a mount handler for a specific path prefix.
-     *
-     * @deprecated Since 0.5.0 — obsolete under the multiplexed raw-byte piping
-     * model. The hub forwards opaque client bytes which are piped to this
-     * server's local HTTP listener, so HLS/DLNA/Roku relay requests now arrive
-     * as ordinary HTTP through the pipe and are served by the normal router.
-     * This is a no-op compatibility shim retained so existing callers
-     * ({@see \Phlix\LiveTv\Relay\HlsRelayManager},
-     * {@see \Phlix\Dlna\RemoteRendererClient},
-     * {@see \Phlix\Roku\RemoteRokuClient}) continue to compile and run.
-     *
-     * @param string   $pathPrefix Path prefix to handle (e.g. '/relay/live/{sessionId}').
-     * @param callable $handler    Legacy handler (ignored).
-     *
-     * @return void
-     *
-     * @since 0.5.0
-     */
-    public function registerMount(string $pathPrefix, callable $handler): void
-    {
-        $this->logger->debug('RelayConsumer: registerMount is a no-op under the multiplexed protocol', [
-            'path_prefix' => $pathPrefix,
-        ]);
-    }
-
-    /**
-     * Unregister a mount handler.
-     *
-     * @deprecated Since 0.5.0 — see {@see registerMount()}. No-op shim.
-     *
-     * @param string $pathPrefix Path prefix to unregister (ignored).
-     *
-     * @return void
-     *
-     * @since 0.5.0
-     */
-    public function unregisterMount(string $pathPrefix): void
-    {
-        $this->logger->debug('RelayConsumer: unregisterMount is a no-op under the multiplexed protocol', [
-            'path_prefix' => $pathPrefix,
-        ]);
-    }
 }

@@ -1504,7 +1504,20 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   testTheEstateFileCountIsPinned alone: "2218 is identical to
     //   2216"). Reads/writes denominators untouched: no $request-> line
     //   moved (the scrubber never touches Request roots).
-    private const EXPECTED_PHP_FILES = 2218;
+    // Staircase continued -- S-server-devices-10 (2026-12-02). Net +2 2218 ->
+    //   2220 = this lane's -5 deletions (the three phantom relay control-path
+    //   source files and their two moving-with-them test files, enumerated by
+    //   path in the commit message and the CHANGELOG entry this step banks)
+    //   absorbed into +7 of
+    //   unrotated foreign file-count drift measured at the lane-start tip: a
+    //   replica disk walk over `git archive 722d0364` counted 2224 (pin was
+    //   stale +6 before this lane began) and the 722d0364..6f8e1e9a landings
+    //   that moved HEAD mid-lane added one tracked PHP (inert to the write
+    //   denominators, per the writes-leg note below). Post-deletion disk walk
+    //   and tracked-set count both measure 2220 at this commit. Re-pinned to
+    //   restore guard equality, attributed; the phantom-control-path deletions
+    //   are the -5 component and are disclosed in the commit message.
+    private const EXPECTED_PHP_FILES = 2220;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2052,7 +2065,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // leg measured UNCHANGED at its pin (517) and the files leg at its pin (2207) — both stay. Zero
     // src/ writes added. Measured from the phpunit red (1318), not predicted; per-file attribution
     // table in /tmp/opencode/refactor-exec-1119/SRV-ROWMAP.md §COHORT-5B.
-    private const EXPECTED_DECLARED_WRITES = 1318;
+    // S-server-devices-10 (2026-12-02) +3 1318→1321: measured from this lane's phpunit red, the
+    // delta is FULLY PRE-EXISTING, not caused by it. A reflection replica of this scanner over
+    // `git archive 722d0364` measured 1321 declared writes at the lane-start tip (pin was stale +3
+    // there already — foreign Request-root seeds landed unrotated between this pin's last rotation
+    // and 722d0364), and the same replica over the post-deletion working tree measures 1321 too:
+    // this lane's deletions contribute net ZERO Request-root writes (the deleted
+    // phantom control-path clients never touch a $request root; the removed shim and
+    // mount ceremony wrote none). Reads leg re-verified unchanged at 517. Re-pinned to restore
+    // guard equality (drift-parent commits are history; a red-by-design census reddens every later
+    // lane — the W3-FORKINVENTORY lesson); attribution: replica scan logs, lane S-server-devices-10.
+    private const EXPECTED_DECLARED_WRITES = 1321;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

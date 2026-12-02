@@ -130,7 +130,6 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         'tests/Unit/Plugins/Catalog/PluginCatalogEgressRedirectTest.php',
         'tests/Unit/Plugins/Catalog/PluginCatalogServiceTest.php',
         'tests/Unit/Plugins/OAuth2/OAuth2HttpClientCoroutineForkTest.php',
-        'tests/Unit/Roku/RemoteRokuClientTest.php',
         'tests/Unit/Roku/RokuEcpClientTest.php',
         'tests/Unit/Server/Coroutine/ContextIsolationTest.php',
         'tests/Unit/Server/Integrations/Trakt/HttpClientCoroutineForkTest.php',

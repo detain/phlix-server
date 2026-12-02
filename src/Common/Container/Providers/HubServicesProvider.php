@@ -28,7 +28,6 @@ use Phlix\Hub\HttpClientFactory;
 use Phlix\Hub\HttpClientFactoryInterface;
 use Phlix\Hub\HttpClientInterface;
 use Phlix\Hub\JwksCache;
-use Phlix\Hub\RelayApplication;
 use Phlix\Hub\RelayConfig;
 use Phlix\Hub\RelayConsumer;
 use Phlix\Hub\RelayIdentityResolver;
@@ -274,9 +273,6 @@ final class HubServicesProvider implements ServiceProviderInterface
                 }
             ),
 
-            RelayApplication::class => autowire()
-                ->constructorParameter('logger', get('logger.hub'))
-                ->constructorParameter('consumer', get(RelayConsumer::class)),
         ]);
     }
 }

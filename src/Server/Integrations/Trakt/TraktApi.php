@@ -863,7 +863,7 @@ class TraktApi
      * Sleep without blocking the Workerman/Swoole event loop.
      *
      * Uses the shared {@see WorkerContext::inCoroutine()} guard, the same
-     * coroutine predicate as RemoteRokuClient / RokuEcpClient /
+     * coroutine predicate as RokuEcpClient /
      * HdHomeRunTunerDriver: inside a live coroutine it uses the cooperative
      * {@see \Swoole\Coroutine::sleep()} (which yields to the scheduler);
      * outside a coroutine (CLI/tests) it falls back to blocking usleep.

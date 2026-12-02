@@ -1164,15 +1164,6 @@ class RelayConsumerTest extends TestCase
         );
     }
 
-    public function test_register_mount_is_noop_shim(): void
-    {
-        $consumer = $this->createConsumer(new RelayConfig(enabled: false));
-        // Should not throw — shim retained for HLS/DLNA/Roku callers.
-        $consumer->registerMount('/relay/live/abc', static fn (string $p): ?string => null);
-        $consumer->unregisterMount('/relay/live/abc');
-        $this->assertFalse($consumer->isConnected());
-    }
-
     /**
      * Decode the HTTP_RESPONSE frames the consumer sent (skipping the leading
      * HELLO at index 0) and reassemble them into [status, headers, body].

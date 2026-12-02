@@ -15,8 +15,7 @@ use Phlix\Media\Music\MusicLibraryScanner;
  * a NEW test file, and `tests/` is autoloaded PSR-4 (`Phlix\\Tests\\` → `tests/`) with
  * PHPUnit collecting only `*Test.php`, so a helper class here is picked up by the
  * autoloader and never mistaken for a test. Existing precedent:
- * `tests/Integration/Plugins/KeyedPluginSettingsStore.php`,
- * `tests/Unit/Roku/RemoteRokuClientAsyncSeamStub.php`.
+ * `tests/Integration/Plugins/KeyedPluginSettingsStore.php`.
  */
 final class BackfillTaggedScanner extends MusicLibraryScanner
 {

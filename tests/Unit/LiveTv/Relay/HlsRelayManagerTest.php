@@ -15,27 +15,6 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\Attributes\Group;
 
 /**
- * Stub RelayConsumer for testing since RelayConsumer is final.
- *
- * @since 0.12.0
- */
-class StubRelayConsumer
-{
-    /** @var array<string, callable> */
-    public array $registeredMounts = [];
-
-    public function registerMount(string $pathPrefix, callable $handler): void
-    {
-        $this->registeredMounts[$pathPrefix] = $handler;
-    }
-
-    public function unregisterMount(string $pathPrefix): void
-    {
-        unset($this->registeredMounts[$pathPrefix]);
-    }
-}
-
-/**
  * Unit tests for HlsRelayManager.
  *
  * @since 0.12.0
@@ -51,7 +30,6 @@ class HlsRelayManagerTest extends TestCase
     private $mockLiveTvManager;
     /** @var HlsStreamer&MockObject */
     private $mockHlsStreamer;
-    private StubRelayConsumer $stubRelayConsumer;
     private HlsSegmentPrefetcher $segmentPrefetcher;
 
     protected function setUp(): void
@@ -61,14 +39,12 @@ class HlsRelayManagerTest extends TestCase
         $this->mockDb = $this->createMock(\Workerman\MySQL\Connection::class);
         $this->mockLiveTvManager = $this->createMock(LiveTvManager::class);
         $this->mockHlsStreamer = $this->createMock(HlsStreamer::class);
-        $this->stubRelayConsumer = new StubRelayConsumer();
 
         $this->segmentPrefetcher = new HlsSegmentPrefetcher(null, 3, 10485760, 30);
 
         $this->manager = new HlsRelayManager(
             $this->mockLiveTvManager,
             $this->mockHlsStreamer,
-            $this->stubRelayConsumer,
             $this->mockDb,
             $this->segmentPrefetcher,
             null, // logger - use null for simpler testing

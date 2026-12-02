@@ -11,7 +11,6 @@ declare(strict_types=1);
 
 namespace Phlix\LiveTv\Relay;
 
-use Phlix\Hub\RelayConsumer;
 use Phlix\LiveTv\LiveTvManager;
 use Phlix\Media\Streaming\HlsStreamer;
 use Psr\Log\LoggerInterface;
@@ -22,7 +21,7 @@ use Workerman\MySQL\Connection;
  * Orchestrates relay sessions and the hub WebSocket tunnel.
  *
  * Manages the lifecycle of HLS relay sessions for remote live TV streaming,
- * including session creation, tuner allocation, mount registration, and cleanup.
+ * including session creation, tuner allocation, and cleanup.
  *
  * @since 0.12.0
  */
@@ -33,9 +32,6 @@ class HlsRelayManager
 
     /** @var HlsStreamer HLS streamer for variant playlist access. */
     private HlsStreamer $hlsStreamer;
-
-    /** @var object Hub relay consumer for mount registration (must have registerMount method). */
-    private object $relayConsumer;
 
     /** @var Connection Database connection. */
     private Connection $db;
@@ -64,8 +60,6 @@ class HlsRelayManager
     /**
      * @param LiveTvManager       $liveTvManager    Live TV manager for tuner access.
      * @param HlsStreamer         $hlsStreamer      HLS streamer for variant playlists.
-     * @param object             $relayConsumer    Hub relay consumer for mount registration
-     *                                           (must have registerMount method).
      * @param Connection          $db               Database connection.
      * @param HlsSegmentPrefetcher $segmentPrefetcher Segment prefetcher instance.
      * @param LoggerInterface|null $logger           Optional logger.
@@ -77,7 +71,6 @@ class HlsRelayManager
     public function __construct(
         LiveTvManager $liveTvManager,
         HlsStreamer $hlsStreamer,
-        object $relayConsumer,
         Connection $db,
         HlsSegmentPrefetcher $segmentPrefetcher,
         ?LoggerInterface $logger = null,
@@ -88,7 +81,6 @@ class HlsRelayManager
     ) {
         $this->liveTvManager = $liveTvManager;
         $this->hlsStreamer = $hlsStreamer;
-        $this->relayConsumer = $relayConsumer;
         $this->db = $db;
         $this->segmentPrefetcher = $segmentPrefetcher;
         $this->logger = $logger;
@@ -102,7 +94,7 @@ class HlsRelayManager
      * Start a relay session for a channel.
      *
      * Creates a tune request via tuneToChannel(), creates a relay session,
-     * stores it in the database, and registers the mount with RelayConsumer.
+     * stores it in the database, and starts segment prefetching.
      *
      * @param string $channelId Channel ID to relay.
      * @param string $userId      User ID initiating the relay.
@@ -166,16 +158,6 @@ class HlsRelayManager
         $variantPlaylistUrl = $this->hlsStreamer->getVariantPlaylistUrl($sessionId, 0);
         $this->segmentPrefetcher->startPrefetch($sessionId, $variantPlaylistUrl);
 
-        // Register mount with RelayConsumer
-        $handler = function (string $path) use ($sessionId): ?string {
-            return $this->handleRelayRequest($sessionId, $path);
-        };
-        // @phpstan-ignore-next-line - relayConsumer is guaranteed to have registerMount method
-        $this->relayConsumer->registerMount(
-            "/relay/live/{$sessionId}",
-            $handler
-        );
-
         $this->logger?->info('HlsRelayManager: started relay session', [
             'session_id' => $sessionId,
             'channel_id' => $channelId,
@@ -184,128 +166,6 @@ class HlsRelayManager
         ]);
 
         return $session;
-    }
-
-    /**
-     * Handle a relay request for a session.
-     *
-     * @param string $sessionId Session ID.
-     * @param string $path       Request path.
-     *
-     * @return string|null Response content or null if not found.
-     *
-     * @since 0.12.0
-     */
-    private function handleRelayRequest(string $sessionId, string $path): ?string
-    {
-        // Get session from database
-        /** @var array<int, array<string, mixed>> $rows */
-        $rows = $this->db->query(
-            "SELECT * FROM livetv_relay_sessions WHERE session_id = ?",
-            [$sessionId]
-        );
-
-        if (empty($rows)) {
-            return null;
-        }
-
-        /** @var array<string, mixed> $sessionRow */
-        $sessionRow = $rows[0];
-
-        // Update last activity
-        $this->db->query(
-            "UPDATE livetv_relay_sessions SET last_activity_at = NOW() WHERE session_id = ?",
-            [$sessionId]
-        );
-
-        // Extract the relative path after /relay/live/{sessionId}/
-        $relativePath = ltrim(str_replace("/relay/live/{$sessionId}", '', $path), '/');
-
-        // Check if it's the playlist request
-        if ($relativePath === 'playlist.m3u8') {
-            // Get tune result to build playlist
-            /** @var string $tuneRequestId */
-            $tuneRequestId = $sessionRow['tune_request_id'];
-            $tuneRequest = $this->liveTvManager->getTuneRequest($tuneRequestId);
-
-            if ($tuneRequest === null) {
-                return null;
-            }
-
-            // Fetch the master playlist (lists all variants)
-            $masterPlaylistUrl = $this->hlsStreamer->getPlaylistUrl($sessionId);
-            $playlistContent = $this->fetchPlaylistContent($masterPlaylistUrl);
-
-            if ($playlistContent === null) {
-                return null;
-            }
-
-            // Apply bandwidth filtering if session has a preference
-            $sessionMaxBandwidthKbps = null;
-            if (isset($sessionRow['max_bandwidth_kbps']) && is_numeric($sessionRow['max_bandwidth_kbps'])) {
-                $sessionMaxBandwidthKbps = (int) $sessionRow['max_bandwidth_kbps'];
-            }
-
-            if ($sessionMaxBandwidthKbps !== null) {
-                // Convert kbps to bps for filter function
-                $maxBandwidthBps = $sessionMaxBandwidthKbps * 1000;
-                $playlistContent = $this->filterPlaylistByBandwidth($playlistContent, $maxBandwidthBps);
-            }
-
-            return $playlistContent;
-        }
-
-        // Check segment cache first
-        $segmentContent = $this->segmentPrefetcher->getSegment($path);
-        if ($segmentContent !== null) {
-            return $segmentContent;
-        }
-
-        // Fetch from local HLS streamer
-        return $this->fetchFromLocalStreamer($sessionId, $relativePath);
-    }
-
-    /**
-     * Fetch playlist content from a URL.
-     *
-     * @param string $url Playlist URL.
-     *
-     * @return string|null Content or null on failure.
-     *
-     * @since 0.12.0
-     */
-    private function fetchPlaylistContent(string $url): ?string
-    {
-        $context = stream_context_create([
-            'http' => [
-                'timeout' => 10,
-                'user_agent' => 'Phlix Media Server/1.0',
-            ],
-        ]);
-
-        return @file_get_contents($url, false, $context) ?: null;
-    }
-
-    /**
-     * Fetch segment from local HLS streamer.
-     *
-     * @param string $sessionId    Session ID.
-     * @param string $relativePath  Relative path within session.
-     *
-     * @return string|null Content or null on failure.
-     *
-     * @since 0.12.0
-     */
-    private function fetchFromLocalStreamer(string $sessionId, string $relativePath): ?string
-    {
-        // Parse segment path like "segment_0_001.ts"
-        if (preg_match('/^segment_(\d+)_(\d+)\.ts$/', $relativePath, $matches)) {
-            $variantIndex = (int) $matches[1];
-            $segmentNumber = (int) $matches[2];
-            return $this->hlsStreamer->getSegmentContent($sessionId, $variantIndex, $segmentNumber);
-        }
-
-        return null;
     }
 
     /**

@@ -983,7 +983,7 @@ final class AdminHubControllerTest extends TestCase
         $unreadable = $this->withUnreadableRegularFile(
             $path,
             $contents,
-            static function () use ($controller, $request, $path): Response {
+            static function () use ($controller, $request): Response {
                 @file_get_contents('/tmp/definitely-missing-probe-file-xyz');
                 fwrite(STDERR, 'PROBEALIVE err=' . (error_get_last()['message'] ?? 'null') . "\n");
 

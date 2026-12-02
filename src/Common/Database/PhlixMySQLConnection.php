@@ -295,10 +295,12 @@ class PhlixMySQLConnection extends Connection
      * Final PDO constructor options: the vendor's init-command line merged
      * with the TLS attribute map, in the shape the vendor itself would build.
      *
-     * Single source for both the real dial ({@see connectWithAttributes()})
-     * and the options-capture pins (phlix-server-platform-025 acceptance):
-     * what this function returns IS the option array handed to `new PDO`, so
-     * capturing it captures the construct.
+     * Single source for both the real dial (the construct line in
+     * {@see connectWithAttributes()}, which hands the result to the
+     * {@see newPdo()} factory seam) and the options-capture pins
+     * (phlix-server-platform-025 acceptance): what this function returns
+     * IS the option array handed to `new PDO` at that seam, so capturing
+     * at the seam captures the construct.
      *
      * @param array<string, mixed> $settings vendor connection settings (charset key read)
      * @param array<int, mixed>    $attributes TLS attributes from {@see sslAttributes()}
@@ -323,7 +325,11 @@ class PhlixMySQLConnection extends Connection
      * (see the note in {@see connect()}), so the vendor body is mirrored here
      * instead. If a workerman/mysql bump changes that shape, re-sync this
      * mirror with it — the three post-construct `setAttribute()` calls below
-     * are the vendor's own lines, verbatim.
+     * are the vendor's own lines, verbatim, and the construct itself runs
+     * through the {@see newPdo()} seam (the mirror's one intentional
+     * indirection, added so the options-capture pins observe the final
+     * merged array at the construction site; the seam body is the plain
+     * `new PDO`).
      *
      * @param array<int, mixed> $attributes
      */
@@ -336,10 +342,28 @@ class PhlixMySQLConnection extends Connection
         $password = self::settingString($this->settings, 'password', '');
 
         $dsn = 'mysql:dbname=' . $dbname . ';host=' . $host . ';port=' . $port;
-        $this->pdo = new \PDO($dsn, $user, $password, self::mergePdoOptions($this->settings, $attributes));
+        $this->pdo = $this->newPdo($dsn, $user, $password, self::mergePdoOptions($this->settings, $attributes));
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $this->pdo->setAttribute(\PDO::ATTR_STRINGIFY_FETCHES, false);
         $this->pdo->setAttribute(\PDO::ATTR_EMULATE_PREPARES, false);
+    }
+
+    /**
+     * Factory seam for the PDO handle: the one point the mirrored construct
+     * line goes through. Pure indirection — in production this body is the
+     * verbatim `new PDO` the vendor mirror performs, so no observable
+     * behavior differs — and it exists only so the options-capture pins can
+     * observe the FINAL merged array at the construction site itself
+     * (S-server-platform-16 r1, vacuity law: a subclass overriding this
+     * seam executes the real connectWithAttributes() body, merge included,
+     * and a mutation that drops the TLS attributes at the construct line
+     * reddens those pins by name).
+     *
+     * @param array<int, mixed> $options
+     */
+    protected function newPdo(string $dsn, string $user, string $password, array $options): \PDO
+    {
+        return new \PDO($dsn, $user, $password, $options);
     }
 
     /**

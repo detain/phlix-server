@@ -16,10 +16,14 @@ use PHPUnit\Framework\TestCase;
  *     constructor attributes — per-key blank skip, empty map when no material
  *     (a lone DB_SSL_VERIFY_SERVER_CERT must NOT half-apply), and the verify
  *     boolean rides along only WITH material.
- *  2. Those attributes actually REACH the PDO construct call:
- *     `connectWithAttributes()` is the single point where `new PDO` receives
- *     its option array, so the recording-subclass test below captures exactly
- *     what the real constructor call would get (options-capture acceptance).
+ *  2. Those attributes actually REACH the PDO construct call: the construct
+ *     line inside `connectWithAttributes()` hands its FINAL merged option
+ *     array to the `newPdo()` factory seam, so the recording-subclass tests
+ *     below run the real mirror body (merge included) and capture exactly
+ *     what `new PDO` receives — the options-capture acceptance (r1
+ *     vacuity law: the capture must sit at the construction site, not at a
+ *     pre-merge override of `connectWithAttributes()`, or dropping the TLS
+ *     attrs on the construct line would survive green).
  *
  * `mergePdoOptions()` keeps the vendor init-command shape byte-identical for
  * the non-TLS path and appends SET NAMES from the settings charset.
@@ -203,32 +207,74 @@ final class PhlixMySQLConnectionSslAttributesTest extends TestCase
 
     public function test_ssl_attributes_reach_the_pdo_construct_call(): void
     {
-        // Options-capture acceptance pin: connectWithAttributes() is the single
-        // point where the option array is handed to `new PDO`. The recording
-        // subclass neutralises the real dial at that last step, so what it saw
-        // IS what the constructor would receive. connect() dispatches the live
-        // sslAttributes() map through it — stripping the dispatch (back to the
-        // bare parent::connect()) reddens this test.
+        // Options-capture acceptance pin at the construction site itself
+        // (r1 vacuity law). The recording subclass does NOT override
+        // connectWithAttributes() — the real mirror body runs, and the seam
+        // it observes is the overridable newPdo() factory the construct line
+        // calls: what is captured here IS the FINAL merged option array
+        // `new PDO` receives (SSL attrs + the vendor init-command), not a
+        // pre-merge map. Stripping the dispatch (back to the bare
+        // parent::connect()) or dropping the attributes on the construct
+        // line reddens this test.
         $this->clearSslEnv();
         $this->env('DB_SSL_CA', '/ca.pem');
         $this->env('DB_SSL_CERT', '/client.pem');
         $this->env('DB_SSL_VERIFY_SERVER_CERT', 'false');
 
-        $connection = new class ('127.0.0.1', 3306, 'user', 'pass', 'db', 'utf8mb4') extends PhlixMySQLConnection {
-            /** @var array<int, mixed>|null options captured at the PDO construct seam */
-            public ?array $capturedOptions = null;
+        $pdo = $this->createMock(\PDO::class);
+        $pdo->method('setAttribute')->willReturn(true);
+        $pdo->method('query')->willReturn(false);
 
-            protected function connectWithAttributes(array $attributes): void
+        $connection = new class (
+            '127.0.0.1',
+            3306,
+            'user',
+            'pass',
+            'db',
+            'utf8mb4',
+            $pdo
+        ) extends PhlixMySQLConnection {
+            /** @var array<int, mixed>|null final merged options captured at the newPdo() seam */
+            public ?array $capturedOptions = null;
+            /** @var string|null DSN captured at the same seam */
+            public ?string $capturedDsn = null;
+            private \PDO $substitute;
+
+            /**
+             * @param string $host
+             * @param int    $port
+             */
+            public function __construct(
+                $host,
+                $port,
+                string $user,
+                string $password,
+                string $db_name,
+                string $charset,
+                \PDO $substitute
+            ) {
+                // Assigned before parent::__construct(), which dials eagerly:
+                // the constructor chain reaches newPdo() inside this call.
+                $this->substitute = $substitute;
+                parent::__construct($host, $port, $user, $password, $db_name, $charset);
+            }
+
+            protected function newPdo(string $dsn, string $user, string $password, array $options): \PDO
             {
-                $this->capturedOptions = $attributes;
+                $this->capturedOptions = $options;
+                $this->capturedDsn = $dsn;
+
+                return $this->substitute;
             }
         };
 
+        self::assertSame('mysql:dbname=db;host=127.0.0.1;port=3306', $connection->capturedDsn);
         self::assertSame(
             [
                 \PDO::MYSQL_ATTR_SSL_CA => '/ca.pem',
                 \PDO::MYSQL_ATTR_SSL_CERT => '/client.pem',
                 \PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => false,
+                \PDO::MYSQL_ATTR_INIT_COMMAND => 'SET NAMES utf8mb4',
             ],
             $connection->capturedOptions
         );
@@ -236,28 +282,57 @@ final class PhlixMySQLConnectionSslAttributesTest extends TestCase
 
     public function test_cleartext_path_reaches_the_pdo_construct_with_no_ssl_attrs(): void
     {
-        // Two-sided: with no material the captured option array is EXACTLY the
-        // vendor's pre-existing shape (empty attrs merge to init-command only),
-        // so the non-TLS default stays byte-faithful to the old behavior.
+        // Two-sided at the same newPdo() seam: with no material the FINAL
+        // merged array the constructor receives is EXACTLY the vendor's
+        // pre-existing shape (init-command only), so the non-TLS default
+        // stays byte-faithful to the old behavior.
         $this->clearSslEnv();
 
-        $connection = new class ('127.0.0.1', 3306, 'user', 'pass', 'db', 'utf8mb4') extends PhlixMySQLConnection {
-            /** @var array<int, mixed>|null */
-            public ?array $capturedAttributes = null;
+        $pdo = $this->createMock(\PDO::class);
+        $pdo->method('setAttribute')->willReturn(true);
+        $pdo->method('query')->willReturn(false);
 
-            protected function connectWithAttributes(array $attributes): void
+        $connection = new class (
+            '127.0.0.1',
+            3306,
+            'user',
+            'pass',
+            'db',
+            'utf8mb4',
+            $pdo
+        ) extends PhlixMySQLConnection {
+            /** @var array<int, mixed>|null */
+            public ?array $capturedOptions = null;
+            private \PDO $substitute;
+
+            /**
+             * @param string $host
+             * @param int    $port
+             */
+            public function __construct(
+                $host,
+                $port,
+                string $user,
+                string $password,
+                string $db_name,
+                string $charset,
+                \PDO $substitute
+            ) {
+                $this->substitute = $substitute;
+                parent::__construct($host, $port, $user, $password, $db_name, $charset);
+            }
+
+            protected function newPdo(string $dsn, string $user, string $password, array $options): \PDO
             {
-                $this->capturedAttributes = $attributes;
+                $this->capturedOptions = $options;
+
+                return $this->substitute;
             }
         };
 
-        self::assertSame([], $connection->capturedAttributes);
         self::assertSame(
             [\PDO::MYSQL_ATTR_INIT_COMMAND => 'SET NAMES utf8mb4'],
-            PhlixMySQLConnection::mergePdoOptions(
-                ['charset' => 'utf8mb4'],
-                $connection->capturedAttributes ?? []
-            )
+            $connection->capturedOptions
         );
     }
 }

@@ -17,7 +17,10 @@ namespace Phlix\Common\Process;
  * "Bounded" is the proc_open family: the parent keeps the child's streams,
  * waits for it inside the request/worker tick, and guarantees the wait ends —
  * either the child finishes on its own, or a deadline escalates
- * SIGTERM → grace → SIGKILL. ComskipRunner, FfmpegRunner's probe wrappers,
+ * SIGTERM → grace → SIGKILL. List-argv launches run under setsid(1) whenever
+ * the grammar is available, so the ladder signals the child's WHOLE process
+ * group and no grandchild outlives the wait (platform-027). ComskipRunner,
+ * FfmpegRunner's probe wrappers,
  * DvbtSignalEngine, BackupManager and ChromaPrintShelled each re-implemented
  * a slice of this family (E-12 register); this class is the single source of
  * the grammar going forward. Sites whose exact observable behavior cannot
@@ -62,6 +65,20 @@ final class Bounded
     private const AWAIT_SLICE_MICRO = 20_000;
 
     /**
+     * Fallback setsid(1) locations after a PATH scan; when none is executable
+     * the group grammar degrades to the historical direct-signal shape.
+     */
+    private const SETSID_CANDIDATES = ['/usr/bin/setsid', '/bin/setsid'];
+
+    /**
+     * Memoized setsid(1) probe. Null = group grammar unavailable here;
+     * $setsidProbed distinguishes "not probed yet" from "probed, absent".
+     */
+    private static ?string $setsidBinary = null;
+
+    private static bool $setsidProbed = false;
+
+    /**
      * Run to completion while blocking on captured streams (site-shape mode).
      *
      * ChromaPrintShelled and BackupManager historically did proc_open +
@@ -69,7 +86,12 @@ final class Bounded
      * shape EXACTLY — including the stdout-before-stderr read order and the
      * vacuous stream_set_timeout() relic (SV-4.3 doctrine: the timeout does
      * not interrupt stream_get_contents; it is carried so migrated sites stay
-     * behavior-identical). Deadline enforcement is {@see run()}'s job.
+     * behavior-identical). Passing $timeoutSecs > 0 opts into the canonical
+     * grammar instead: both captured streams are drained CONCURRENTLY — a
+     * stderr flood can no longer deadlock the unread stdout pipe — and at the
+     * deadline the child tree goes through the SAME kill ladder run() uses
+     * (platform-007: a wedged mysqldump on an admin HTTP route must never
+     * park a Workerman worker; timedOut then reports honestly).
      *
      * @param string|list<string> $command              argv array or shell line.
      * @param array<string,string>|null $env            FULL child environment when
@@ -83,7 +105,15 @@ final class Bounded
      * @param string $stdout 'pipe' to capture, or a file path to redirect.
      * @param string $stderr 'pipe' to capture, or a file path to redirect.
      * @param int    $readTimeoutStdout Historical stream_set_timeout() seconds
-     *                                  on the stdout pipe; 0 = none.
+     *                                  on the stdout pipe; 0 = none. Bounded
+     *                                  mode ignores the relic — the pump and
+     *                                  deadline arbitrate reads there.
+     * @param int    $timeoutSecs       0 (default) = the historical blocking
+     *                                  shape verbatim. > 0 = bounded mode:
+     *                                  concurrent drain, wall-clock deadline,
+     *                                  kill ladder on expiry.
+     * @param int    $killGraceSecs     SIGTERM grace before SIGKILL (bounded
+     *                                  mode only).
      *
      * @return BoundedResult|null null when proc_open failed — the CALLER throws
      *                            its own site-specific message; each site's
@@ -97,7 +127,9 @@ final class Bounded
         string $stdin = self::PIPE,
         string $stdout = self::PIPE,
         string $stderr = self::PIPE,
-        int $readTimeoutStdout = 0
+        int $readTimeoutStdout = 0,
+        int $timeoutSecs = 0,
+        int $killGraceSecs = 5
     ): ?BoundedResult {
         $descriptors = [
             0 => self::descriptor($stdin, 'r'),
@@ -106,7 +138,8 @@ final class Bounded
         ];
 
         $pipes = [];
-        $process = proc_open($command, $descriptors, $pipes, null, $env);
+        $launch = $timeoutSecs > 0 ? self::groupWrapped($command) : $command;
+        $process = proc_open($launch, $descriptors, $pipes, null, $env);
         if (!is_resource($process)) {
             return null;
         }
@@ -120,6 +153,10 @@ final class Bounded
         if (isset($pipes[0]) && is_resource($pipes[0])) {
             fclose($pipes[0]);
             unset($pipes[0]);
+        }
+
+        if ($timeoutSecs > 0) {
+            return self::captureBounded($process, $pipes, $timeoutSecs, $killGraceSecs);
         }
 
         $stdoutText = '';
@@ -139,7 +176,46 @@ final class Bounded
 
         self::closePipes($pipes);
 
+        // The historical shape advertises NO deadline, so none can expire:
+        // false here is honest, not hardcoded (platform-007).
         return new BoundedResult(proc_close($process), $stdoutText, $stderrText, false);
+    }
+
+    /**
+     * Bounded capture(): deadline + concurrent drain + the shared kill ladder.
+     *
+     * File-redirected streams carry no parent handle, so the pump drains
+     * exactly the PIPE modes that exist; a child that closes both streams and
+     * keeps running still faces the deadline through {@see awaitChildExit()}
+     * — the same r1b law run() applies. Null caps keep the WHOLE output, the
+     * contract every capture() site has always had.
+     *
+     * @param resource          $process A live proc_open handle.
+     * @param array<mixed>      $pipes   proc_open pipe set (stdin read end pre-closed).
+     */
+    private static function captureBounded(
+        $process,
+        array &$pipes,
+        int $timeoutSecs,
+        int $killGraceSecs
+    ): BoundedResult {
+        $deadlineNs = hrtime(true) + $timeoutSecs * 1_000_000_000;
+        [$stdoutText, $stderrText, $timedOut] = self::pumpPipes($pipes, $deadlineNs, null, null);
+
+        if (!$timedOut && !self::awaitChildExit($process, $deadlineNs)) {
+            $timedOut = true;
+        }
+
+        if ($timedOut) {
+            $exitCode = self::killLadder($process, $killGraceSecs);
+            $stdoutText = self::drainTail($pipes[1] ?? null, $stdoutText, null);
+            $stderrText = self::drainTail($pipes[2] ?? null, $stderrText, null);
+        } else {
+            $exitCode = proc_close($process);
+        }
+        self::closePipes($pipes);
+
+        return new BoundedResult($exitCode, $stdoutText, $stderrText, $timedOut);
     }
 
     /**
@@ -149,9 +225,12 @@ final class Bounded
      * SIGTERM; after $killGraceSecs it gets SIGKILL. Both captured streams are
      * pumped concurrently (non-blocking, select slices), so a child that
      * floods stderr while stdout sits unread cannot deadlock the parent — the
-     * hazard {@see capture()} inherits from its migrated sites BY DESIGN for
-     * behavior identity. On cap overflow the exact byte prefix is kept and
-     * the parent's read end is closed.
+     * hazard {@see capture()}'s historical shape inherited from its migrated
+     * sites BY DESIGN for behavior identity (capture() itself joins the
+     * bounded grammar on request, $timeoutSecs > 0). On cap overflow the exact
+     * byte prefix is kept and the parent's read end is closed. List-argv
+     * launches run under setsid(1) when available, so the ladder signals the
+     * child's whole process group (platform-027).
      *
      * $timeoutSecs = 0 means NO deadline: run() then inherits proc_close()'s
      * unboundedness, exactly like the historical sites it generalises.
@@ -182,7 +261,7 @@ final class Bounded
         ];
 
         $pipes = [];
-        $process = proc_open($command, $descriptors, $pipes, null, $env);
+        $process = proc_open(self::groupWrapped($command), $descriptors, $pipes, null, $env);
         if (!is_resource($process)) {
             return null;
         }
@@ -192,86 +271,8 @@ final class Bounded
             throw new \RuntimeException('Bounded::run(): proc_open succeeded without output pipes.');
         }
 
-        stream_set_blocking($pipes[1], false);
-        stream_set_blocking($pipes[2], false);
-
-        $stdout = '';
-        $stderr = '';
-        $outOpen = true;
-        $errOpen = true;
-        $timedOut = false;
         $deadlineNs = $timeoutSecs > 0 ? hrtime(true) + $timeoutSecs * 1_000_000_000 : 0;
-
-        while ($outOpen || $errOpen) {
-            if ($deadlineNs > 0 && hrtime(true) >= $deadlineNs) {
-                $timedOut = true;
-                break;
-            }
-
-            $read = [];
-            if ($outOpen && isset($pipes[1])) {
-                $read[] = $pipes[1];
-            }
-            if ($errOpen && isset($pipes[2])) {
-                $read[] = $pipes[2];
-            }
-            if ($read === []) {
-                break;
-            }
-
-            $write = null;
-            $except = null;
-            $ready = stream_select($read, $write, $except, 0, self::PUMP_SLICE_MICRO);
-            if ($ready === false) {
-                // select interrupted with no ready stream: the deadline check
-                // at the top of the loop arbitrates on the next iteration.
-                continue;
-            }
-
-            foreach ($read as $stream) {
-                $isStdout = $outOpen && isset($pipes[1]) && $stream === $pipes[1];
-                if (!is_resource($stream)) {
-                    if ($isStdout) {
-                        $outOpen = false;
-                    } else {
-                        $errOpen = false;
-                    }
-                    continue;
-                }
-
-                $chunk = fread($stream, self::PUMP_CHUNK_BYTES);
-                if ($chunk === false || $chunk === '') {
-                    if ($chunk === false || feof($stream)) {
-                        if ($isStdout) {
-                            $outOpen = false;
-                        } else {
-                            $errOpen = false;
-                        }
-                    }
-                    continue;
-                }
-
-                if ($isStdout) {
-                    $stdout .= $chunk;
-                    $cap = $maxStdoutBytes;
-                    if (strlen($stdout) >= $cap) {
-                        $stdout = substr($stdout, 0, $cap);
-                        $outOpen = false;
-                        fclose($stream);
-                        unset($pipes[1]);
-                    }
-                } else {
-                    $stderr .= $chunk;
-                    $cap = $maxStderrBytes;
-                    if (strlen($stderr) >= $cap) {
-                        $stderr = substr($stderr, 0, $cap);
-                        $errOpen = false;
-                        fclose($stream);
-                        unset($pipes[2]);
-                    }
-                }
-            }
-        }
+        [$stdout, $stderr, $timedOut] = self::pumpPipes($pipes, $deadlineNs, $maxStdoutBytes, $maxStderrBytes);
 
         if (!$timedOut && $deadlineNs > 0 && !self::awaitChildExit($process, $deadlineNs)) {
             // r1b MAJOR: both pumps may have closed via cap-overflow (or early
@@ -297,7 +298,10 @@ final class Bounded
      * Terminate a live child and reap it (SIGTERM by default, no escalation).
      *
      * The shape DvbtSignalEngine's stop leg has always used: terminate the
-     * process whose output was streamed, close it, move on.
+     * process whose output was streamed, close it, move on. When the child
+     * provably LEADS its own process group (a setsid-wrapped launch) the
+     * signal goes to the whole group — the tree's own death is what a stop
+     * leg means (platform-027); otherwise this is exactly proc_terminate.
      *
      * @param resource $process A live proc_open handle (pre-8.5 Proc) — terminate
      *                          and reap it.
@@ -306,7 +310,11 @@ final class Bounded
      */
     public static function terminate($process, int $signal = SIGTERM): void
     {
-        proc_terminate($process, $signal);
+        $status = proc_get_status($process);
+        if (!self::signalGroup($status, $signal)) {
+            proc_terminate($process, $signal);
+        }
+
         proc_close($process);
     }
 
@@ -339,14 +347,222 @@ final class Bounded
     }
 
     /**
+     * Interleaved non-blocking drain of both child pipes until EOF, cap, or
+     * deadline (0 = none). ONE pump shared by run() and bounded capture():
+     * a stderr flood can no longer starve an unread stdout pipe. On cap
+     * overflow the exact byte prefix is kept and the parent's read end is
+     * closed; null caps drain everything.
+     *
+     * @param array<mixed>        $pipes          proc_open pipe set (1/2 read ends)
+     * @param int|float         $deadlineNs     absolute hrtime deadline; 0 = none
+     * @param int|null          $maxStdoutBytes stdout byte cap, null = unbounded
+     * @param int|null          $maxStderrBytes stderr byte cap, null = unbounded
+     *
+     * @return array{0: string, 1: string, 2: bool} captured stdout, stderr, timedOut
+     */
+    private static function pumpPipes(
+        array &$pipes,
+        int|float $deadlineNs,
+        ?int $maxStdoutBytes,
+        ?int $maxStderrBytes
+    ): array {
+        $stdout = '';
+        $stderr = '';
+        $rawOut = $pipes[1] ?? null;
+        $rawErr = $pipes[2] ?? null;
+        $out = is_resource($rawOut) ? $rawOut : null;
+        $err = is_resource($rawErr) ? $rawErr : null;
+        $timedOut = false;
+
+        if ($out !== null) {
+            stream_set_blocking($out, false);
+        }
+
+        if ($err !== null) {
+            stream_set_blocking($err, false);
+        }
+
+        while ($out !== null || $err !== null) {
+            if ($deadlineNs > 0 && hrtime(true) >= $deadlineNs) {
+                $timedOut = true;
+                break;
+            }
+
+            $read = [];
+            if ($out !== null) {
+                $read[] = $out;
+            }
+
+            if ($err !== null) {
+                $read[] = $err;
+            }
+
+            $write = null;
+            $except = null;
+            $ready = stream_select($read, $write, $except, 0, self::PUMP_SLICE_MICRO);
+            if ($ready === false) {
+                // Interrupted by a signal: an empty slice, retry the deadline.
+                continue;
+            }
+
+            foreach ($read as $stream) {
+                $isStdout = $out !== null && $stream === $out;
+                $chunk = fread($stream, self::PUMP_CHUNK_BYTES);
+                if ($chunk === false || $chunk === '') {
+                    if ($chunk === false || feof($stream)) {
+                        if ($isStdout) {
+                            $out = null;
+                        } else {
+                            $err = null;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if ($isStdout) {
+                    $stdout .= $chunk;
+                    if ($maxStdoutBytes !== null && strlen($stdout) >= $maxStdoutBytes) {
+                        $stdout = substr($stdout, 0, $maxStdoutBytes);
+                        $out = null;
+                        fclose($stream);
+                        unset($pipes[1]);
+                    }
+                } else {
+                    $stderr .= $chunk;
+                    if ($maxStderrBytes !== null && strlen($stderr) >= $maxStderrBytes) {
+                        $stderr = substr($stderr, 0, $maxStderrBytes);
+                        $err = null;
+                        fclose($stream);
+                        unset($pipes[2]);
+                    }
+                }
+            }
+        }
+
+        return [$stdout, $stderr, $timedOut];
+    }
+
+    /**
+     * Memoized setsid(1) probe: PATH scan first, then the conventional
+     * locations. Null when the group grammar is unavailable (Windows, a
+     * missing posix extension, or no executable anywhere).
+     */
+    private static function setsidBinary(): ?string
+    {
+        if (self::$setsidProbed) {
+            return self::$setsidBinary;
+        }
+
+        self::$setsidProbed = true;
+
+        $groupGrammarPossible = PHP_OS_FAMILY !== 'Windows'
+            && function_exists('posix_kill')
+            && function_exists('posix_getpgid');
+        if (!$groupGrammarPossible) {
+            return null;
+        }
+
+        $path = getenv('PATH');
+        if (is_string($path) && $path !== '') {
+            foreach (explode(PATH_SEPARATOR, $path) as $dir) {
+                $candidate = rtrim($dir, '/') . '/setsid';
+                if (is_executable($candidate)) {
+                    self::$setsidBinary = $candidate;
+                    return self::$setsidBinary;
+                }
+            }
+        }
+
+        foreach (self::SETSID_CANDIDATES as $candidate) {
+            if (is_executable($candidate)) {
+                self::$setsidBinary = $candidate;
+                return self::$setsidBinary;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Launch grammar for list-argv commands: prepend setsid(1), which execs
+     * the real program IN PLACE (no fork) as a fresh process-group leader —
+     * the proc pid IS the new pgid, and every grandchild the command spawns
+     * shares it, so the ladder's group signals reach the whole tree. Shell
+     * strings are NOT wrapped: an exec prefix would break their compound
+     * syntax, and they keep the historical direct-signal shape. An argv[0]
+     * that is not executable is NOT wrapped either, so a failed spawn stays
+     * observable as null (the caller contract) instead of setsid's 127.
+     *
+     * @param string|list<string> $command
+     *
+     * @return string|list<string>
+     */
+    private static function groupWrapped(string|array $command): string|array
+    {
+        if (!is_array($command)) {
+            return $command;
+        }
+
+        $program = $command[0] ?? null;
+        if (!is_string($program) || !is_executable($program)) {
+            // An unresolvable argv[0] stays UNWRAPPED: proc_open's own spawn
+            // failure must remain observable as null for the caller, not be
+            // masked behind setsid's 127 report.
+            return $command;
+        }
+
+        $setsid = self::setsidBinary();
+        if ($setsid === null) {
+            return $command;
+        }
+
+        return [$setsid, ...$command];
+    }
+
+    /**
+     * Signal the child's whole process group — but ONLY when the child
+     * provably leads it: posix_getpgid(pid) === pid is the signature of a
+     * setsid(1)-wrapped launch. Any other child inherited OUR group, so the
+     * check fails and the caller falls back to the historical direct signal;
+     * we never broadcast into the worker's own group.
+     *
+     * @param array<string, mixed> $status proc_get_status() snapshot
+     */
+    private static function signalGroup(array $status, int $signal): bool
+    {
+        $pid = $status['pid'] ?? -1;
+        if (!is_int($pid) || $pid <= 0) {
+            return false;
+        }
+
+        if (!function_exists('posix_kill') || !function_exists('posix_getpgid')) {
+            return false;
+        }
+
+        $pgid = @posix_getpgid($pid);
+        if ($pgid !== $pid) {
+            // Not our group to signal (child inherited ours, or already
+            // exited): the direct proc_terminate fallback still applies.
+            return false;
+        }
+
+        return @posix_kill(-$pid, $signal);
+    }
+
+    /**
      * SIGTERM, poll the grace window, SIGKILL uncatchable holdouts; reaps the
-     * child and returns its exit status.
+     * child and returns its exit status. Group-wrapped children are signalled
+     * as a whole process group, so grandchildren die with them (platform-027).
      *
      * @param resource $process A live proc_open handle.
      */
     private static function killLadder($process, int $killGraceSecs): int
     {
-        proc_terminate($process, SIGTERM);
+        $status = proc_get_status($process);
+        if (!self::signalGroup($status, SIGTERM)) {
+            proc_terminate($process, SIGTERM);
+        }
 
         $graceNs = hrtime(true) + max($killGraceSecs, 0) * 1_000_000_000;
         $status = proc_get_status($process);
@@ -356,7 +572,10 @@ final class Bounded
         }
 
         if ($status['running']) {
-            proc_terminate($process, SIGKILL);
+            if (!self::signalGroup($status, SIGKILL)) {
+                proc_terminate($process, SIGKILL);
+            }
+
             $reapNs = hrtime(true) + self::KILL_REAP_BOUND_SEC * 1_000_000_000;
             do {
                 usleep(20_000);
@@ -372,11 +591,12 @@ final class Bounded
 
     /**
      * Best-effort tail read after a kill (the pipe is already non-blocking;
-     * whatever the dead child buffered is still readable).
+     * whatever the dead child buffered is still readable). A null cap keeps
+     * everything (uncapped bounded capture); an int cap keeps the exact prefix.
      */
-    private static function drainTail(mixed $pipe, string $existing, int $cap): string
+    private static function drainTail(mixed $pipe, string $existing, ?int $cap): string
     {
-        if ($cap <= 0 || strlen($existing) >= $cap) {
+        if ($cap !== null && ($cap <= 0 || strlen($existing) >= $cap)) {
             return $existing;
         }
         if (!is_resource($pipe)) {

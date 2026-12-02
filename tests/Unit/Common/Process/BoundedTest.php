@@ -16,6 +16,9 @@ use ReflectionClass;
  * on SIGTERM must die before the grace window ends (SIGTERM-first); a task
  * that IGNORES SIGTERM must be SIGKILLed within timeout + grace + slack
  * (escalation), never left running. Output caps keep exact byte prefixes.
+ * The bounded capture deadline (platform-007) and the group reach of the
+ * ladder (platform-027 — a grandchild must not outlive its parent) are
+ * proven against REAL trees, with /proc confirming the kill.
  *
  * The MYSQL_PWD law (BackupManager feeds the DB password through the child
  * environment ONLY) is pinned from three directions: no leak through the
@@ -118,6 +121,70 @@ final class BoundedTest extends TestCase
         self::assertStringNotContainsString(self::SECRET, $result->stderr);
     }
 
+    public function testCaptureDeadlineBoundsStderrFloodThatWouldDeadlockTheHistoricalShape(): void
+    {
+        // 300 KB to stderr (> pipe buffer) while stdout holds its final line:
+        // the historical stdout-before-stderr blocking read wedges here the
+        // moment stderr fills (platform-007). Bounded mode drains both.
+        $script = 'head -c 300000 /dev/zero | tr "\\0" "e" >&2; echo out-at-the-end; exec sleep 30';
+        $start = hrtime(true);
+        $result = Bounded::capture(
+            ['/bin/sh', '-c', $script],
+            null,
+            Bounded::PIPE,
+            Bounded::PIPE,
+            Bounded::PIPE,
+            0,
+            2,
+            1
+        );
+        $elapsedSec = (hrtime(true) - $start) / 1_000_000_000;
+
+        self::assertNotNull($result);
+        self::assertTrue($result->timedOut, 'a wedged child must report timeout, never hang the caller');
+        self::assertSame("out-at-the-end\n", $result->stdout);
+        self::assertSame(300000, strlen($result->stderr));
+        self::assertLessThan(8.0, $elapsedSec, 'capture must return at deadline+grace, not wait out sleep 30');
+    }
+
+    public function testCaptureDeadlineBoundsMysqldumpShapeWithFileStdout(): void
+    {
+        // BackupManager's real shape: dump into a FILE, noise into a captured
+        // pipe, wedged child. The deadline must still fire, the partial dump
+        // must survive on disk, and the buffered stderr must come back whole.
+        $dir = sys_get_temp_dir() . '/bounded-capture-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($dir, 0700, true));
+        $out = $dir . '/dump.sql';
+
+        try {
+            $script = 'echo "-- partial dump"; head -c 300000 /dev/zero | tr "\\0" "e" >&2; exec sleep 30';
+            $start = hrtime(true);
+            $result = Bounded::capture(
+                ['/bin/sh', '-c', $script],
+                null,
+                '/dev/null',
+                $out,
+                Bounded::PIPE,
+                0,
+                2,
+                1
+            );
+            $elapsedSec = (hrtime(true) - $start) / 1_000_000_000;
+
+            self::assertNotNull($result);
+            self::assertTrue($result->timedOut);
+            self::assertSame('', $result->stdout, 'file-redirected stdout is never captured in-band');
+            $dump = file_get_contents($out);
+            self::assertIsString($dump);
+            self::assertStringStartsWith("-- partial dump\n", $dump);
+            self::assertStringStartsWith('eeee', $result->stderr);
+            self::assertLessThan(8.0, $elapsedSec);
+        } finally {
+            @unlink($out);
+            @rmdir($dir);
+        }
+    }
+
     public function testRunHappyPathPumpsBothStreamsConcurrently(): void
     {
         $result = Bounded::run(
@@ -200,6 +267,56 @@ final class BoundedTest extends TestCase
             $elapsedSec,
             'run() must return within timeout+grace+slack, never wait out the child'
         );
+    }
+
+    public function testRunDeadlineKillReapsTheWholeProcessGroupTree(): void
+    {
+        if (!is_executable('/usr/bin/setsid') && !is_executable('/bin/setsid')) {
+            self::markTestSkipped('the group-kill grammar requires util-linux setsid(1)');
+        }
+
+        // A backgrounded grandchild (sleep 40 &), a stderr flood, and a wedged
+        // foreground exec: without group reach the ladder stops only the
+        // direct child and the grandchild outlives the run (platform-027).
+        // The grandchild reports its pid on stdout; /proc proves its death.
+        $script = 'sleep 40 & echo grand=$!; ' . 'head -c 200000 /dev/zero | tr "\\0" "e" >&2; exec sleep 40';
+        $start = hrtime(true);
+        $result = Bounded::run(
+            ['/bin/sh', '-c', $script],
+            null,
+            2,
+            1
+        );
+        $elapsedSec = (hrtime(true) - $start) / 1_000_000_000;
+
+        self::assertNotNull($result);
+        self::assertTrue($result->timedOut);
+        self::assertLessThan(8.0, $elapsedSec);
+        self::assertSame(200000, strlen($result->stderr));
+        self::assertSame(1, preg_match('/grand=(\d+)/', $result->stdout, $matches));
+        $this->assertPidTreeGone((int)$matches[1]);
+    }
+
+    /**
+     * Assert the pid is gone from /proc within a bounded grace — a tree kill
+     * is confirmed against the live kernel view, never assumed.
+     */
+    private function assertPidTreeGone(int $pid): void
+    {
+        self::assertGreaterThan(0, $pid, 'the grandchild pid must have been parsed');
+
+        $budgetNs = hrtime(true) + 2_000_000_000;
+        do {
+            if (!file_exists('/proc/' . $pid)) {
+                self::addToAssertionCount(1);
+
+                return;
+            }
+
+            usleep(20_000);
+        } while (hrtime(true) < $budgetNs);
+
+        self::fail('pid ' . $pid . ' outlived the process-group kill');
     }
 
     public function testRunKillLadderPrefersSigtermWhenTheChildHonorsIt(): void
@@ -302,6 +419,49 @@ final class BoundedTest extends TestCase
         $elapsedSec = (hrtime(true) - $started) / 1_000_000_000;
 
         self::assertLessThan(2.0, $elapsedSec, 'terminate must not wait out the 30s sleep');
+    }
+
+    public function testTerminateSignalsTheWholeGroupWhenTheChildLeadsIt(): void
+    {
+        if (!is_executable('/usr/bin/setsid') && !is_executable('/bin/setsid')) {
+            self::markTestSkipped('the group-kill grammar requires util-linux setsid(1)');
+        }
+
+        $setsid = is_executable('/usr/bin/setsid') ? '/usr/bin/setsid' : '/bin/setsid';
+        $descriptors = [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $pipes = [];
+        $process = proc_open(
+            [$setsid, '/bin/sh', '-c', 'sleep 40 & echo $!; trap "" TERM; wait'],
+            $descriptors,
+            $pipes
+        );
+        self::assertIsResource($process);
+
+        $line = fgets($pipes[1]);
+        self::assertIsString($line);
+        self::assertSame(1, preg_match('/^(\d+)$/', trim($line), $matches));
+        $grandchildPid = (int)$matches[1];
+
+        // The sleep is forked with DEFAULT dispositions, then the leader
+        // shrugs off SIGTERM: a direct proc_terminate would be ignored and
+        // proc_close would run out the full 40s wait. The group signal
+        // reaches the sleep itself, wait returns, and the tree is gone.
+        $start = hrtime(true);
+        Bounded::terminate($process);
+        $elapsedSec = (hrtime(true) - $start) / 1_000_000_000;
+
+        self::assertLessThan(6.0, $elapsedSec, 'terminate must signal the group, not just the leader');
+        $this->assertPidTreeGone($grandchildPid);
+
+        foreach ($pipes as $pipe) {
+            if (is_resource($pipe)) {
+                fclose($pipe);
+            }
+        }
     }
 
     public function testBoundedResultCarriesNoCommandOrEnvFields(): void

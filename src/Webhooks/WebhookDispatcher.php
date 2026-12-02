@@ -28,9 +28,19 @@ class WebhookDispatcher
 
     /**
      * Backoff config constants.
+     *
+     * S-plugins-12 (phlix-server-plugins-018): the retry ladder is
+     * deliberately tiny and every sleep is additionally clamped to
+     * {@see MAX_REQUEST_PATH_SLEEP_MS}. sendToWebhook()'s backoff happens
+     * INLINE, and this class runs on the admin request path
+     * (dispatch()/dispatchToWebhook()) — the old 1s-base/32s-cap ladder
+     * with additive jitter could hold a serving worker asleep for tens of
+     * seconds per webhook. Longer waits belong to the async delivery
+     * subsystem (WebhookService's durable pending rows + timer), not here.
      */
-    private const BACKOFF_BASE_DELAY_MS = 1_000;
-    private const BACKOFF_MAX_DELAY_MS = 32_000;
+    private const BACKOFF_BASE_DELAY_MS = 250;
+    private const BACKOFF_MAX_DELAY_MS = 500;
+    private const MAX_REQUEST_PATH_SLEEP_MS = 1_000;
 
     public function __construct(
         private readonly Connection $db,
@@ -325,7 +335,10 @@ class WebhookDispatcher
     }
 
     /**
-     * Compute jittered exponential backoff delay in milliseconds.
+     * Compute jittered exponential backoff delay in milliseconds, clamped to
+     * the request-path ceiling (S-plugins-12): no single inline sleep may
+     * exceed {@see MAX_REQUEST_PATH_SLEEP_MS}, whatever the ladder arithmetic
+     * would otherwise produce.
      *
      * @param int $attempt Zero-based attempt index
      *
@@ -339,9 +352,10 @@ class WebhookDispatcher
             self::BACKOFF_BASE_DELAY_MS * (2 ** $attempt),
             self::BACKOFF_MAX_DELAY_MS
         );
-        // Add jitter: random value in [0, delay]
+        // Add jitter: random value in [0, delay], then clamp the WHOLE sleep
+        // so the jitter arm can never double the ladder past the ceiling.
         $jitter = mt_rand(0, (int) $delay);
-        return (int) ($delay + $jitter);
+        return (int) min($delay + $jitter, self::MAX_REQUEST_PATH_SLEEP_MS);
     }
 
     /**
@@ -359,7 +373,15 @@ class WebhookDispatcher
             // SV-4.4 / S-F10: connect timeout, distinct from the total request
             // timeout, so an unreachable target fails fast on every attempt.
             $connectTimeout = $this->intFromMixed($config['connect_timeout'] ?? null, 5);
-            $this->httpClient = new WebhookHttpClient($timeout, $connectTimeout);
+            // S-plugins-12 (phlix-server-plugins-016): buildSslContextOptions()
+            // is no longer a dead seam — its resolved cafile feeds BOTH
+            // delivery arms of the client (CURLOPT_CAINFO on the blocking
+            // cURL leg, ssl.cafile on the async context leg). The client
+            // applies it only while the bundle names an existing file; a
+            // stale path falls back to the system trust store.
+            $ssl = $this->buildSslContextOptions($config);
+            $caBundle = $this->stringFromMixed($ssl['cafile'] ?? null);
+            $this->httpClient = new WebhookHttpClient($timeout, $connectTimeout, $caBundle);
         }
         return $this->httpClient;
     }
@@ -494,6 +516,8 @@ class WebhookDispatcher
 
             // SV-4.4 / S-F10: jittered exponential backoff between synchronous
             // retry attempts instead of hammering a failing endpoint back-to-back.
+            // S-plugins-12: each wait is capped at one second — this loop runs
+            // inline on the request path, so a long ladder froze the worker.
             // Only sleep when another attempt will actually be made.
             if ($retries <= $maxRetries) {
                 $this->sleepMilliseconds($this->computeBackoffDelayMs($retries - 1));
@@ -604,7 +628,6 @@ class WebhookDispatcher
             'timeout' => 5,
             'connect_timeout' => 5,
             'max_retries' => 2,
-            'parallel_dispatch' => true,
         ];
     }
 
@@ -641,6 +664,11 @@ class WebhookDispatcher
      * to prevent MITM tampering of webhook payloads in transit. The CA
      * bundle path is overridable via `config/webhooks.php` (`ca_bundle`)
      * so admins can pin a private/internal CA.
+     *
+     * S-plugins-12 (phlix-server-plugins-016): this is the live consumer of
+     * that knob — {@see getHttpClient()} runs the resolved `cafile` into
+     * both delivery arms of {@see WebhookHttpClient}. The method previously
+     * had zero callers, which is what made the config key theater.
      *
      * @param array<string, mixed> $config Webhook config array
      *

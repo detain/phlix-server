@@ -6,9 +6,12 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
+use Phlix\Config\EffectiveConfig;
 use Phlix\Webhooks\DispatchResult;
 use Phlix\Webhooks\WebhookDispatcher;
 use Phlix\Webhooks\WebhookEvent;
+use Phlix\Webhooks\WebhookHttpClient;
+use ReflectionMethod;
 use Workerman\MySQL\Connection;
 use DateTimeImmutable;
 
@@ -19,6 +22,10 @@ class WebhookDispatcherTest extends TestCase
     /** @var StructuredLogger&MockObject */
     private StructuredLogger $logger;
     private WebhookDispatcher $dispatcher;
+    /** @var list<string> */
+    private array $tempConfigDirs = [];
+    /** @var list<string> */
+    private array $tempFiles = [];
 
     protected function setUp(): void
     {
@@ -35,6 +42,16 @@ class WebhookDispatcherTest extends TestCase
     protected function tearDown(): void
     {
         SsrfGuard::reset();
+        EffectiveConfig::reset();
+        foreach ($this->tempFiles as $file) {
+            @unlink($file);
+        }
+        $this->tempFiles = [];
+        foreach ($this->tempConfigDirs as $dir) {
+            @unlink($dir . '/webhooks.php');
+            @rmdir($dir);
+        }
+        $this->tempConfigDirs = [];
         parent::tearDown();
     }
 
@@ -316,5 +333,175 @@ class WebhookDispatcherTest extends TestCase
         $this->assertStringContainsString('SSRF guard blocked URL', $errorMessage);
         $this->assertStringContainsString('<destination-redacted>', $errorMessage);
         $this->assertStringNotContainsString('http://internal.example/webhook', $errorMessage);
+    }
+
+    /**
+     * Point EffectiveConfig at a throwaway config directory carrying only the
+     * given webhooks.php, with an empty (DB-override-free) overlay.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function bootstrapWebhooksConfig(array $config): void
+    {
+        $dir = sys_get_temp_dir() . '/phlix-webhooks-cfg-' . bin2hex(random_bytes(6));
+        mkdir($dir, 0700, true);
+        file_put_contents(
+            $dir . '/webhooks.php',
+            "<?php\n\nreturn " . var_export($config, true) . ";\n"
+        );
+        $this->tempConfigDirs[] = $dir;
+
+        $cfgDb = $this->createMock(Connection::class);
+        $cfgDb->method('query')->willReturn([]);
+        EffectiveConfig::bootstrap($cfgDb, null, $dir);
+    }
+
+    public function testCaBundleConfigReachesOutboundClient(): void
+    {
+        // phlix-server-plugins-016: the ca_bundle knob used to feed a method
+        // with zero callers. It must now reach BOTH delivery arms.
+        putenv('PHLIX_CA_BUNDLE');
+        $caFile = tempnam(sys_get_temp_dir(), 'phlix-ca-');
+        $this->assertIsString($caFile);
+        file_put_contents($caFile, "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n");
+        $this->tempFiles[] = $caFile;
+
+        $this->bootstrapWebhooksConfig(['ca_bundle' => $caFile]);
+        $dispatcher = new class ($this->db, $this->logger) extends WebhookDispatcher {
+            public function httpClientForTests(): WebhookHttpClient
+            {
+                return $this->getHttpClient();
+            }
+        };
+
+        $client = $dispatcher->httpClientForTests();
+        // The blocking cURL arm carries the pinned bundle...
+        $this->assertSame([CURLOPT_CAINFO => $caFile], $client->tlsCurlOptions());
+        // ...and so does the async arm, on top of the verified() floor.
+        $context = $client->asyncTlsContext();
+        $this->assertIsArray($context['ssl']);
+        $this->assertSame($caFile, $context['ssl']['cafile']);
+        $this->assertTrue($context['ssl']['verify_peer']);
+        $this->assertTrue($context['ssl']['verify_peer_name']);
+    }
+
+    public function testMissingCaBundleFileFallsBackToSystemStore(): void
+    {
+        putenv('PHLIX_CA_BUNDLE');
+        $missing = '/definitely/not/a/ca-bundle-' . bin2hex(random_bytes(4)) . '.pem';
+        $this->bootstrapWebhooksConfig(['ca_bundle' => $missing]);
+        $dispatcher = new class ($this->db, $this->logger) extends WebhookDispatcher {
+            public function httpClientForTests(): WebhookHttpClient
+            {
+                return $this->getHttpClient();
+            }
+        };
+
+        $client = $dispatcher->httpClientForTests();
+        // A stale bundle path must NOT reach the handles (cURL would then
+        // hard-fail every request): it is dropped, and verification falls
+        // back to the system trust store — never relaxed.
+        $this->assertSame([], $client->tlsCurlOptions());
+        $context = $client->asyncTlsContext();
+        $this->assertTrue($context['ssl']['verify_peer']);
+        $this->assertTrue($context['ssl']['verify_peer_name']);
+        $this->assertArrayNotHasKey('cafile', $context['ssl']);
+    }
+
+    public function testParallelDispatchKeyIsGoneFromConfig(): void
+    {
+        // phlix-server-plugins-018: the key was never read on any path — it
+        // is gone from the config file, the dispatcher source, and the
+        // fallback array getConfig() returns when no webhooks.php resolves.
+        $root = dirname(__DIR__, 3);
+        $config = file_get_contents($root . '/config/webhooks.php');
+        $this->assertIsString($config);
+        $this->assertStringNotContainsString('parallel_dispatch', $config);
+        $source = file_get_contents($root . '/src/Webhooks/WebhookDispatcher.php');
+        $this->assertIsString($source);
+        $this->assertStringNotContainsString('parallel_dispatch', $source);
+
+        $this->bootstrapWebhooksConfig([]);
+        $getConfig = new ReflectionMethod(WebhookDispatcher::class, 'getConfig');
+        $getConfig->setAccessible(true);
+        /** @var array<string, mixed> $resolved */
+        $resolved = $getConfig->invoke($this->dispatcher);
+        $this->assertArrayNotHasKey('parallel_dispatch', $resolved);
+    }
+
+    public function testRetryBackoffSleepsNeverExceedOneSecond(): void
+    {
+        // phlix-server-plugins-018: dispatch() runs inline on the admin
+        // request path, so no single retry sleep may exceed one second even
+        // with max_retries raised past the shipped default.
+        $this->bootstrapWebhooksConfig([
+            'enabled' => true,
+            'timeout' => 5,
+            'connect_timeout' => 5,
+            'max_retries' => 5,
+        ]);
+        putenv('PHLIX_CA_BUNDLE');
+
+        $failure = [
+            'success' => false,
+            'response_code' => 500,
+            'response_body' => null,
+            'error' => 'HTTP 500',
+        ];
+        $http = $this->createMock(WebhookHttpClient::class);
+        $http->method('postWithHeaders')->willReturn($failure);
+
+        $this->db->method('query')->willReturnCallback(
+            static function ($sql = '', $params = []): array {
+                if (
+                    is_string($sql)
+                    && strpos($sql, 'SELECT') !== false
+                    && strpos($sql, 'is_active = TRUE') !== false
+                ) {
+                    return [[
+                        'id' => 'wh-backoff-cap',
+                        'name' => 'Failing',
+                        'url' => 'https://example.com/webhook',
+                        'secret' => 's',
+                        'events_json' => '["playback.started"]',
+                    ]];
+                }
+                return [];
+            }
+        );
+
+        $dispatcher = new class ($this->db, $this->logger, $http) extends WebhookDispatcher {
+            /** @var list<int> */
+            public array $recordedSleeps = [];
+
+            public function __construct(
+                Connection $db,
+                StructuredLogger $logger,
+                private readonly WebhookHttpClient $fakeClient
+            ) {
+                parent::__construct($db, $logger);
+            }
+
+            protected function getHttpClient(): WebhookHttpClient
+            {
+                return $this->fakeClient;
+            }
+
+            protected function sleepMilliseconds(int $milliseconds): void
+            {
+                $this->recordedSleeps[] = $milliseconds;
+            }
+        };
+
+        $event = new WebhookEvent('playback.started', ['media_id' => 'm-1'], new DateTimeImmutable());
+        $dispatcher->dispatch($event);
+
+        // Initial attempt + 5 retries: every retry slept exactly once, and
+        // every wait stayed under the request-path ceiling.
+        $this->assertCount(5, $dispatcher->recordedSleeps);
+        foreach ($dispatcher->recordedSleeps as $sleep) {
+            $this->assertGreaterThan(0, $sleep);
+            $this->assertLessThanOrEqual(1_000, $sleep, 'request-path backoff must never exceed one second');
+        }
     }
 }

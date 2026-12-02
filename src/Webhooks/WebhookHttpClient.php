@@ -28,7 +28,13 @@ use Workerman\Http\Client;
  * (verify_peer=false / allow_self_signed=true) can never dial a webhook
  * target; under the Swoole deploy https deliveries already route to the
  * cURL arm via EventLoopTls, making the context defense-in-depth for other
- * event loops. The blocking cURL leg relies on PHP >= 8.1 shipping
+ * event loops. The `webhooks.ca_bundle` config now reaches BOTH arms
+ * (S-plugins-12 / phlix-server-plugins-016): {@see tlsCurlOptions()}
+ * contributes CURLOPT_CAINFO to the blocking cURL leg and
+ * {@see asyncTlsContext()} widens the strict context with `ssl.cafile` —
+ * each only when the configured path names an existing file, so a missing
+ * bundle falls back to the system trust store and never to relaxed
+ * verification. The blocking cURL leg relies on PHP >= 8.1 shipping
  * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on by default — guaranteed
  * here because the estate floor is PHP 8.3 (composer.json requires
  * php >= 8.3, platform-pinned 8.3.0), comfortably above the 8.1 flip, so
@@ -74,19 +80,30 @@ class WebhookHttpClient
     /** @var int TCP connect timeout in seconds */
     private int $connectTimeout;
 
+    /**
+     * Configured CA bundle path ('' = none). Applied by both transports only
+     * when it names an existing file; an unreadable/nonexistent path must
+     * never become a reason to skip verification.
+     */
+    private string $caBundle;
+
     /** @var Client|null Async HTTP client instance (lazy initialized) */
     private ?Client $asyncClient = null;
 
     /**
      * @param int $timeout Request timeout in seconds (default: 10)
      * @param int $connectTimeout TCP connect timeout in seconds (default: 5)
+     * @param string $caBundle CA bundle path from `webhooks.ca_bundle`
+     *                         (default: '' — use the system trust store)
      */
     public function __construct(
         int $timeout = self::DEFAULT_TIMEOUT,
         int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT,
+        string $caBundle = '',
     ) {
         $this->timeout = $timeout;
         $this->connectTimeout = $connectTimeout;
+        $this->caBundle = $caBundle;
     }
 
     /**
@@ -96,6 +113,63 @@ class WebhookHttpClient
     public function getConnectTimeout(): int
     {
         return $this->connectTimeout;
+    }
+
+    /**
+     * cURL TLS options derived from the configured CA bundle
+     * (S-plugins-12 / phlix-server-plugins-016).
+     *
+     * Returns the CAINFO arm only when the bundle names an existing file:
+     * pointing CURLOPT_CAINFO at a nonexistent path fails every transfer
+     * outright, which would turn a mis-set knob into an outage. The empty
+     * set keeps cURL on the system trust store — verification itself is
+     * ON in both cases (PHP >= 8.1 defaults, enforced by the strict floor
+     * documented on the class).
+     *
+     * @return array<int, string>
+     */
+    public function tlsCurlOptions(): array
+    {
+        if ($this->caBundle !== '' && is_file($this->caBundle)) {
+            return [CURLOPT_CAINFO => $this->caBundle];
+        }
+
+        return [];
+    }
+
+    /**
+     * The ssl context the async arm dials with: the strict
+     * {@see TlsStreamContext::verified()} floor widened (never relaxed) with
+     * the configured ca_bundle as `ssl.cafile`. Public seam for unit
+     * inspection (S-plugins-12).
+     *
+     * @return array<string, mixed>
+     */
+    public function asyncTlsContext(): array
+    {
+        return $this->withCaBundle(TlsStreamContext::verified());
+    }
+
+    /**
+     * Merge the configured CA bundle into a stream-context array when it
+     * names an existing file; otherwise hand the context back untouched.
+     *
+     * @param array<string, mixed> $context
+     *
+     * @return array<string, mixed>
+     */
+    private function withCaBundle(array $context): array
+    {
+        if ($this->caBundle === '' || !is_file($this->caBundle)) {
+            return $context;
+        }
+
+        /** @var array<array-key, mixed> $ssl */
+        $ssl = is_array($context['ssl'] ?? null) ? $context['ssl'] : [];
+        $ssl['cafile'] = $this->caBundle;
+        $context['ssl'] = $ssl;
+
+        return $context;
     }
 
     /**
@@ -323,6 +397,12 @@ class WebhookHttpClient
         // instead of hanging for the full request timeout.
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $this->connectTimeout);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
+        // S-plugins-12 (phlix-server-plugins-016): the ca_bundle knob feeds
+        // this handle. Empty when the bundle names no existing file — cURL
+        // then verifies against the system trust store, never less.
+        foreach ($this->tlsCurlOptions() as $option => $value) {
+            curl_setopt($ch, $option, $value);
+        }
 
         $executed = curl_exec($ch);
         $responseCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -362,7 +442,10 @@ class WebhookHttpClient
                 'timeout' => $this->timeout,
                 // S-plugins-02: replace the vendor pool's unverified ssl
                 // defaults with the estate's strict factory spelling.
-                'context' => TlsStreamContext::verified(),
+                // S-plugins-12: withCaBundle() only ever WIDENS that floor
+                // (adds ssl.cafile); the literal verified() call stays in
+                // this slice because the TLS census pins it.
+                'context' => $this->withCaBundle(TlsStreamContext::verified()),
                 // SV-4.4 / S-F10: workerman/http-client's ConnectionPool tracks
                 // 'connect_timeout' separately from 'timeout' — connections still
                 // pending after this many seconds are failed as a connect error

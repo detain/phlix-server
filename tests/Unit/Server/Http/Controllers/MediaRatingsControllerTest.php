@@ -43,11 +43,14 @@ use function DI\factory;
  * {@see MediaRatingsController} existed with every shape spelled out, but
  * `WebPortalServicesProvider` handed `WebPortalRouter` a NULL controller
  * (the arg literally read `null, // MediaRatingsController (not wired in
- * this context)`), so both spec'd ratings rails answered 503 for the life of
- * the worker on every production container. The router's null arm and the
- * openapi registration stayed, which hid the dead end: nothing on the test
- * battery drove the provider, so no gate ever observed the 503-vs-served
- * difference.
+ * this context)`), so the POST rail answered 503 for the life of the worker
+ * on every production container, while the GET rail died even earlier with a
+ * signature TypeError at dispatch before reaching the null arm (the bridge
+ * was array-only; Router::callHandler invokes (Request, params)) — at the
+ * parent the observable pair was 500-for-GET / 503-for-POST. The router's
+ * null arm and the openapi registration stayed, which hid the dead end:
+ * nothing on the test battery drove the provider, so no gate ever observed
+ * the 503-vs-served difference.
  *
  * ## What is pinned here, at two different strengths
  *
@@ -437,8 +440,12 @@ final class MediaRatingsControllerTest extends TestCase
     /**
      * End-to-end over the PRODUCTION graph: dispatch the GET rail through the
      * container-resolved router and assert the served envelope. At the parent
-     * this dispatches to the 503 copy ({"error": "Ratings isn't available on
-     * this server..."}); the assertion below convicts exactly that response.
+     * this dispatch fails with the array-only signature TypeError (the Request
+     * lands in $params at Router::callHandler and never reaches any arm); with
+     * the union signature restored but a null wiring — the intermediate this
+     * pin guards against regressing — it dispatches to the 503 copy ({"error":
+     * "Ratings isn't available on this server..."}) and the assertion below
+     * convicts exactly that response.
      */
     public function testTheRatingsRailIsServedThroughTheProductionRouterDispatch(): void
     {

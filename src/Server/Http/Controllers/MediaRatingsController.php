@@ -32,9 +32,13 @@ use Phlix\Server\Http\Response;
  * Production wiring: {@see \Phlix\Common\Container\Providers\WebPortalServicesProvider}
  * constructs this controller (container-scoped ItemRepository + the autowired
  * RatingService) and passes it to the router — S-server-http-11. Before that the
- * provider handed the router a null controller and both endpoints answered 503
- * for the life of the worker despite being spec'd; the router's null arm survives
- * only as the test/degraded-build posture, never the production one.
+ * provider handed the router a null controller: POST answered the 503 copy for
+ * the life of the worker despite being spec'd, while the wired GET rail died
+ * even earlier — a signature TypeError at dispatch before reaching that arm
+ * (the bridge was array-only; Router::callHandler invokes (Request, params)) —
+ * so at the parent the observable pair was 500-for-GET / 503-for-POST. The
+ * router's null arm survives only as the test/degraded-build posture, never
+ * the production one.
  */
 class MediaRatingsController
 {

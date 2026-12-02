@@ -378,6 +378,140 @@ final class HttpInstallerTest extends TestCase
         $this->assertFileExists($destination . '/plugin.json');
     }
 
+    public function test_install_restores_existing_tree_when_placement_fails(): void
+    {
+        // phlix-server-plugins-027: a placement failure must leave the
+        // previously installed tree intact. The old code deleted it before
+        // placing the new one, so any mid-copy failure killed a live plugin.
+        $existing = $this->base . '/phlix-plugin-fromdir';
+        mkdir($existing, 0775, true);
+        file_put_contents($existing . '/old-marker.txt', 'old');
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            protected function attemptAtomicMove(string $tempDir, string $destination): bool
+            {
+                return false; // force the copy fallback
+            }
+
+            protected function copyDirectory(string $source, string $destination): void
+            {
+                throw new \RuntimeException('simulated copy failure');
+            }
+        };
+
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+
+        try {
+            $installer->install('file://' . $zipPath);
+            $this->fail('expected PluginInstallException when placement fails');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('Cannot move staged plugin', $e->getMessage());
+        }
+
+        $this->assertFileExists($existing . '/old-marker.txt');
+        $this->assertSame('old', (string) file_get_contents($existing . '/old-marker.txt'));
+        $this->assertFileDoesNotExist($existing . '/plugin.json');
+        $this->assertDirectoryDoesNotExist($existing . '.old');
+    }
+
+    public function test_install_drops_backup_after_successful_replace(): void
+    {
+        // phlix-server-plugins-027: on success the staged-aside tree is
+        // removed — no `<name>.old` may linger to poison the next install.
+        $existing = $this->base . '/phlix-plugin-fromdir';
+        mkdir($existing, 0775, true);
+        file_put_contents($existing . '/old-marker.txt', 'old');
+
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+        [, $destination] = $this->installer()->install('file://' . $zipPath);
+
+        $this->assertSame($existing, $destination);
+        $this->assertFileExists($destination . '/plugin.json');
+        $this->assertFileDoesNotExist($destination . '/old-marker.txt');
+        $this->assertDirectoryDoesNotExist($existing . '.old');
+    }
+
+    public function test_install_refuses_stale_backup_left_by_aborted_install(): void
+    {
+        // A leftover `<name>.old` may hold the ONLY working copy (a previous
+        // install died before it could restore) — refuse instead of clobber.
+        $stale = $this->base . '/phlix-plugin-fromdir.old';
+        mkdir($stale, 0775, true);
+        file_put_contents($stale . '/leftover.txt', 'rescue me');
+
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+
+        try {
+            $this->installer()->install('file://' . $zipPath);
+            $this->fail('expected PluginInstallException refusing the stale backup path');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString($stale, $e->getMessage());
+        }
+
+        $this->assertFileExists($stale . '/leftover.txt');
+    }
+
+    public function test_install_copy_fallback_replaces_existing_tree_and_drops_backup(): void
+    {
+        // EXDEV fallback combined with an existing install: the old tree is
+        // staged aside, the copy lands the new one, the backup is dropped.
+        $existing = $this->base . '/phlix-plugin-fromdir';
+        mkdir($existing, 0775, true);
+        file_put_contents($existing . '/old-marker.txt', 'old');
+
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            protected function attemptAtomicMove(string $tempDir, string $destination): bool
+            {
+                return false; // force the copy fallback
+            }
+        };
+
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+        [, $destination] = $installer->install('file://' . $zipPath);
+
+        $this->assertFileExists($destination . '/plugin.json');
+        $this->assertFileDoesNotExist($destination . '/old-marker.txt');
+        $this->assertDirectoryDoesNotExist($existing . '.old');
+    }
+
+    public function test_install_restores_tree_when_failure_escapes_outside_placement(): void
+    {
+        // "Restore on any failure path": a throw AFTER placement but before
+        // the install is acknowledged (here, the success log) must also bring
+        // the previous tree back — the backup is only spent at the very end.
+        $existing = $this->base . '/phlix-plugin-fromdir';
+        mkdir($existing, 0775, true);
+        file_put_contents($existing . '/old-marker.txt', 'old');
+
+        $this->logger->method('info')
+            ->willThrowException(new \RuntimeException('logger down'));
+
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+
+        try {
+            $this->installer()->install('file://' . $zipPath);
+            $this->fail('expected PluginInstallException when a post-placement step throws');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('Failed to install plugin from', $e->getMessage());
+        }
+
+        $this->assertFileExists($existing . '/old-marker.txt');
+        $this->assertFileDoesNotExist($existing . '/plugin.json');
+        $this->assertDirectoryDoesNotExist($existing . '.old');
+    }
+
+    public function test_install_docblock_does_not_promise_signature_verification(): void
+    {
+        // phlix-server-plugins-028: HttpInstaller performs no signature
+        // check — the docblock must say so and name the caller-layer choke.
+        $doc = (new \ReflectionMethod(HttpInstaller::class, 'install'))->getDocComment();
+
+        $this->assertIsString($doc);
+        $this->assertStringNotContainsString('signature mismatch', $doc);
+        $this->assertStringContainsString('PluginLoader', $doc);
+        $this->assertStringContainsString('staged aside', $doc);
+    }
+
     public function test_install_wraps_arbitrary_throwables_as_install_exception(): void
     {
         // A zip whose plugin.json is unreadable JSON triggers

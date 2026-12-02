@@ -288,9 +288,23 @@ class HttpInstaller
     }
 
     /**
-     * Fetch the plugin source at `$sourceUrl`, verify its manifest and
-     * (when present) signature, and stage it under
-     * `var/plugins/<name>/`.
+     * Fetch the plugin source at `$sourceUrl`, validate its manifest, and
+     * stage it under `var/plugins/<name>/`.
+     *
+     * Signature trust is NOT enforced here. install() validates the manifest
+     * only; signature verification belongs to the caller layer that runs
+     * AFTER staging: PluginLoader::finalizeInstall() checks the installed
+     * tree against SignatureVerifier (src/Plugins/PluginLoader.php:219) and
+     * refuses untrusted plugins before anything loads them
+     * (phlix-server-plugins-028 truth pass).
+     *
+     * An existing destination tree is never deleted up front
+     * (phlix-server-plugins-027). It is staged aside to
+     * `<destination>.old`, the new tree lands, and the backup is dropped
+     * only once the install has fully succeeded; any failure in between
+     * restores the previous tree. A leftover `<destination>.old` from an
+     * install that died before it could restore is refused by the next
+     * install until it is inspected — it may hold the only working copy.
      *
      * @param string      $sourceUrl     HTTPS URL, `file://` URL, or absolute path.
      * @param string|null $expectedSha256 When non-null, the lowercase 64-hex
@@ -310,8 +324,8 @@ class HttpInstaller
      *         absolute install directory.
      *
      * @throws PluginInstallException On any failure (download, validation,
-     *         digest mismatch, signature mismatch, IO errors, SSRF refusal,
-     *         stub-chain bound).
+     *         digest mismatch, IO errors, SSRF refusal, stub-chain bound,
+     *         staging failure).
      *
      * @since 0.10.0
      */
@@ -325,6 +339,13 @@ class HttpInstaller
         $this->guardScheme($sourceUrl);
 
         $tempDir = $this->createTempDir();
+
+        // Staging bookkeeping; the outer catch restores the previous tree
+        // whenever a stage-aside is still unresolved (phlix-server-plugins-027).
+        $destination = '';
+        $backup = '';
+        $stagedAside = false;
+
         try {
             $this->fetchInto($sourceUrl, $tempDir, $expectedSha256, 0, [], $catalogSourced);
 
@@ -350,11 +371,30 @@ class HttpInstaller
             $this->guardPluginName($name);
 
             $destination = $this->pluginsBaseDir . DIRECTORY_SEPARATOR . $name;
-            if (is_dir($destination)) {
-                RecursiveDelete::remove($destination);
+            $this->ensureBaseDir();
+
+            // Never delete the running plugin up front: stage it aside and
+            // keep it restorable until the new tree has fully landed.
+            $backup = $destination . '.old';
+            if (file_exists($backup) || is_link($backup)) {
+                // A leftover backup may hold the ONLY working copy after an
+                // earlier crash mid-restore — refuse until a human inspects.
+                throw new PluginInstallException(sprintf(
+                    'Refusing install: a previous aborted install left %s in place. '
+                    . 'Verify or remove that path and retry.',
+                    $backup,
+                ));
             }
 
-            $this->ensureBaseDir();
+            if (is_dir($destination)) {
+                if (!@rename($destination, $backup)) {
+                    throw new PluginInstallException(sprintf(
+                        'Cannot stage aside existing plugin at %s.',
+                        $destination,
+                    ));
+                }
+                $stagedAside = true;
+            }
 
             if (!$this->attemptAtomicMove($tempDir, $destination)) {
                 // rename() cannot move across filesystems (EXDEV). The staging
@@ -384,10 +424,24 @@ class HttpInstaller
                 'source_url' => $sourceUrl,
             ]);
 
+            if ($stagedAside) {
+                // The new tree is in place and acknowledged — the previous
+                // copy is spent. (Dropped AFTER the log: if anything before
+                // it still fails, the outer catch restores the old tree.)
+                $this->dropStagedAside($backup);
+            }
+
             return [$manifest, $destination];
         } catch (\Throwable $e) {
             if (is_dir($tempDir)) {
                 RecursiveDelete::remove($tempDir);
+            }
+            if ($stagedAside) {
+                // The single failure-restore path (phlix-server-plugins-027):
+                // ANY throw after the stage-aside — placement failure,
+                // throwing seam, logging — brings the previous tree back
+                // before the install error propagates.
+                $this->restoreStagedAside($destination, $backup);
             }
             if ($e instanceof PluginInstallException) {
                 throw $e;
@@ -1705,11 +1759,6 @@ class HttpInstaller
     }
 
     /**
-     * Copy `$source` into `$destination` recursively.
-     *
-     * @throws PluginInstallException
-     */
-    /**
      * Attempt an atomic, same-filesystem move of the staged plugin into place.
      *
      * Returns false (rather than throwing) when `rename()` cannot complete —
@@ -1723,6 +1772,57 @@ class HttpInstaller
     protected function attemptAtomicMove(string $tempDir, string $destination): bool
     {
         return @rename($tempDir, $destination);
+    }
+
+    /**
+     * Bring a staged-aside plugin tree back into place after a failed
+     * install (phlix-server-plugins-027). Best effort by necessity: when the
+     * partial new tree cannot be cleared or the restore rename itself fails,
+     * the previous copy survives under `$backup` and the stale-backup guard
+     * in install() refuses the next install until a human inspects it. The
+     * original install error still propagates from the caller.
+     */
+    private function restoreStagedAside(string $destination, string $backup): void
+    {
+        $obstacle = null;
+
+        if (is_dir($destination)) {
+            try {
+                RecursiveDelete::remove($destination);
+            } catch (\Throwable $e) {
+                $obstacle = $e->getMessage();
+            }
+        }
+
+        if ($obstacle === null && !@rename($backup, $destination)) {
+            $obstacle = 'rename refused';
+        }
+
+        if ($obstacle !== null) {
+            $this->logger()->error('failed to restore staged-aside plugin after install failure', [
+                'plugin_directory' => $destination,
+                'backup_directory' => $backup,
+                'detail' => $obstacle,
+            ]);
+        }
+    }
+
+    /**
+     * Remove the staged-aside backup after a successful install. A failure
+     * here is NOT an install failure — the new tree has fully landed; the
+     * leftover backup is logged, and the stale-backup guard refuses the next
+     * install until it is inspected rather than silently clobbering it.
+     */
+    private function dropStagedAside(string $backup): void
+    {
+        try {
+            RecursiveDelete::remove($backup);
+        } catch (\Throwable $e) {
+            $this->logger()->error('failed to remove staged-aside plugin backup after install', [
+                'backup_directory' => $backup,
+                'detail' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -1817,7 +1917,17 @@ class HttpInstaller
         }
     }
 
-    private function copyDirectory(string $source, string $destination): void
+    /**
+     * Copy `$source` into `$destination` recursively.
+     *
+     * Protected as a test seam (same idiom as {@see attemptAtomicMove()}) so
+     * the placement-failure restore path of install() is unit-testable
+     * without failing a real disk.
+     *
+     * @throws PluginInstallException On a symlinked source entry, or when a
+     *         directory or file cannot be created/written.
+     */
+    protected function copyDirectory(string $source, string $destination): void
     {
         $source = rtrim($source, DIRECTORY_SEPARATOR);
         $destination = rtrim($destination, DIRECTORY_SEPARATOR);

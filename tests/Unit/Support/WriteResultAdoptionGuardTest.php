@@ -223,10 +223,10 @@ final class WriteResultAdoptionGuardTest extends TestCase
 
     /**
      * The denominator, part 2: how many of those 103 consume their result.
-     * 21 tokens = 17 logical sites (four sites — the two ScanJobRepository
+     * 22 tokens = 18 logical sites (four sites — the two ScanJobRepository
      * sites, CastingSessionStore's register and MusicLibraryScanner's
      * upsertTrack — each contribute a try arm and a retry arm; both arms feed
-     * one consumption). All 21 must be consumed through
+     * one consumption). All 22 must be consumed through
      * `WriteResult::wroteNothing()` / `statementWroteNothing()`.
      * Re-pinned 15→17 by S518: both new sites above consume their result through
      * `WriteResult::wroteNothing()` — measured 17 from the phpunit red.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Network;
 
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Net\LanEndpointGuard;
 use Phlix\Network\UpnpIgdClient;
@@ -49,6 +50,114 @@ class UpnpIgdClientTest extends TestCase
             '32400'
         );
         $this->assertFalse($result);
+    }
+
+    // ------------------------------------------------------------------
+    // devices-014: the SOAP mapping arguments are spliced into XML bodies and
+    // onto sockets aimed at the gateway — illegal shapes must throw at the
+    // public boundary, BEFORE any description fetch or socket opens. The
+    // invalid-URL tests above prove well-formed args still degrade to false.
+    // ------------------------------------------------------------------
+
+    public function testAddPortMappingRejectsNonNumericExternalPort(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->addPortMapping('http://192.168.1.1:1900/ctrl', '80x', '192.168.1.100', '32400');
+    }
+
+    public function testAddPortMappingRejectsCarriageReturnExternalPort(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->addPortMapping(
+            'http://192.168.1.1:1900/ctrl',
+            "80\r\nPOST /evil HTTP/1.1",
+            '192.168.1.100',
+            '32400'
+        );
+    }
+
+    public function testAddPortMappingRejectsOutOfRangeExternalPort(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->addPortMapping('http://192.168.1.1:1900/ctrl', '70000', '192.168.1.100', '32400');
+    }
+
+    public function testAddPortMappingRejectsZeroExternalPort(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->addPortMapping('http://192.168.1.1:1900/ctrl', '0', '192.168.1.100', '32400');
+    }
+
+    public function testAddPortMappingRejectsNonLiteralInternalClient(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->addPortMapping('http://192.168.1.1:1900/ctrl', '8080', 'evil.example.com', '32400');
+    }
+
+    public function testAddPortMappingRejectsForeignProtocol(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->addPortMapping('http://192.168.1.1:1900/ctrl', '8080', '192.168.1.100', '32400', 'HTTP');
+    }
+
+    public function testRemovePortMappingRejectsNonNumericExternalPort(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->client->removePortMapping('http://192.168.1.1:1900/ctrl', '32x');
+    }
+
+    /**
+     * devices-025: the controlURL extractors are structural — a crafted device
+     * document cannot bleed a controlURL across element boundaries, and text
+     * inside an XML comment can no longer poison the deviceDescriptionURL branch
+     * (both convictions verified red against the old regex chains in /tmp).
+     */
+    public function testDeviceControlUrlExtractionCannotBeSteeredOutsideStructure(): void
+    {
+        $wanIp = new ReflectionMethod(UpnpIgdClient::class, 'extractWanIpControlUrl');
+
+        $bleed = '<root><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType></service>'
+            . '<controlURL>/steered</controlURL><service></service></root>';
+        $this->assertNull($wanIp->invoke(null, $bleed));
+
+        $legit = '<root><serviceList><service>'
+            . '<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>'
+            . '<scpdURL>/s.xml</scpdURL><controlURL>/real</controlURL></service></serviceList></root>';
+        $this->assertSame('/real', $wanIp->invoke(null, $legit));
+
+        $twice = '<root><service>'
+            . '<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>'
+            . '<controlURL>/first</controlURL></service><service>'
+            . '<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>'
+            . '<controlURL>/second</controlURL></service></root>';
+        $this->assertSame('/second', $wanIp->invoke(null, $twice));
+
+        $wanConn = new ReflectionMethod(UpnpIgdClient::class, 'extractWanConnectionControlUrl');
+
+        $bleed2 = '<root><device><deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType>'
+            . '<other><serviceList><controlURL>/steered</controlURL></serviceList></other></device></root>';
+        $this->assertNull($wanConn->invoke(null, $bleed2));
+
+        $legit2 = '<root><device><deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType>'
+            . '<serviceList><service><controlURL>/conn</controlURL></service></serviceList></device></root>';
+        $this->assertSame('/conn', $wanConn->invoke(null, $legit2));
+
+        $desc = new ReflectionMethod(UpnpIgdClient::class, 'descriptionControlUrl');
+
+        $poison = '<root><!-- <deviceDescriptionURL>/from-comment</deviceDescriptionURL> -->'
+            . '<URLBase>http://192.168.1.1:1/</URLBase></root>';
+        $this->assertNull($desc->invoke(null, $poison));
+
+        $canonical = '<root><device><deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType>'
+            . '<deviceList><device><deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType>'
+            . '<deviceList><device><deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType>'
+            . '<serviceList><service><controlURL>/walked</controlURL></service></serviceList></device></deviceList>'
+            . '</device></deviceList></device><URLBase>http://192.168.1.1:1/</URLBase></root>';
+        $this->assertSame('/walked', $desc->invoke(null, $canonical));
+
+        $declared = '<root><device><deviceDescriptionURL>/declared</deviceDescriptionURL>'
+            . '<URLBase>http://192.168.1.1:1/</URLBase></device></root>';
+        $this->assertSame('/declared', $desc->invoke(null, $declared));
     }
 
     public function testClientCanBeInstantiated(): void

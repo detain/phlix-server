@@ -34,6 +34,27 @@ final class LanEndpointGuardTest extends TestCase
         $this->assertNull(LanEndpointGuard::normalizeHttpUrl('gopher://10.0.0.1:11211/_'));
         $this->assertNull(LanEndpointGuard::normalizeHttpUrl('http:///nohost'));
         $this->assertNull(LanEndpointGuard::normalizeHttpUrl('http://user:pw@10.0.0.1/x'));
+
+        // devices-027: an interior CR/LF survives parse_url and lands verbatim in
+        // the hand-rolled POST/GET request lines UpnpIgdClient builds from a path —
+        // a second attacker-chosen request toward the gateway unless refused here.
+        $this->assertNull(
+            LanEndpointGuard::normalizeHttpUrl("http://192.168.1.1/80\r\nPOST /evil HTTP/1.1")
+        );
+        $this->assertNull(LanEndpointGuard::normalizeHttpUrl("http://192.168.1.1/x\nHEAD / HTTP/1.1"));
+        $this->assertNull(LanEndpointGuard::normalizeHttpUrl("192.168.1.1\r\nX: 1"));
+    }
+
+    /**
+     * devices-027 two-sided: only INTERIOR newlines are fatal — edge whitespace,
+     * CR or LF at either end, is still trimmed and accepted as before.
+     */
+    public function testNormalizeTrimsEdgeWhitespaceIncludingCrlf(): void
+    {
+        $this->assertSame(
+            'http://192.168.1.50:8200/desc.xml',
+            LanEndpointGuard::normalizeHttpUrl("\r\n  http://192.168.1.50:8200/desc.xml  \n")
+        );
     }
 
     public function testHostOfStripsIpv6Brackets(): void

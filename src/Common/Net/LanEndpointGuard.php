@@ -72,14 +72,24 @@ final class LanEndpointGuard
      * Parse an untrusted URL into a safe absolute http(s) endpoint, or null.
      *
      * Accepts bare "host:port/path" (SSDP LOCATION sometimes omits the scheme) by
-     * prepending http://. Rejects: empty, embedded NUL, missing host, any scheme other
-     * than http/https (file/gopher/ssrf-laundering), and userinfo smuggling.
+     * prepending http://. Rejects: empty, embedded NUL, any interior CR/LF, missing
+     * host, any scheme other than http/https (file/gopher/ssrf-laundering), and
+     * userinfo smuggling.
      */
     public static function normalizeHttpUrl(string $raw): ?string
     {
         $trimmed = trim($raw);
 
         if ($trimmed === '' || str_contains($trimmed, "\0")) {
+            return null;
+        }
+
+        // devices-027: the hand-rolled request lines in UpnpIgdClient ('POST ' . $path .
+        // ' HTTP/1.1…') are built by concatenation, and parse_url KEEPS interior CR/LF
+        // inside the path — one survives every other shape check here and injects an
+        // attacker-chosen second request toward the gateway. No legal URL carries a raw
+        // newline; edge ones are already gone with the trim.
+        if (preg_match('/[\r\n]/', $trimmed) === 1) {
             return null;
         }
 

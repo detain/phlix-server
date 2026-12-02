@@ -11,10 +11,12 @@ declare(strict_types=1);
 
 namespace Phlix\Network;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Common\Net\LanEndpointGuard;
 use Phlix\Common\Runtime\WorkerContext;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use SimpleXMLElement;
 use Socket;
 
 /**
@@ -41,6 +43,22 @@ class UpnpIgdClient
      * slow-drip gateway bounds the worker exactly like a refused one.
      */
     private const RESPONSE_IDLE_TIMEOUT_SECONDS = LanEndpointGuard::FETCH_TIMEOUT_SECONDS;
+
+    /**
+     * devices-014: the Swoole GET branch shipped a verify-disabled TLS pair
+     * unconditionally. Today the branch requests plain HTTP ($ssl = false), so the
+     * pair is inert — a loaded gun for any future TLS leg. Disabling peer
+     * verification now requires an explicit operator opt-in (estate env-bool law,
+     * {@see EnvConfig::bool()}); the default stays secure.
+     */
+    private const ALLOW_INSECURE_TLS_ENV = 'PHLIX_UPNP_ALLOW_INSECURE_TLS';
+
+    /** The AddPortMapping/DeletePortMapping protocol enum (UPnP IGEF, case per spec). */
+    private const MAPPING_PROTOCOLS = ['TCP', 'UDP'];
+
+    /** URNs compared case-folded, mirroring the old /i regexes (devices-025). */
+    private const WAN_IP_SERVICE_TYPE = 'urn:schemas-upnp-org:service:wanipconnection:1';
+    private const WAN_CONNECTION_DEVICE_TYPE = 'urn:schemas-upnp-org:device:wanconnectiondevice:1';
 
     private LoggerInterface $logger;
     private int $timeout;
@@ -198,6 +216,8 @@ class UpnpIgdClient
         string $protocol = 'TCP',
         int $leaseDuration = 0
     ): bool {
+        self::assertPortMappingArgs($externalPort, $internalIp, $internalPort, $protocol);
+
         $descUrl = $this->fetchDeviceDescription($gatewayUrl);
         if ($descUrl === null) {
             return false;
@@ -217,10 +237,10 @@ class UpnpIgdClient
             '<s:Body>' .
             '<u:AddPortMapping xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">' .
             '<NewRemoteHost></NewRemoteHost>' .
-            '<NewExternalPort>' . $externalPort . '</NewExternalPort>' .
-            '<NewProtocol>' . $protocol . '</NewProtocol>' .
-            '<NewInternalPort>' . $internalPort . '</NewInternalPort>' .
-            '<NewInternalClient>' . $internalIp . '</NewInternalClient>' .
+            '<NewExternalPort>' . htmlspecialchars($externalPort, ENT_XML1) . '</NewExternalPort>' .
+            '<NewProtocol>' . htmlspecialchars($protocol, ENT_XML1) . '</NewProtocol>' .
+            '<NewInternalPort>' . htmlspecialchars($internalPort, ENT_XML1) . '</NewInternalPort>' .
+            '<NewInternalClient>' . htmlspecialchars($internalIp, ENT_XML1) . '</NewInternalClient>' .
             '<NewEnabled>1</NewEnabled>' .
             '<NewPortMappingDescription>Phlix Media Server</NewPortMappingDescription>' .
             '<NewLeaseDuration>' . $leaseDuration . '</NewLeaseDuration>' .
@@ -246,6 +266,8 @@ class UpnpIgdClient
         string $externalPort,
         string $protocol = 'TCP'
     ): bool {
+        self::assertRemovePortMappingArgs($externalPort, $protocol);
+
         $descUrl = $this->fetchDeviceDescription($gatewayUrl);
         if ($descUrl === null) {
             return false;
@@ -265,14 +287,86 @@ class UpnpIgdClient
             '<s:Body>' .
             '<u:DeletePortMapping xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">' .
             '<NewRemoteHost></NewRemoteHost>' .
-            '<NewExternalPort>' . $externalPort . '</NewExternalPort>' .
-            '<NewProtocol>' . $protocol . '</NewProtocol>' .
+            '<NewExternalPort>' . htmlspecialchars($externalPort, ENT_XML1) . '</NewExternalPort>' .
+            '<NewProtocol>' . htmlspecialchars($protocol, ENT_XML1) . '</NewProtocol>' .
             '</u:DeletePortMapping>' .
             '</s:Body>' .
             '</s:Envelope>';
 
         $response = $this->soapRequest($controlUrl, 'DeletePortMapping', $soapBody);
         return $response !== null;
+    }
+
+    /**
+     * devices-014: parse the SOAP port-mapping arguments at the public boundary.
+     *
+     * Every value is spliced into the AddPortMapping body AND onto sockets aimed at
+     * the gateway, so an illegal shape must die HERE, before anything is built or
+     * any socket opens. Survivors are still XML-escaped at the splice sites —
+     * belt, never fence.
+     *
+     * @throws \InvalidArgumentException on a malformed port, internal IP or protocol
+     */
+    private static function assertPortMappingArgs(
+        string $externalPort,
+        string $internalIp,
+        string $internalPort,
+        string $protocol
+    ): void {
+        self::assertPort('externalPort', $externalPort);
+        self::assertPort('internalPort', $internalPort);
+
+        if (filter_var($internalIp, FILTER_VALIDATE_IP) === false) {
+            throw new \InvalidArgumentException(
+                'UPnP mapping internal IP must be an IPv4 or IPv6 literal: ' . self::quoteRejected($internalIp)
+            );
+        }
+
+        self::assertProtocol($protocol);
+    }
+
+    /**
+     * DeletePortMapping carries only the external port and the protocol enum.
+     *
+     * @throws \InvalidArgumentException on a malformed port or protocol
+     */
+    private static function assertRemovePortMappingArgs(string $externalPort, string $protocol): void
+    {
+        self::assertPort('externalPort', $externalPort);
+        self::assertProtocol($protocol);
+    }
+
+    private static function assertPort(string $name, string $value): void
+    {
+        // ctype_digit kills '+80', ' 80', '80x' and every CRLF shape; the range
+        // filter kills the digit strings that overflow 1..65535.
+        if (
+            ctype_digit($value) === false
+            || filter_var(
+                $value,
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1, 'max_range' => 65535]]
+            ) === false
+        ) {
+            throw new \InvalidArgumentException(
+                'UPnP mapping ' . $name . ' must be a decimal port in 1..65535: ' . self::quoteRejected($value)
+            );
+        }
+    }
+
+    private static function assertProtocol(string $protocol): void
+    {
+        if (!in_array($protocol, self::MAPPING_PROTOCOLS, true)) {
+            throw new \InvalidArgumentException(
+                'UPnP mapping protocol must be TCP or UDP: ' . self::quoteRejected($protocol)
+            );
+        }
+    }
+
+    /** Quote a rejected value for the throw message with control bytes escaped (no log or header inject). */
+    private static function quoteRejected(string $value): string
+    {
+        return "'" . addcslashes($value, "\0..\37'\"") . "'";
     }
 
     /**
@@ -384,32 +478,178 @@ class UpnpIgdClient
             return null;
         }
 
-        if (preg_match('/<deviceDescriptionURL>(.+?)<\/deviceDescriptionURL>/i', $body, $matches)) {
-            return $this->resolveUrl($normalized, $matches[1]);
-        }
+        $picked = self::descriptionControlUrl($body);
 
-        if (preg_match('/<URLBase>(.+?)<\/URLBase>/i', $body, $matches)) {
-            if (preg_match('/<deviceList>.*?<\/deviceList>/is', $body, $deviceListMatch)) {
-                $igDevicePattern = '/<device>.*?<deviceType>.*?InternetGatewayDevice'
-                    . '.*?<\/deviceType>.*?<deviceList>(.*?)<\/deviceList>.*?<\/device>/is';
-                if (preg_match($igDevicePattern, $deviceListMatch[0], $igDeviceMatch)) {
-                    $wanDevicePattern = '/<device>.*?<deviceType>.*?WANDevice'
-                        . '.*?<\/deviceType>.*?<deviceList>(.*?)<\/deviceList>.*?<\/device>/is';
-                    if (preg_match($wanDevicePattern, $igDeviceMatch[0], $wanDeviceMatch)) {
-                        $serviceListPattern = '/<device>.*?<serviceList>(.*?)<\/serviceList>'
-                            . '.*?<\/device>/is';
-                        if (preg_match($serviceListPattern, $wanDeviceMatch[0], $serviceListMatch)) {
-                            $controlUrlPattern = '/<controlURL>(.+?)<\/controlURL>/is';
-                            if (preg_match($controlUrlPattern, $serviceListMatch[0], $controlMatch)) {
-                                return $this->resolveUrl($normalized, trim($controlMatch[1]));
-                            }
-                        }
-                    }
-                }
-            }
+        if ($picked !== null) {
+            return $this->resolveUrl($normalized, $picked);
         }
 
         return $normalized;
+    }
+
+    /**
+     * devices-025: structural edition of the old deviceDescriptionURL / URLBase walk.
+     * Priority kept (declared URL wins; otherwise the IGDevice→WANDevice walk, gated
+     * on a present non-empty URLBase whose VALUE was never used). An unparseable body
+     * yields null where the old regexes could still match garbage — strictly narrowing.
+     */
+    private static function descriptionControlUrl(string $body): ?string
+    {
+        $doc = self::parseDeviceXml($body);
+
+        if ($doc === null) {
+            return null;
+        }
+
+        $declared = self::firstDescendantValue($doc, 'devicedescriptionurl');
+
+        if ($declared !== null) {
+            return $declared;
+        }
+
+        if (self::firstDescendantValue($doc, 'urlbase') === null) {
+            return null;
+        }
+
+        return self::walkCanonicalControlUrl($doc);
+    }
+
+    /**
+     * Legacy IGDevice → WANDevice → serviceList controlURL walk, structural edition.
+     * The deviceType tests stay substring matches (the old regexes named unversioned
+     * shapes too); each hop requires its element to be a DIRECT child — the boundary
+     * the old `.*?` chains bled across. First device carrying a serviceList wins,
+     * first controlURL inside it is returned.
+     */
+    private static function walkCanonicalControlUrl(SimpleXMLElement $doc): ?string
+    {
+        $igDevice = self::findDeviceTyping($doc, 'internetgatewaydevice');
+        $igList = $igDevice !== null ? self::childByName($igDevice, 'devicelist') : null;
+        $wanDevice = $igList !== null ? self::findDeviceTyping($igList, 'wandevice') : null;
+        $wanList = $wanDevice !== null ? self::childByName($wanDevice, 'devicelist') : null;
+
+        if ($wanList === null) {
+            return null;
+        }
+
+        foreach ($wanList->children() as $device) {
+            if (strtolower($device->getName()) !== 'device') {
+                continue;
+            }
+
+            $serviceList = self::childByName($device, 'servicelist');
+
+            if ($serviceList === null) {
+                continue;
+            }
+
+            $control = self::firstDescendantValue($serviceList, 'controlurl');
+
+            if ($control !== null) {
+                return $control;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Single structural parse for untrusted device documents (devices-025), replacing
+     * three nested-`.*?` regex chains whose cross-tag bleed let crafted XML steer the
+     * controlURL and whose backtracking went quadratic on attacker bytes. Mirrors
+     * CdsControlHandler::parseSoapEnvelope: internal libxml errors, LIBXML_NONET
+     * (external entities never resolve), null on any failure, no re-serialize.
+     */
+    private static function parseDeviceXml(string $body): ?SimpleXMLElement
+    {
+        libxml_use_internal_errors(true);
+        $doc = simplexml_load_string($body, 'SimpleXMLElement', LIBXML_NONET);
+
+        return $doc === false ? null : $doc;
+    }
+
+    /** Direct child by lowercased local name, first in document order. Tag names are case-sensitive in XML; the old regexes were /i, so names fold here. */
+    private static function childByName(SimpleXMLElement $node, string $lowerName): ?SimpleXMLElement
+    {
+        foreach ($node->children() as $child) {
+            if (strtolower($child->getName()) === $lowerName) {
+                return $child;
+            }
+        }
+
+        return null;
+    }
+
+    /** First element with this lowercased local name anywhere below, document order. */
+    private static function firstDescendant(SimpleXMLElement $node, string $lowerName): ?SimpleXMLElement
+    {
+        foreach ($node->children() as $child) {
+            if (strtolower($child->getName()) === $lowerName) {
+                return $child;
+            }
+
+            $found = self::firstDescendant($child, $lowerName);
+
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
+    /** Trimmed text of firstDescendant; null when absent or whitespace-only. */
+    private static function firstDescendantValue(SimpleXMLElement $node, string $lowerName): ?string
+    {
+        $element = self::firstDescendant($node, $lowerName);
+
+        if ($element === null) {
+            return null;
+        }
+
+        $value = trim((string) $element);
+
+        return $value === '' ? null : $value;
+    }
+
+    /** First <device> (doc order, any depth) whose DIRECT-child deviceType text contains the needle — the legacy walk's substring test, containment fixed. */
+    private static function findDeviceTyping(SimpleXMLElement $node, string $lowerNeedle): ?SimpleXMLElement
+    {
+        foreach ($node->children() as $child) {
+            if (strtolower($child->getName()) === 'device') {
+                $type = self::childByName($child, 'devicetype');
+
+                if ($type !== null && str_contains(strtolower(trim((string) $type)), $lowerNeedle)) {
+                    return $child;
+                }
+            }
+
+            $found = self::findDeviceTyping($child, $lowerNeedle);
+
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<SimpleXMLElement> every element with this lowercased local name, document order, any depth */
+    private static function elementsNamed(SimpleXMLElement $node, string $lowerName): array
+    {
+        $found = [];
+
+        foreach ($node->children() as $child) {
+            if (strtolower($child->getName()) === $lowerName) {
+                $found[] = $child;
+            }
+
+            foreach (self::elementsNamed($child, $lowerName) as $deeper) {
+                $found[] = $deeper;
+            }
+        }
+
+        return $found;
     }
 
     /**
@@ -473,11 +713,22 @@ class UpnpIgdClient
         if (self::inCoroutine() && class_exists(\Swoole\Coroutine\Http\Client::class)) {
             $ssl = false;
             $client = new \Swoole\Coroutine\Http\Client($host, $port, $ssl);
-            $client->set([
-                'timeout' => 5,
-                'ssl_verify_peer' => false,
-                'ssl_verify_peer_name' => false,
-            ]);
+            // devices-014: the verify-disabled pair used to be unconditional. This
+            // branch speaks plain HTTP ($ssl above), so the keys are inert today —
+            // they only take effect if the leg moves to TLS, and then only with an
+            // explicit operator opt-in. Default: pair absent, verification stays on.
+            $settings = ['timeout' => 5];
+
+            if (EnvConfig::bool(self::ALLOW_INSECURE_TLS_ENV)) {
+                $this->logger->warning(
+                    'UPnP: TLS peer verification disabled by operator opt-in ('
+                    . self::ALLOW_INSECURE_TLS_ENV . ')'
+                );
+                $settings['ssl_verify_peer'] = false;
+                $settings['ssl_verify_peer_name'] = false;
+            }
+
+            $client->set($settings);
             $client->setHeaders([
                 'Host' => $host . ':' . $port,
                 'Accept' => '*/*',
@@ -593,22 +844,50 @@ class UpnpIgdClient
             return null;
         }
 
-        $wanIpServicePattern = '/<service>.*?<serviceType>'
-            . 'urn:schemas-upnp-org:service:WANIPConnection:1'
-            . '<\/serviceType>.*?<controlURL>(.+?)<\/controlURL>.*?<\/service>/is';
-        if (preg_match_all($wanIpServicePattern, $content, $matches) > 0) {
-            $controlUrls = $matches[1];
-            if ($controlUrls === []) {
-                return null;
-            }
-            $last = end($controlUrls);
-            if (!is_string($last)) {
-                return null;
-            }
-            return $this->resolveUrl($descUrl, trim($last));
+        $control = self::extractWanIpControlUrl($content);
+
+        return $control !== null ? $this->resolveUrl($descUrl, $control) : null;
+    }
+
+    /**
+     * devices-025: controlURL of a structurally real WANIPConnection:1 service —
+     * LAST match wins (the legacy chain preferred the gateway's final declaration).
+     * The old regex bled across </service>, so a controlURL sitting outside any
+     * WANIPConnection <service> could be harvested; here <serviceType> and
+     * <controlURL> must both be DIRECT children of the same <service> element, and
+     * the type must equal the URN (old /i → case-folded compare).
+     */
+    private static function extractWanIpControlUrl(string $body): ?string
+    {
+        $doc = self::parseDeviceXml($body);
+
+        if ($doc === null) {
+            return null;
         }
 
-        return null;
+        $found = null;
+
+        foreach (self::elementsNamed($doc, 'service') as $service) {
+            $type = self::childByName($service, 'servicetype');
+
+            if ($type === null || strtolower(trim((string) $type)) !== self::WAN_IP_SERVICE_TYPE) {
+                continue;
+            }
+
+            $control = self::childByName($service, 'controlurl');
+
+            if ($control === null) {
+                continue;
+            }
+
+            $value = trim((string) $control);
+
+            if ($value !== '') {
+                $found = $value;
+            }
+        }
+
+        return $found;
     }
 
     /**
@@ -629,14 +908,43 @@ class UpnpIgdClient
             return null;
         }
 
-        $wanConnDevicePattern = '/<device>.*?<deviceType>'
-            . 'urn:schemas-upnp-org:device:WANConnectionDevice:1'
-            . '<\/deviceType>.*?<serviceList>(.*?)<\/serviceList>.*?<\/device>/is';
-        if (preg_match_all($wanConnDevicePattern, $content, $matches)) {
-            foreach ($matches[1] as $serviceList) {
-                if (preg_match('/<controlURL>(.+?)<\/controlURL>/is', $serviceList, $ctrlMatch)) {
-                    return $this->resolveUrl($descUrl, trim($ctrlMatch[1]));
-                }
+        $control = self::extractWanConnectionControlUrl($content);
+
+        return $control !== null ? $this->resolveUrl($descUrl, $control) : null;
+    }
+
+    /**
+     * devices-025: first <device> whose direct-child deviceType equals the exact
+     * WANConnectionDevice:1 URN and whose direct-child serviceList holds a controlURL
+     * (devices without one were skipped before and are skipped now). The old regex let
+     * the serviceList bleed out of the device element; here both hops must be direct
+     * children of the same device.
+     */
+    private static function extractWanConnectionControlUrl(string $body): ?string
+    {
+        $doc = self::parseDeviceXml($body);
+
+        if ($doc === null) {
+            return null;
+        }
+
+        foreach (self::elementsNamed($doc, 'device') as $device) {
+            $type = self::childByName($device, 'devicetype');
+
+            if ($type === null || strtolower(trim((string) $type)) !== self::WAN_CONNECTION_DEVICE_TYPE) {
+                continue;
+            }
+
+            $serviceList = self::childByName($device, 'servicelist');
+
+            if ($serviceList === null) {
+                continue;
+            }
+
+            $control = self::firstDescendantValue($serviceList, 'controlurl');
+
+            if ($control !== null) {
+                return $control;
             }
         }
 

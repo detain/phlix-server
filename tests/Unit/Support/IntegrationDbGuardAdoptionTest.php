@@ -579,7 +579,7 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // 87→88 by the S-server-auth-12 OIDC FOR UPDATE row-lock port (0cf5b684,
     // 2026-12-02, picked up by this commit): +tests/Integration/Plugins/Oidc/
     // DbOidcStateStoreRealDbTest.php — that commit added the real-MySQL fetch-
-    // and-delete lock proof carrying `use UsesScratchDatabase;` without
+    // and-delete lock proof carrying `use RequiresRealDatabase;` without
     // rotating this counter, so the guard's own same-commit law caught it
     // retroactively (the 83→84 precedent).
     // Measured from the phpunit red (89 with this step's own file present; 88

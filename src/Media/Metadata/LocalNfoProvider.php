@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Metadata;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use SimpleXMLElement;
 
 /**
@@ -35,8 +37,12 @@ use SimpleXMLElement;
  * ## Simple Format Support
  * Also supports simple format NFO files containing one ID per line:
  * - tmdb: 12345
- * - imdb: tt54321
+ * - imdb: tt0137523
  * - tvdb: 789
+ *
+ * Fallback ID extraction is anchored: the keyword must stand alone within a
+ * short non-digit gap of the number, and imdb ids must be in tt + 7-8 digit
+ * form, so prose years and stray digit runs cannot mint external ids.
  *
  * ## Image Discovery
  * When parsing a directory, this provider can also discover related image files:
@@ -51,6 +57,24 @@ use SimpleXMLElement;
  */
 class LocalNfoProvider implements MetadataProviderInterface
 {
+    /**
+     * Hard ceiling on NFO reads. Kodi-family NFO files are tiny; anything
+     * beyond a few MiB is not an NFO worth slurping into memory. Oversized
+     * inputs are refused with an honest skip (empty result + a warning
+     * log line), never a partial parse and never an unbounded read.
+     */
+    public const MAX_NFO_BYTES = 2 * 1024 * 1024;
+
+    /**
+     * libxml diagnostics captured by the most recent parseXmlNfo() attempt.
+     * Per-instance state — a single provider object is not shared across
+     * concurrent parses, matching the posture of every other stateful
+     * provider in this namespace. Null until the first XML parse attempt.
+     *
+     * @var list<\LibXMLError>|null
+     */
+    private ?array $lastXmlDiagnostics = null;
+
     /**
      * Constructor for LocalNfoProvider.
      *
@@ -161,6 +185,21 @@ class LocalNfoProvider implements MetadataProviderInterface
     }
 
     /**
+     * libxml diagnostics from the most recent XML parse attempt.
+     *
+     * The malformed-XML fallback branch (parseXmlNfo -> parseSimpleNfo) is
+     * otherwise silent: this exposes what libxml actually complained about,
+     * so callers/tests can tell "clean XML" from "XML failed, we degraded".
+     *
+     * @return list<\LibXMLError> Empty when the last parse was clean or no
+     *                            XML parse has run on this instance yet.
+     */
+    public function getLastXmlDiagnostics(): array
+    {
+        return $this->lastXmlDiagnostics ?? [];
+    }
+
+    /**
      * Parse a movie NFO file.
      *
      * Supports both XML format and simple ID-per-line format.
@@ -180,18 +219,13 @@ class LocalNfoProvider implements MetadataProviderInterface
             return [];
         }
 
-        $content = file_get_contents($filePath);
-        if (!$content) {
+        $content = $this->readBounded($filePath);
+        if ($content === null || $content === '') {
             return [];
         }
 
-        // Try XML format first
-        if (str_contains($content, '<?xml')) {
-            return $this->parseXmlNfo($content, 'movie');
-        }
-
-        // Try simple format (one ID per line)
-        return $this->parseSimpleNfo($content);
+        // XML when it declares itself, simple ID-per-line format otherwise
+        return $this->parseContent($content, 'movie');
     }
 
     /**
@@ -214,18 +248,12 @@ class LocalNfoProvider implements MetadataProviderInterface
             return [];
         }
 
-        $content = file_get_contents($filePath);
-        if (!$content) {
+        $content = $this->readBounded($filePath);
+        if ($content === null || $content === '') {
             return [];
         }
 
-        // Try XML format first
-        if (str_contains($content, '<?xml')) {
-            return $this->parseXmlNfo($content, 'tvshow');
-        }
-
-        // Try simple format
-        return $this->parseSimpleNfo($content);
+        return $this->parseContent($content, 'tvshow');
     }
 
     /**
@@ -247,16 +275,12 @@ class LocalNfoProvider implements MetadataProviderInterface
             return [];
         }
 
-        $content = file_get_contents($filePath);
-        if (!$content) {
+        $content = $this->readBounded($filePath);
+        if ($content === null || $content === '') {
             return [];
         }
 
-        if (str_contains($content, '<?xml')) {
-            return $this->parseXmlNfo($content, 'episodedetails');
-        }
-
-        return $this->parseSimpleNfo($content);
+        return $this->parseContent($content, 'episodedetails');
     }
 
     /**
@@ -335,26 +359,102 @@ class LocalNfoProvider implements MetadataProviderInterface
             return $this->parseMovieNfo($filePath);
         }
 
-        // Check content to determine type
-        $content = file_get_contents($filePath);
-        if ($content === false) {
+        // Check content to determine type — single read, dispatched on the
+        // content we already hold rather than re-opening the file per branch.
+        $content = $this->readBounded($filePath);
+        if ($content === null || $content === '') {
             return [];
         }
 
-        if (str_contains($content, 'episodedetails')) {
-            return $this->parseEpisodeNfo($filePath);
+        $type = match (true) {
+            str_contains($content, 'episodedetails') => 'episodedetails',
+            str_contains($content, '<tvshow') => 'tvshow',
+            default => 'movie',
+        };
+
+        return $this->parseContent($content, $type);
+    }
+
+    /**
+     * Read at most MAX_NFO_BYTES of a file, refusing anything larger.
+     *
+     * @return string|null Raw content, or null when the file is unreadable
+     *                     or exceeds the size ceiling — the honest skip: a
+     *                     warning is logged and the calling parser returns
+     *                     an empty result instead of slurping unbounded input.
+     */
+    private function readBounded(string $filePath): ?string
+    {
+        $size = @filesize($filePath);
+        if ($size === false) {
+            return null;
         }
 
-        if (str_contains($content, '<tvshow')) {
-            return $this->parseTvShowNfo($filePath);
+        if ($size > self::MAX_NFO_BYTES) {
+            LoggerFactory::get(LogChannels::MEDIA)->warning('Refusing oversized NFO file', [
+                'path' => $filePath,
+                'size_bytes' => $size,
+                'limit_bytes' => self::MAX_NFO_BYTES,
+            ]);
+            return null;
         }
 
-        // Default to movie format
-        return $this->parseMovieNfo($filePath);
+        $handle = @fopen($filePath, 'rb');
+        if ($handle === false) {
+            return null;
+        }
+
+        try {
+            $content = fread($handle, self::MAX_NFO_BYTES + 1);
+        } finally {
+            fclose($handle);
+        }
+
+        if ($content === false) {
+            return null;
+        }
+
+        if (strlen($content) > self::MAX_NFO_BYTES) {
+            // File grew past the ceiling between the stat and the read —
+            // same honest skip, no partial-parse surprise.
+            LoggerFactory::get(LogChannels::MEDIA)->warning('Refusing oversized NFO file (grew during read)', [
+                'path' => $filePath,
+                'limit_bytes' => self::MAX_NFO_BYTES,
+            ]);
+            return null;
+        }
+
+        return $content;
+    }
+
+    /**
+     * Dispatch already-read NFO content to the XML or simple-format parser.
+     *
+     * @param string $content Raw NFO content (read once by the caller)
+     * @param string $type    XML content type: 'movie', 'tvshow',
+     *                        'episodedetails' (ignored by the simple parser)
+     * @return array<string, mixed>
+     */
+    private function parseContent(string $content, string $type): array
+    {
+        if (str_contains($content, '<?xml')) {
+            return $this->parseXmlNfo($content, $type);
+        }
+
+        return $this->parseSimpleNfo($content);
     }
 
     /**
      * Parse XML format NFO content.
+     *
+     * Defense posture (finding metadata-010):
+     * - LIBXML_NONET: entity declarations inside an NFO can never reach the
+     *   network while being parsed.
+     * - LIBXML_NOCDATA: CDATA merges into text nodes, so the extractors see
+     *   plain strings through one code path.
+     * - libxml errors go through internal error capture (never the global
+     *   error handler), are surfaced via getLastXmlDiagnostics(), and the
+     *   malformed branch logs before falling back to the simple parser.
      *
      * @param string $content Raw XML content
      * @param string $type Content type: 'movie', 'tvshow', 'episodedetails'
@@ -362,9 +462,29 @@ class LocalNfoProvider implements MetadataProviderInterface
      */
     private function parseXmlNfo(string $content, string $type): array
     {
-        $xml = @simplexml_load_string($content);
+        $previous = libxml_use_internal_errors(true);
 
-        if (!$xml) {
+        try {
+            $xml = simplexml_load_string($content, SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOCDATA);
+            /** @var list<\LibXMLError> $diagnostics */
+            $diagnostics = libxml_get_errors();
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+
+        $this->lastXmlDiagnostics = $diagnostics;
+
+        if (!$xml instanceof SimpleXMLElement) {
+            $log = LoggerFactory::get(LogChannels::MEDIA);
+            foreach (array_slice($diagnostics, 0, 3) as $error) {
+                $log->warning('Local NFO XML parse failed, falling back to simple format', [
+                    'level' => $error->level,
+                    'code' => $error->code,
+                    'message' => trim($error->message),
+                ]);
+            }
+
             return $this->parseSimpleNfo($content);
         }
 
@@ -615,8 +735,14 @@ class LocalNfoProvider implements MetadataProviderInterface
      *
      * Simple format uses one ID per line with patterns like:
      * - tmdb: 12345
-     * - imdb: tt54321
+     * - imdb: tt0137523
      * - tvdb: 789
+     *
+     * Anchored by construction (finding metadata-010): the keyword must
+     * stand alone at a word boundary within a short non-digit gap of the
+     * number, and imdb ids must carry the canonical tt + 7-8 digit form.
+     * Prose such as "tmdb lookup failed in 2019", or a stray tt sequence
+     * inside a word, therefore mints nothing.
      *
      * @param string $content Raw NFO content
      * @return array<string, mixed> Metadata with external_ids and type
@@ -635,15 +761,19 @@ class LocalNfoProvider implements MetadataProviderInterface
                 continue;
             }
 
-            // Look for ID patterns
-            if (preg_match('/(tmdb|themoviedb)[^\d]*(\d+)/i', $line, $matches)) {
-                $result['external_ids']['tmdb'] = $matches[2];
+            // Look for anchored ID patterns (the gap limit admits the real
+            // shapes 'tmdb: 12345' and 'themoviedb.org/movie/550' but not
+            // narrative prose with numbers buried in it)
+            if (preg_match('/\b(?:themoviedb|tmdb)\b[^\d]{0,12}?(\d{1,10})\b/i', $line, $matches) === 1) {
+                $result['external_ids']['tmdb'] = $matches[1];
             }
-            if (preg_match('/(imdb|tt)(\d+)/i', $line, $matches)) {
-                $result['external_ids']['imdb'] = 'tt' . $matches[2];
+            // IMDb ids only in canonical tt-form: bare years glued to an
+            // in-word 'tt' substring are exactly the junk being excluded
+            if (preg_match('/\btt(\d{7,8})\b/', $line, $matches) === 1) {
+                $result['external_ids']['imdb'] = 'tt' . $matches[1];
             }
-            if (preg_match('/(tvdb|thetvdb)[^\d]*(\d+)/i', $line, $matches)) {
-                $result['external_ids']['tvdb'] = $matches[2];
+            if (preg_match('/\b(?:thetvdb|tvdb)\b[^\d]{0,12}?(\d{1,10})\b/i', $line, $matches) === 1) {
+                $result['external_ids']['tvdb'] = $matches[1];
                 $result['type'] = 'tvshow';
             }
         }

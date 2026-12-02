@@ -231,9 +231,12 @@ NFO;
 
     public function testParseSimpleNfoWithIdOnly(): void
     {
+        // Canonical 7-digit imdb form: the anchored fallback (metadata-010)
+        // admits tt + 7-8 digits only, so the old 5-digit 'tt54321' fixture
+        // is by design no longer minted — this carries a real-world shape.
         $nfoContent = <<<'NFO'
 tmdb: 12345
-imdb: tt54321
+imdb: tt5432178
 NFO;
 
         $nfoFile = $this->testDir . '/simple.nfo';
@@ -245,7 +248,7 @@ NFO;
         $externalIds = $result['external_ids'];
         $this->assertIsArray($externalIds);
         $this->assertEquals('12345', $externalIds['tmdb']);
-        $this->assertEquals('tt54321', $externalIds['imdb']);
+        $this->assertEquals('tt5432178', $externalIds['imdb']);
     }
 
     public function testFindLocalImagesInDirectory(): void
@@ -281,5 +284,141 @@ NFO;
         $metadata = $result['metadata'];
         $this->assertIsArray($metadata);
         $this->assertEquals('My TV Show', $metadata['name']);
+    }
+
+    public function testOversizedNfoIsRefusedWithHonestSkip(): void
+    {
+        // Real id-bearing header followed by padding past the size ceiling:
+        // the unbounded slurp-then-parse used to run the whole multi-MiB
+        // string through the parsers; the bounded reader must refuse the
+        // file outright and skip it honestly (empty metadata + warning log).
+        $nfoFile = $this->testDir . '/movie.nfo';
+        $head = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<movie>\n<title>Huge</title>\n<tmdbid>12345</tmdbid>\n";
+        file_put_contents($nfoFile, $head . str_repeat('x', LocalNfoProvider::MAX_NFO_BYTES + 1024));
+
+        $this->assertSame([], $this->provider->parseMovieNfo($nfoFile));
+
+        // The directory walk keeps its type label; only the metadata is skipped.
+        $dirResult = $this->provider->parseDirectory($this->testDir);
+        $this->assertSame('movie', $dirResult['type']);
+        $this->assertSame([], $dirResult['metadata']);
+    }
+
+    public function testLibxmlNetworkGuardsAreApplied(): void
+    {
+        // Source-posture pin: entity declarations inside an NFO can only be
+        // neutered at the loader. The exact call shape (network disabled,
+        // CDATA merged, class-pinned) is asserted so a future edit cannot
+        // silently drop the flags or restore the @-suppressed bare load.
+        $source = file_get_contents(__DIR__ . '/../../../../src/Media/Metadata/LocalNfoProvider.php');
+        $this->assertIsString($source);
+
+        $this->assertStringContainsString(
+            'simplexml_load_string($content, SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOCDATA)',
+            $source
+        );
+        $this->assertStringNotContainsString('@simplexml_load_string($content)', $source);
+    }
+
+    public function testExternalEntityDeclarationCannotMintContent(): void
+    {
+        // Deterministic local-file payload (network transports are blocked
+        // wholesale by LIBXML_NONET — a loopback target could not be told
+        // apart from a mere closed port on every CI box). An NFO must never
+        // get to inject file contents through entity expansion, whichever
+        // branch (XML extract or fallback) ends up handling it.
+        $secretFile = $this->testDir . '/secret.txt';
+        file_put_contents($secretFile, 'XXE-LEAKED');
+
+        $nfoFile = $this->testDir . '/xxe.nfo';
+        file_put_contents(
+            $nfoFile,
+            "<?xml version=\"1.0\"?>\n"
+            . '<!DOCTYPE movie [<!ENTITY xxe SYSTEM "file://' . $secretFile . '">]>' . "\n"
+            . "<movie><title>&xxe;</title><year>2019</year></movie>\n"
+        );
+
+        $result = $this->provider->getDetails($nfoFile);
+
+        $this->assertSame('movie', $result['type']);
+        // No external id may be minted from the entity doc, whichever branch
+        // handles it: the simple fallback yields [], while the existing XML
+        // passthrough yields empty-string values only (that shape is the
+        // pre-existing extractor contract and stays untouched by this step).
+        foreach ($result['external_ids'] ?? [] as $minted) {
+            $this->assertSame('', $minted);
+        }
+        $encoded = json_encode($result, JSON_THROW_ON_ERROR);
+        $this->assertStringNotContainsString('XXE-LEAKED', $encoded);
+    }
+
+    public function testMalformedXmlFallbackCapturesDiagnostics(): void
+    {
+        // TEST R-007 leg: the malformed-XML fallback branch must be
+        // observable. Unclosed tag => load fails, the simple parser takes
+        // over, and libxml's complaint surfaces via getLastXmlDiagnostics()
+        // instead of vanishing behind @-suppression.
+        $nfoFile = $this->testDir . '/broken.nfo';
+        file_put_contents(
+            $nfoFile,
+            "<?xml version=\"1.0\"?>\n<movie><title>Broken Movie</title>\n<trailing"
+        );
+
+        $result = $this->provider->getDetails($nfoFile);
+
+        $this->assertSame('movie', $result['type']);
+        $this->assertSame([], $result['external_ids']);
+
+        $diagnostics = $this->provider->getLastXmlDiagnostics();
+        $this->assertNotSame([], $diagnostics);
+        $error = $diagnostics[0];
+        $this->assertIsInt($error->level);
+        $this->assertIsString($error->message);
+        $this->assertNotSame('', trim($error->message));
+    }
+
+    public function testBogusSimpleIdFallbacksMintNothing(): void
+    {
+        // Finding metadata-010: the unanchored fallback turned narrative
+        // numbers into external ids — 'tmdb lookup failed in 2019' minted a
+        // tmdb id, and any 'tt' substring glued to digits minted an imdb id.
+        // The last two lines are word-boundary fakes: 'tt' mid-word followed
+        // by a full-length digit run — only a boundary anchor rejects them.
+        $nfoFile = $this->testDir . '/bogus.nfo';
+        file_put_contents($nfoFile, implode("\n", [
+            'Getty2019',
+            'tmdb lookup failed in 2019',
+            'Bottler2024tt2019x',
+            'imdb: tt12',
+            'Bottler2024tt2019000',
+            'tt123456789extra',
+        ]) . "\n");
+
+        $result = $this->provider->parseMovieNfo($nfoFile);
+
+        $this->assertSame([], $result['external_ids']);
+    }
+
+    public function testCanonicalSimpleIdShapesStillExtract(): void
+    {
+        // Both sides of the anchor: real-world keyword + short-gap + number
+        // shapes keep extracting (last-wins per line stays unchanged).
+        $nfoFile = $this->testDir . '/good.nfo';
+        file_put_contents(
+            $nfoFile,
+            "tmdb: 12345\n"
+            . 'themoviedb.org/movie/550' . "\n"
+            . "imdb: tt0137523\n"
+            . 'https://www.imdb.com/title/tt0137523/' . "\n"
+            . "tvdb: 78901\n"
+            . 'thetvdb.com/series/78901' . "\n"
+        );
+
+        $result = $this->provider->parseTvShowNfo($nfoFile);
+
+        $this->assertSame('tvshow', $result['type']);
+        $this->assertSame('550', $result['external_ids']['tmdb']);
+        $this->assertSame('tt0137523', $result['external_ids']['imdb']);
+        $this->assertSame('78901', $result['external_ids']['tvdb']);
     }
 }

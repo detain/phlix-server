@@ -17,7 +17,6 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\Controllers\BookController;
-use Phlix\Server\Http\Controllers\PhotoController;
 use Phlix\Server\Http\Controllers\TranscodeFileServer;
 use Phlix\Server\Http\ErrorPages;
 use Phlix\Media\Storage\ArtworkStorage;
@@ -31,6 +30,7 @@ use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestAuthenticator;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Server\Http\Response;
+use Phlix\Server\WebPortal\Controllers\SharedUiController;
 use Phlix\Server\WebPortal\WebPortalRouter;
 use Phlix\Stats\Metrics\MetricsCollector;
 use Psr\Container\ContainerInterface;
@@ -140,6 +140,41 @@ final class HttpHandler
      */
     private ?SecurityHeaders $securityDecorator = null;
 
+    /**
+     * Ceiling for {@see self::$gzipVariants}: a pathological fingerprint churn
+     * clears the whole map rather than growing it (phlix-server-http-005).
+     */
+    private const GZIP_MEMO_ENTRIES = 256;
+
+    /**
+     * Memoised static gzip variants keyed by (realpath, size, mtime)
+     * (phlix-server-http-005).
+     *
+     * The variant was re-read from disk and gzencode()d on EVERY negotiating
+     * request — pure repeated work for a file whose bytes are the fingerprint.
+     * Entries store null for a declination (failed read or no compression
+     * win) so a stable cold file is not re-probed either.
+     *
+     * An INSTANCE field, never a `static`: same shape as {@see self::$fastPaths}
+     * — one per worker, bounded by {@see self::GZIP_MEMO_ENTRIES}. Fingerprints
+     * rotate only on real rewrites (Vite content-hashes names; mtime+size catch
+     * everything else), so entries stay small and staleness is impossible by
+     * key construction.
+     *
+     * @var array<string, string|null>
+     */
+    private array $gzipVariants = [];
+
+    /**
+     * One per-worker SharedUiController (phlix-server-http-031).
+     *
+     * The controller is stateless with respect to the request — its only
+     * constructor input is the public root it merely holds — so rebuilding it
+     * per request was pure allocation churn on every `/app` hit. Same
+     * instance-field memo law as {@see self::$fastPaths}.
+     */
+    private ?SharedUiController $sharedUi = null;
+
     public function __construct(
         private readonly ContainerInterface $container,
         private readonly RequestAuthenticator $authenticator,
@@ -171,16 +206,19 @@ final class HttpHandler
         // assignment (in which case the 429 ships without an Origin echo).
         $request = null;
 
-        // [DEBUG] Log incoming request - request uid will be generated after Request creation
-        $requestUid = sprintf('%08x', mt_rand(0, 0xffffffff));
+        // phlix-server-http-009: the uid is assigned EXACTLY ONCE here and
+        // reused by every later log line (START, Request parsed, preflight,
+        // END) — previously a second, md5-based value overwrote it after the
+        // parse, so the START and END lines of one request carried different
+        // ids and the pair could not be correlated. 16 hex chars from a
+        // CSPRNG; content is opaque, only stability matters.
+        $requestUid = bin2hex(random_bytes(8));
         $httpLogger = LoggerFactory::get(LogChannels::HTTP);
         $httpLogger->debug("HttpHandler.__invoke START {$wr->method()} {$wr->path()} [uid={$requestUid}]");
 
         try {
             $request = Request::fromWorkerman($wr, $connection);
 
-            // Update uid with more entropy now that we have request context
-            $requestUid = substr(md5((string)($request->userId ?? '') . $wr->path() . (string)microtime(true)), 0, 16);
             $httpLogger->debug("HttpHandler.__invoke Request parsed [uid={$requestUid}] [userId={$request->userId}]");
 
             // CORS: answer a credentialed preflight for an allowlisted origin
@@ -191,6 +229,11 @@ final class HttpHandler
             $securityHeaders = $this->securityHeaders();
             $preflight = $cors->preflightResponse($request);
             if ($preflight !== null) {
+                // phlix-server-http-021: the 204 preflight is still a reply —
+                // it must carry the same SecurityHeaders decoration every
+                // other exit ships (X-Content-Type-Options et al.). Before
+                // this it was the one undecorated raw send left.
+                $preflight = $securityHeaders->decorate($preflight);
                 $responseStatus = $preflight->statusCode;
                 $httpLogger->debug("HttpHandler.__invoke CORS preflight [uid={$requestUid}]");
                 $connection->send($preflight->toWorkermanResponse());
@@ -238,11 +281,7 @@ final class HttpHandler
                     ]) ?: '{"error":"CSRF validation failed","code":"csrf.invalid_origin"}';
                     // minors M-SERVER-50: same decoration as every other exit;
                     // a cross-origin client must be able to READ this 403.
-                    $rejected = new WorkermanResponse(
-                        403,
-                        ['Content-Type' => 'application/json; charset=utf-8'],
-                        $body,
-                    );
+                    $rejected = $this->csrfRejectReply($body, $wr->method());
                     self::decorateRawReply($request, $rejected, $cors, $securityHeaders);
                     $connection->send($rejected);
                     return;
@@ -767,7 +806,7 @@ final class HttpHandler
         // headers, file), so a GET and a HEAD of the same request shape always
         // agree — the S113 parity law (a HEAD advertises exactly the
         // Content-Length its GET would ship) holds per negotiating client.
-        $gzipped = self::staticGzipVariant($real, $wr, $headers['Content-Type']);
+        $gzipped = $this->staticGzipVariant($real, $wr, $headers['Content-Type']);
         if ($gzipped !== null) {
             // The variant's entity-headers, set for BOTH verbs so the HEAD
             // describes exactly what the negotiating GET ships (the dispatch
@@ -1003,13 +1042,20 @@ final class HttpHandler
      * ONLY place a file-backed reply may be encoded, and it replaces the stream
      * with an explicit body + Content-Length instead of `withFile()`.
      *
-     * The decision reads only (method, request headers, file path/size/type), so
+     * The decision reads only (method, request headers, file fingerprint), so
      * it is deterministic per request shape: a HEAD and a GET from the same
      * client compute the same variant and the same length — the S113 parity law
      * the docblock of {@see self::headAware()} states for the dispatch arms
      * holds here too.
+     *
+     * phlix-server-http-005: the (path, size, mtime) fingerprint keys a
+     * per-worker memo ({@see self::$gzipVariants}), so a second call on an
+     * unchanged file neither re-reads nor re-encodes — it returns the stored
+     * variant (or the stored null declination) directly. A rewrite moves the
+     * fingerprint, missing the memo and recomputing; the decision itself is
+     * unchanged, so HEAD/GET parity is preserved.
      */
-    private static function staticGzipVariant(string $real, WorkermanRequest $wr, string $contentType): ?string
+    private function staticGzipVariant(string $real, WorkermanRequest $wr, string $contentType): ?string
     {
         // Only these two verbs have a variant-parity contract to keep honest;
         // anything else falls through to the pre-existing stream behaviour.
@@ -1028,17 +1074,57 @@ final class HttpHandler
         if ($size === false || $size < self::GZIP_MIN_BYTES || $size > self::GZIP_MAX_STATIC_BYTES) {
             return null;
         }
+
+        $mtime = filemtime($real);
+        if ($mtime !== false) {
+            $key = $real . '|' . $size . '|' . $mtime;
+            if (array_key_exists($key, $this->gzipVariants)) {
+                /** @var string|null $memo */
+                $memo = $this->gzipVariants[$key];
+
+                return $memo;
+            }
+        } else {
+            // No readable mtime: fall through to a one-shot compute, storing
+            // nothing (there is no fingerprint to key a later hit on).
+            $key = '';
+        }
+
         $raw = @file_get_contents($real);
         if ($raw === false) {
+            $this->rememberGzipVariant($key, null);
+
             return null;
         }
         $gzipped = gzencode($raw, 6);
         if ($gzipped === false || strlen($gzipped) >= strlen($raw)) {
             // Compression failed or did not help — the plain stream stays.
+            $this->rememberGzipVariant($key, null);
+
             return null;
         }
 
+        $this->rememberGzipVariant($key, $gzipped);
+
         return $gzipped;
+    }
+
+    /**
+     * Store one static-gzip memo entry, clearing the bounded map at the
+     * documented ceiling (phlix-server-http-005).
+     *
+     * An empty $key marks an un-fingerprintable (no-mtime) file, which is
+     * deliberately never memoised.
+     */
+    private function rememberGzipVariant(string $key, ?string $variant): void
+    {
+        if ($key === '') {
+            return;
+        }
+        if (!array_key_exists($key, $this->gzipVariants) && count($this->gzipVariants) >= self::GZIP_MEMO_ENTRIES) {
+            $this->gzipVariants = [];
+        }
+        $this->gzipVariants[$key] = $variant;
     }
 
     /**
@@ -1300,8 +1386,12 @@ final class HttpHandler
      */
     private function dispatchSharedUi(Request $request): Response
     {
-        $app = new \Phlix\Server\WebPortal\Controllers\SharedUiController($this->publicRoot);
-        return $app->shell($request, []);
+        // phlix-server-http-031: the controller is stateless (its constructor
+        // holds only the public root), so build it once per worker instead of
+        // per request — same instance memo the fast-paths field follows.
+        $this->sharedUi ??= new SharedUiController($this->publicRoot);
+
+        return $this->sharedUi->shell($request, []);
     }
 
     private function dispatchMusic(Request $request, string $path): Response
@@ -1340,11 +1430,13 @@ final class HttpHandler
 
     private function dispatchBooks(Request $request, string $path): Response
     {
-        if (preg_match('#^/books/(?P<id>[^/]+)/cover$#', $path, $m) === 1) {
-            /** @var BookController $api */
-            $api = $this->container->get(BookController::class);
-            return $api->getCover($request, ['id' => $m['id']]);
-        }
+        // phlix-server-http-001 (CRITICAL): the legacy `/books/{id}/cover` arm
+        // emitted raw controller bytes straight from the PAGE dispatcher — an
+        // anonymous GET that bypassed the auth/CSRF middleware chain gating
+        // the `/api/v1` spelling. The router already serves the gated API
+        // path, so the anonymous byte-dispatch arm is deleted (the plan-
+        // recorded default posture, not a mint-check): these paths now fall
+        // through to ErrorPages::notFound() below.
         if (preg_match('#^/books/(?P<id>[^/]+)/download$#', $path, $m) === 1) {
             /** @var BookController $api */
             $api = $this->container->get(BookController::class);
@@ -1384,16 +1476,11 @@ final class HttpHandler
 
     private function dispatchPhoto(Request $request, string $path): Response
     {
-        if (preg_match('#^/photo/photos/(?P<id>[^/]+)/thumbnail$#', $path, $m) === 1) {
-            /** @var PhotoController $api */
-            $api = $this->container->get(PhotoController::class);
-            return $api->getThumbnail($request, ['id' => $m['id']]);
-        }
-        if (preg_match('#^/photo/photos/(?P<id>[^/]+)/full$#', $path, $m) === 1) {
-            /** @var PhotoController $api */
-            $api = $this->container->get(PhotoController::class);
-            return $api->getFull($request, ['id' => $m['id']]);
-        }
+        // phlix-server-http-001 (CRITICAL): the `/photo/photos/{id}/thumbnail`
+        // and `/photo/photos/{id}/full` raw byte-dispatch arms bypassed the
+        // authed `/api/v1` spellings for anonymous GETs; deleted — the gated
+        // router paths are the only byte servers now. These paths fall
+        // through to the SPA redirects / ErrorPages::notFound() below.
         // D-SRV-10: Photo pages are now Vue SPA — redirect to /app/photo/*
         if ($path === '/photo/albums') {
             return $this->legacyRedirect($request, '/app/photo/albums');
@@ -1408,5 +1495,33 @@ final class HttpHandler
             return $this->legacyRedirect($request, '/app/photo/slideshow');
         }
         return ErrorPages::notFound();
+    }
+
+    /**
+     * Build the CSRF-gate rejection reply for the given verb (phlix-server-http-006).
+     *
+     * S113 head-awareness law: a HEAD reply — whatever its status — advertises
+     * the entity length its GET would ship and carries ZERO body bytes. The
+     * 403 exit was the one raw exit missing that arm (the 500 and the static
+     * HEADs obey it; this now mirrors the {@see self::__invoke()} 500 idiom
+     * with the BodylessResponse whose caller-supplied Content-Length stays
+     * authoritative).
+     *
+     * Reachability note, kept honest: with the shipped OriginPolicy the gate
+     * currently rejects only state-changing verbs plus the GET /auth/logout
+     * leg, so a HEAD 403 is defense-in-depth — the pin drives this builder
+     * directly rather than smuggling a fake request through the real
+     * authenticator (RequestAuthenticator is final).
+     */
+    private function csrfRejectReply(string $body, string $method): WorkermanResponse
+    {
+        $headers = ['Content-Type' => 'application/json; charset=utf-8'];
+        if ($method === 'HEAD') {
+            $headers['Content-Length'] = (string) strlen($body);
+
+            return new BodylessResponse(403, $headers);
+        }
+
+        return new WorkermanResponse(403, $headers, $body);
     }
 }

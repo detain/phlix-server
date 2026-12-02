@@ -6,12 +6,18 @@ namespace Phlix\Tests\Unit\Server\Workerman;
 
 use Phlix\Auth\AuthManager;
 use Phlix\Server\Core\Application;
+use Phlix\Server\Http\Middleware\CorsManager;
+use Phlix\Server\Http\Request as AppRequest;
 use Phlix\Server\Http\RequestAuthenticator;
+use Phlix\Server\WebPortal\Controllers\SharedUiController;
 use Phlix\Server\Workerman\HttpHandler;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use ReflectionNamedType;
 use ReflectionParameter;
+use Workerman\Connection\TcpConnection;
+use Workerman\Protocols\Http\Request as WorkermanRequest;
+use Workerman\Protocols\Http\Response as WorkermanResponse;
 
 /**
  * Regression guard for the daemon (start.php) HTTP worker wiring.
@@ -108,5 +114,100 @@ final class HttpHandlerWiringTest extends TestCase
         $type = $param->getType();
 
         return $type instanceof ReflectionNamedType ? $type->getName() : null;
+    }
+
+    /**
+     * phlix-server-http-021: the CORS preflight exit (204, answered before any
+     * dispatch) used to be the handler's one raw send without the
+     * SecurityHeaders decoration every other exit ships. With an allowlisted
+     * origin configured, an OPTIONS preflight now leaves through
+     * $securityHeaders->decorate() first — pinned end-to-end here: the sent
+     * 204 must carry X-Content-Type-Options. Red at parent (null header).
+     */
+    public function testTheCorsPreflightExitCarriesSecurityHeaders(): void
+    {
+        $previous = getenv(CorsManager::ENV_ALLOWED_ORIGINS);
+        putenv(CorsManager::ENV_ALLOWED_ORIGINS . '=https://tv.example.com');
+
+        try {
+            $sent = [];
+            $conn = $this->createMock(TcpConnection::class);
+            $conn->bytesRead = 0;
+            $conn->bytesWritten = 0;
+            $conn->method('send')->willReturnCallback(
+                static function (mixed $data) use (&$sent): bool {
+                    $sent[] = $data;
+
+                    return true;
+                }
+            );
+
+            $handler = new HttpHandler(
+                $this->createMock(ContainerInterface::class),
+                new RequestAuthenticator($this->createMock(AuthManager::class)),
+                '/var/www/phlix/public',
+                $this->createMock(Application::class)
+            );
+
+            $wr = new WorkermanRequest(
+                "OPTIONS /app HTTP/1.1\r\nHost: localhost\r\n"
+                . "Origin: https://tv.example.com\r\nAccess-Control-Request-Method: POST\r\n\r\n"
+            );
+            $handler->__invoke($conn, $wr);
+
+            self::assertCount(1, $sent, 'exactly the preflight reply may be sent');
+            self::assertInstanceOf(WorkermanResponse::class, $sent[0]);
+            self::assertSame(204, $sent[0]->getStatusCode());
+            self::assertSame(
+                'nosniff',
+                (string) $sent[0]->getHeader('X-Content-Type-Options'),
+                'the 204 preflight must ship the SecurityHeaders decoration'
+            );
+        } finally {
+            if ($previous === false) {
+                putenv(CorsManager::ENV_ALLOWED_ORIGINS);
+            } else {
+                putenv(CorsManager::ENV_ALLOWED_ORIGINS . '=' . $previous);
+            }
+        }
+    }
+
+    /**
+     * phlix-server-http-031: dispatchSharedUi() constructed a fresh
+     * SharedUiController per request; the controller is stateless (its
+     * constructor holds only the public root), so it is now built once per
+     * worker and memoised in the $sharedUi instance field — the same shape as
+     * the fast-paths memo. Red at parent: the property does not exist
+     * (ReflectionException).
+     */
+    public function testTheSharedUiControllerIsMemoisedPerHandler(): void
+    {
+        $handler = new HttpHandler(
+            $this->createMock(ContainerInterface::class),
+            new RequestAuthenticator($this->createMock(AuthManager::class)),
+            '/var/www/phlix/public',
+            $this->createMock(Application::class)
+        );
+
+        $dispatch = new \ReflectionMethod(HttpHandler::class, 'dispatch');
+        $memo = new \ReflectionProperty(HttpHandler::class, 'sharedUi');
+
+        $request = new AppRequest();
+        $request->path = '/app';
+        $request->query = [];
+        $dispatch->invoke($handler, $request);
+        $first = $memo->getValue($handler);
+        self::assertInstanceOf(SharedUiController::class, $first);
+
+        $again = new AppRequest();
+        $again->path = '/app';
+        $again->query = [];
+        $dispatch->invoke($handler, $again);
+        $second = $memo->getValue($handler);
+
+        // The nonexistent public root answers 503 from shell() without ever
+        // consulting the container — the memo identity below is what the
+        // finding pins: one controller per worker, reused across dispatches.
+        self::assertSame(spl_object_id($first), spl_object_id($second), 'second dispatch must reuse the memo');
     }
 }

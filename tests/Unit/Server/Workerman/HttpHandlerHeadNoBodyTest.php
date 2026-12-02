@@ -595,4 +595,54 @@ final class HttpHandlerHeadNoBodyTest extends TestCase
         self::assertStringContainsString(self::ERROR_500_HTML, $bodies['the 500 doc']);
         self::assertStringContainsString(self::PAGE_404_HTML, $bodies['the 404 page']);
     }
+
+    /**
+     * phlix-server-http-006: the CSRF reject seam must build the S113
+     * head-aware pair exactly like the 500 exit. RequestAuthenticator is final
+     * (no mock seam) and HEAD never trips OriginPolicy::stateChangingMethod, so
+     * the 403-on-HEAD branch is defence-in-depth — pinned directly at its
+     * single builder, csrfRejectReply(). End-to-end reachability for the
+     * state-changing verbs (403 + JSON body on POST/PUT/DELETE/PATCH) stays
+     * pinned by HttpHandlerFastPathDecorationTest's evil-Origin settings POST.
+     */
+    public function testTheCsrfRejectReplyIsHeadAware(): void
+    {
+        $body = '{"error":"CSRF validation failed","code":"csrf.invalid_origin"}';
+        $reply = (new \ReflectionMethod(HttpHandler::class, 'csrfRejectReply'))
+            ->invoke($this->makeHandler(), $body, 'HEAD');
+
+        self::assertInstanceOf(BodylessResponse::class, $reply);
+        $wire = $this->wireOfSent([$reply]);
+        [$head, $shipped] = $this->splitWireOnce($wire);
+
+        self::assertStringContainsString(' 403', $head);
+        self::assertSame('', $shipped, 'a HEAD reject must ship zero body bytes');
+        self::assertSame(
+            1,
+            substr_count($head, 'Content-Length:'),
+            'exactly one Content-Length on the head reject'
+        );
+        self::assertStringContainsString('Content-Length: ' . strlen($body) . "\r\n", $head);
+        self::assertStringNotContainsString('Content-Length: 0', $head);
+    }
+
+    public function testTheCsrfRejectReplyStillShipsTheJsonBodyForStateChangingMethods(): void
+    {
+        $body = '{"error":"CSRF validation failed","code":"csrf.invalid_origin"}';
+        $reply = (new \ReflectionMethod(HttpHandler::class, 'csrfRejectReply'))
+            ->invoke($this->makeHandler(), $body, 'POST');
+
+        self::assertSame(WorkermanResponse::class, get_class($reply), 'the GET/POST leg must NOT be bodyless');
+        [, $shipped] = $this->splitWireOnce($this->wireOfSent([$reply]));
+        self::assertSame($body, $shipped);
+    }
+
+    /** @return array{0:string,1:string} */
+    private function splitWireOnce(string $wire): array
+    {
+        $parts = explode("\r\n\r\n", $wire, 2);
+        self::assertArrayHasKey(1, $parts, 'the head was never terminated. Wire was: ' . $wire);
+
+        return [$parts[0], $parts[1]];
+    }
 }

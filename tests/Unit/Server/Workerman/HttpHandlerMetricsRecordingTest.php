@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Server\Workerman;
 
 use Phlix\Auth\AuthManager;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\RequestAuthenticator;
 use Phlix\Server\Workerman\HttpHandler;
@@ -201,5 +202,74 @@ final class HttpHandlerMetricsRecordingTest extends TestCase
         $this->invokeRecord($handler, $this->makeConnection(), $this->makeRequest('GET', '/x'), 200);
 
         $this->expectNotToPerformAssertions();
+    }
+
+    /**
+     * Point the LoggerFactory at a temp stream file (HlsControllerTest's
+     * captureHttpLog idiom) so the __invoke debug lines become assertable.
+     */
+    private function captureHttpLog(): string
+    {
+        $logDir = sys_get_temp_dir() . '/phlix-http009-log-' . uniqid('', true);
+        mkdir($logDir, 0775, true);
+        $logFile = $logDir . '/http.log';
+        file_put_contents(
+            $logDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($logFile, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n"
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($logDir . '/logger.php');
+
+        return $logFile;
+    }
+
+    public function testStartRequestParsedAndEndLogLinesShareOneUid(): void
+    {
+        // phlix-server-http-009: the uid was minted twice — START logged an
+        // 8-hex mt_rand value, then a md5-derived 16-hex value OVERWROTE it
+        // before the parse, so END never matched START and the pair could not
+        // be correlated in the log. The uid is now assigned exactly once (16
+        // hex chars from a CSPRNG) and every line shares it. Red at parent:
+        // the START line carries an 8-hex id that fails the {16} pattern.
+        $logFile = $this->captureHttpLog();
+
+        try {
+            $handler = $this->makeHandler(null);
+            $handler->__invoke($this->makeConnection(), $this->makeRequest('GET', '/uid-census-42'));
+
+            $log = (string) file_get_contents($logFile);
+        } finally {
+            LoggerFactory::reset();
+            @unlink($logFile);
+            @rmdir(dirname($logFile));
+        }
+
+        self::assertSame(
+            1,
+            preg_match_all('/__invoke START GET \/uid-census-42 \[uid=([0-9a-f]{16})\]/', $log, $start),
+            'START line with a 16-hex uid expected. Log head: ' . substr($log, 0, 400)
+        );
+        self::assertSame(
+            1,
+            preg_match_all('/__invoke Request parsed \[uid=([0-9a-f]{16})\]/', $log, $parsed),
+            'Request parsed line with a 16-hex uid expected. Log head: ' . substr($log, 0, 400)
+        );
+        self::assertSame(
+            1,
+            preg_match_all('/__invoke END GET \/uid-census-42 \[uid=([0-9a-f]{16})\]/', $log, $end),
+            'END line with a 16-hex uid expected. Log head: ' . substr($log, 0, 400)
+        );
+
+        self::assertSame($start[1][0], $parsed[1][0], 'the parsed line must reuse the START uid');
+        self::assertSame($start[1][0], $end[1][0], 'END must correlate back to START by uid');
     }
 }

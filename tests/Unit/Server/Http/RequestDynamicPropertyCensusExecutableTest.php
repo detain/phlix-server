@@ -1593,7 +1593,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // S-server-http-18 (2026-12-02) +1 2252->2253: TranscodeManagerCappedProfileMemoTest.php
     // (new conviction test for the job-row memo). Reads/writes legs rotated from the
     // same measured run; attribution lives on those entries.
-    private const EXPECTED_PHP_FILES = 2253;
+    // S-server-http-01 (2026-12-05) +1 2253->2254: HttpHandlerAnonPageDispatchPinTest.php
+    // (the http-001 anonymous-404 pins). Rebase renumber: this step landed atop the
+    // sibling http-18 leg; the rebased tree measured this from red (2254), not
+    // predicted; the reads/writes legs rotated in this same commit from the same
+    // measured run.
+    private const EXPECTED_PHP_FILES = 2254;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1779,7 +1784,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // twice more — the array_key_exists probe inside the candidate loop and the
     // keyed-dig return — while the legacy insertion-ordered scan read stays verbatim.
     // Whole delta is this step's own; posture legs passed unmodified.
-    private const EXPECTED_DECLARED_READS = 527;
+    // S-server-http-01 (2026-12-05) −1 527->526: measured from the phpunit red
+    // on the rebased tree (526), not predicted
+    // (sibling http-18 leg landed first; rebase renumber). The http-009 uid fix deleted the md5 re-assignment
+    // line in HttpHandler::__invoke — that line's `$request->userId` was one
+    // declared-member READ and it read provable-null there (authenticate() runs
+    // after it), so removing it drops the denominator by one; the surviving
+    // single uid source reads no Request member. The files leg moved with this
+    // commit (+1 new pin file, see census 1); the WRITES leg moved with it too
+    // (+6, see that staircase); the undeclared/dynamic posture legs passed
+    // unmodified in the confirming run.
+    private const EXPECTED_DECLARED_READS = 526;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2205,7 +2220,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (1407), not predicted. RequestTest's new dig-equivalence property seeds
     // $request->headers directly (a declared member), the same fixture-seed idiom
     // this staircase has carried since its first re-pin. Posture zeros untouched.
-    private const EXPECTED_DECLARED_WRITES = 1407;
+    // S-server-http-01 (2026-12-05) +6 1407->1413: measured from the phpunit red
+    // on the rebased tree (1413), not predicted. All six are new test-file seeds on declared members,
+    // the S427 license intact: HttpHandlerAnonPageDispatchPinTest's dispatchPath
+    // helper (path/query) and HttpHandlerWiringTest's two sharedUi-memo dispatch
+    // requests (path/query ×2). The src change itself writes no Request root.
+    // The undeclared/dynamic posture legs passed unmodified in the confirming run.
+    private const EXPECTED_DECLARED_WRITES = 1413;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

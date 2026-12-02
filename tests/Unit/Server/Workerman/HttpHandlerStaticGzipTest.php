@@ -250,6 +250,108 @@ final class HttpHandlerStaticGzipTest extends TestCase
         );
     }
 
+    /**
+     * phlix-server-http-005: negotiate a gzip variant of the big asset
+     * THROUGH THE GIVEN handler instance, so the per-worker memo is observable
+     * across calls (the plain serveStatic helper builds a fresh handler per
+     * call and could never see a second request hit the same memo).
+     */
+    private function negotiateWith(HttpHandler $handler, string $method): WorkermanResponse
+    {
+        $head = $method . ' ' . self::BIG_JS_PATH . " HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n";
+        $wr = new WorkermanRequest($head . "\r\n");
+
+        $m = new ReflectionMethod(HttpHandler::class, 'serveStatic');
+        /** @var ?WorkermanResponse $result */
+        $result = $m->invoke($handler, $wr);
+        self::assertInstanceOf(WorkermanResponse::class, $result);
+
+        return $result;
+    }
+
+    public function testTheGzipVariantIsMemoisedPerFileFingerprint(): void
+    {
+        $handler = $this->makeHandler();
+        $first = $this->wireBytes($this->negotiateWith($handler, 'GET'));
+
+        $file = $this->publicRoot . self::BIG_JS_PATH;
+        $mtime = filemtime($file);
+        self::assertIsInt($mtime);
+
+        // Equal-length byte swap: the (path,size,mtime) fingerprint survives,
+        // but a re-read would gzip DIFFERENT bytes into the reply.
+        $alt = str_replace('gzip-variant', 'gzip-VARIANT', $this->bigJsBody);
+        self::assertNotSame($this->bigJsBody, $alt, 'premise: the bodies differ');
+        self::assertSame(strlen($this->bigJsBody), strlen($alt), 'premise: same length');
+        self::assertNotSame(
+            gzencode($alt, 6),
+            gzencode($this->bigJsBody, 6),
+            'premise: a re-read would change the wire'
+        );
+
+        file_put_contents($file, $alt);
+        touch($file, $mtime);
+
+        $second = $this->wireBytes($this->negotiateWith($handler, 'GET'));
+
+        self::assertSame($first, $second, 'same fingerprint must serve the memo, not re-read the file');
+    }
+
+    public function testTheGzipMemoInvalidatesWhenTheFileSizeMoves(): void
+    {
+        $handler = $this->makeHandler();
+        $first = $this->wireBytes($this->negotiateWith($handler, 'GET'));
+
+        $file = $this->publicRoot . self::BIG_JS_PATH;
+        $grown = $this->bigJsBody . str_repeat('x', 512);
+        file_put_contents($file, $grown);
+
+        $resp = $this->negotiateWith($handler, 'GET');
+        [, $body] = self::splitWire($this->wireBytes($resp));
+
+        self::assertNotSame($first, $this->wireBytes($resp), 'a changed size must not hit the stale memo');
+        self::assertSame($grown, gzdecode($body), 'the recomputed variant carries the new bytes');
+    }
+
+    public function testTheGzipMemoInvalidatesWhenTheMtimeMovesAtEqualSize(): void
+    {
+        $handler = $this->makeHandler();
+        $first = $this->wireBytes($this->negotiateWith($handler, 'GET'));
+
+        $file = $this->publicRoot . self::BIG_JS_PATH;
+        $mtime = filemtime($file);
+        self::assertIsInt($mtime);
+
+        $alt = str_replace('gzip-variant', 'gzip-VARIANT', $this->bigJsBody);
+        file_put_contents($file, $alt);
+        touch($file, $mtime + 37);
+
+        $resp = $this->negotiateWith($handler, 'GET');
+        [, $body] = self::splitWire($this->wireBytes($resp));
+
+        self::assertNotSame($first, $this->wireBytes($resp), 'a moved mtime must not hit the stale memo');
+        self::assertSame($alt, gzdecode($body), 'the recomputed variant carries the swapped bytes');
+    }
+
+    public function testTheGzipMemoKeepsHeadGetLengthParity(): void
+    {
+        $handler = $this->makeHandler();
+        $getWire = $this->wireBytes($this->negotiateWith($handler, 'GET'));
+        [$getHead, $getBody] = self::splitWire($getWire);
+
+        $headWire = $this->wireBytes($this->negotiateWith($handler, 'HEAD'));
+        [$headHead, $headBody] = self::splitWire($headWire);
+
+        // S113 parity invariant the memo must not break: the HEAD advertises
+        // the exact negotiated length and ships nothing.
+        self::assertSame('', $headBody);
+        self::assertSame(
+            self::headerValue($getHead, 'Content-Length'),
+            self::headerValue($headHead, 'Content-Length'),
+            'memo-served HEAD must carry the same Content-Length as the GET'
+        );
+    }
+
     /** @param string $head an encoded head block (no trailing CRLFCRLF) */
     private static function headerValue(string $head, string $name): ?string
     {

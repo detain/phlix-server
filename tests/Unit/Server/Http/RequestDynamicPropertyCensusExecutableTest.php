@@ -1551,7 +1551,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   c7c66183 (S-http-13, added files without rotation); drift then
     //   accumulated across ~13 sibling file-adds under the fleet-disclosed
     //   posture. Reads leg holds at 517 (re-verified green in the same run).
-    private const EXPECTED_PHP_FILES = 2235;
+    // S-server-auth-04 convergent seat (2026-12-02) +5 2235->2240: measured from
+    // my own phpunit red (2240) in a CLEAN /tmp clone at the landing tip
+    // a4a2ba83, not predicted. Split: +3 files already lived at a4a2ba83^
+    // (09fcca75 measured 2238 — sibling test-file joins landed unrotated between
+    // the last rotation and the auth-04 chain, the same red-by-design drift class
+    // the devices-10 entry documents); a4a2ba83 itself joins exactly +2
+    // (MintSeamStatusLawTest.php, tests/Unit/Server/Http/Controllers/
+    // AccountInactiveHttpBoundaryTest.php — git show --name-status). b10055b5
+    // (once-045) moves no PHP path, so this commit's value is measured at the
+    // final tip too. Reads leg 517 and both posture zeros re-verified untouched.
+    private const EXPECTED_PHP_FILES = 2240;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2115,7 +2125,15 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   03b875a4 1321->1318 rotation it replaces was false-to-disk, correction under the files-leg
     //   staircase entry above). Measured from the phpunit red (1375), not predicted; reads leg and
     //   both posture zeros re-verified untouched in the same run.
-    private const EXPECTED_DECLARED_WRITES = 1375;
+    // S-server-auth-04 convergent seat (2026-12-02) +10 1375->1385: measured from
+    // my own phpunit red (1385) in a CLEAN /tmp clone at the landing tip, not
+    // predicted. Split: +8 already lived at a4a2ba83^ (09fcca75 measured 1383 —
+    // foreign Request-root seeds landed unrotated, same drift class as the files
+    // leg entry above); a4a2ba83 (auth-04) adds the remaining +2, its boundary
+    // tests seeding $request writes on Request roots. b10055b5 (once-045) moves no
+    // PHP path. Files leg rotated 2235->2240 in this same commit; reads leg 517
+    // and both posture zeros re-verified untouched in the confirming run.
+    private const EXPECTED_DECLARED_WRITES = 1385;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

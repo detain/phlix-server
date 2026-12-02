@@ -733,9 +733,14 @@ class MetadataHttpClient
         if ($error !== null) {
             // Keep the async path's failure reason as informative as the cURL
             // path's — the error callback contract already receives a
-            // Throwable; until now it was dropped on the floor.
+            // Throwable; until now it was dropped on the floor. The errno
+            // stays null deliberately: this leg has no cURL handle, so the
+            // curl_errno() domain does not apply, and Throwable::getCode()
+            // lives in a foreign space (0 decodes as CURLE_OK, socket errnos
+            // masquerade as curl codes). The redacted reason carries the
+            // diagnosis.
             $this->lastTransportDiagnostic = [
-                'errno' => is_int($error->getCode()) ? $error->getCode() : null,
+                'errno' => null,
                 'error' => self::redactUrl($error->getMessage()),
             ];
             return null;

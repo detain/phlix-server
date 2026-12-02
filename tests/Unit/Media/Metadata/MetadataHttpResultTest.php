@@ -10,7 +10,10 @@ use Phlix\Media\Metadata\MetadataFailureKind;
 use Phlix\Media\Metadata\MetadataHttpClient;
 use Phlix\Media\Metadata\MetadataHttpResult;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Phlix\Tests\Support\Coroutine\RunsInCoroutine;
 use ReflectionMethod;
+use ReflectionProperty;
+use Workerman\Http\Client;
 
 /**
  * Covers the classification that separates "no results" from "bad API key",
@@ -25,6 +28,8 @@ use ReflectionMethod;
  */
 class MetadataHttpResultTest extends TestCase
 {
+    use RunsInCoroutine;
+
     protected function setUp(): void
     {
         // The end-to-end transport test drives the real client, which logs
@@ -315,5 +320,158 @@ class MetadataHttpResultTest extends TestCase
         );
 
         $this->assertSame(1, $client->health()->snapshot()['127.0.0.1']['failures']);
+    }
+
+    /**
+     * Error-callback payloads for the async transport leg. The codes are the
+     * point: 111 is a socket errno, 0 decodes as CURLE_OK on a genuine
+     * failure, -1 lives outside curl's space entirely — every one of them
+     * would have been stamped into curl_errno by the old getCode() leg, and
+     * the third message also re-proves credential redaction rides it.
+     *
+     * @return array<string, array{0: string, 1: int, 2: string}>
+     */
+    public static function providerAsyncErrorLegThrows(): array
+    {
+        return [
+            'socket errno masquerading as curl code' => [
+                'Connection refused to 127.0.0.1:1',
+                111,
+                'Connection refused to 127.0.0.1:1',
+            ],
+            'code 0 decodes as CURLE_OK on a failure' => [
+                'Name lookup failed',
+                0,
+                'Name lookup failed',
+            ],
+            'credential smuggling is still redacted' => [
+                'Dial failed ?api_key=SECRETVALUE',
+                -1,
+                'Dial failed ?api_key=REDACTED',
+            ],
+        ];
+    }
+
+    /**
+     * Seed the lazily built workerman client seam so requestAsync talks to a
+     * fake whose callbacks fire deterministically (fork-test idiom).
+     */
+    private function injectAsyncClient(MetadataHttpClient $client, Client $fake): void
+    {
+        $property = new ReflectionProperty(MetadataHttpClient::class, 'asyncClient');
+        $property->setValue($client, $fake);
+    }
+
+    /**
+     * Read the private transport diagnostic recorded by the async leg.
+     *
+     * @return array{errno: int|null, error: string|null}
+     */
+    private function transportDiagnostic(MetadataHttpClient $client): array
+    {
+        $property = new ReflectionProperty(MetadataHttpClient::class, 'lastTransportDiagnostic');
+        /** @var array{errno: int|null, error: string|null}|null $diagnostic */
+        $diagnostic = $property->getValue($client);
+
+        if (!is_array($diagnostic)) {
+            $this->fail('the async transport leg must record a diagnostic');
+        }
+
+        return $diagnostic;
+    }
+
+    /**
+     * The async error callback must leave curl_errno in its own domain: this
+     * leg has no cURL handle, so the field stays null (absent from the log
+     * context) while the redacted reason carries the diagnosis.
+     */
+    #[DataProvider('providerAsyncErrorLegThrows')]
+    public function testAsyncErrorCallbackLegKeepsCurlErrnoDomainEmpty(
+        string $message,
+        int $code,
+        string $redacted
+    ): void {
+        if (!extension_loaded('swoole')) {
+            $this->markTestSkipped('ext-swoole is required to execute the async transport branch.');
+        }
+
+        $fake = $this->createMock(Client::class);
+        $fake->expects($this->once())
+            ->method('request')
+            ->willReturnCallback(
+                static function (string $url, array $options) use ($message, $code): void {
+                    unset($url);
+                    ($options['error'])(new \RuntimeException($message, $code));
+                }
+            );
+
+        $client = new MetadataHttpClient('http://metadata.test', 'k', 1);
+        $this->injectAsyncClient($client, $fake);
+
+        $requestAsync = new ReflectionMethod(MetadataHttpClient::class, 'requestAsync');
+        $url = 'http://metadata.test/search/movie';
+        $headers = ['Accept' => 'application/json'];
+        $response = $this->runInCoroutine(
+            fn (): mixed => $requestAsync->invoke($client, $url, $headers)
+        );
+
+        $this->assertNull($response, 'a failed async request resolves to no response');
+
+        $diagnostic = $this->transportDiagnostic($client);
+        $this->assertNull(
+            $diagnostic['errno'],
+            'the async leg has no cURL handle — Throwable::getCode() must not masquerade as curl_errno'
+        );
+        $this->assertSame($redacted, $diagnostic['error']);
+
+        $context = MetadataHttpResult::fromTransportError($diagnostic['errno'], $diagnostic['error'])->logContext();
+        $this->assertArrayNotHasKey('curl_errno', $context, 'no cURL handle means no curl_errno in the log context');
+        $this->assertSame($redacted, $context['curl_error'] ?? null);
+    }
+
+    /**
+     * The timeout leg reports the honest "no async response" reason and
+     * fabricates no curl_errno either — cURL never owned that failure.
+     * (1s wall: the channel pop really waits the client timeout.)
+     */
+    public function testAsyncTimeoutLegReportsNoResponseWithoutFabricatingCurlErrno(): void
+    {
+        if (!extension_loaded('swoole')) {
+            $this->markTestSkipped('ext-swoole is required to execute the async transport branch.');
+        }
+
+        $fake = $this->createMock(Client::class);
+        $fake->expects($this->once())
+            ->method('request')
+            ->willReturnCallback(
+                static function (string $url, array $options): void {
+                    // Fire neither callback: the channel stays empty until the pop times out.
+                    unset($url, $options);
+                }
+            );
+
+        $client = new MetadataHttpClient('http://metadata.test', 'k', 1);
+        $this->injectAsyncClient($client, $fake);
+
+        $requestAsync = new ReflectionMethod(MetadataHttpClient::class, 'requestAsync');
+        $url = 'http://metadata.test/search/movie';
+        $headers = ['Accept' => 'application/json'];
+        $response = $this->runInCoroutine(
+            fn (): mixed => $requestAsync->invoke($client, $url, $headers)
+        );
+
+        $this->assertNull($response);
+
+        $diagnostic = $this->transportDiagnostic($client);
+        $this->assertNull($diagnostic['errno']);
+        $this->assertSame('no async response within 1s', $diagnostic['error']);
+
+        $context = MetadataHttpResult::fromTransportError($diagnostic['errno'], $diagnostic['error'])->logContext();
+        $this->assertArrayNotHasKey('curl_errno', $context);
+        $this->assertSame(
+            'no async response within 1s',
+            $context['curl_error'] ?? null,
+            'the timeout reason must reach the log context'
+        );
     }
 }

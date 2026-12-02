@@ -40,10 +40,13 @@ namespace Phlix\Media\Metadata\Writer;
  * never on the scan path or an HTTP worker. The difference since metadata-012
  * is that blocking is now BOUNDED whenever the caller passes a deadline.
  *
- * A command that daemonizes its own children outside the timeout group while
- * still holding the pipes can extend the wait past a child that exited;
- * production commands (ffmpeg remux) never do, and a deadline bounds even
- * that shape.
+ * A command that daemonizes its own children (e.g. via `setsid`) escapes the
+ * timeout group's kill and can keep the pipe write-ends open after the
+ * supervised command itself is gone; such an escaped daemon SURVIVES. What a
+ * deadline still guarantees is that the WAIT is bounded: the drain gives up at
+ * deadline + kill grace + {@see self::DRAIN_STOP_MARGIN_SECONDS} and classifies
+ * what it collected, so even that shape cannot wedge the fork indefinitely.
+ * Production commands (ffmpeg remux) never do it.
  *
  * @since S89
  */
@@ -54,6 +57,13 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
 
     /** Grace window `timeout` grants between group SIGTERM and group SIGKILL. */
     public const KILL_GRACE_SECONDS = 5;
+
+    /**
+     * Slack past deadline + kill grace after which the pipe drain stops waiting
+     * for EOF: a child that daemonized outside the timeout group survives the
+     * kill, and the drain must not inherit an unbounded wait from it.
+     */
+    public const DRAIN_STOP_MARGIN_SECONDS = 2.0;
 
     /** coreutils `timeout` status when the command was terminated at its deadline. */
     private const EXIT_TIMEDOUT = 124;
@@ -104,7 +114,15 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
         stream_set_blocking($pipes[1], false);
         stream_set_blocking($pipes[2], false);
 
-        [$stdout, $stderr] = $this->drainCapped($pipes[1], $pipes[2]);
+        // With a deadline armed, the wait is bounded even against a child that
+        // daemonized outside the timeout group and kept the write-ends open:
+        // past the grace window the group is dead, so a still-open pipe can
+        // only be held by an escaped survivor — abandon the drain, never it.
+        $stopAt = $deadlineSeconds > 0
+            ? $startedAt + $deadlineSeconds + self::KILL_GRACE_SECONDS + self::DRAIN_STOP_MARGIN_SECONDS
+            : 0.0;
+
+        [$stdout, $stderr] = $this->drainCapped($pipes[1], $pipes[2], $stopAt);
         $exitCode = proc_close($process);
         $elapsed = microtime(true) - $startedAt;
 
@@ -121,21 +139,50 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
      * per-channel cap are consumed and discarded so a loud command finishes
      * instead of stalling on a full pipe buffer.
      *
+     * When a deadline was armed, `$stopAt` is the wall-clock instant past
+     * which the drain abandons waiting for EOF — the only shape that can keep
+     * EOF from arriving after the group kill is an escaped daemon holding the
+     * write-ends, and waiting it forever is exactly the wedge the deadline
+     * exists to prevent. `$stopAt = 0.0` means "no deadline, drain to EOF"
+     * (the documented no-deadline shape).
+     *
      * @param resource $stdoutPipe
      * @param resource $stderrPipe
      *
      * @return array{0: string, 1: string}
      */
-    private function drainCapped($stdoutPipe, $stderrPipe): array
+    private function drainCapped($stdoutPipe, $stderrPipe, float $stopAt = 0.0): array
     {
         $stdout = '';
         $stderr = '';
         $readers = [$stdoutPipe, $stderrPipe];
 
         while ($readers !== []) {
+            if ($stopAt > 0.0 && microtime(true) >= $stopAt) {
+                // EOF never arrived because an escaped daemon (outside the
+                // timeout group) still holds the write-ends; the supervised
+                // command's own fate is already sealed. Stop waiting, close
+                // our ends, and let the caller classify what was collected.
+                foreach ($readers as $reader) {
+                    fclose($reader);
+                }
+
+                break;
+            }
+
             $ready = $readers;
             $writing = $except = null;
-            if (@stream_select($ready, $writing, $except, 5) === false) {
+            $selectSeconds = 5;
+            $selectMicros = 0;
+            if ($stopAt > 0.0) {
+                $remaining = $stopAt - microtime(true);
+                if ($remaining < $selectSeconds) {
+                    $selectSeconds = max(0, (int) floor($remaining));
+                    $selectMicros = (int) ((min($remaining, $selectSeconds + 1.0) - $selectSeconds) * 1000000);
+                }
+            }
+
+            if (@stream_select($ready, $writing, $except, $selectSeconds, $selectMicros) === false) {
                 break;
             }
 

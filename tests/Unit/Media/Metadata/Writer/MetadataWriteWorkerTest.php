@@ -297,6 +297,46 @@ final class MetadataWriteWorkerTest extends TestCase
         $this->assertSame(1, $worker->tick());
         $this->assertSame(0, $worker->tick(), 'Empty queue: the tick reports zero drained jobs.');
     }
+
+    public function test_the_tick_barrier_swallows_a_store_failure_raised_outside_the_job_belt(): void
+    {
+        // Review I-1: runOnce()'s dequeue leg sits OUTSIDE the per-job belt,
+        // so a throwing store escapes runOnce entirely — only the tick()
+        // barrier stands between that throw and the dead-timer wedge the
+        // finding describes. The job-level pins above do NOT cover this path
+        // (their throws are caught inside processOneJob). Mutation M3 (tick
+        // body = bare runOnce()) must redden THIS test by name.
+        $this->queueDir = sys_get_temp_dir() . '/phlix_s87_wkq_' . uniqid('', true);
+        $store = new FailingQueueStore($this->queueDir);
+        $registry = new MetadataWriterRegistry();
+        $writer = new ReliableMovieWriter();
+        $registry->register($writer);
+        $logger = new CollectingLogger();
+        $repo = $this->makeRepo(['item-1' => $this->movieRow()]);
+        $worker = new MetadataWriteWorker($store, $registry, $repo, $logger);
+        $store->enqueue(new MetadataWriteJob('item-1', 'lib-1'));
+
+        $store->throwOnDequeue = true;
+        $processed = $worker->tick();
+
+        $this->assertSame(0, $processed, 'The escaped store failure must not reach the Timer callback.');
+        $this->assertSame(1, $store->queueSize(), 'The override throws before claiming — the job file survives.');
+        $this->assertSame([], $writer->calls, 'A store failure is not a writer failure.');
+        $error = $logger->recordAt('error');
+        $this->assertNotNull($error, 'The barrier must log the swallowed throw at error level.');
+        $this->assertSame('MetadataWriteWorker: tick failed; next tick will retry', $error['message']);
+        $this->assertSame(
+            'RuntimeException',
+            $error['context']['error_class'] ?? null,
+            'The barrier context carries the escaped class.'
+        );
+
+        // The timer lives to tick again: store restored, the still-queued job drains.
+        $store->throwOnDequeue = false;
+        $this->assertSame(1, $worker->tick(), 'The following tick recovers and drains the untouched job.');
+        $this->assertCount(1, $writer->calls);
+        $this->assertSame(0, $store->queueSize());
+    }
 }
 
 /**
@@ -377,5 +417,25 @@ final class CollectingLogger extends AbstractLogger
         }
 
         return null;
+    }
+}
+
+/**
+ * Store double for the tick-barrier pin (review I-1): dequeue() raises while
+ * armed — the one job-independent failure path runOnce() does not belt. The
+ * override throws BEFORE parent::dequeue(), so the queued job file is never
+ * claimed and the recovery tick genuinely finds it back on disk.
+ */
+final class FailingQueueStore extends MetadataWriteJobStore
+{
+    public bool $throwOnDequeue = false;
+
+    public function dequeue(): ?MetadataWriteJob
+    {
+        if ($this->throwOnDequeue) {
+            throw new RuntimeException('simulated store outage at dequeue');
+        }
+
+        return parent::dequeue();
     }
 }

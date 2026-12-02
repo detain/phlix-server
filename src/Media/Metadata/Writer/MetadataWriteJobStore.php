@@ -38,7 +38,10 @@ use Phlix\Media\Support\JsonJobStore;
  *
  * @since S87
  */
-final class MetadataWriteJobStore extends JsonJobStore
+// Not final: the tick-barrier pin (S-server-metadata-29 review I-1) needs a
+// store double whose dequeue() raises — the one failure path runOnce()'s
+// per-job belt does NOT cover. No production subclass is sanctioned.
+class MetadataWriteJobStore extends JsonJobStore
 {
     /**
      * @param string|null $queueDir Optional custom queue directory

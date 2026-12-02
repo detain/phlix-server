@@ -109,11 +109,26 @@ final class ExternalCommandRunnerTest extends TestCase
         // same command line — the wedge shape the finding describes. The
         // backgrounded sleep must be dead too when run() returns. (cmdline
         // probe instead of a liveness kill: a recycled PID must not flake it.)
+        //
+        // Review I-2: the wall clock is pinned FIRST, because the survivor
+        // probe is only meaningful while it runs inside the bounded wait —
+        // `timeout --foreground` (mutant M2) kills just the direct child, the
+        // orphan holds the pipe write-ends, and an EOF-driven drain would
+        // return ~41 s later having "proven" a kill that never happened.
         $marker = sys_get_temp_dir() . '/phlix_pgid_probe_' . bin2hex(random_bytes(6)) . '.pid';
         $command = "/bin/sh -c 'sleep 41 & echo $! > " . escapeshellarg($marker) . "; sleep 41'";
 
+        $start = microtime(true);
         $result = $this->runner->run($command, 1.0);
+        $elapsed = microtime(true) - $start;
 
+        $bound = 1.0 + ExecExternalCommandRunner::KILL_GRACE_SECONDS
+            + ExecExternalCommandRunner::DRAIN_STOP_MARGIN_SECONDS + 2.0;
+        $this->assertLessThan(
+            $bound,
+            $elapsed,
+            'The group kill must free the pipes inside the bounded wait, not the orphans lifetime.'
+        );
         $this->assertSame(124, $result['exitCode']);
         $bgPid = (int) trim((string) @file_get_contents($marker));
         @unlink($marker);
@@ -123,6 +138,33 @@ final class ExternalCommandRunnerTest extends TestCase
             (string) @file_get_contents('/proc/' . $bgPid . '/cmdline'),
             'The group kill must have destroyed the backgrounded grandchild.'
         );
+    }
+
+    public function test_an_escaped_daemon_holding_the_pipes_never_extends_the_deadline_wait(): void
+    {
+        // Review I-3 (drain-stop law): a command can daemonize OUTSIDE the
+        // timeout group (`setsid`) and keep the inherited write-ends open
+        // after the supervised command itself exits clean. That escaped daemon
+        // survives the group kill BY DESIGN — what a deadline must still
+        // guarantee is that the WAIT is bounded: the drain abandons at
+        // deadline + kill grace + drain margin instead of inheriting the
+        // survivor's lifetime. Removing the drain stop must redden THIS test
+        // by name (the call would return only after the 20 s daemon sleeps).
+        $command = "/bin/sh -c 'setsid sleep 20 & exit 0'";
+
+        $start = microtime(true);
+        $result = $this->runner->run($command, 1.0);
+        $elapsed = microtime(true) - $start;
+
+        $bound = 1.0 + ExecExternalCommandRunner::KILL_GRACE_SECONDS
+            + ExecExternalCommandRunner::DRAIN_STOP_MARGIN_SECONDS + 2.0;
+        $this->assertLessThan(
+            $bound,
+            $elapsed,
+            'An escaped daemon may outlive the deadline, but it must never extend the wait for it.'
+        );
+        $this->assertSame(0, $result['exitCode'], 'The supervised command exited clean before the stop.');
+        $this->assertSame('ok', $result['exitClass'] ?? null);
     }
 
     public function test_stdout_is_capped_and_a_flood_never_blocks_the_producer(): void

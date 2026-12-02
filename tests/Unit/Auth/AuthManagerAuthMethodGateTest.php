@@ -124,6 +124,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
     public function test_login_succeeds_unchanged_when_password_enabled(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->with('nina')->willReturn($this->userRow());
         $repo->method('verifyPassword')->willReturn(true);
         $repo->method('findById')->willReturn($this->userRow());
@@ -136,6 +137,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
     public function test_login_with_null_policy_keeps_pre_f7_behaviour(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->with('nina')->willReturn($this->userRow());
         $repo->method('verifyPassword')->willReturn(true);
         $repo->method('findById')->willReturn($this->userRow());
@@ -148,6 +150,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
     public function test_disabled_password_login_is_refused_before_any_credential_contact(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         // The gate precedes identifier lookups entirely.
         $repo->expects($this->never())->method('findByUsername');
         $repo->expects($this->never())->method('findByEmail');
@@ -179,6 +182,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
     public function test_disabled_password_login_still_charges_the_rate_limit_budget(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $manager = $this->manager($repo, $this->policy(['auth.password.enabled' => false]));
 
         // 5 refused attempts must exhaust the same 5/60 budget the invalid-
@@ -218,6 +222,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
         );
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->never())->method('findByUsername');
         $repo->expects($this->once())->method('burnPasswordVerifyTime');
 
@@ -230,6 +235,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
     public function test_verify_credentials_returns_null_while_password_disabled(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->never())->method('findByUsername');
         $repo->expects($this->never())->method('verifyPassword');
         // Same L-1 envelope as its unknown-user branch.
@@ -245,6 +251,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
         $row = ['id' => 'user-42', 'status' => 'active'];
         foreach ([[], null] as $case) {
             $repo = $this->createMock(UserRepository::class);
+            $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
             $repo->method('findByUsername')->with('alice')->willReturn($row);
             $repo->method('verifyPassword')->willReturn(true);
 
@@ -268,6 +275,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
         );
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->never())->method('findByUsername');
         $repo->expects($this->once())->method('burnPasswordVerifyTime');
 

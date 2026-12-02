@@ -73,6 +73,7 @@ final class AuthManagerStatusCacheTest extends TestCase
         $token = $jwt->createAccessToken('user-1');
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->once())
             ->method('getAuthState')
             ->with('user-1')
@@ -99,6 +100,7 @@ final class AuthManagerStatusCacheTest extends TestCase
         $refreshToken = $jwt->createRefreshToken('user-1');
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->once())
             ->method('getAuthState')
             ->with('user-1')
@@ -127,6 +129,7 @@ final class AuthManagerStatusCacheTest extends TestCase
         $token = $jwt->createAccessToken('user-1');
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->exactly(2))
             ->method('getAuthState')
             ->with('user-1')
@@ -162,6 +165,7 @@ final class AuthManagerStatusCacheTest extends TestCase
 
         $callCount = 0;
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->expects($this->exactly(2))
             ->method('getAuthState')
             ->with('user-1')
@@ -192,6 +196,7 @@ final class AuthManagerStatusCacheTest extends TestCase
     {
         $jwt = $this->jwt();
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $manager = $this->manager($repo, $jwt);
 
         // Nothing cached yet for 'ghost-user' — invalidating must not error.
@@ -215,6 +220,7 @@ final class AuthManagerStatusCacheTest extends TestCase
     public function test_user_status_cache_evicts_oldest_user_beyond_bound(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('getAuthState')->willReturn(['status' => 'active', 'tokensNotValidAfter' => 0]);
 
         $manager = $this->manager($repo, $this->jwt());
@@ -282,6 +288,7 @@ final class AuthManagerStatusCacheTest extends TestCase
         $revoked = new \stdClass();
         $revoked->flag = false;
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('getAuthState')
             ->willReturnCallback(function () use ($revoked): array {
                 return $revoked->flag

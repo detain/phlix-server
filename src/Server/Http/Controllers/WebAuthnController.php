@@ -13,6 +13,7 @@ namespace Phlix\Server\Http\Controllers;
 
 use Phlix\Auth\AuthManager;
 use Phlix\Auth\AuthMethodPolicy;
+use Phlix\Auth\AccountInactiveException;
 use Phlix\Auth\PasswordChangeRequiredException;
 use Phlix\Auth\RateLimitException;
 use Phlix\Auth\WebAuthn\WebAuthnManager;
@@ -382,6 +383,15 @@ final class WebAuthnController
             // SRV-M17: the ceremony verified, but the mint seam (SRV-M18's hold
             // gate) refused — answer the contracts-registered distinct 403 so
             // the client shows the change-password guidance, not a bare 500.
+            return (new Response())->status(403)->json([
+                'error' => $e->getMessage(),
+                'code' => $e->errorCode,
+            ]);
+        } catch (AccountInactiveException $e) {
+            // S-server-auth-04: the ceremony verified, but the mint seam's LIVE
+            // status gate refused (disabled/pending row) — same voice as the
+            // hold arm above and AuthController::login's status arm: the
+            // contracts-registered 403 envelope, nothing minted, no new codes.
             return (new Response())->status(403)->json([
                 'error' => $e->getMessage(),
                 'code' => $e->errorCode,

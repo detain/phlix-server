@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Controllers\Auth;
 
 use Phlix\Auth\AuthManager;
+use Phlix\Auth\AccountInactiveException;
 use Phlix\Auth\PasswordChangeRequiredException;
 use Phlix\Auth\ProfileNotOwnedException;
 use Phlix\Auth\QuickConnectPair;
@@ -365,6 +366,16 @@ final class QuickConnectController
             // password is changed. Burning the pair is deliberate — un-spending
             // a consumed row would fork the pairing state machine outside its
             // single-owner store.
+            return (new Response())->error(403, $e->errorCode, $e->getMessage());
+        } catch (AccountInactiveException $e) {
+            // S-server-auth-04: the APPROVING account's LIVE status is not
+            // 'active' (disabled/pending/row gone), so the mint seam refuses —
+            // the TV gets the contracts-registered 403 envelope, never a bare
+            // 500, and no session lands on a dead account. As with the held
+            // arm above the pairing is already spent (consumeApproved is
+            // one-shot and ran before the mint): the member re-pairs after an
+            // admin activates the account. Un-spending a consumed row would
+            // fork the pairing state machine outside its single-owner store.
             return (new Response())->error(403, $e->errorCode, $e->getMessage());
         }
 

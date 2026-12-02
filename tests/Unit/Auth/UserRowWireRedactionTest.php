@@ -279,6 +279,7 @@ final class UserRowWireRedactionTest extends TestCase
         // findById() is INTENTIONALLY raw (auth needs it), so the controller
         // endpoint is the place the redaction must happen for this path.
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-1', 'carol'));
 
         $controller = new AdminUserController($repo);
@@ -440,6 +441,7 @@ final class UserRowWireRedactionTest extends TestCase
     public function test_get_user_hands_no_credential_columns_to_its_callers(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
         $user = $this->manager($repo)->getUser('user-42');
@@ -458,6 +460,7 @@ final class UserRowWireRedactionTest extends TestCase
     public function test_the_mint_seam_envelope_carries_a_redacted_user_row(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
         $envelope = $this->manager($repo)->buildAuthResponse('user-42');
@@ -470,6 +473,7 @@ final class UserRowWireRedactionTest extends TestCase
     public function test_login_envelope_carries_no_credential_columns(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(self::rawRow('user-42'));
         $repo->method('verifyPassword')->willReturn(true);
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
@@ -484,6 +488,7 @@ final class UserRowWireRedactionTest extends TestCase
     public function test_register_envelope_carries_no_credential_columns(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(1);
@@ -508,6 +513,7 @@ final class UserRowWireRedactionTest extends TestCase
         $registry->registerProvider($provider);
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
         $result = $this->manager($repo, new ProviderManager($registry, $repo))
@@ -524,6 +530,7 @@ final class UserRowWireRedactionTest extends TestCase
         $refreshToken = $jwtHandler->createRefreshToken('user-42');
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('getAuthState')->willReturn(['status' => 'active', 'tokensNotValidAfter' => 0]);
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
@@ -537,6 +544,7 @@ final class UserRowWireRedactionTest extends TestCase
     public function test_me_endpoint_ships_no_credential_columns(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
         $request = new Request();
@@ -565,6 +573,7 @@ final class UserRowWireRedactionTest extends TestCase
         $store->method('consumeApproved')->willReturn([QuickConnectStateStore::RESULT_APPROVED, $pair]);
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
         $profiles = $this->createMock(UserProfileManager::class);
@@ -593,9 +602,11 @@ final class UserRowWireRedactionTest extends TestCase
         $profiles->method('resolveProfileIdForUser')->with('user-42', 'p-2')->willReturn('p-2');
 
         $policyRepo = $this->createMock(UserRepository::class);
+        $policyRepo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $policyRepo->method('findAdminById')->willReturn(null);
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn(self::rawRow('user-42'));
 
         $controller = new ProfilesController(

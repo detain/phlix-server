@@ -105,6 +105,7 @@ final class AuthManagerProviderRateLimitTest extends TestCase
     public function test_repeated_ldap_failures_trip_the_rate_limiter(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $providerManager = $this->providerManagerReturning(
             new AuthResult(success: false, error: 'invalid_credentials'),
             $repo,
@@ -138,6 +139,7 @@ final class AuthManagerProviderRateLimitTest extends TestCase
     public function test_successful_provider_login_clears_the_rate_limit_window(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn([
             'id' => 'user-1',
             'username' => 'victim',

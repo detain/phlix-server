@@ -27,6 +27,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_first_user_is_promoted_to_admin(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->expects($this->once())->method('countUsers')->willReturn(0);
@@ -60,6 +61,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_subsequent_users_are_not_promoted(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(3);
@@ -89,6 +91,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_first_user_promotion_commits_transaction_on_success(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(0);
@@ -124,6 +127,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_register_rolls_back_when_setAdmin_throws(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(0);
@@ -153,6 +157,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_register_rolls_back_when_create_throws(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(0);
@@ -181,6 +186,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_register_swallows_rollback_failure_and_still_propagates_original(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(0);
@@ -222,6 +228,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
         // still work, just without transactional semantics (and, per L-3, the
         // unprotected countUsers() election).
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(0);
@@ -257,6 +264,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_db_backed_register_uses_sentinel_not_countusers(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         // The transactional path must NEVER consult the race-prone count.
@@ -299,6 +307,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_missing_sentinel_table_fails_loud_instead_of_electing(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->expects($this->never())->method('create');
@@ -338,6 +347,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_upgraded_install_does_not_elect_through_virgin_sentinel(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('create')->willReturn('user-9');
@@ -388,6 +398,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_upgraded_install_cannot_bypass_disabled_gate_through_virgin_sentinel(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->expects($this->never())->method('create');
@@ -428,6 +439,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     public function test_unparseable_users_probe_fails_closed(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('create')->willReturn('user-9');

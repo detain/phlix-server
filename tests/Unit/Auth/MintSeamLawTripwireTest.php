@@ -32,6 +32,12 @@ use PHPUnit\Framework\TestCase;
  *     exactly what it is at the cure: a dead static with ZERO call sites
  *     in src/ and tests/. If anyone ever wires it, this test goes red and
  *     the mint must join the guard first.
+ *  4. (S-server-auth-04) AuthManager's own mint paths — the convergence seam
+ *     AND the provider success leg — consult the LIVE account status through
+ *     the single-source blockingMintStatus() helper, which reads
+ *     UserRepository::getStatus(). AuthManager carried zero getStatus calls
+ *     before that cure (the refresh leg rides a cached read), so the call
+ *     walk below is an exact pin of the status law at both surfaces.
  *
  * A NEW mint surface (a controller calling createAccessToken() anywhere in
  * src/) reddens check 1 immediately — the law cannot be widened by accident
@@ -123,6 +129,32 @@ final class MintSeamLawTripwireTest extends TestCase
     }
 
     /**
+     * S-server-auth-04 (finding phlix-server-auth-009): the LIVE status law at
+     * AuthManager's own mint surfaces, walked exactly like the hold guard.
+     *
+     * Before the cure AuthManager carried ZERO calls to getStatus() (the
+     * refresh leg rode the cached auth-state read), so any real reference must
+     * go through the single-source helper — and BOTH gate arms (seam +
+     * provider success leg) must reference it. Stripping either arm's consult
+     * reddens this pin by name; behavior stays pinned by MintSeamStatusLawTest.
+     */
+    public function testTheAuthManagerMintPathsConsultTheLiveStatusLaw(): void
+    {
+        $tokens = $this->tokens(self::SRC_DIR . '/Auth/AuthManager.php');
+        $this->assertTrue(
+            $this->hasCallTo($tokens, ['getStatus']),
+            'the mint paths must live-consult UserRepository::getStatus() — '
+                . 'dropping blockingMintStatus() lets disabled/pending rows mint full pairs again',
+        );
+        $this->assertSame(
+            2,
+            $this->countCallsTo($tokens, 'blockingMintStatus'),
+            'both gate arms — the mint seam and the provider success leg — must consult the '
+                . 'single-source live-status law before minting or recording success',
+        );
+    }
+
+    /**
      * The four live surfaces are also pinned at their CLASS level: if any of
      * these controllers is deleted or moved the relative-path set above
      * would silently shrink past a careless reviewer — the classname import
@@ -196,6 +228,32 @@ final class MintSeamLawTripwireTest extends TestCase
         }
 
         return false;
+    }
+
+    /**
+     * How often NAME appears as an operator-preceded call in the stream —
+     * same visibility law as {@see self::hasCallTo()} (definitions, comments
+     * and strings are invisible).
+     *
+     * @param list<array{int|string,string}|string> $tokens
+     */
+    private function countCallsTo(array $tokens, string $name): int
+    {
+        $operators = [T_OBJECT_OPERATOR, T_DOUBLE_COLON, T_NULLSAFE_OBJECT_OPERATOR];
+        $count = count($tokens);
+        $hits = 0;
+        for ($i = 1; $i < $count; $i++) {
+            $token = $tokens[$i];
+            if (!is_array($token) || $token[0] !== T_STRING || $token[1] !== $name) {
+                continue;
+            }
+            $prev = $this->previousSignificant($tokens, $i);
+            if (is_array($prev) && in_array($prev[0], $operators, true)) {
+                $hits++;
+            }
+        }
+
+        return $hits;
     }
 
     /**

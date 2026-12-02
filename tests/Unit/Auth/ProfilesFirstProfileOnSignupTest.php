@@ -98,6 +98,7 @@ final class ProfilesFirstProfileOnSignupTest extends TestCase
     private function signupRepo(string $newUserId = 'user-1'): UserRepository
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('usernameExists')->willReturn(false);
         $repo->method('emailExists')->willReturn(false);
         $repo->method('countUsers')->willReturn(1); // not the first user — no admin bootstrap
@@ -176,6 +177,7 @@ final class ProfilesFirstProfileOnSignupTest extends TestCase
     private function externalRepo(array $external): UserRepository
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findById')->willReturn([
             'id' => $external['userId'],
             'username' => 'oidc:ext-123',

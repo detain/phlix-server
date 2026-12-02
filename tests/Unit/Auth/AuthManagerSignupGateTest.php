@@ -88,9 +88,14 @@ final class AuthManagerSignupGateTest extends TestCase
     /**
      * Build an AuthManager with an optional settings mode. The same real
      * JwtHandler is reused so tests that mint a token can hand it back in.
+     * The repository answers 'active' to the mint seam's live status consult
+     * (S-server-auth-04); every fixture here builds an active-status user.
+     *
+     * @param \PHPUnit\Framework\MockObject\MockObject&UserRepository $repo
      */
     private function manager(UserRepository $repo, ?string $mode, ?JwtHandler $jwt = null): AuthManager
     {
+        $repo->method('getStatus')->willReturn('active');
         $settings = null;
         if ($mode !== null) {
             $settings = $this->createMock(SettingsRepository::class);

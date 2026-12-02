@@ -85,6 +85,7 @@ final class AuthManagerAccountRateLimitTest extends TestCase
     private function missRepo(): UserRepository
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(null);
         $repo->method('findByEmail')->willReturn(null);
 
@@ -149,6 +150,7 @@ final class AuthManagerAccountRateLimitTest extends TestCase
     public function test_known_user_wrong_password_locks_the_account_across_ips(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(['id' => 'user-victim', 'status' => 'active']);
         $repo->method('verifyPassword')->willReturn(false);
         $manager = $this->manager($repo);
@@ -173,6 +175,7 @@ final class AuthManagerAccountRateLimitTest extends TestCase
         // A correct password must clear BOTH budgets; otherwise yesterday's
         // typos would 429 today's legitimate user from a new network.
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(['id' => 'user-ok', 'status' => 'active']);
         $repo->method('verifyPassword')->willReturnCallback(
             static fn (string $id, string $password): bool => $password === 'right-pass'

@@ -83,6 +83,7 @@ final class AuthManagerEmailLoginTest extends TestCase
     public function test_login_falls_back_to_email_when_username_misses(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         // The identifier is an email, so the username lookup misses…
         $repo->method('findByUsername')->with('alice@example.com')->willReturn(null);
         // …and the email lookup resolves the account.
@@ -109,6 +110,7 @@ final class AuthManagerEmailLoginTest extends TestCase
     public function test_login_still_works_by_username_without_hitting_email(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->with('alice')->willReturn(['id' => 'user-42']);
         // Username matched, so the email fallback must NOT be consulted.
         $repo->expects($this->never())->method('findByEmail');
@@ -131,6 +133,7 @@ final class AuthManagerEmailLoginTest extends TestCase
     public function test_login_rejects_when_neither_username_nor_email_matches(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(null);
         $repo->method('findByEmail')->willReturn(null);
 

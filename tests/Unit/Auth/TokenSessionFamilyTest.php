@@ -106,6 +106,7 @@ final class TokenSessionFamilyTest extends TestCase
     {
         $this->jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
         $this->users = $this->createMock(UserRepository::class);
+        $this->users->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $this->users->method('getAuthState')->willReturnCallback(
             fn (string $id): ?array => $id === self::USER_ID
                 ? ['status' => 'active', 'tokensNotValidAfter' => 0]

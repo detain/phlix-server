@@ -674,6 +674,7 @@ class CookieDualEmitTest extends TestCase
     private function graceManager(JwtHandler $jwt, \Closure $authState): AuthManager
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('getAuthState')->willReturnCallback($authState);
         $repo->method('findById')->willReturn([
             'id' => 'user-1',

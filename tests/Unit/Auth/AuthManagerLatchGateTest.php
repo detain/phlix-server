@@ -152,6 +152,7 @@ final class AuthManagerLatchGateTest extends TestCase
     public function test_login_with_provider_refuses_latched_account_before_success_bookkeeping(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('mustChangePassword')
             ->willReturnCallback(static fn(string $id): bool => $id === 'user-1');
         $repo->expects(self::never())->method('updateLastLogin');
@@ -183,6 +184,7 @@ final class AuthManagerLatchGateTest extends TestCase
     public function test_login_with_provider_mints_normally_for_an_unlatched_account(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('mustChangePassword')
             ->willReturnCallback(static fn(string $id): bool => false);
         $repo->expects(self::once())->method('updateLastLogin')->with('user-1');
@@ -218,6 +220,7 @@ final class AuthManagerLatchGateTest extends TestCase
         // same shared guard refuseIfHeld() and are pinned by their own held-
         // account tests plus the MintSeamLawTripwireTest enumeration.
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('mustChangePassword')
             ->willReturnCallback(static fn(string $id): bool => $id === 'user-1');
 
@@ -238,6 +241,7 @@ final class AuthManagerLatchGateTest extends TestCase
     public function test_build_auth_response_mints_normally_for_an_unlatched_account(): void
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('mustChangePassword')
             ->willReturnCallback(static fn(string $id): bool => false);
 

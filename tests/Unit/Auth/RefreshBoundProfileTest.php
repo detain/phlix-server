@@ -80,6 +80,7 @@ final class RefreshBoundProfileTest extends TestCase
         ?AuditLogger $audit = null,
     ): AuthManager {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('getAuthState')->willReturn(['status' => 'active', 'tokensNotValidAfter' => 0]);
         $repo->method('findById')->willReturn([
             'id' => self::USER,
@@ -489,6 +490,7 @@ final class RefreshBoundProfileTest extends TestCase
     private function managerWithoutProfileResolver(JwtHandler $jwt): AuthManager
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('getAuthState')->willReturn(['status' => 'active', 'tokensNotValidAfter' => 0]);
         $repo->method('findById')->willReturn([
             'id' => self::USER,

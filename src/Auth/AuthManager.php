@@ -502,6 +502,28 @@ class AuthManager
     }
 
     /**
+     * S-server-auth-04: the single-source LIVE status consult for mint paths.
+     *
+     * Returns the blocking status string when the account may not receive a
+     * fresh credential, or null when the mint may proceed. Unlike the refresh
+     * leg ({@see self::getCachedAuthState()}, which rides a 5-second cache to
+     * keep hot path latency bounded), minting is the AUTHORIZATION moment: the
+     * answer is read uncached straight from the users row via
+     * {@see UserRepository::getStatus()} so an admin disable/approve takes
+     * effect on the very next grant attempt on any worker. A missing row
+     * (status null — deleted) fails closed and is reported as 'deleted'.
+     */
+    private function blockingMintStatus(string $userId): ?string
+    {
+        $status = $this->userRepository->getStatus($userId);
+        if ($status === 'active') {
+            return null;
+        }
+
+        return $status ?? 'deleted';
+    }
+
+    /**
      * Was this token minted BEFORE the user's revocation watermark? (M-1.)
      *
      * The watermark says "everything issued up to instant W is dead". Tokens
@@ -1520,6 +1542,13 @@ class AuthManager
      *
      * @throws \RuntimeException When ProviderManager is not configured.
      * @throws \InvalidArgumentException When authentication fails or provider is unknown.
+     *     Since S-server-auth-04 a LIVE status of anything but 'active' (an
+     *     admin-disabled or still-pending linked row) throws this same generic
+     *     voice BEFORE any success bookkeeping — no `updateLastLogin`, no
+     *     SUCCESS `logLogin`, no activity/event — with the true reason
+     *     (`account_<status>`) in the failed-auth audit only (S44-F5: opacity
+     *     on the wire, truth in the log). The mint seam behind it also refuses
+     *     with the typed AccountInactiveException for every other path.
      *
      * @since 0.12.0 (Step D.1)
      */
@@ -1621,6 +1650,29 @@ class AuthManager
             ]);
 
             throw new PasswordChangeRequiredException();
+        }
+
+        // S-server-auth-04 (finding phlix-server-auth-009): the LIVE account
+        // status is consulted here too, BEFORE any success bookkeeping, in the
+        // same shape as the hold arm above. Without it a disabled or pending
+        // user completing an external handshake got `updateLastLogin`, a
+        // SUCCESS `logLogin` audit row, activity and a UserLoggedIn dispatch
+        // attesting a login that produced no session (the mint seam now also
+        // refuses — but the audit must stop lying first). The throw is the
+        // refresh leg's shipped voice — a generic InvalidArgumentException the
+        // ldapLogin boundary answers 401 'Invalid credentials' (S44-F5
+        // enumeration opacity: the truth lives in the audit, not the wire);
+        // AccountInactiveException would mislabel 503 via the boundary's
+        // RuntimeException arm, and AuthController is not this lane's file.
+        $blockedStatus = $this->blockingMintStatus($userId);
+        if ($blockedStatus !== null) {
+            $this->auditLogger->logFailedAuth('account_' . $blockedStatus, [
+                'username' => $username,
+                'device_id' => $deviceId,
+                'ip_address' => $clientIp,
+            ]);
+
+            throw new \InvalidArgumentException('Account is not active');
         }
 
         $this->userRepository->updateLastLogin($userId);
@@ -2419,6 +2471,13 @@ class AuthManager
      *     guard before their own mints, so the hold refuses new sessions for
      *     all of them whatever verified the credential (SRV-M18, review
      *     server__pm).
+     * @throws AccountInactiveException When the LIVE status on the users row
+     *     is not 'active' (disabled, pending, or the row is gone — deleted
+     *     rows refuse with the disabled envelope). S-server-auth-04 widened
+     *     the per-leg status gates (password login, provider sign-in, refresh)
+     *     to this seam so passkey/quick-connect/switch mints can no longer
+     *     walk around them; the consult is uncached because a fresh grant is
+     *     the authorization moment.
      */
     public function buildAuthResponse(
         string $userId,
@@ -2499,6 +2558,35 @@ class AuthManager
             $userId,
             'auth_response',
         );
+
+        // S-server-auth-04 (finding phlix-server-auth-009): the LIVE account
+        // status is checked at the same chokepoint, in the same voice. The
+        // password, OIDC/GitHub and refresh legs each carried their own status
+        // gate, but every surface that funnels through this seam — WebAuthn
+        // finish, QuickConnect token, profile switch, the OAuth callbacks —
+        // minted a full pair for a disabled or pending row. A refusal here
+        // audits 'account_<status>' and throws the typed AccountInactiveException
+        // whose 403 boundaries SRV-M17 owns; nothing is minted. The check runs
+        // AFTER the hold guard so the shipped password-change envelopes stay
+        // byte-identical. The password and refresh legs keep their own earlier
+        // checks — those fire first and their shipped envelopes are unchanged.
+        // Known bound: ProfilesController's switch catch maps the hold today,
+        // not this status law, so an already-sessioned user who is disabled and
+        // then switches profiles receives a router 500 instead of the 403 —
+        // fail-CLOSED either way (no session mints on an inactive account);
+        // the typed arm there is follow-up scope on a file this step does not
+        // lock.
+        $blockedStatus = $this->blockingMintStatus($userId);
+        if ($blockedStatus !== null) {
+            $this->auditLogger->logFailedAuth('account_' . $blockedStatus, [
+                'user_id' => $userId,
+                'context' => 'auth_response',
+            ]);
+            // A deleted row reports its honest reason in the audit trail but
+            // takes the DISABLED envelope: "awaiting administrator approval"
+            // would be a lie for a row that never gets approved.
+            throw AccountInactiveException::forStatus($blockedStatus === 'deleted' ? 'disabled' : $blockedStatus);
+        }
 
         // A verified id (buildAuthResponseForOwnedProfile(), the refresh) is minted as-is. Re-resolving
         // it here would let a profile removed between the check and this mint degrade to the account

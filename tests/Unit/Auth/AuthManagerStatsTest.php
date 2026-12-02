@@ -67,6 +67,7 @@ final class AuthManagerStatsTest extends TestCase
     private function userRepoForLogin(): UserRepository
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(['id' => 'user-42']);
         $repo->method('verifyPassword')->willReturn(true);
         $repo->method('findById')->willReturn([

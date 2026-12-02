@@ -103,6 +103,7 @@ final class AuthManagerClientIpThreadingTest extends TestCase
     private function missRepo(): UserRepository
     {
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(null);
         $repo->method('findByEmail')->willReturn(null);
 
@@ -235,6 +236,7 @@ final class AuthManagerClientIpThreadingTest extends TestCase
         $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
 
         $repo = $this->createMock(UserRepository::class);
+        $repo->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $repo->method('findByUsername')->willReturn(['id' => 'user-ev', 'status' => 'active']);
         $repo->method('verifyPassword')->willReturn(true);
         $repo->method('findById')->willReturn([

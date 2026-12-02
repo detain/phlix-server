@@ -155,7 +155,7 @@ class AdminRestartController
                     'success' => false,
                     'error'   => 'PID file not found',
                     // SH-042 (CW10): name the knob an operator can actually check.
-                    'message' => 'The server may not be running, or the pid-file path is wrong'
+                    'message' => 'The server may not be running, or the PID file path is wrong'
                         . ' (config/server.php: worker.pid_file, env PHLIX_PID_FILE).',
                 ]);
             }

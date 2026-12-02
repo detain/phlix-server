@@ -165,7 +165,7 @@ class HlsController
         // profile, and (S235, deliberately) for a signature-only request that carries
         // no session userId — see TranscodeFileServer::transcodeJobOverCap().
         if ($this->transcodeJobOverCap($request, $jobId, $this->transcodeManager, $this->ratingGate)) {
-            return (new Response())->status(404)->json(['error' => 'Not found']);
+            return (new Response())->status(404)->json(['error' => 'Not Found']);
         }
 
         // On-demand segment or init: produce (or serve cached) it before handing it

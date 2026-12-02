@@ -240,7 +240,7 @@ final class AdminRestartControllerTest extends TestCase
         // SH-042 (CW10): the message names the actual config knob instead of a
         // nominalised abstraction, and is now pinned (previously unpinned).
         self::assertSame(
-            'The server may not be running, or the pid-file path is wrong'
+            'The server may not be running, or the PID file path is wrong'
             . ' (config/server.php: worker.pid_file, env PHLIX_PID_FILE).',
             $body['message'],
         );

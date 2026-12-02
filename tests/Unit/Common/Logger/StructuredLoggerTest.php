@@ -15,7 +15,7 @@ class StructuredLoggerTest extends TestCase
     /**
      * @var array{
      *     handlers: array{file: array{type: string, path: string, level: string}},
-     *     processors: array{context: bool, request_id: bool, user_id: bool}
+     *     processors: array{context: bool, request_id: bool}
      * }
      */
     private array $config;
@@ -36,7 +36,6 @@ class StructuredLoggerTest extends TestCase
             'processors' => [
                 'context' => true,
                 'request_id' => false,
-                'user_id' => false,
             ],
         ];
     }
@@ -170,7 +169,6 @@ class StructuredLoggerTest extends TestCase
             'processors' => [
                 'context' => false,
                 'request_id' => false,
-                'user_id' => false,
             ],
         ];
 

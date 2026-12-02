@@ -48,6 +48,20 @@ use RuntimeException;
  * its own `unlink()` cleanup, applied to `rename()`. Writes themselves are
  * serialised by `flock(LOCK_EX)` (`useLocking`, enabled below).
  *
+ * Write-path cost: most writes never touch the filesystem at all. The ceiling
+ * is checked against an internal byte counter — the last authoritative stat
+ * plus everything this worker has appended since — and the file is only
+ * re-statted every {@see self::RESTAT_INTERVAL} writes, which pulls in bytes
+ * other workers appended in the meantime. The estimate is a LOWER BOUND on
+ * the real size (it never over-counts), so a roll never fires early; a file
+ * can sit over the ceiling for at most one re-stat window of foreign bytes
+ * before the next checking worker retires it. The one benign exception is
+ * staleness the other way: when another worker rolls the file mid-window,
+ * this worker's counter still carries bytes of the rolled-away inode, and the
+ * next check may roll the (then nearly empty) file early — a rename that
+ * preserves every record, shard churn rather than loss. This replaces the
+ * old stat-and-clear-cache on every single log line.
+ *
  * @package Phlix\Common\Logger
  */
 final class SizeRotatingFileHandler extends StreamHandler
@@ -60,6 +74,25 @@ final class SizeRotatingFileHandler extends StreamHandler
 
     /** Hard per-file byte ceiling that triggers a roll. */
     private readonly int $maxBytes;
+
+    /**
+     * Writes served between authoritative re-stats of the active file.
+     */
+    private const RESTAT_INTERVAL = 64;
+
+    /**
+     * Bytes attributed to the active file since the last re-stat: the file
+     * size as of that stat plus everything THIS worker appended since. Exact
+     * for own writes; other workers' bytes enter at the next re-stat.
+     */
+    private int $bytes = 0;
+
+    /**
+     * Writes served since the last re-stat. Seeded to the interval so the
+     * very first write stats: a fresh worker inherits an active file other
+     * processes may already have grown past the ceiling.
+     */
+    private int $writesSinceStat = self::RESTAT_INTERVAL;
 
     /**
      * @param string $baseFile Active log file path; kept stable across rolls.
@@ -94,27 +127,72 @@ final class SizeRotatingFileHandler extends StreamHandler
     protected function write(LogRecord $record): void
     {
         $this->rotateIfOversized();
+
         parent::write($record);
+    }
+
+    /**
+     * The byte counter lives here, not in write(): Monolog's own inode-change
+     * recovery (StreamHandler::write() -> close() -> recursive $this->write())
+     * re-enters this class's write() for the SAME record after every roll —
+     * roll() renames the file away, and close() does not clear the stored
+     * inode, so the next write always sees a changed inode and recurses once.
+     * streamWrite() is reached exactly once per record actually appended, and
+     * it writes exactly $record->formatted (the LineFormatter output,
+     * terminator included), so this worker's share stays exact. A write that
+     * throws before reaching the stream adds nothing, and the failure
+     * propagates as before.
+     *
+     * @param resource $stream
+     */
+    protected function streamWrite($stream, LogRecord $record): void
+    {
+        parent::streamWrite($stream, $record);
+
+        // LogRecord types $formatted as mixed, but AbstractProcessingHandler
+        // assigns the formatter's string before write() runs, so the string
+        // branch is the one that executes on every real record. A non-string
+        // could only mean a broken formatter upstream; counting it as zero
+        // merely keeps the estimate a lower bound (rolls never fire early).
+        $formatted = $record->formatted;
+
+        $this->bytes += is_string($formatted) ? strlen($formatted) : 0;
+        $this->writesSinceStat++;
     }
 
     /**
      * Roll the active file to a shard once it has reached the byte ceiling.
      *
-     * Returns without touching the disk when the active file is absent or still
-     * under the ceiling — the overwhelming majority of writes take this path.
+     * Between re-stats this never touches the disk: the check is the pure
+     * integer comparison of the internal estimate against the ceiling, so the
+     * overwhelming majority of writes take that path. Every
+     * {@see self::RESTAT_INTERVAL} writes the estimate is replaced by an
+     * authoritative filesize() (cache flushed — PHP caches stat results),
+     * pulling in bytes other workers appended since our last look.
      */
     private function rotateIfOversized(): void
     {
-        // PHP caches filesize(); flush it so each write sees the true size after
-        // the previous append, otherwise the ceiling is checked against a stale
-        // value and a single file overshoots it.
-        clearstatcache(true, $this->baseFile);
-        $size = @filesize($this->baseFile);
-        if ($size === false || $size < $this->maxBytes) {
+        if ($this->writesSinceStat >= self::RESTAT_INTERVAL) {
+            $this->bytes = $this->activeFileSize();
+            $this->writesSinceStat = 0;
+        }
+
+        if ($this->bytes < $this->maxBytes) {
             return;
         }
 
         $this->roll();
+    }
+
+    /**
+     * True byte size of the active file right now, or 0 when it is absent.
+     */
+    private function activeFileSize(): int
+    {
+        clearstatcache(true, $this->baseFile);
+        $size = @filesize($this->baseFile);
+
+        return $size === false ? 0 : $size;
     }
 
     /**
@@ -129,6 +207,11 @@ final class SizeRotatingFileHandler extends StreamHandler
         // Release the write handle so the rename does not leave another
         // descriptor appending to the rolled-away inode.
         $this->close();
+
+        // The active file is gone (or freshly empty) after the roll; restart
+        // the estimate from zero bytes, zero writes since the last look.
+        $this->bytes = 0;
+        $this->writesSinceStat = 0;
 
         // Drop the oldest shard to make room at the tail of the chain.
         if ($this->maxFiles > 0) {

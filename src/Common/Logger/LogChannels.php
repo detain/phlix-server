@@ -14,12 +14,18 @@ namespace Phlix\Common\Logger;
 /**
  * Log channel constants for consistent logger naming.
  *
- * Each public constant is a channel name handed to
- * {@see LoggerFactory::get()} so callers reference channels by symbol
- * rather than by string literal. New channels added here should also be
- * registered with the container in
+ * Each CHANNEL constant is a name handed to {@see LoggerFactory::get()} so
+ * callers reference channels by symbol rather than by string literal. The
+ * three constants suffixed `_ENV` (DEBUG_EVENTS_ENV, LOG_STDOUT_ENV,
+ * LOG_LEVEL_ENV) are different animals: they are environment-variable NAMES
+ * read through EnvConfig, not channels, and they are deliberately absent
+ * from the container alias map.
+ *
+ * Every other public constant must also be registered with the container in
  * {@see \Phlix\Common\Container\Providers\CoreServicesProvider::channels()}
- * so they are resolvable via `logger.<name>` aliases.
+ * so it is resolvable via a `logger.<name>` alias. That pairing is machine-
+ * enforced: CoreServicesProviderTest reflects over this class and fails when
+ * a channel constant is added without its alias (or the reverse).
  *
  * @package Phlix\Common\Logger
  * @since 0.10.0

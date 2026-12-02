@@ -188,10 +188,74 @@ class SizeRotatingFileHandlerTest extends TestCase
         $this->assertStringContainsString('at level', (string) file_get_contents($file));
     }
 
+    /**
+     * phlix-server-platform-050 (re-stat leg): foreign bytes must surface.
+     *
+     * Between re-stats the handler sizes the active file from its own
+     * counter alone, so an append made by ANOTHER worker (simulated here by
+     * writing past the ceiling behind the handler's back) is invisible until
+     * the next interval-aligned write stats the file. With the ceiling set
+     * far above what this worker's own 64 records can reach, the roll at the
+     * 65th write can only come from the authoritative re-stat — deleting the
+     * `$this->writesSinceStat >= self::RESTAT_INTERVAL` branch from
+     * rotateIfOversized() keeps the file oversized forever and reddens this
+     * test; the first-write stat (seeded writesSinceStat) is pinned by
+     * test_freshWorkerRollsAnAlreadyOversizedActiveFile on first write.
+     */
+    public function test_foreignBytesSurfaceAtThePeriodicRestat(): void
+    {
+        $file = $this->path('app.log');
+        $handler = new SizeRotatingFileHandler($file, 3, 100000, Level::Debug);
+        $logger = $this->logger($handler);
+
+        // 1st write: the seeded counter forces a stat (file absent -> 0),
+        // then this record lands.
+        $this->emit($logger, 1);
+
+        // A foreign worker pushes the shared file past the ceiling.
+        $this->assertNotFalse(file_put_contents($file, str_repeat('y', 99000), FILE_APPEND));
+
+        // 63 more own writes (~11k bytes) stay under the ceiling on the
+        // estimate alone — no stat has run since the foreign append, so no
+        // roll may happen yet.
+        $this->emit($logger, 63);
+        $this->assertFileDoesNotExist($file . '.1', 'the roll must wait for the re-stat');
+
+        // The 65th write re-stats (writesSinceStat hits the interval), sees
+        // the true ~110k size and rolls.
+        $this->emit($logger, 1);
+        $this->assertFileExists($file . '.1', 'the periodic re-stat must pull foreign bytes into the ceiling check');
+        $this->assertFileExists($file, 'the active shard continues under its stable name');
+
+        $this->quiesce($handler);
+    }
+
     public function test_rejectsNonPositiveByteCeiling(): void
     {
         $this->expectException(RuntimeException::class);
         new SizeRotatingFileHandler($this->path('app.log'), 5, 0, Level::Debug);
+    }
+
+    /**
+     * phlix-server-platform-050 (seeded-counter leg): a fresh worker inherits
+     * an active file other processes may already have grown past the ceiling,
+     * so writesSinceStat starts AT the interval and the very first write
+     * stats. Pre-seeding (writesSinceStat = 0) makes this red: the worker
+     * would blindly append up to the whole interval before noticing.
+     */
+    public function test_freshWorkerRollsAnAlreadyOversizedActiveFile(): void
+    {
+        $file = $this->path('app.log');
+        $this->assertNotFalse(file_put_contents($file, str_repeat('z', 5000)));
+        $handler = new SizeRotatingFileHandler($file, 3, 4096, Level::Debug);
+        $logger = $this->logger($handler);
+
+        $logger->info('first record of a fresh worker');
+
+        $this->assertFileExists($file . '.1', 'the first write must stat the inherited file and roll it');
+        $this->assertStringContainsString('first record of a fresh worker', (string) file_get_contents($file));
+
+        $this->quiesce($handler);
     }
 
     public function test_rejectsNegativeShardCount(): void

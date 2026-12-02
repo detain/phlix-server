@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Common\Container\Providers;
 use DI\ContainerBuilder;
 use Phlix\Common\Container\Providers\CoreServicesProvider;
 use Phlix\Common\Logger\AuditLogger;
+use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
 use PHPUnit\Framework\TestCase;
@@ -100,5 +101,41 @@ final class CoreServicesProviderTest extends TestCase
 
         $this->assertInstanceOf(StructuredLogger::class, $container->get('logger.application'));
         $this->assertInstanceOf(StructuredLogger::class, $container->get('logger.auth'));
+    }
+
+    /**
+     * Completeness guard (phlix-server-platform-052): every channel-name
+     * constant declared on {@see LogChannels} must have a `logger.<name>`
+     * alias in {@see CoreServicesProvider::channels()}, and the map must
+     * carry no other entries. Before this pin, tests iterated channels()
+     * itself, so a constant added without its alias (the EVENTS slip) was
+     * invisible; LogChannels' header promise is now machine-enforced.
+     *
+     * The three *_ENV constants are env-var NAMES, not channel names, and
+     * are deliberately excluded — that exclusion is exactly what the
+     * overbroad "each public constant is a channel" header used to claim.
+     *
+     * Mutation proof: add `public const TESTPROBE = 'testprobe';` to
+     * LogChannels (or drop a channels() entry) and this test goes red.
+     */
+    public function test_channels_covers_every_log_channel_constant(): void
+    {
+        $expected = [];
+        foreach ((new \ReflectionClass(LogChannels::class))->getConstants() as $name => $value) {
+            if (str_ends_with($name, '_ENV')) {
+                continue;
+            }
+            $expected['logger.' . $value] = $value;
+        }
+
+        $actual = CoreServicesProvider::channels();
+        ksort($expected);
+        ksort($actual);
+
+        $this->assertSame(
+            $expected,
+            $actual,
+            'CoreServicesProvider::channels() must pair exactly with the LogChannels channel constants'
+        );
     }
 }

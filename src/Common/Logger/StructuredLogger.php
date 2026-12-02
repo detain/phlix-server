@@ -52,8 +52,12 @@ use Stringable;
  *     ],
  *     'processors' => [
  *         'request_id' => bool,
- *         'user_id'    => bool,
  *     ],
+ *     // Attribution: a user_id is NEVER harvested from ambient globals
+ *     // (phlix-server-platform-053 — no code path starts a PHP session, so
+ *     // the former session-superglobal user_id processor arm was dead
+ *     // surface). Callers that know the subject pass it as explicit
+ *     // context, which is what {@see AuditLogger} does at every call site.
  * ]
  * ```
  *
@@ -271,14 +275,6 @@ class StructuredLogger implements LoggerInterface
                 return $record->with(extra: $extra);
             });
         }
-
-        if (!empty($processors['user_id'])) {
-            $this->logger->pushProcessor(static function (LogRecord $record): LogRecord {
-                $extra = $record->extra;
-                $extra['user_id'] = self::resolveUserId();
-                return $record->with(extra: $extra);
-            });
-        }
     }
 
     private static function resolveRequestId(): string
@@ -288,21 +284,6 @@ class StructuredLogger implements LoggerInterface
             return $headerValue;
         }
         return uniqid('req-');
-    }
-
-    private static function resolveUserId(): ?string
-    {
-        if (!isset($_SESSION['user_id'])) {
-            return null;
-        }
-        $value = $_SESSION['user_id'];
-        if (is_string($value)) {
-            return $value;
-        }
-        if (is_int($value) || is_float($value)) {
-            return (string) $value;
-        }
-        return null;
     }
 
     private function mapLevel(string $level): Level

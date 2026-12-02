@@ -183,6 +183,10 @@ final class CoreServicesProvider implements ServiceProviderInterface
             'logger.audit' => LogChannels::AUDIT,
             'logger.dlna' => LogChannels::DLNA,
             'logger.livetv' => LogChannels::LIVETV,
+            // The PSR-14 dispatcher subsystem logs through this channel
+            // (LoggerFactory::get(LogChannels::EVENTS)); without the alias
+            // `logger.events` was unresolvable while the constant was live.
+            'logger.events' => LogChannels::EVENTS,
             'logger.plugins' => LogChannels::PLUGINS,
             'logger.hub' => LogChannels::HUB,
         ];

@@ -101,6 +101,49 @@ final class DbOidcStateStoreTest extends TestCase
         ], $result);
     }
 
+    /**
+     * phlix-server-auth-011 — the OIDC store must consume ATOMICALLY, exactly as
+     * its OAuth2 sibling was hardened (S48 review r1, Finding 11): the SELECT
+     * inside the transaction takes a `FOR UPDATE` row lock, so two concurrent
+     * callbacks carrying the same state cannot both read it before either DELETE
+     * lands. RED at the parent: the pre-port SELECT was a single non-locking
+     * line (this is the shape pin the real-MySQL two-connection test in
+     * {@see \Phlix\Tests\Integration\Plugins\Oidc\DbOidcStateStoreRealDbTest}
+     * cannot itself supply in a single-threaded harness).
+     */
+    public function testConsumeLocksTheRowForUpdateInsideTheTransaction(): void
+    {
+        $sqls = [];
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())->method('beginTrans');
+        $db->expects($this->once())->method('commitTrans');
+        $db->method('query')->willReturnCallback(
+            function (string $sql) use (&$sqls): array|bool {
+                $sqls[] = $sql;
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [['data' => json_encode(['code_verifier' => 'v1', 'nonce' => 'n1'])]];
+                }
+                return true;
+            }
+        );
+
+        $store = new DbOidcStateStore($db, 600);
+        $entry = $store->consume('state-1');
+
+        $this->assertNotNull($entry);
+        $this->assertSame('v1', $entry['code_verifier']);
+
+        $select = $sqls[0] ?? '';
+        $this->assertStringStartsWith('SELECT', $select);
+        $this->assertStringContainsString(
+            'FOR UPDATE',
+            $select,
+            'the one-shot guarantee needs a row lock, otherwise a state can be consumed twice',
+        );
+        // The DELETE must follow in the same transaction.
+        $this->assertStringContainsString('DELETE FROM oauth_state_store', $sqls[1] ?? '');
+    }
+
     public function testConsumeReturnsNullForUnknownState(): void
     {
         $db = $this->createMock(Connection::class);

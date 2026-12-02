@@ -139,6 +139,15 @@ final class DbOidcStateStore implements OidcStateStore
     /**
      * Fetch the entry and delete it atomically within a transaction.
      *
+     * The SELECT takes a `FOR UPDATE` row lock (phlix-server-auth-011, ported
+     * verbatim from {@see \Phlix\Plugins\OAuth2\DbOAuth2StateStore}'s answer to
+     * S48 review r1, Finding 11): without it two concurrent callbacks carrying
+     * the same state could BOTH read the row before either DELETE landed, and
+     * the "one-shot" replay guarantee would be advisory only. With the lock the
+     * second reader blocks until the first transaction commits and then sees no
+     * row. The concurrent-consume contract is proven under real MySQL in
+     * {@see \Phlix\Tests\Integration\Plugins\Oidc\DbOidcStateStoreRealDbTest}.
+     *
      * @param string $state State value to look up
      *
      * @return array{code_verifier: string, nonce: string, context?: array<string, mixed>}|null
@@ -148,7 +157,9 @@ final class DbOidcStateStore implements OidcStateStore
         $this->db->beginTrans();
         try {
             $result = $this->db->query(
-                "SELECT data FROM oauth_state_store WHERE provider = ? AND state_value = ? AND expires_at > NOW()",
+                "SELECT data FROM oauth_state_store
+                 WHERE provider = ? AND state_value = ? AND expires_at > NOW()
+                 FOR UPDATE",
                 [self::PROVIDER, $state]
             );
 
@@ -174,11 +185,17 @@ final class DbOidcStateStore implements OidcStateStore
             // trap 3), at which point "we cannot tell whether the row was
             // deleted" must not result in handing out a one-shot verifier.
             //
-            // It does NOT catch `rowCount() === 0` — a concurrent consumer
-            // deleting the row between our non-locking SELECT and this DELETE,
-            // i.e. a double-consume of one-shot state. Treating that as a
-            // refusal is a behaviour change in an auth path and needs its own
-            // real-MySQL proof; S131 measured it and deliberately left it.
+            // It does NOT catch `rowCount() === 0`. In THIS class that is fine:
+            // the SELECT above holds a `FOR UPDATE` row lock (phlix-server-auth-
+            // 011), so no concurrent consumer can have deleted the row between
+            // the read and this DELETE. ⚠ The two state stores that still read
+            // without the lock —
+            // {@see \Phlix\Server\Integrations\Trakt\DbTraktOAuthStateStore}
+            // and {@see \Phlix\Server\Integrations\Lastfm\DbLastfmOAuthStateStore}
+            // — keep the pre-port posture: for them a zero-row DELETE is a real
+            // double-consume signal that nothing tests. S131 measured that
+            // posture and deliberately left it; closing it for those two needs
+            // its own real-MySQL proof, exactly as this port supplied one here.
             if (WriteResult::wroteNothing($deleteResult)) {
                 $this->db->rollBackTrans();
                 return null;

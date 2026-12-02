@@ -46,6 +46,27 @@ class DeviceRegistry
     /** Default cache expiration in seconds (5 minutes) */
     public const DEFAULT_CACHE_TTL = 300;
 
+    /**
+     * Upper bound on device-description fetches in a single discovery cycle
+     * (devices-021): a flood of well-formed, source-consistent replies must
+     * not turn one blocking LAN fetch per datagram into an unbounded stall.
+     */
+    public const MAX_DESCRIPTION_FETCHES_PER_CYCLE = 32;
+
+    /**
+     * Per-datagram-source share of the cycle budget: one host must not be
+     * able to exhaust the whole cycle with distinct USN/LOCATION pairs.
+     */
+    public const MAX_DEVICE_FETCHES_PER_SOURCE = 4;
+
+    /**
+     * Upper bound for SSDP Cache-Control max-age (devices-029): unbounded
+     * digits saturate the int cast to PHP_INT_MAX and the device becomes
+     * immortal (its expiry can never pass). 24 h already outlives every
+     * realistic advertisement interval.
+     */
+    public const MAX_AGE_CLAMP_SECONDS = 86400;
+
     /** @var array<string, DlnaDevice> Device cache keyed by UDN */
     private array $devices = [];
 
@@ -61,8 +82,27 @@ class DeviceRegistry
     /** @var bool Flag indicating if discovery is currently in progress */
     private bool $isDiscovering = false;
 
-    /** @var array<int, string> Local IP addresses available on this host */
-    private array $localAddresses = [];
+    /**
+     * @var array<int, string>|null Local IP addresses available on this host.
+     *      Lazily probed and memoized (devices-038): construction must not
+     *      pay for a blocking `ip route` exec + hostname resolution.
+     */
+    private ?array $localAddresses = null;
+
+    /** @var int Device-description fetches performed in the current discovery cycle */
+    private int $cycleFetchCount = 0;
+
+    /** @var array<string, int> Device-description fetches per datagram source this cycle */
+    private array $cycleSourceFetchCounts = [];
+
+    /** @var array<string, string|null> LOCATION URL -> fetched body, deduped within the cycle */
+    private array $cycleDescriptionCache = [];
+
+    /** @var bool Whether this cycle's budget exhaustion has been announced (once, not per-rejection) */
+    private bool $cycleBudgetAnnounced = false;
+
+    /** @var array<string, bool> Sources whose per-source cap was already announced this cycle */
+    private array $cycleSourcesAnnounced = [];
 
     /**
      * @var (callable(string): (array{status: int, body: string}|null))|null Test seam.
@@ -83,7 +123,7 @@ class DeviceRegistry
         $this->logger = $logger ?? $this->createDefaultLogger();
         $this->cacheTtl = $cacheTtl;
         $this->fetcher = $fetcher;
-        $this->discoverLocalAddresses();
+        // devices-038: no address probe here — getLocalAddresses() probes on first use.
     }
 
     /**
@@ -156,6 +196,7 @@ class DeviceRegistry
      */
     private function sendSsdpSearch(int $timeout): void
     {
+        $this->resetDiscoveryCycle();
         $socket = $this->createSsdpSocket();
 
         if ($socket === null) {
@@ -216,7 +257,7 @@ class DeviceRegistry
         }
 
         // Try each local address
-        foreach ($this->localAddresses as $address) {
+        foreach ($this->getLocalAddresses() as $address) {
             $socket = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
             if (!($socket instanceof \Socket)) {
                 continue;
@@ -282,9 +323,10 @@ class DeviceRegistry
             'length' => strlen($response),
         ]);
 
-        // Parse HTTP-style headers
-        $lines = explode("\r\n", $response);
-        if (empty($lines)) {
+        // Parse HTTP-style headers. Responders emit CRLF, bare LF, or bare CR
+        // line endings (devices-030); all three must register, not just CRLF.
+        $lines = preg_split('/\r\n|\r|\n/', $response);
+        if ($lines === false || empty($lines)) {
             return;
         }
 
@@ -345,12 +387,22 @@ class DeviceRegistry
 
     /**
      * Parse max-age from Cache-Control header.
+     *
+     * devices-029: `(int)` on an unbounded digit string saturates to
+     * PHP_INT_MAX, which makes the device immortal (its expiry can never
+     * pass). Clamp to MAX_AGE_CLAMP_SECONDS before anything touches the
+     * expiry math.
      */
     private function parseMaxAge(string $cacheControl): int
     {
         if (preg_match('/max-age=(\d+)/', $cacheControl, $matches)) {
-            return (int)$matches[1];
+            if (strlen($matches[1]) > strlen((string) self::MAX_AGE_CLAMP_SECONDS)) {
+                return self::MAX_AGE_CLAMP_SECONDS;
+            }
+
+            return min((int)$matches[1], self::MAX_AGE_CLAMP_SECONDS);
         }
+
         return $this->cacheTtl;
     }
 
@@ -389,14 +441,21 @@ class DeviceRegistry
         }
 
         $port = $this->locationPort($url);
-        $path = parse_url($url, PHP_URL_PATH) ?: '/device.xml';
 
-        // Fetch device description from the pinned origin only.
-        $xml = $this->fetchBounded($url);
+        // Budget gate (devices-021): a flood of source-consistent replies must
+        // not buy one blocking fetch each. Checked AFTER the boundary guards so
+        // a refused LOCATION never consumes budget (existing pins).
+        if (!$this->allowDiscoveryFetch($sourceAddress)) {
+            return null;
+        }
+
+        // Fetch device description from the pinned origin only; a URL already
+        // fetched this cycle is served from the dedupe cache (devices-021).
+        $xml = $this->descriptionFor($url, $sourceAddress);
 
         if ($xml === null) {
             // Fallback: the root of the SAME pinned host (never a different authority).
-            $xml = $this->fetchBounded($this->originUrl($host, $port) . '/');
+            $xml = $this->descriptionFor($this->originUrl($host, $port) . '/', $sourceAddress);
         }
 
         if ($xml === null) {
@@ -489,6 +548,77 @@ class DeviceRegistry
         $status = (int)$m[1];
 
         return ($status >= 200 && $status < 300) ? $body : null;
+    }
+
+    /**
+     * Budget gate for one device-description fetch in the current discovery
+     * cycle (devices-021). Exhaustion is announced at most once per cycle and
+     * once per source so a flood stays loud without becoming log-flooding.
+     */
+    private function allowDiscoveryFetch(string $sourceAddress): bool
+    {
+        if ($this->cycleFetchCount >= self::MAX_DESCRIPTION_FETCHES_PER_CYCLE) {
+            if (!$this->cycleBudgetAnnounced) {
+                $this->cycleBudgetAnnounced = true;
+
+                $this->logger->warning('SSDP description fetch budget exhausted for this discovery cycle', [
+                    'limit' => self::MAX_DESCRIPTION_FETCHES_PER_CYCLE,
+                ]);
+            }
+
+            return false;
+        }
+
+        $used = $this->cycleSourceFetchCounts[$sourceAddress] ?? 0;
+
+        if ($used >= self::MAX_DEVICE_FETCHES_PER_SOURCE) {
+            if (!isset($this->cycleSourcesAnnounced[$sourceAddress])) {
+                $this->cycleSourcesAnnounced[$sourceAddress] = true;
+
+                $this->logger->warning('SSDP description fetch cap reached for one source', [
+                    'source' => $sourceAddress,
+                    'limit' => self::MAX_DEVICE_FETCHES_PER_SOURCE,
+                ]);
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Description body for a pinned LOCATION URL, deduplicated within the
+     * cycle (devices-021): a URL already fetched — successfully or not — is
+     * never re-fetched before the next discovery cycle resets. Failed fetches
+     * are cached too, so a dead LOCATION cannot burn budget on every datagram.
+     */
+    private function descriptionFor(string $url, string $sourceAddress): ?string
+    {
+        if (array_key_exists($url, $this->cycleDescriptionCache)) {
+            return $this->cycleDescriptionCache[$url];
+        }
+
+        $this->cycleFetchCount++;
+        $this->cycleSourceFetchCounts[$sourceAddress] = ($this->cycleSourceFetchCounts[$sourceAddress] ?? 0) + 1;
+
+        $body = $this->fetchBounded($url);
+        $this->cycleDescriptionCache[$url] = $body;
+
+        return $body;
+    }
+
+    /**
+     * Clear the per-cycle fetch budget, per-source counters, and URL cache.
+     * Called at the top of every M-SEARCH round (devices-021).
+     */
+    private function resetDiscoveryCycle(): void
+    {
+        $this->cycleFetchCount = 0;
+        $this->cycleSourceFetchCounts = [];
+        $this->cycleDescriptionCache = [];
+        $this->cycleBudgetAnnounced = false;
+        $this->cycleSourcesAnnounced = [];
     }
 
     /**
@@ -699,44 +829,80 @@ class DeviceRegistry
     }
 
     /**
-     * Discover local network addresses.
+     * The host's local addresses, probed once on first use and memoized
+     * (devices-038): the probe is a blocking `ip route` exec plus a hostname
+     * resolution, so it no longer runs during construction.
+     *
+     * @return array<int, string>
      */
-    private function discoverLocalAddresses(): void
+    private function getLocalAddresses(): array
     {
-        $this->localAddresses = [];
+        if ($this->localAddresses === null) {
+            $this->localAddresses = $this->discoverLocalAddresses();
+        }
+
+        return $this->localAddresses;
+    }
+
+    /**
+     * Discover local network addresses.
+     *
+     * The result feeds the SSDP bind set and the fallback allow-filter, so a
+     * failed probe is announced, not swallowed (devices-038).
+     *
+     * @return array<int, string>
+     */
+    private function discoverLocalAddresses(): array
+    {
+        $localAddresses = [];
 
         // Try to get local IP from system routes
         $output = [];
         @exec('ip route get 1 | head -1', $output, $result);
 
-        if ($result === 0 && !empty($output[0])) {
-            if (preg_match('/src\s+(\d+\.\d+\.\d+\.\d+)/', $output[0], $matches)) {
-                $this->localAddresses[] = $matches[1];
-            }
+        if (
+            $result === 0
+            && !empty($output[0])
+            && preg_match('/src\s+(\d+\.\d+\.\d+\.\d+)/', $output[0], $matches)
+        ) {
+            $localAddresses[] = $matches[1];
+        } else {
+            $this->logger->warning('Local address route probe failed; falling back to hostname resolution', [
+                'exit' => $result,
+            ]);
         }
 
         // Fallback: get from hostname
-        if (empty($this->localAddresses)) {
+        if (empty($localAddresses)) {
             $hostname = gethostname();
             if (is_string($hostname)) {
                 $addresses = gethostbynamel($hostname);
                 if (is_array($addresses)) {
-                    $this->localAddresses = array_values(array_filter(
+                    $localAddresses = array_values(array_filter(
                         $addresses,
                         static fn(string $addr): bool => self::advertisedAddressAllowed($addr)
                     ));
                 }
             }
+
+            if (empty($localAddresses)) {
+                $this->logger->warning(
+                    'Hostname resolution produced no admissible address;'
+                    . ' SSDP bind falls back to the wildcard'
+                );
+            }
         }
 
         // Last resort: use 0.0.0.0
-        if (empty($this->localAddresses)) {
-            $this->localAddresses[] = '0.0.0.0';
+        if (empty($localAddresses)) {
+            $localAddresses[] = '0.0.0.0';
         }
 
         $this->logger->debug('Local addresses discovered', [
-            'addresses' => $this->localAddresses,
+            'addresses' => $localAddresses,
         ]);
+
+        return $localAddresses;
     }
 
     /**

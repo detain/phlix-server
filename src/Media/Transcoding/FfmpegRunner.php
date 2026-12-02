@@ -17,6 +17,7 @@ use Phlix\Media\Streaming\Trickplay\TrickplayArtefacts;
 use Phlix\Media\Transcoding\Hwaccel\HwaccelCapability;
 use Phlix\Media\Transcoding\Hwaccel\HwaccelProfileFactory;
 use Phlix\Media\Transcoding\Hwaccel\HwaccelRegistry;
+use Phlix\Media\Transcoding\Hwaccel\ShellTimeout;
 use Phlix\Media\Transcoding\HardwareAccelerator;
 use Phlix\Media\Transcoding\Subtitles\SubtitleBurner;
 use Phlix\Media\Transcoding\Subtitles\SubtitleFormat;
@@ -51,12 +52,30 @@ class FfmpegRunner
      * overruns is killed and reads as a failed probe (null), the same as an unreadable
      * file. It never raises. The run is bounded to about 12 s (10 s plus the 2 s KILL grace), so a
      * wedged ffprobe cannot hold a worker indefinitely; on the non-Swoole shell_exec path that bound
-     * is a blocking wait of up to about 12 s.
+     * is a blocking wait of up to about 12 s. Duration was always the only bound — output volume is
+     * capped separately by {@see MAX_CAPTURED_OUTPUT_BYTES} in {@see runShellCapture()}, so a probe
+     * that finishes in time but prints a pathological blob fails the same way instead of ballooning
+     * worker memory.
      */
     private const PROBE_TIMEOUT_SECONDS = 10;
 
     /** Grace (seconds) between `timeout`'s TERM and its KILL for the probe. */
     private const PROBE_KILL_GRACE_SECONDS = 2;
+
+    /**
+     * Hard ceiling (bytes) on what {@see runShellCapture()} hands back to PHP.
+     *
+     * Every captured line runs through a `| head -c <LIMIT+1>` sentinel at the
+     * shell level: bytes past the cap never reach this process (the producer
+     * dies on the broken pipe instead of being slurped), and the extra witness
+     * byte distinguishes "at the cap" from "over the cap". A capture over the
+     * cap reads as a failed run (null) — for a probe that is the same
+     * fail-closed path as a timeout, so a multi-megabyte pathological
+     * `-show_format -show_streams` blob is never json_decoded in a worker.
+     * 1 MiB sits far above any legitimate probe: even a maximal multi-stream
+     * JSON stays well under it.
+     */
+    private const MAX_CAPTURED_OUTPUT_BYTES = 1048576;
 
     /**
      * `-hls_time` for the fMP4 branch. The on-demand encode already bounds its
@@ -671,7 +690,8 @@ class FfmpegRunner
      *
      * @param string $cmd Fully built, shell-escaped ffprobe command line.
      *
-     * @return string|null Captured stdout, or null when execution failed.
+     * @return string|null Captured stdout, or null when execution failed, timed
+     *                     out, or printed more than {@see MAX_CAPTURED_OUTPUT_BYTES}.
      */
     private function runProbeCommand(string $cmd): ?string
     {
@@ -689,28 +709,44 @@ class FfmpegRunner
      * to stall. Both paths run the line via `/bin/sh -c`. It is protected only so a test double can
      * stand in for the launch; no production code overrides it.
      *
+     * The capture is bounded at the shell level: the line runs as
+     * `<cmd> | head -c <MAX_CAPTURED_OUTPUT_BYTES + 1>`, so bytes past the cap never
+     * enter this process' memory (the producer dies on the broken pipe), and output
+     * that overstepped the cap returns null — the same failed-read shape as a
+     * timeout or an unreadable file. On a backgrounded launch line
+     * (`nohup … & echo $!`) the pipeline binds only to the trailing `echo`, so the
+     * detached pid still comes back untouched. The pipeline's exit status is head's;
+     * every caller here reads content only, never status.
+     *
      * @param string $cmd Fully built, shell-escaped command line.
      *
-     * @return string|null Captured stdout, or null when execution failed.
+     * @return string|null Captured stdout (at most {@see MAX_CAPTURED_OUTPUT_BYTES}
+     *                     bytes), or null when execution failed or the command
+     *                     printed more than the cap.
      */
     protected function runShellCapture(string $cmd): ?string
     {
+        $line = $cmd . ' | head -c ' . (self::MAX_CAPTURED_OUTPUT_BYTES + 1);
+
         if (
             extension_loaded('swoole')
             && class_exists(\Swoole\Coroutine::class)
             && \Swoole\Coroutine::getCid() > 0
         ) {
             /** @var array{code?: int, signal?: int, output?: string}|false $result */
-            $result = \Swoole\Coroutine\System::exec($cmd);
+            $result = \Swoole\Coroutine\System::exec($line);
             if (is_array($result) && isset($result['output']) && is_string($result['output'])) {
-                return $result['output'];
+                return strlen($result['output']) > self::MAX_CAPTURED_OUTPUT_BYTES ? null : $result['output'];
             }
             return null;
         }
 
-        $output = shell_exec($cmd);
+        $output = shell_exec($line);
+        if (!is_string($output)) {
+            return null;
+        }
 
-        return is_string($output) ? $output : null;
+        return strlen($output) > self::MAX_CAPTURED_OUTPUT_BYTES ? null : $output;
     }
 
     /**
@@ -982,6 +1018,11 @@ class FfmpegRunner
      *
      * Checks by running `ffmpeg -filters 2>/dev/null` and looking for the
      * libplacebo filter in the output. Result is cached after first check.
+     * The run goes through {@see ShellTimeout} — SIGTERM at 10 s with SIGKILL
+     * escalation after — so a hung ffmpeg cannot pin the caller indefinitely;
+     * no output (failure, timeout, or missing `timeout` binary) reads as
+     * "no libplacebo", the same direction the old unwrapped shell_exec fell
+     * to when the binary was missing.
      *
      * @return bool True if libplacebo filter is available
      *
@@ -993,7 +1034,7 @@ class FfmpegRunner
             return $this->hasLibplacebo;
         }
 
-        $output = shell_exec(escapeshellarg($this->ffmpegPath) . ' -filters 2>/dev/null');
+        $output = ShellTimeout::ffmpegProbe(escapeshellarg($this->ffmpegPath) . ' -filters 2>/dev/null');
 
         $this->hasLibplacebo = is_string($output)
             && preg_match('/\blibplacebo\b/', $output) === 1;
@@ -1676,6 +1717,17 @@ class FfmpegRunner
     /**
      * Gets the FFmpeg version string.
      *
+     * The run goes through {@see ShellTimeout} — SIGTERM at 10 s with SIGKILL
+     * escalation after, stderr quieted — so a hung binary cannot pin the
+     * caller. Use the configured binary path — never a bare `ffmpeg` — so a
+     * missing/invalid configured path reports null rather than silently
+     * resolving a different binary on PATH. This also covers the old
+     * `!isAvailable()` shell fallback: a binary `is_executable()` refuses to
+     * see in a restricted web context still runs here through `/bin/sh`, and
+     * a genuinely broken path still reads null (the merged-stderr trick that
+     * fallback used could never satisfy the version regex, so quieting stderr
+     * changes nothing observable).
+     *
      * @return string|null Version string or null if unavailable
      *
      * @example
@@ -1685,18 +1737,7 @@ class FfmpegRunner
      */
     public function getVersion(): ?string
     {
-        // Try shell fallback if isAvailable() is false (is_executable may fail in web context).
-        // Use the configured binary path — never a bare `ffmpeg` — so a missing/invalid
-        // configured path reports null rather than silently resolving a different binary on PATH.
-        if (!$this->isAvailable()) {
-            $output = shell_exec(escapeshellarg($this->ffmpegPath) . ' -version 2>&1');
-            if (is_string($output) && preg_match('/ffmpeg version (\S+)/', $output, $m) === 1) {
-                return $m[1];
-            }
-            return null;
-        }
-
-        $output = shell_exec(escapeshellarg($this->ffmpegPath) . ' -version 2>/dev/null');
+        $output = ShellTimeout::ffmpegProbe(escapeshellarg($this->ffmpegPath) . ' -version 2>/dev/null');
         if (!is_string($output)) {
             return null;
         }

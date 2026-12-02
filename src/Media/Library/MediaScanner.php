@@ -3548,7 +3548,9 @@ class MediaScanner
         // "Blade Runner 2049" is never read as episode 2049.
         $episode = EpisodeFilenameParser::parse($name, $type === 'series', $this->noiseSuffixes);
         if ($episode !== null) {
-            $metadata['name'] = $episode['series'];
+            // Belt: a parser-side /u regex NULL on malformed bytes must never
+            // blank the stored name; a blank series degrades to the raw base.
+            $metadata['name'] = $episode['series'] !== '' ? $episode['series'] : $name;
             $metadata['season'] = $episode['season'];
             $metadata['episode'] = $episode['episode'];
             if ($episode['episode_title'] !== null) {

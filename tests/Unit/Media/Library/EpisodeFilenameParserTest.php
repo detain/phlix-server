@@ -6,7 +6,10 @@ namespace Phlix\Tests\Unit\Media\Library;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Media\Library\EpisodeFilenameParser;
+use Phlix\Media\Library\MediaScanner;
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionClass;
+use ReflectionMethod;
 
 class EpisodeFilenameParserTest extends TestCase
 {
@@ -1220,5 +1223,64 @@ class EpisodeFilenameParserTest extends TestCase
             'hdtv + xvid'    => ['Show.S01E01.The.Title.HDTV.XviD.MP3.Dual.mkv', 'The.Title'],
             'space spelled'  => ['Show S01E01 The Title WEB-DL DDP5.1 Atmos AVC.mkv', 'The Title'],
         ];
+    }
+
+    /**
+     * phlix-server-library-030 (CP1252 fuzz repro): "\xE9" is the CP1252 byte
+     * for "é" — an invalid lone continuation byte in UTF-8, so every `/u`
+     * preg_replace over the subject returns NULL. The (string) cast turned
+     * that into '' and silently blanked the series title (MySQL 1366 would
+     * then have rejected the row entirely, but the scan never got that far).
+     * The fallbacks must degrade malformed bytes to the subject — scrubbed to
+     * valid UTF-8 (the in-file utf8mb4/1366 law) — never to a blanked name.
+     */
+    public function testCp1252BytesNeverBlankTheSeriesTitle(): void
+    {
+        $name = 'The Bureau.' . "\xE9" . ' S01E01 Pilot.mkv';
+        $result = EpisodeFilenameParser::parse($name, false);
+
+        self::assertNotNull($result, 'malformed bytes must not abort the parse: ' . $name);
+        self::assertNotSame('', $result['series'], 'series must degrade to the raw string, never a blank');
+        self::assertStringContainsString('Bureau', $result['series']);
+        // Pinned exactly: the /u trim pass returns NULL on the invalid byte
+        // and the fallback keeps the subject scrubbed ("é" → replacement "?").
+        self::assertSame('The Bureau.?', $result['series']);
+        self::assertSame(1, $result['season']);
+        self::assertSame(1, $result['episode']);
+    }
+
+    /**
+     * Helper-level pin for the two `/u` trim sites: both must fall back to the
+     * scrubbed subject on invalid UTF-8 (both returned '' at the parent).
+     */
+    public function testSeparatorTrimHelpersFallBackOnInvalidUtf8(): void
+    {
+        $subject = "\xE9-";
+
+        $trim = new ReflectionMethod(EpisodeFilenameParser::class, 'trimSeparators');
+        self::assertSame('?-', $trim->invoke(null, $subject));
+
+        $ltrim = new ReflectionMethod(EpisodeFilenameParser::class, 'ltrimSeparators');
+        self::assertSame('?-', $ltrim->invoke(null, $subject));
+    }
+
+    /**
+     * Persist leg (MediaScanner::parseNaming): the stored name must never be
+     * blank. At the parent BOTH vectors wrote name='' — the malformed-bytes
+     * one through the /u NULL wipe, the pure-separator one through a
+     * legitimately blank series with no fallback. Now the raw filename base
+     * stands in.
+     */
+    public function testParseNamingNeverPersistsABlankSeriesName(): void
+    {
+        $scanner = (new ReflectionClass(MediaScanner::class))->newInstanceWithoutConstructor();
+        $parseNaming = new ReflectionMethod(MediaScanner::class, 'parseNaming');
+
+        $malformed = $parseNaming->invoke($scanner, 'The Bureau.' . "\xE9" . ' S01E01 Pilot.mkv', 'series');
+        self::assertNotSame('', $malformed['name'], 'malformed bytes must persist a non-empty name');
+
+        $blankSeries = $parseNaming->invoke($scanner, '- S01E01 - Title.mkv', 'series');
+        self::assertNotSame('', $blankSeries['name'], 'a blank series must degrade to the raw filename base');
+        self::assertStringContainsString('S01E01', $blankSeries['name']);
     }
 }

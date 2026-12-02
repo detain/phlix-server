@@ -142,7 +142,11 @@ final class SeriesContainerNaming
         // /u regex, NOT trim() with a byte mask: the en-dash "–" in a trim
         // mask is matched byte-wise and can strip the lead bytes off an
         // adjacent multibyte character, producing invalid UTF-8 (MySQL 1366).
-        $title = (string) preg_replace('/^[\s._\x{2013}\x{2014}-]+|[\s._\x{2013}\x{2014}-]+$/u', '', $title);
+        // On PREG_BAD_UTF8_ERROR (NULL return) keep the subject — scrubbed to
+        // valid UTF-8 — malformed bytes degrade to a raw-ish name, never to a
+        // blank or an invalid title (utf8mb4/MySQL 1366 law).
+        $title = preg_replace('/^[\s._\x{2013}\x{2014}-]+|[\s._\x{2013}\x{2014}-]+$/u', '', $title)
+            ?? (string) mb_convert_encoding($title, 'UTF-8', 'UTF-8');
 
         if ($title === '') {
             $title = trim($norm);

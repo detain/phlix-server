@@ -79,12 +79,14 @@ final class EpisodeFilenameParser
         $base = self::stripExtension($filename);
         // Underscores are a scene separator; normalise so "Ranma_-_098" parses
         // like "Ranma - 098". Keep a normalised copy for matching.
-        $norm = (string) preg_replace('/_+/', ' ', $base);
-        $norm = (string) preg_replace('/\s+/', ' ', $norm);
+        // Every replacement keeps the subject on failure (a preg_* NULL return
+        // must degrade to the raw string, never to a blanked name).
+        $norm = preg_replace('/_+/', ' ', $base) ?? $base;
+        $norm = preg_replace('/\s+/', ' ', $norm) ?? $norm;
         $norm = trim($norm);
 
         // Strip a leading release-group tag: "[AnimeRG] Pokémon - ..." → "Pokémon - ...".
-        $norm = (string) preg_replace('/^\s*\[[^\]]*\]\s*/', '', $norm);
+        $norm = preg_replace('/^\s*\[[^\]]*\]\s*/', '', $norm) ?? $norm;
 
         // 1. Season + episode: S01E02 / S01 E02 / S1EP17 / S02.E03 / S02SP03 / S05 E16-E17.
         if (
@@ -197,7 +199,7 @@ final class EpisodeFilenameParser
     {
         $title = trim($raw);
         // Cut anything from the first bracket/paren tag onward.
-        $title = (string) preg_replace('/\s*[\[\(].*$/', '', $title);
+        $title = preg_replace('/\s*[\[\(].*$/', '', $title) ?? $title;
         $title = self::trimSeparators($title);
         // Peel trailing edition/noise phrases (never emptying the title, so a
         // show literally named after a noise token survives).
@@ -793,19 +795,36 @@ final class EpisodeFilenameParser
      * E2/80 lead bytes off an adjacent multibyte character (e.g. a curly quote
      * " = E2 80 9C), leaving an invalid lone byte that then fails to insert
      * into a utf8mb4 column with MySQL error 1366.
+     *
+     * The `/u` pass returns NULL on PREG_BAD_UTF8_ERROR (e.g. CP1252-tagged
+     * filenames); the fallback then degrades to the subject — scrubbed to
+     * valid UTF-8 — instead of casting NULL to '' and blanking the title.
+     * Scrubbing (not raw) keeps the in-file law: a title may never be emitted
+     * invalid (media_items is utf8mb4; a stray byte fails the insert 1366).
      */
     private static function trimSeparators(string $value): string
     {
-        return (string) preg_replace(
+        return preg_replace(
             '/^' . self::SEPARATOR_CLASS . '+|' . self::SEPARATOR_CLASS . '+$/u',
             '',
             $value
-        );
+        ) ?? self::rawUtf8Fallback($value);
     }
 
-    /** Trim leading separators only (see {@see trimSeparators()}). */
+    /** Trim leading separators only (see {@see trimSeparators()} — same NULL fallback). */
     private static function ltrimSeparators(string $value): string
     {
-        return (string) preg_replace('/^' . self::SEPARATOR_CLASS . '+/u', '', $value);
+        return preg_replace('/^' . self::SEPARATOR_CLASS . '+/u', '', $value) ?? self::rawUtf8Fallback($value);
+    }
+
+    /**
+     * Degradation value when a `/u` preg_* returns NULL on malformed bytes:
+     * keep the name (never blank it) but scrub stray bytes to their UTF-8
+     * replacement — the repo's canonical idiom (cf. MediaScanner's
+     * normalizeUtf8 and the WebVtt/Audiobook scanners).
+     */
+    private static function rawUtf8Fallback(string $subject): string
+    {
+        return (string) mb_convert_encoding($subject, 'UTF-8', 'UTF-8');
     }
 }

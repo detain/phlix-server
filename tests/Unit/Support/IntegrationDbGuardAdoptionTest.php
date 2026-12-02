@@ -579,7 +579,7 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // 87→88 by the S-server-auth-12 OIDC FOR UPDATE row-lock port (0cf5b684,
     // 2026-12-02, picked up by this commit): +tests/Integration/Plugins/Oidc/
     // DbOidcStateStoreRealDbTest.php — that commit added the real-MySQL fetch-
-    // and-delete lock proof carrying `use UsesScratchDatabase;` without
+    // and-delete lock proof carrying `use RequiresRealDatabase;` without
     // rotating this counter, so the guard's own same-commit law caught it
     // retroactively (the 83→84 precedent).
     // Measured from the phpunit red (89 with this step's own file present; 88
@@ -592,7 +592,14 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // single parent DELETE, rejects new orphans, and replays idempotent (ledger
     // and unguarded); it declares `use UsesScratchDatabase;`.
     // Measured from the phpunit red (89), not predicted.
-    private const EXPECTED_ADOPTERS = 89;
+    // 89→90 by the S-server-auth-21 stream registration-limit race close
+    // (2026-12-02, this commit): +tests/Unit/Access/StreamSessionServiceTest.php
+    // — the file gained the real-MySQL two-connection proof that concurrent
+    // registerStream calls never exceed the per-profile limit (conditional
+    // INSERT ... SELECT, wroteNothing-as-refusal), so it now declares
+    // `use RequiresRealDatabase;`.
+    // Measured from the phpunit red (90), not predicted.
+    private const EXPECTED_ADOPTERS = 90;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

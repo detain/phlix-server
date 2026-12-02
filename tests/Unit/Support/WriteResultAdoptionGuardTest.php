@@ -244,8 +244,14 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * now consumes its INSERT IGNORE verdict through `WriteResult::wroteNothing()`
      * (S342 adoption of the site the guard itself flagged) — measured 21 of the
      * 101 from the CI red (run 41731180402) and the local reproduction.
+     * Re-pinned 21→22 by S-server-auth-21 (2026-12-02): registerStream's plain
+     * discarded INSERT became a conditional INSERT ... SELECT ... WHERE
+     * COUNT < limit whose zero-row refusal the code now reads through
+     * `WriteResult::wroteNothing()` — one more consumption token. The TOTAL
+     * stays 103: the statement is one INSERT token before and after.
+     * Measured from the phpunit red (22 of 103), not predicted.
      */
-    private const EXPECTED_CONSUMED_INSERT_RESULTS = 21;
+    private const EXPECTED_CONSUMED_INSERT_RESULTS = 22;
 
     /**
      * Helper call names whose first argument is the consumed result, plus the
@@ -333,7 +339,7 @@ final class WriteResultAdoptionGuardTest extends TestCase
 
     /**
      * The denominator is pinned so a scan that examined nothing cannot pass
-     * silently: 103 `INSERT`/`REPLACE` `->query()` call tokens, 21 of which
+     * silently: 103 `INSERT`/`REPLACE` `->query()` call tokens, 22 of which
      * consume the result.
      */
     public function testTheInsertConsumerInventoryDenominatorIsPinned(): void

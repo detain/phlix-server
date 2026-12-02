@@ -16,6 +16,7 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Util\RowMap;
 use Phlix\Shared\Database\UpsertSyntax;
+use Phlix\Shared\Database\WriteResult;
 use Workerman\MySQL\Connection;
 
 /**
@@ -302,12 +303,29 @@ final class StreamSessionService
             return false;
         }
 
-        // Insert new stream record
-        $this->db->query(
+        // Insert new stream record — conditionally (auth-023). The pre-count
+        // above is only a fast reject: two workers on different HTTP processes
+        // could both observe count < limit and both insert, silently exceeding
+        // the advertised ceiling. The authoritative gate is this statement: the
+        // count is re-evaluated INSIDE the write, and InnoDB makes the
+        // subquery scan a locking read, so concurrent registrations serialise
+        // against each other. A lost race inserts zero rows; the vendored
+        // client answers a zero-row INSERT with null, and
+        // WriteResult::wroteNothing() is exactly that predicate (unlike the
+        // ODKU upsert in updateStreamLimit() where '0'/null are SUCCESS —
+        // active_streams has an AUTO_INCREMENT key, so a written row returns a
+        // truthy id). Refuse on wrote-nothing; the verb stays the first
+        // space-delimited token of the trimmed SQL (WriteResult trap 3).
+        $insertResult = $this->db->query(
             'INSERT INTO active_streams (profile_id, device_id, session_id, stream_type)'
-            . ' VALUES (?, ?, ?, ?)',
-            [$profileId, $deviceId, $sessionId, 'direct'],
+            . " SELECT ?, ?, ?, 'direct' FROM DUAL"
+            . ' WHERE (SELECT COUNT(*) FROM active_streams WHERE profile_id = ?) < ?',
+            [$profileId, $deviceId, $sessionId, $profileId, $limit->maxConcurrentStreams],
         );
+
+        if (WriteResult::wroteNothing($insertResult)) {
+            return false;
+        }
 
         $this->rememberRegistration($profileId, $sessionId, $this->nowNs());
 
@@ -478,6 +496,14 @@ final class StreamSessionService
      * fresh one-shot timer) and refreshes the session heartbeat. Exposed for the
      * timer callback and for deterministic testing of the one-shot self-clear.
      *
+     * The heartbeat write is CONTAINED (auth-017): this runs on a Workerman
+     * Timer callback, and an uncaught throw from the raw SQL would escape into
+     * the event loop and take the whole HTTP worker down (Timer callbacks run
+     * outside any per-request error envelope — one MySQL blip costs a worker
+     * out of 14). Swallowing costs at most ONE heartbeat: the slot is cleared
+     * BEFORE the write, so the next stream request re-arms, and the stale
+     * sweep only reaps rows a full interval past their last heartbeat.
+     *
      * @param string $sessionId The streaming session identifier.
      *
      * @return void
@@ -485,7 +511,15 @@ final class StreamSessionService
     public function onHeartbeatTimerFired(string $sessionId): void
     {
         unset($this->heartbeatTimerIds[$sessionId]);
-        $this->heartbeat($sessionId);
+
+        try {
+            $this->heartbeat($sessionId);
+        } catch (\Throwable $e) {
+            LoggerFactory::get(LogChannels::STREAMING)->warning(
+                'stream heartbeat: timer write failed; worker preserved, next request re-arms',
+                ['session_id' => $sessionId, 'error' => $e->getMessage()],
+            );
+        }
     }
 
     /**

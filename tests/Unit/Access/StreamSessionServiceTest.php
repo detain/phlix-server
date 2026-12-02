@@ -6,7 +6,12 @@ namespace Phlix\Tests\Unit\Access;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Access\StreamSessionService;
+use Phlix\Common\Database\PhlixMySQLConnection;
+use Phlix\Tests\Support\Database\IntegrationDbGuard;
+use Phlix\Tests\Support\Database\RequiresRealDatabase;
 use ReflectionProperty;
+use RuntimeException;
+use Throwable;
 use Workerman\MySQL\Connection;
 use Workerman\Worker;
 
@@ -18,6 +23,8 @@ use Workerman\Worker;
  */
 class StreamSessionServiceTest extends TestCase
 {
+    use RequiresRealDatabase;
+
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
@@ -283,7 +290,10 @@ class StreamSessionServiceTest extends TestCase
                 }
                 if (str_starts_with($sql, 'INSERT INTO active_streams')) {
                     $inserted = true;
-                    return null;
+                    // The conditional insert (auth-023) writes a row: the vendored
+                    // client answers a successful INSERT on an AUTO_INCREMENT table
+                    // with the new id as a numeric string.
+                    return '7';
                 }
                 return [];
             }
@@ -294,6 +304,254 @@ class StreamSessionServiceTest extends TestCase
         $this->assertTrue($service->registerStream('p-1', 'dev-new', 'sess-new'));
         $this->assertTrue($swept, 'the stale sweep must run before the limit is enforced');
         $this->assertTrue($inserted);
+    }
+
+    /**
+     * auth-017: the heartbeat write runs on a Workerman Timer callback. An
+     * uncaught throw there escapes into the event loop and takes the whole HTTP
+     * worker down, so the callback must contain it — and still release the
+     * session's timer slot, because that release (BEFORE the write) is what
+     * makes swallowing cost at most one heartbeat instead of a wedged slot.
+     */
+    public function testHeartbeatTimerFaultIsContainedAndTheWorkerSurvives(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')
+            ->willReturnCallback(
+                static function (string $sql): mixed {
+                    if (str_starts_with($sql, 'UPDATE active_streams')) {
+                        throw new RuntimeException('MySQL server has gone away');
+                    }
+                    return [];
+                }
+            );
+
+        $service = new StreamSessionService($db);
+        $service->registerHeartbeatTimer('sess-boom');
+        $this->assertSame(1, $service->activeHeartbeatTimerCount());
+
+        // The throw must not propagate out of the timer callback...
+        $service->onHeartbeatTimerFired('sess-boom');
+
+        // ...and the slot must still be released: re-arming afterwards works.
+        $this->assertSame(0, $service->activeHeartbeatTimerCount());
+        $service->registerHeartbeatTimer('sess-boom');
+        $this->assertSame(1, $service->activeHeartbeatTimerCount());
+    }
+
+    /**
+     * auth-023: the registration write is a CONDITIONAL insert — the limit is
+     * re-checked inside the statement, and a zero-row answer (the vendored
+     * client's `null` for an insert that wrote nothing) is a refusal. The mock
+     * hands back the refusal shape; the old check-then-insert code wrote
+     * unconditionally and returned true here (red at the parent).
+     */
+    public function testRegisterStreamRefusesWhenTheConditionalInsertWritesNothing(): void
+    {
+        $insertSql = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql) use (&$insertSql): mixed {
+                if (str_starts_with($sql, 'SELECT 1 FROM active_streams')) {
+                    return [];
+                }
+                if (str_starts_with($sql, 'SELECT * FROM profile_stream_limits')) {
+                    return [['profile_id' => 'p-1', 'max_concurrent_streams' => 1]];
+                }
+                if (str_starts_with($sql, 'DELETE FROM active_streams WHERE last_heartbeat_at')) {
+                    return 0;
+                }
+                if (str_starts_with($sql, 'SELECT COUNT(*)')) {
+                    return [['cnt' => 0]];
+                }
+                if (str_starts_with($sql, 'INSERT INTO active_streams')) {
+                    $insertSql = $sql;
+                    return null; // zero rows written: the race was lost
+                }
+                return [];
+            }
+        );
+
+        $service = new StreamSessionService($db);
+
+        $this->assertFalse($service->registerStream('p-1', 'dev-lost', 'sess-lost'));
+        $this->assertIsString($insertSql);
+        $this->assertStringContainsString('SELECT', (string) $insertSql);
+        $this->assertStringContainsString('COUNT(*)', (string) $insertSql);
+        $this->assertStringNotContainsString('VALUES', (string) $insertSql);
+        $this->assertFalse(
+            $this->memoContains($service, 'sess-lost'),
+            'a refused registration must not enter the memo'
+        );
+    }
+
+    /**
+     * auth-023, the winning side: a conditional insert that wrote a row answers
+     * with the new AUTO_INCREMENT id as a numeric string — truthy, and NOT
+     * `wroteNothing` — so registration succeeds and the memo records it.
+     */
+    public function testRegisterStreamSucceedsWhenTheConditionalInsertWritesARow(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql): mixed {
+                if (str_starts_with($sql, 'SELECT 1 FROM active_streams')) {
+                    return [];
+                }
+                if (str_starts_with($sql, 'SELECT * FROM profile_stream_limits')) {
+                    return [['profile_id' => 'p-1', 'max_concurrent_streams' => 1]];
+                }
+                if (str_starts_with($sql, 'DELETE FROM active_streams WHERE last_heartbeat_at')) {
+                    return 0;
+                }
+                if (str_starts_with($sql, 'SELECT COUNT(*)')) {
+                    return [['cnt' => 0]];
+                }
+                if (str_starts_with($sql, 'INSERT INTO active_streams')) {
+                    return '7';
+                }
+                return [];
+            }
+        );
+
+        $service = new StreamSessionService($db);
+
+        $this->assertTrue($service->registerStream('p-1', 'dev-win', 'sess-win'));
+        $this->assertTrue($this->memoContains($service, 'sess-win'));
+    }
+
+    /**
+     * auth-023, REAL MySQL: two workers whose ordinary reads both passed the
+     * pre-count must never both land a row. Staged deterministically: worker A
+     * registers uncommitted; worker B opens its REPEATABLE READ snapshot BEFORE
+     * A commits (so B's ordinary reads still see zero rows — the exact state
+     * the check-then-insert race exploited); A commits; B registers on its
+     * stale snapshot. The conditional insert re-reads under locks, sees A's
+     * committed row, writes nothing, and B is refused. The pre-fix plain
+     * `INSERT ... VALUES` wrote unconditionally and left TWO rows against a
+     * limit of ONE (red at the parent).
+     */
+    public function testConcurrentRegistrationOnRealMysqlNeverExceedsTheLimit(): void
+    {
+        $this->requireHealthyDatabase('the registration-race leg needs a real MySQL.');
+
+        $host = IntegrationDbGuard::host();
+        $port = IntegrationDbGuard::port();
+        $user = (string) (getenv('DB_USER') ?: 'root');
+        $password = (string) (getenv('DB_PASSWORD') ?: '');
+        $base = (string) (getenv('DB_DATABASE') ?: 'phlix_test');
+        $scratch = 'phlix_s21_' . bin2hex(random_bytes(4));
+
+        $admin = new PhlixMySQLConnection($host, $port, $user, $password, $base);
+        try {
+            $admin->query('SELECT 1');
+        } catch (Throwable $e) {
+            $this->markTestSkipped("base database '{$base}' is not present on this box: " . $e->getMessage());
+        }
+
+        $admin->query("CREATE DATABASE `{$scratch}`");
+
+        $beganA = false;
+        $beganB = false;
+        /** @var ?PhlixMySQLConnection $connA */
+        $connA = null;
+        /** @var ?PhlixMySQLConnection $connB */
+        $connB = null;
+
+        try {
+            $setup = new PhlixMySQLConnection($host, $port, $user, $password, $scratch);
+            $setup->query(
+                'CREATE TABLE profile_stream_limits ('
+                . ' profile_id CHAR(36) PRIMARY KEY,'
+                . ' max_concurrent_streams INT UNSIGNED NOT NULL DEFAULT 1,'
+                . ' max_total_bandwidth_kbps INT UNSIGNED NULL,'
+                . ' updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
+                . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+            );
+            $setup->query(
+                'CREATE TABLE active_streams ('
+                . ' id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,'
+                . ' profile_id CHAR(36) NOT NULL,'
+                . ' device_id VARCHAR(100) NOT NULL,'
+                . ' session_id VARCHAR(100) NOT NULL,'
+                . ' started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+                . ' last_heartbeat_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+                . " stream_type ENUM('direct','transcode','relay') NOT NULL DEFAULT 'direct',"
+                . ' INDEX idx_profile_session (profile_id, session_id),'
+                . ' INDEX idx_heartbeat (last_heartbeat_at)'
+                . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+            );
+            $setup->query(
+                'INSERT INTO profile_stream_limits (profile_id, max_concurrent_streams) VALUES (?, ?)',
+                ['p-1', 1],
+            );
+
+            // Assertions run AFTER the finally block: a red conviction must
+            // never strand an open transaction, or the scratch DROP below
+            // waits on the metadata lock forever.
+            $connA = new PhlixMySQLConnection($host, $port, $user, $password, $scratch);
+            $connB = new PhlixMySQLConnection($host, $port, $user, $password, $scratch);
+            $serviceA = new StreamSessionService($connA);
+            $serviceB = new StreamSessionService($connB);
+
+            // Worker A registers; its row is not committed yet.
+            $connA->beginTrans();
+            $beganA = true;
+            $registeredA = $serviceA->registerStream('p-1', 'dev-a', 'sess-a');
+
+            // Worker B's snapshot is pinned BEFORE A commits.
+            $connB->beginTrans();
+            $beganB = true;
+            /** @var array<array<string, mixed>> $bSnapshot */
+            $bSnapshot = $connB->query('SELECT COUNT(*) AS cnt FROM active_streams WHERE profile_id = ?', ['p-1']);
+            $snapshotCount = (string) $bSnapshot[0]['cnt'];
+
+            $connA->commitTrans();
+            $beganA = false;
+
+            // B still passes its pre-count on the stale snapshot; the
+            // conditional insert is the gate: A's committed row => refusal.
+            $registeredB = $serviceB->registerStream('p-1', 'dev-b', 'sess-b');
+            $connB->commitTrans();
+            $beganB = false;
+
+            /** @var array<array<string, mixed>> $committed */
+            $committed = $connB->query('SELECT COUNT(*) AS cnt FROM active_streams WHERE profile_id = ?', ['p-1']);
+            $finalCount = (string) $committed[0]['cnt'];
+        } finally {
+            if ($connA !== null && $beganA) {
+                $connA->commitTrans();
+            }
+            if ($connB !== null && $beganB) {
+                $connB->commitTrans();
+            }
+            $admin->query("DROP DATABASE `{$scratch}`");
+        }
+
+        $this->assertTrue($registeredA, 'worker A must win the free slot');
+        $this->assertSame('0', $snapshotCount, "B's snapshot must predate A's commit");
+        $this->assertFalse(
+            $registeredB,
+            'two workers both passing the pre-count must not both be admitted'
+        );
+        $this->assertSame(
+            '1',
+            $finalCount,
+            'two workers racing the same slot must never exceed the limit'
+        );
+    }
+
+    /**
+     * Read the per-instance registration memo (private by design; the memo
+     * pins in StreamRegistrationMemoTest reflect into it the same way).
+     */
+    private function memoContains(StreamSessionService $service, string $sessionId): bool
+    {
+        $property = new ReflectionProperty($service, 'registeredNs');
+        /** @var array<string, array<string, mixed>> $memo */
+        $memo = $property->getValue($service);
+
+        return isset($memo[$sessionId]);
     }
 
     /**

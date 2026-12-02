@@ -924,6 +924,36 @@ class MetadataHttpClient
     }
 
     /**
+     * Fold one raw cURL response-header line into the carry map — the body of
+     * the {@see CURLOPT_HEADERFUNCTION} callback requestCurl() installs
+     * (S-server-metadata-01 r2: what lived inline in that closure is now a
+     * seam in its own right, so raw wire header blocks feed through the exact
+     * production code instead of being observable only behind a transport
+     * double that replaced requestCurl wholesale — the missing conviction the
+     * round-1 review named for finding phlix-server-metadata-007).
+     *
+     * A status line carries no colon and is skipped; every other line splits
+     * once on ':', both sides trimmed. The return is the byte length cURL
+     * demands from a header callback — returning anything short of the full
+     * line length aborts the transfer.
+     *
+     * @param array<string, string> $carry The name=>value response-header map
+     *                                       accumulated for one transfer.
+     *
+     * @return int The full line length, as the cURL header callback contract demands.
+     */
+    public static function absorbResponseHeaderLine(array &$carry, string $line): int
+    {
+        $length = strlen($line);
+        $parts = explode(':', $line, 2);
+        if (count($parts) === 2) {
+            $carry[trim($parts[0])] = trim($parts[1]);
+        }
+
+        return $length;
+    }
+
+    /**
      * Sleep the computed backoff before the next retry attempt.
      *
      * Protected to provide a seam: a test can substitute this to record the
@@ -1123,13 +1153,7 @@ class MetadataHttpClient
             $ch,
             CURLOPT_HEADERFUNCTION,
             static function ($handle, string $header) use (&$responseHeaders): int {
-                $length = strlen($header);
-                $parts = explode(':', $header, 2);
-                if (count($parts) === 2) {
-                    $responseHeaders[trim($parts[0])] = trim($parts[1]);
-                }
-
-                return $length;
+                return self::absorbResponseHeaderLine($responseHeaders, $header);
             }
         );
 

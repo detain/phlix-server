@@ -864,4 +864,216 @@ class MetadataHttpClientStatusTest extends TestCase
         $this->assertSame(5, $client->transportCalls, 'the fifth response is the deterministic budget stop');
         $this->assertSame(1, $client->unconsumedSteps());
     }
+
+    // ── S-server-metadata-01 r2 ───────────────────────────────────────────
+    // The r1 pins drove the loop through a transport double that replaced
+    // requestCurl wholesale, so the finding phlix-server-metadata-007 root
+    // -cause leg — the captured header map reaching the Response instead of
+    // the old empty [] — had nothing convicting it (round-1 MINOR-1). These
+    // pins fold raw wire header lines through the production capture seam
+    // itself, and then drive the REAL requestCurl against a throwaway
+    // 127.0.0.1 fixture so the whole socket→map→Response→loop chain is on
+    // the proof path. Re-instate `new Response($statusCode, [], $buffer)`
+    // and the fixture test reddens on the surfaced value and the zero-sleep
+    // pin both (no header → backoff schedule sleeps until the budget cuts
+    // it at the fifth response).
+    // ───────────────────────────────────────────────────────────────────────
+
+    /**
+     * absorbResponseHeaderLine() IS the requestCurl header callback body —
+     * raw wire lines exactly as cURL hands them: a status line (no colon)
+     * is skipped, name and value trim around the first separator only, the
+     * terminator blank line folds to nothing, and every call must return
+     * the full line length or the transfer aborts.
+     */
+    public function testAbsorbResponseHeaderLineFoldsRawWireLinesIntoTheCarryMap(): void
+    {
+        $carry = [];
+        $lines = [
+            "HTTP/1.1 429 Too Many Requests\r\n",
+            "Retry-After: 31\r\n",
+            "Content-Length : 47  \r\n",
+            "X-No-Colon",
+            "\r\n",
+        ];
+
+        foreach ($lines as $line) {
+            $this->assertSame(
+                strlen($line),
+                MetadataHttpClient::absorbResponseHeaderLine($carry, $line),
+                'the header callback must return the byte length cURL asked it to acknowledge'
+            );
+        }
+
+        $this->assertSame(['Retry-After' => '31', 'Content-Length' => '47'], $carry);
+        $this->assertSame(
+            31,
+            MetadataHttpClient::parseRetryAfterSeconds($carry['Retry-After']),
+            'the capture seam and the parse seam chain: wire text in, credited seconds out'
+        );
+    }
+
+    /**
+     * Capture is a faithful clerk, not a judge: a nonsense wire value is
+     * carried verbatim into the map, and refusing to wait on it is the
+     * parser's decision — pinned here so the two seams cannot trade
+     * responsibilities in a future edit.
+     */
+    public function testRefusedRetryAfterFormsPassThroughCaptureForTheParserToRefuse(): void
+    {
+        $carry = [];
+        MetadataHttpClient::absorbResponseHeaderLine($carry, "Retry-After: -5\r\n");
+
+        $this->assertSame('-5', $carry['Retry-After'], 'the wire text survives capture unaltered');
+        $this->assertNull(
+            MetadataHttpClient::parseRetryAfterSeconds($carry['Retry-After']),
+            'a negative credit is nonsense the parser refuses — capture never invents a wait'
+        );
+    }
+
+    /**
+     * The MINOR-1 conviction pin: no requestCurl override — the production
+     * curl path (header callback → map → Response ctor) runs against a live
+     * socket answer of `429 + Retry-After: 31`.
+     *
+     * @return array{proc: mixed, pipes: array<int, mixed>, port: int, file: string, dir: string}
+     */
+    private function startThrottleFixture(): array
+    {
+        $dir = sys_get_temp_dir() . '/s-md01r2-' . getmypid() . '-' . uniqid('', true);
+        if (!mkdir($dir, 0777, true)) {
+            $this->fail('fixture scratch dir could not be created');
+        }
+        $file = $dir . '/throttle-server.php';
+
+        $script = <<<'PHP'
+<?php
+$server = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+if ($server === false) {
+    fwrite(STDERR, "listen failed: {$errstr}\n");
+    exit(1);
+}
+$name = stream_socket_get_name($server, false);
+$port = (int) substr((string) $name, (int) strrpos((string) $name, ':') + 1);
+fwrite(STDOUT, $port . "\n");
+fflush(STDOUT);
+$body = '{"status_code":8,"status_message":"throttled on the wire"}';
+$reply = "HTTP/1.1 429 Too Many Requests\r\n"
+    . "Retry-After: 31\r\n"
+    . "Content-Type: application/json\r\n"
+    . 'Content-Length: ' . strlen($body) . "\r\n"
+    . "Connection: close\r\n\r\n"
+    . $body;
+for ($served = 0; $served < 16; $served++) {
+    $conn = @stream_socket_accept($server, 20);
+    if ($conn === false) {
+        break;
+    }
+    stream_set_timeout($conn, 5);
+    $request = '';
+    while (!feof($conn)) {
+        $chunk = fread($conn, 4096);
+        if ($chunk === false || $chunk === '') {
+            break;
+        }
+        $request .= $chunk;
+        if (str_contains($request, "\r\n\r\n")) {
+            break;
+        }
+    }
+    fwrite($conn, $reply);
+    fclose($conn);
+}
+fclose($server);
+PHP;
+
+        if (file_put_contents($file, $script) === false) {
+            @rmdir($dir);
+            $this->fail('fixture script could not be written');
+        }
+
+        $pipes = [];
+        $proc = proc_open([PHP_BINARY, '-f', $file], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (!is_resource($proc)) {
+            @unlink($file);
+            @rmdir($dir);
+            $this->fail('throttle fixture did not start');
+        }
+
+        stream_set_timeout($pipes[1], 10);
+        $portLine = fgets($pipes[1]);
+        if (!is_string($portLine) || !ctype_digit(trim($portLine))) {
+            $this->stopThrottleFixture($proc, $pipes, $file, $dir);
+            $this->fail('throttle fixture printed no port');
+        }
+
+        return ['proc' => $proc, 'pipes' => $pipes, 'port' => (int) trim($portLine), 'file' => $file, 'dir' => $dir];
+    }
+
+    /**
+     * Minter owns the sweep: the child is terminated and every path this
+     * test minted is removed (S439 zero-residue census).
+     *
+     * @param array<int, mixed> $pipes
+     */
+    private function stopThrottleFixture(mixed $proc, array $pipes, string $file, string $dir): void
+    {
+        foreach ($pipes as $pipe) {
+            if (is_resource($pipe)) {
+                fclose($pipe);
+            }
+        }
+
+        if (is_resource($proc)) {
+            if (proc_get_status($proc)['running']) {
+                proc_terminate($proc);
+            }
+            proc_close($proc);
+        }
+
+        @unlink($file);
+        @rmdir($dir);
+    }
+
+    public function testTheRealCurlTransportCarriesWireResponseHeadersIntoTheRetryLoop(): void
+    {
+        $server = $this->startThrottleFixture();
+
+        try {
+            // Only the SLEEPER is replaced — requestCurl runs for real.
+            $client = new class ($server['port']) extends MetadataHttpClient {
+                /** @var list<float> */
+                public array $slept = [];
+
+                public function __construct(int $port)
+                {
+                    parent::__construct('http://127.0.0.1:' . $port . '/3', 'k', 2, null);
+                }
+
+                protected function sleepBeforeRetry(float $delayMs): void
+                {
+                    $this->slept[] = $delayMs;
+                }
+            };
+
+            $result = $client->getResult('/search/movie', ['query' => 'wire']);
+
+            $this->assertSame(MetadataFailureKind::RateLimited, $result->kind);
+            $this->assertSame(
+                31,
+                $result->retryAfterSeconds,
+                'the instruction crossed a real socket through the production capture leg — '
+                    . 'the old empty-header Response ctor would leave this null'
+            );
+            $this->assertSame(
+                [],
+                $client->slept,
+                'the credited 31 s overruns the 30 s budget: the guard stops before any sleep. '
+                    . 'Drop the capture leg and the loop sleeps its backoff schedule instead'
+            );
+            $this->assertSame(31, $result->logContext()['retry_after_seconds']);
+        } finally {
+            $this->stopThrottleFixture($server['proc'], $server['pipes'], $server['file'], $server['dir']);
+        }
+    }
 }

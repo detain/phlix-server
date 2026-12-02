@@ -133,19 +133,15 @@ public/assets/app/assets/
 
 ## Verifying the update
 
-**1. Check chunk hashes changed:**
+The live check itself is single-sourced in **Option A, step 5** ("Verify on
+live server") above: the `ls` that the `index-*.js` hash changed, the `grep`
+that the new chunk carries the fix, and the `curl` of the SPA shell proving the
+entry it references equals the new hash (the assets directory is never
+server-listed — that read is mandatory). Run the same commands after an
+Option B deploy; substitute your host.
 
-```bash
-ssh deploy@example.net "ls -la /var/www/phlix/public/assets/app/assets/index-*.js"
-```
+Beyond those, the manual browser check specific to the quality menu:
 
-**2. Check the new chunk contains the fix:**
-
-```bash
-ssh deploy@example.net "grep -c 'toggleQuality' /var/www/phlix/public/assets/app/assets/*.js"
-```
-
-**3. Verify Q key shortcut works in browser:**
 - Open DevTools (F12) → **Network** tab → check "Disable cache" → reload the player page
 - Press **Q** during playback
 - You should see the Quality menu open (for transcoded streams) or a "Direct Stream" toast (for direct streams)

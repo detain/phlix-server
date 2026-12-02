@@ -46,7 +46,7 @@ The evaluation is **per run**, not per input: a multi-run log — the normal
 summary lines, and each run's arithmetic is judged on its own denominators. When any
 run fails, every failing run is named on stderr (ordinal, banner, that run's own
 numbers), no set is written, and the first failing run's exit code wins; the
-input-wide tallies still printed on stderr are audit-only and decide nothing. The old
+input-wide tallies that continue to be printed on stderr are audit-only and decide nothing. The old
 failure mode — one run's shortfall paid for by another run's surplus, netting to a
 code right for the sum and wrong for both runs — is closed, so a refusal now points
 at a specific run instead of the input as a whole.
@@ -125,8 +125,7 @@ no longer be paid for by another run's surplus (the multi-run refusal above repl
 the netting — limit 1), a `--testdox` run with a skipped SUITE is attributed by that
 run's own `Skipped: N`, glyph-less suite skip included (limit 2, AC2), and exit 5 no
 longer rests on an equality of two input-wide totals (limit 3, AC2a). What is still
-open — limits 4–6, all measured on this version, plus limit 2's refusal side effect,
-listed first:
+open — limits 4–6, all measured on this version, plus limit 2's refusal side effect:
 
 - **Limit 2's refusal side effect — a run that genuinely executed nothing is refused
   too.** A typo'd `--filter` or an
@@ -154,7 +153,7 @@ listed first:
   with the wrong cause.
 
 The script's header carries all six limits (three closed in a later review pass, three still open,
-plus the refusal side-effect of limit 2 — the genuinely-empty run shape, listed
-first above), numbered, each with the input that reaches it, and enumerates every
+plus the refusal side-effect of limit 2 — the genuinely-empty run shape), numbered, each
+with the input that reaches it, and enumerates every
 exit path with its input class; that header is the canonical statement of this
 contract, and this document is its summary.

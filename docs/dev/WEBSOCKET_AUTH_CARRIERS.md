@@ -89,6 +89,10 @@ document and `resolveHandshakeToken()` shrink to the bearer law only.
 
 ### Server-side retirement gate (CP-007 + CP-024, COOKIE-DESIGN.md §4.1)
 
+*(`COOKIE-DESIGN.md` is the estate-root cookie-program design doc — a sibling of
+this repo at `../COOKIE-DESIGN.md` in the estate checkout, not vendored into this
+tree; §4.1 is its server migration design.)*
+
 `PHLIX_WS_QUERY_TOKEN=allow|deny` (config `websocket.query_token`) gates the legacy query
 carrier, and one redacted `websocket` warn line rides every query-carrier handshake
 under either disposition. PHASE A shipped the gate with default `allow`; **PHASE B

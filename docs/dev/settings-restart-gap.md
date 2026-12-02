@@ -12,9 +12,7 @@ those apply a *disable* but not an enable-from-off, the documented
 and not merely here. The seventeenth row, `hwaccel.probe_timeout`, is not a live key: it was
 **deleted** from `server-settings.schema.json` in `phlix-shared` **v0.26.0** rather than
 wired — it had no consumer and could not be given one cheaply or safely (reasoning below).
-The counts above are read from the table; rotate them with the rows
-(the "sixteen rows / fifteen keys" phrasing this intro carried predates `tmdb.api_key`
-joining the table).
+The counts above are read from the table; rotate them with the rows.
 
 > **Scope note.** This table tracks the keys covered by the `EffectiveConfig` work plus
 > `tmdb.api_key`. The schema has since grown other `restart: true` keys (the
@@ -59,8 +57,7 @@ It is reached two ways:
 ### Why not "just overlay `$config`"
 
 The original recommendation (option (b) in the pre-fix version of this document) was to overlay the
-boot `$config` array and stop there. **That covers only 4 of the 16 keys** (the schema carried 16 at
-the time; it carries 15 since `hwaccel.probe_timeout` was deleted). Dotted keys name config
+boot `$config` array and stop there. **That covers only the four `server.hls.*` keys.** Dotted keys name config
 *files*, and only `server.hls.*` lives in `config/server.php`. `ffmpeg.*` is reachable through
 `$config` solely because `config/server.php` happens to compose `'ffmpeg' => require
 __DIR__ . '/ffmpeg.php'`; `hwaccel.*`, `transcoding.*` and `process.*` are not in `$config` at all.
@@ -377,3 +374,17 @@ generation guard turns 6 red; removing the boot fail-safe turns the unreachable-
   paths and unexposed settings — so they were deliberately left alone rather than widening this
   step's blast radius. Route any of them through `EffectiveConfig::file()` if a key they read is
   ever exposed in the schema.
+
+---
+
+## Changelog tail (dated accounting — history verbatim, current truth above)
+
+- **2026-12-01 (docs hygiene).** Two then/now reconciliations that lived in body prose moved here,
+  and the intro now states the current set plainly:
+  - The intro previously carried a "sixteen rows / fifteen keys" accounting that predated
+    `tmdb.api_key` joining the table. Current table truth: sixteen live keys plus the struck
+    `hwaccel.probe_timeout` deletion row.
+  - The "Why not just overlay `$config`" section read "That covers only 4 of the 16 keys (the
+    schema carried 16 at the time; it carries 15 since `hwaccel.probe_timeout` was deleted)".
+    The four are the `server.hls.*` keys, named directly now; the era counts (16-at-the-time,
+    15-since-deletion) are recorded here instead of argued in the body.

@@ -175,7 +175,7 @@ GitHub Actions will:
    creates the GitHub release ("Phlix Server <tag>"; `alpha`/`beta` in the
    tag name marks it a prerelease) with the chart `.tgz` files attached as
    **release assets**.
-   * The **hub** chart (`k8s/helm/phlix-hub/Chart.yaml`) is packaged but
+   - The **hub** chart (`k8s/helm/phlix-hub/Chart.yaml`) is packaged but
      deliberately **not** asserted against the server tag: per "Server-Hub
      Compatibility" the two products share no version space, and nothing in
      `scripts/release.sh` bumps it. The previous wording here claimed the
@@ -188,7 +188,7 @@ GitHub Actions will:
      tag push, which is owner release authority — the step logic is
      verified by dry-run replay, not by a published run (same disclosure
      precedent as the windows WIN-05 upload leg).
-   * It likewise no longer asserts `composer.json`'s `version` equals the
+   - It likewise no longer asserts `composer.json`'s `version` equals the
      tag. That assert and this document's own no-`version`-field law were
      mutually exclusive: the check could only "pass" on a tagged tree that
      violated `composer validate --strict` — which is what the v1.2.3 tag
@@ -419,14 +419,14 @@ curl -s -H "Authorization: Bearer $TOK" \
 Do not advertise tags or images as "signed" until the workflows themselves
 change. The prerequisites, whichever route the owner picks:
 
-* **Signed tags** — the tagging operator (owner) needs a configured
+- **Signed tags** — the tagging operator (owner) needs a configured
   GPG identity, `git tag -s` at release time, and consumers need the public
   key out of band. Retagging published versions is history rewriting; the
   cure is forward-only (new tags signed, old ones stay as they are).
-* **Keyless cosign (recommended shape)** — add `id-token: write` to the
+- **Keyless cosign (recommended shape)** — add `id-token: write` to the
   docker.yml push jobs' permissions and a `cosign sign` (or buildx
   provenance + attestation) step after each push; no secret to manage,
   signatures recorded in the registry's referrers API, verified with
   `cosign verify --certificate-identity-regexp …`.
-* **BYOK cosign** — a stored keypair as a repo secret plus the signing
+- **BYOK cosign** — a stored keypair as a repo secret plus the signing
   step; more key-management surface, works outside GitHub Actions too.

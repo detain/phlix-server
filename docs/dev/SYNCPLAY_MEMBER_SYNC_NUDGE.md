@@ -85,26 +85,32 @@ authoritative position is in sync.
 Additive keys only, on the existing `playback_sync` family, through the S417
 `Messages::frame` envelope (`{type, protocol_version: 1, timestamp: ms}`):
 
-```json
+```jsonc
 {
   "type": "syncplay_playback_sync",
   "protocol_version": 1,
   "member_id": "sp_m_9f2c",
   "group_id": "sp_7ab13c",
   "current_media_id": "media_42",
-  "position": 9000,
+  "position": 9000,              // ms — playback position
   "is_playing": true,
-  "server_time": 1789240131,
+  "server_time": 1789240131,     // SECONDS — legacy 10-digit unix scale (`time()`)
   "nudge": {
-    "drift_ms": 4000,
+    "drift_ms": 4000,            // ms — named `_ms` for a reason
     "direction": "behind",
     "suggested_rate": 1.1,
-    "tolerance_ms": 2000,
-    "cooldown_ms": 1000
+    "tolerance_ms": 2000,        // ms
+    "cooldown_ms": 1000          // ms
   },
-  "timestamp": 1789240131734
+  "timestamp": 1789240131734     // ms — 13-digit envelope stamp (S417 wire clock)
 }
 ```
+
+Two scales share this frame: everything position/clock-envelope related is
+**milliseconds**; `server_time` alone stays on the legacy **seconds** scale it
+has carried since the earliest syncplay wire (a `time()` value, 10 digits —
+compare the 13-digit `timestamp` the envelope adds). Do not feed one into the
+other without converting.
 
 - `drift_ms = group.position − reported` (>0 ⇒ the member trails the group).
   Since the INCIDENT playjump cure, `group.position` here is the

@@ -79,17 +79,20 @@ the WS worker, fed by published deltas.
 ```text
 HTTP worker                                   WS worker (count=1)
 ─────────────────────────────────────────     ─────────────────────────────────
-1. hydrate:  loadSerialized(groupId)          (join/leave rails — adopt the
-           → adoptGroupFromSerialized)         FRESH snapshot as the base, so
-2. mutate:   SyncPlayManager::join/leave/create password checks and member
-             (worker-local logic, unchanged)   sets operate on live truth)
+1. hydrate:  loadSerialized(groupId)
+            → adoptGroupFromSerialized
+2. mutate:   SyncPlayManager::join/leave/create
+             (worker-local logic, unchanged)
 3. persist:  SnapshotService::publishGroup()  ← DURABLE FIRST (or removeGroup
-             / removeGroup + delete frame       when the last member leaves)
+             / removeGroup + delete frame when the last member leaves)
 4. publish:  Publisher::publishUpsert()  ───▶  Listener::poll/attachToLoop
    (fire-and-forget, ≤250 ms bound)              → parse (token gate)
                                                 → Manager::applyBridgeFrame
                                                 → SERVED state updated
 ```
+
+Join/leave rails — steps 1–2 adopt the **FRESH** snapshot as the base, so password
+checks and member sets operate on live truth.
 
 `start.php` §4a attaches the listener to the **live Workerman event loop**
 (`Worker::getEventLoop()->onReadable()` — verified non-null inside

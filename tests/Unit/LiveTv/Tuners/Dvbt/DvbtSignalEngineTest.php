@@ -185,6 +185,84 @@ class DvbtSignalEngineTest extends TestCase
         }
     }
 
+    /**
+     * S-server-stream-33 (stream-040): stopStreaming must escalate TERM→KILL.
+     * The E-12-era plain-terminate leg left a dvbv5-zap that traps SIGTERM
+     * holding the frontend and its SH-018 temp open forever. This fake zap
+     * ignores TERM, so only the KILL rung of the ladder can end it — and the
+     * reaped pid must stop answering the signal-0 liveness probe.
+     */
+    public function testStopStreamingEscalatesTermToKillForATermIgnoringChild(): void
+    {
+        if (!function_exists('posix_kill')) {
+            $this->markTestSkipped('escalation proof needs posix_kill for the liveness check');
+        }
+
+        $fakeZap = sys_get_temp_dir() . '/phlix-stream33-stubborn-zap-' . posix_getpid();
+        file_put_contents($fakeZap, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n");
+        chmod($fakeZap, 0755);
+
+        try {
+            $engine = new DvbtSignalEngine('/usr/bin/ffmpeg', $fakeZap);
+            $device = $this->device();
+
+            $stream = $engine->startStreaming($device, 474000000, 'auto');
+            $path = substr($stream['ingest_url'], strlen('file://'));
+            $pid = proc_get_status($stream['process'])['pid'];
+            $this->assertGreaterThan(0, $pid);
+
+            // Zero grace: the ladder must reach the KILL rung without
+            // waiting out the window, so stop() stays prompt even for a
+            // TERM-immune child (wall bound well under the 5s reap ceiling).
+            $started = hrtime(true);
+            $engine->stopStreaming($stream['process'], 0);
+            $elapsedSec = (hrtime(true) - $started) / 1_000_000_000;
+
+            $this->assertLessThan(5.0, $elapsedSec, 'stop must not hang behind the TERM grace window');
+            $this->assertFalse(
+                posix_kill($pid, 0),
+                'the SIGKILL rung ended the TERM-ignoring child (signal-0 finds it dead)'
+            );
+            $this->assertFileDoesNotExist($path, 'stop cleans up the temp even on the escalation path');
+        } finally {
+            @unlink($fakeZap);
+        }
+    }
+
+    /**
+     * Sibling leg of the same ladder: a child that HONORS SIGTERM must be
+     * reaped inside the grace window — escalation stays the last rung, not
+     * the first (grace defaults to STOP_KILL_GRACE_SEC; one second proves the
+     * window opens and closes without ever sending KILL).
+     */
+    public function testStopStreamingReapsTermHonoringChildWithinGrace(): void
+    {
+        if (!function_exists('posix_kill')) {
+            $this->markTestSkipped('grace proof needs posix_kill for the liveness check');
+        }
+
+        $fakeZap = sys_get_temp_dir() . '/phlix-stream33-obedient-zap-' . posix_getpid();
+        file_put_contents($fakeZap, "#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n");
+        chmod($fakeZap, 0755);
+
+        try {
+            $engine = new DvbtSignalEngine('/usr/bin/ffmpeg', $fakeZap);
+            $device = $this->device();
+
+            $stream = $engine->startStreaming($device, 474000000, 'auto');
+            $pid = proc_get_status($stream['process'])['pid'];
+
+            $started = hrtime(true);
+            $engine->stopStreaming($stream['process'], 2);
+            $elapsedSec = (hrtime(true) - $started) / 1_000_000_000;
+
+            $this->assertLessThan(2.0, $elapsedSec, 'a TERM-honoring child exits within the grace window');
+            $this->assertFalse(posix_kill($pid, 0), 'the graceful TERM path reaps the child');
+        } finally {
+            @unlink($fakeZap);
+        }
+    }
+
     private function device(): DvbtDevice
     {
         return new DvbtDevice(

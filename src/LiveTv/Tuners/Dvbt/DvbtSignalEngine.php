@@ -12,14 +12,18 @@ declare(strict_types=1);
 namespace Phlix\LiveTv\Tuners\Dvbt;
 
 use Phlix\Common\Logger\StructuredLogger;
-use Phlix\Common\Process\Bounded;
 use Psr\Log\LoggerInterface;
 
 /**
- * Signal engine for DVB-T tuning and streaming.
+ * Signal engine for DVB-T tuning.
  *
- * Uses dvbv5-zap (or direct device access) to tune to a DVB-T frequency
- * and produces an FFmpeg ingest URL for HLS packaging.
+ * dvbv5-zap is the tuner: it locks the frontend at a DVB-T frequency and
+ * writes the transport stream to a per-stream private temp file (SH-018).
+ * The engine hands out INGEST URLS — file:// paths to those temp files, or
+ * the raw DVR device path — for a downstream consumer (FFmpeg, the HLS
+ * packager) to READ; it never launches FFmpeg itself, and every streaming
+ * process it starts is stopped with a bounded TERM→KILL ladder so a wedged
+ * tuner cannot pin a frontend and a temp file open forever.
  *
  * @since 0.12.0
  */
@@ -42,6 +46,12 @@ class DvbtSignalEngine
      * @var array<int, string>
      */
     private array $streamFilesByProcess = [];
+
+    /** Seconds a stopped stream may take to honor SIGTERM before SIGKILL. */
+    private const STOP_KILL_GRACE_SEC = 5;
+
+    /** Hard bound on the post-SIGKILL reap poll (mirrors Bounded). */
+    private const STOP_REAP_BOUND_SEC = 5;
 
     /**
      * @param string $ffmpegPath Path to FFmpeg binary
@@ -247,8 +257,18 @@ class DvbtSignalEngine
     /**
      * Start streaming from a tuned device.
      *
-     * Uses proc_open to run dvbv5-zap and pipe the output to FFmpeg
-     * for HLS packaging.
+     * SCAFFOLD: this launcher has no production caller — DvbtTunerDriver
+     * only asks the engine for URLs (getStreamUrl()) and never starts a
+     * stream — so it is kept as the handle-returning seam for future tuner
+     * wiring, exercised by its tests. A future caller must pair every
+     * handle with stopStreaming() so the kill ladder reaps the child and
+     * SH-018 removes the temp file.
+     *
+     * Launches dvbv5-zap via proc_open's shell-free argv form (SH-018)
+     * writing its stdout to this stream's private 0600 temp file. The
+     * engine does NOT pipe into FFmpeg and never runs it: the returned
+     * ingest_url is the file:// path a CONSUMER (FFmpeg / the HLS
+     * packager) reads from.
      *
      * @param DvbtDevice $device The DVB-T device
      * @param int $frequencyHz Frequency in Hz
@@ -318,15 +338,45 @@ class DvbtSignalEngine
     /**
      * Stop streaming from a device.
      *
+     * The stop leg is a bounded kill ladder, ported from the grammar of
+     * Bounded::killLadder() (the estate SSOT for terminate→escalate→reap):
+     * SIGTERM, poll through the grace window, SIGKILL any child still
+     * running, reap under a hard bound. The port rather than the call —
+     * killLadder() is private and Bounded.php sits outside this change's
+     * locks — and the E-12-era plain Bounded::terminate() it replaces left
+     * a TERM-trapping dvbv5-zap holding the frontend and its SH-018 temp
+     * open forever.
+     *
      * @param resource $process The process handle from startStreaming
+     * @param int $killGraceSecs Seconds to honor SIGTERM before escalating
+     *                           to SIGKILL (0 escalates immediately)
      * @return void
      */
-    public function stopStreaming($process): void
+    public function stopStreaming($process, int $killGraceSecs = self::STOP_KILL_GRACE_SEC): void
     {
         if (is_resource($process)) {
-            // E-12: terminate+reap pair lives in the Bounded SSOT (plain
-            // SIGTERM, no escalation — the historical site shape).
-            Bounded::terminate($process, SIGTERM);
+            proc_terminate($process, SIGTERM);
+
+            $graceNs = hrtime(true) + max($killGraceSecs, 0) * 1_000_000_000;
+            $status = proc_get_status($process);
+            while ($status['running'] && hrtime(true) < $graceNs) {
+                usleep(50_000);
+                $status = proc_get_status($process);
+            }
+
+            if ($status['running']) {
+                $this->logger?->warning('DvbtSignalEngine: stream child ignored SIGTERM, sending SIGKILL');
+                proc_terminate($process, SIGKILL);
+                $reapNs = hrtime(true) + self::STOP_REAP_BOUND_SEC * 1_000_000_000;
+                do {
+                    usleep(20_000);
+                    $status = proc_get_status($process);
+                } while ($status['running'] && hrtime(true) < $reapNs);
+            }
+            // Reap and release the handle (the pair killLadder performs; the
+            // SH-018 bookkeeping below must still run even if the reap bound
+            // expired with a zombie the OS has not let us collect.
+            proc_close($process);
             // SH-018: remove the per-stream temp file we allocated for this
             // exact process handle (the old predictable name made this a
             // no-op implicitly; with unique temps, stopping must clean up).

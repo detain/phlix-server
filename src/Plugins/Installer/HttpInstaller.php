@@ -103,7 +103,9 @@ class HttpInstaller
      * (phlix-server-plugins-023). The fetch cap above bounds the COMPRESSED
      * download; a zip/tar bomb declares gigabytes of member bytes that a
      * single small file unfolds into, so the sum of declared member sizes is
-     * checked against this budget before a single byte is written.
+     * checked against this budget WHILE the headers are streamed out of the
+     * gzip inflate — a bomb is refused at the offending header, before any
+     * full inflation, decompression-to-disk, or extraction happens.
      */
     public const MAX_EXTRACTED_BYTES = 268435456; // 256 Mi + 4 MiB headroom
 
@@ -1336,12 +1338,21 @@ class HttpInstaller
     }
 
     /**
-     * Parse the raw ustar member headers of a tar archive (the ORIGINAL gzip
-     * payload bytes, pre-phar) and convict every name that would escape the
-     * extraction root
-     * (phlix-server-plugins-024), every non-regular member (symlink/hardlink/
-     * device/fifo), and the entry-count + declared-size budget
-     * (phlix-server-plugins-023/025).
+     * Stream the raw ustar member headers of a `.tar.gz` archive straight out
+     * of the gzip inflate (gzopen/gzread on the ORIGINAL payload, pre-phar)
+     * and convict, as the headers pass: every name that would escape the
+     * extraction root (phlix-server-plugins-024, including names supplied by
+     * GNU long-name 'L' and pax `path=` carriers), every non-regular member
+     * (symlink/hardlink/device/fifo), and the entry-count + declared-size
+     * budget (phlix-server-plugins-023/025).
+     *
+     * Budget enforcement binds DURING inflation, not after it: the scan
+     * accumulates the running total of declared member bytes as each header
+     * is read and refuses at the offending header, so a gzip bomb never gets
+     * fully inflated, never reaches disk, and never touches PharData (which
+     * would otherwise die inside its own inflate with no typed refusal).
+     * Member bodies are read only to skip past them — the inflated bytes are
+     * discarded, never materialised.
      *
      * This MUST read the raw headers, not the PharData member view: phar
      * silently rewrites `../evil.txt` and `/abs.txt` members into paths
@@ -1350,37 +1361,36 @@ class HttpInstaller
      * sanitized views cannot judge what the archive actually carried.
      * Refusing the hostile archive outright — instead of installing a
      * silently-mangled package — is the typed refusal this lane owes.
-     * GNU long-name helpers and pax extended headers are metadata carriers
-     * skipped without counting (phar itself interprets them).
+     *
+     * A stream that ends mid-member is NOT refused here: truncation is left
+     * for PharData to fail loud on ('Failed to extract'), never laundered.
      *
      * @throws PluginInstallException
      */
-    private function assertTarMembers(string $rawTar, string $archiveLabel, string $targetDir): void
+    private function assertTarMembers(string $gzPath, string $targetDir): void
     {
-        $handle = @fopen('php://temp', 'r+b');
-        if ($handle === false) {
+        $gz = @gzopen($gzPath, 'rb');
+        if ($gz === false) {
             throw new PluginInstallException(sprintf(
-                'Cannot buffer tar contents from %s for member validation.',
-                $archiveLabel,
+                'Cannot open tar.gz archive %s for member validation.',
+                $gzPath,
             ));
         }
-        if (@fwrite($handle, $rawTar) === false) {
-            fclose($handle);
-            throw new PluginInstallException(sprintf(
-                'Cannot buffer tar contents from %s for member validation.',
-                $archiveLabel,
-            ));
-        }
-        rewind($handle);
 
-        $entryLimit = $this->extractionBudget()['entries'];
+        $budget = $this->extractionBudget();
         $entryCount = 0;
         $declaredBytes = 0;
+        $pendingName = null;
+        $truncated = false;
         try {
-            while (true) {
-                $header = fread($handle, 512);
-                if (!is_string($header) || strlen($header) < 512) {
-                    break; // clean EOF (phar already validated the structure)
+            while (!$truncated) {
+                $header = $this->readTarHeader($gz);
+                if ($header === null) {
+                    $truncated = true;
+                    break; // stream ended mid-block: phar fails loud later
+                }
+                if ($header === '') {
+                    break; // clean end-of-stream at a block boundary
                 }
                 if (strspn($header, "\0") === 512) {
                     break; // zero block = end-of-archive marker
@@ -1393,73 +1403,158 @@ class HttpInstaller
                 }
                 $type = substr($header, 156, 1);
 
-                // Metadata carriers interpreted by phar itself: skip.
-                if (in_array($type, ['x', 'X', 'L', 'K', 'V'], true)) {
-                    $sizeField = trim(substr($header, 124, 12), "\0 ");
-                    $blocks = (int) ceil(((int) octdec($sizeField === '' ? '0' : $sizeField)) / 512);
-                    if ($blocks > 0 && -1 === @fseek($handle, $blocks * 512, SEEK_CUR)) {
-                        throw new PluginInstallException(sprintf(
-                            'Cannot read past member "%s" in tar archive %s.',
-                            $name,
-                            $archiveLabel,
-                        ));
-                    }
-                    continue;
-                }
-
-                $entryCount++;
-                if ($entryCount > $entryLimit) {
-                    throw new PluginInstallException(sprintf(
-                        'Refusing tar archive %s: %d entries exceed the %d-entry extraction limit.',
-                        $archiveLabel,
-                        $entryCount,
-                        $entryLimit,
-                    ));
-                }
-
                 $sizeField = trim(substr($header, 124, 12), "\0 ");
                 if ($sizeField !== '' && !ctype_digit($sizeField)) {
                     // Phar rejects base-256 sizes at open; anything else
                     // non-octal is fail-loud here rather than silently zero.
                     throw new PluginInstallException(sprintf(
                         'Refusing tar archive %s: member "%s" uses an unsupported size encoding.',
-                        $archiveLabel,
+                        $gzPath,
                         $name,
                     ));
                 }
                 $size = (int) octdec($sizeField === '' ? '0' : $sizeField);
+                $blocks = (int) ceil($size / 512);
+
+                // Metadata carriers are NOT skipped silently (r2 INFO):
+                // 'L'/'K' bodies carry the real name of the member that
+                // follows, and pax 'x'/'X' records can override it via
+                // `path=`. Their bytes are inflated and counted against the
+                // budget too, and the captured name is convicted before a
+                // carrier-supplied member is trusted.
+                if (in_array($type, ['x', 'X', 'L', 'K', 'V'], true)) {
+                    $declaredBytes += $size;
+                    if ($declaredBytes > $budget['bytes']) {
+                        throw new PluginInstallException(sprintf(
+                            'Refusing tar archive %s: members declare %d bytes, ' .
+                            'exceeding the %d-byte extraction limit.',
+                            $gzPath,
+                            $declaredBytes,
+                            $budget['bytes'],
+                        ));
+                    }
+                    $body = $this->skipTarMember($gz, $blocks, $truncated);
+                    if ($truncated) {
+                        break;
+                    }
+                    if ($type === 'L' || $type === 'K') {
+                        if ($body !== null) {
+                            $pendingName = rtrim(rtrim($body, "\0"), "\r\n");
+                        }
+                    } elseif ($type === 'x' && $body !== null) {
+                        foreach (explode("\n", $body) as $record) {
+                            if (preg_match('/^[0-9]+ path=(.*)$/', $record, $match) === 1) {
+                                $pendingName = $match[1];
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                if ($pendingName !== null) {
+                    $name = $pendingName;
+                    $pendingName = null;
+                }
+
+                $entryCount++;
+                if ($entryCount > $budget['entries']) {
+                    throw new PluginInstallException(sprintf(
+                        'Refusing tar archive %s: %d entries exceed the %d-entry extraction limit.',
+                        $gzPath,
+                        $entryCount,
+                        $budget['entries'],
+                    ));
+                }
 
                 if ($type === '' || $type === "\0" || $type === '0' || $type === '7') {
                     $declaredBytes += $size;
-                    $this->assertSafeArchiveEntry($name, $archiveLabel, 'tar');
+                    if ($declaredBytes > $budget['bytes']) {
+                        throw new PluginInstallException(sprintf(
+                            'Refusing tar archive %s: members declare %d bytes, ' .
+                            'exceeding the %d-byte extraction limit.',
+                            $gzPath,
+                            $declaredBytes,
+                            $budget['bytes'],
+                        ));
+                    }
+                    $this->assertSafeArchiveEntry($name, $gzPath, 'tar');
                 } elseif ($type === '5') {
-                    $this->assertSafeArchiveEntry($name, $archiveLabel, 'tar');
+                    $this->assertSafeArchiveEntry($name, $gzPath, 'tar');
                 } else {
                     // '1' hard link, '2' symlink, '3' char, '4' block,
                     // '6' fifo — no legitimate plugin package carries these,
                     // and every escape story around them starts here.
                     throw new PluginInstallException(sprintf(
                         'Refusing tar archive %s: member "%s" is a non-regular file (type "%s").',
-                        $archiveLabel,
+                        $gzPath,
                         $name,
                         $type,
                     ));
                 }
 
-                $blocks = (int) ceil($size / 512);
-                if ($blocks > 0 && -1 === @fseek($handle, $blocks * 512, SEEK_CUR)) {
-                    throw new PluginInstallException(sprintf(
-                        'Cannot read past member "%s" in tar archive %s.',
-                        $name,
-                        $archiveLabel,
-                    ));
-                }
+                $this->skipTarMember($gz, $blocks, $truncated);
             }
         } finally {
-            fclose($handle);
+            gzclose($gz);
         }
 
-        $this->guardExtractionBudget('tar', $archiveLabel, $targetDir, $entryCount, $declaredBytes);
+        $this->guardExtractionBudget('tar', $gzPath, $targetDir, $entryCount, $declaredBytes);
+    }
+
+    /**
+     * Read exactly `$length` bytes from a gz stream. Returns the block, ''
+     * for a clean end-of-stream at a block boundary, or null when the stream
+     * ended (or errored) mid-block — the caller treats null as truncation
+     * and defers the loud failure to PharData.
+     *
+     * @param resource $gz
+     */
+    private function readTarHeader($gz, int $length = 512): ?string
+    {
+        $buffer = '';
+        while (strlen($buffer) < $length) {
+            $chunk = gzread($gz, $length - strlen($buffer));
+            if ($chunk === false) {
+                return null;
+            }
+            if ($chunk === '') {
+                return $buffer === '' ? '' : null;
+            }
+            $buffer .= $chunk;
+        }
+        return $buffer;
+    }
+
+    /**
+     * Stream past one member's data blocks, discarding the inflated bytes —
+     * they are never materialised, so a within-budget archive costs only the
+     * inflate bandwidth it already paid for, and an over-budget archive never
+     * gets this far (the caller refused it at the header). Returns the
+     * member body capped at 4096 bytes when it is a metadata carrier whose
+     * contents the scan must interpret, '' when there is no body, and null
+     * when the stream ended mid-body (truncation — set by reference).
+     *
+     * @param resource $gz
+     */
+    private function skipTarMember($gz, int $blocks, bool &$truncated): ?string
+    {
+        if ($blocks === 0) {
+            return '';
+        }
+        $remaining = $blocks * 512;
+        $capture = '';
+        while ($remaining > 0) {
+            $chunk = gzread($gz, min($remaining, 65536));
+            if ($chunk === false || $chunk === '') {
+                $truncated = true;
+                return null;
+            }
+            $remaining -= strlen($chunk);
+            if (strlen($capture) < 4096) {
+                $capture .= $chunk;
+            }
+        }
+        return $capture;
     }
 
     /**
@@ -1506,11 +1601,13 @@ class HttpInstaller
             throw new PluginInstallException('PHP phar extension is required to install tar.gz plugin sources.');
         }
 
-        // phlix-server-plugins-023/025: a gz stream says nothing on disk
-        // about how far it will inflate, so before `decompress()` writes
-        // anything demand a destination filesystem that could hold the whole
-        // extraction budget outright. Member names, entry count and declared
-        // sizes are validated from the decompressed headers below.
+        // phlix-server-plugins-025 (free-disk floor): a gz stream says
+        // nothing on disk about how far it will inflate, so before anything
+        // is written demand a destination filesystem that could hold the
+        // whole extraction budget outright. The byte/entry caps and the
+        // member-name conviction bind DURING the streaming header scan
+        // below, which runs BEFORE any PharData construction, decompression,
+        // or extraction (phlix-server-plugins-023/-024, r2 ordering).
         $this->guardExtractionBudget(
             'tar',
             $tarballPath,
@@ -1518,6 +1615,7 @@ class HttpInstaller
             0,
             $this->extractionBudget()['bytes'],
         );
+        $this->assertTarMembers($tarballPath, $targetDir);
 
         // PharData::decompress() strips the .gz suffix and writes a sibling
         // file. For `.tar.gz` -> `.tar`; for `.tgz` -> `.tar`. Pre-compute the
@@ -1530,24 +1628,13 @@ class HttpInstaller
         try {
             $phar = new \PharData($tarballPath);
             $phar->decompress('.tar');
+            // The streaming scan already validated the ORIGINAL payload
+            // (phar's decompress() re-emits link members as regular files,
+            // so its post-image is not a trustworthy judge of what the
+            // archive carried); extraction of an archive that passed the
+            // scan proceeds here.
             $tar = new \PharData($tarPath);
-            // Validate against the archive's OWN bytes: PharData's
-            // decompressed re-emit drops member typeflags for links, so the
-            // gzip payload must be decoded independently (the fetch cap keeps
-            // this read bounded).
-            $rawTar = @gzdecode((string) @file_get_contents($tarballPath));
-            if (!is_string($rawTar)) {
-                throw new PluginInstallException(sprintf(
-                    'Cannot decompress tar.gz archive %s.',
-                    $tarballPath,
-                ));
-            }
-            $this->assertTarMembers($rawTar, $tarballPath, $targetDir);
             $tar->extractTo($targetDir, null, true);
-        } catch (PluginInstallException $e) {
-            // Refusals from the member scan arrive typed — do not launder
-            // them through the generic 'Failed to extract' wrapper.
-            throw $e;
         } catch (\Throwable $e) {
             throw new PluginInstallException(
                 sprintf('Failed to extract %s: %s', $tarballPath, $e->getMessage()),

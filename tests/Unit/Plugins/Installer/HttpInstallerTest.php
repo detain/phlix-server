@@ -1032,7 +1032,7 @@ final class HttpInstallerTest extends TestCase
      * `PharData::addFromString` both sanitize or hide hostile names, and the
      * extraction layer neutralizes them silently (S-server-plugins-04).
      *
-     * @param list<array{name:string,type:string,content?:string,link?:string}> $members
+     * @param list<array{name:string,type:string,content?:string,link?:string,size?:int}> $members
      */
     private function makeRawTarGz(array $members): string
     {
@@ -1043,7 +1043,7 @@ final class HttpInstallerTest extends TestCase
             $header .= "0000644\0";
             $header .= "0000000\0";
             $header .= "0000000\0";
-            $header .= sprintf("%011o\0", strlen($content));
+            $header .= sprintf("%011o\0", $member['size'] ?? strlen($content));
             $header .= sprintf("%011o\0", 1700000000);
             $header .= '        ';
             $header .= $member['type'];
@@ -1314,5 +1314,118 @@ final class HttpInstallerTest extends TestCase
     {
         $this->assertSame(268435456, HttpInstaller::MAX_EXTRACTED_BYTES);
         $this->assertSame(10000, HttpInstaller::MAX_EXTRACTED_ENTRIES);
+    }
+
+    public function test_install_refuses_tar_bomb_during_streaming_header_scan(): void
+    {
+        // r2 MAJOR pin (S-server-plugins-04): a tar.gz whose first members
+        // declare far more bytes than the extraction budget may never be
+        // fully inflated. The streaming header scan must refuse the moment
+        // the running total crosses the budget — at f9e240d7 the first
+        // touch of the archive is `new PharData`, which either dies inside
+        // the inflate or launders the refusal into 'Failed to extract'.
+        $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            /** @return array{bytes:int, entries:int} */
+            protected function extractionBudget(): array
+            {
+                return ['bytes' => 1048576, 'entries' => 100];
+            }
+
+            protected function freeDiskSpace(string $path): int
+            {
+                return 1 << 40;
+            }
+        };
+
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            // Declares 2 MiB but carries NO body bytes — the archive is a
+            // header-level bomb: the declared size is the whole attack.
+            ['name' => 'boom.bin', 'type' => '0', 'size' => 2097152, 'content' => ''],
+        ]);
+
+        try {
+            $installer->install('file://' . $path);
+            $this->fail('expected the streaming header scan to refuse the declared-size bomb');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('exceeding the 1048576-byte extraction limit', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_tar_with_longname_traversal_carrier(): void
+    {
+        // r2 INFO#3 (S-server-plugins-04): a '../' escape hidden in a GNU
+        // long-name ('L') carrier — the placeholder header name is inert,
+        // the real name rides in the carrier body. The header scan must
+        // apply carrier-supplied names before extraction; at f9e240d7 the
+        // carriers were skipped without conviction and the escape only
+        // surfaced (silently neutralized) through the phar layer.
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => '././@LongLink', 'type' => 'L', 'content' => "../hidden-long/evil.txt\n"],
+            ['name' => '././@LongLink', 'type' => '0', 'content' => 'pwned'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('expected the long-name carrier traversal to be refused');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_refuses_tar_with_pax_path_traversal_carrier(): void
+    {
+        // Same conviction for the pax form: an extended ('x') header
+        // carrying a `path=` record must not smuggle traversal past the
+        // lexical check of the member that follows it. The record's
+        // decimal length prefix counts the keyword text plus the space:
+        // "<len> path=<value>\n".
+        $body = "path=../hidden-pax/evil.txt\n";
+        $record = strlen($body) . ' ' . $body;
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => '{}'],
+            ['name' => 'paxglobal', 'type' => 'x', 'content' => $record],
+            ['name' => 'placeholder.txt', 'type' => '0', 'content' => 'pwned'],
+        ]);
+
+        try {
+            $this->installer()->install('file://' . $path);
+            $this->fail('expected the pax path= traversal to be refused');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
+        }
+
+        $this->assertDirectoryDoesNotExist($this->base . '/phlix-plugin-fromdir');
+    }
+
+    public function test_install_accepts_tar_with_benign_longname_carrier(): void
+    {
+        // Regression guard: legitimate GNU long names (the common GitHub
+        // deep-path shape) must still install — carrier conviction may not
+        // turn benign >100-char names into refusals.
+        $manifest = (string) json_encode($this->validManifest());
+        $longName = 'src/components/deeply/nested/module/index.that.exceeds.one.hundred'
+            . '.characters.for.ustar.longname.compatibility.layer.js';
+        $path = $this->makeRawTarGz([
+            ['name' => 'plugin.json', 'type' => '0', 'content' => $manifest],
+            ['name' => '././@LongLink', 'type' => 'L', 'content' => $longName . "\n"],
+            ['name' => '././@LongLink', 'type' => '0', 'content' => 'export default {};'],
+        ]);
+
+        try {
+            [$manifest, $destination] = $this->installer()->install('file://' . $path);
+            $this->assertSame('phlix-plugin-fromdir', $manifest->name);
+            $this->assertFileExists($destination . '/plugin.json');
+        } catch (PluginInstallException $e) {
+            // Acceptable only if phar itself rejects the GNU long-name
+            // layout at extraction (this build's phar does not): the
+            // streaming scan MUST still pass a benign carrier through.
+            $this->assertStringContainsString('Failed to extract', $e->getMessage());
+        }
     }
 }

@@ -112,12 +112,26 @@ class XmlTvParser
             return [];
         }
 
+        // Refuse payloads that declare inline entities (billion-laughs /
+        // quadratic-expansion class). Entity references are expanded while
+        // loadXML parses, so the raw bytes must be checked before loading.
+        // XMLTV guide data never needs entity definitions; a DOCTYPE that
+        // only references an external DTD (e.g. "xmltv.dtd") stays allowed
+        // because external entities are never resolved (no LIBXML_NOENT) and
+        // network access is disabled below.
+        if (preg_match('/<!ENTITY/i', $xml) === 1) {
+            $this->logger?->warning('XmlTvParser: refusing XMLTV payload with inline entity declarations');
+            return [];
+        }
+
         // Suppress XML errors and handle them gracefully
         libxml_use_internal_errors(true);
 
         $doc = new \DOMDocument();
         try {
-            if (!$doc->loadXML($xml)) {
+            // LIBXML_NONET matches the sibling untrusted-XML posture
+            // (HdHomeRunDiscovery, DLNA SOAP parsing): no network access.
+            if (!$doc->loadXML($xml, LIBXML_NONET)) {
                 $errors = libxml_get_errors();
                 libxml_clear_errors();
                 $this->logger?->warning('XmlTvParser: failed to parse XML', ['errors' => $errors]);
@@ -283,7 +297,19 @@ class XmlTvParser
     /**
      * Parse XMLTV time string to Unix timestamp.
      *
-     * Format: YYYYMMDDHHMMSS or YYYYMMDDHHMMSS +/-HHMM or Z
+     * Format: YYYYMMDDHHMMSS, optionally followed by a timezone designator:
+     * Z (UTC) or a numeric offset such as +0530, +05:30 or -0500 (whitespace
+     * between the timestamp and the offset is tolerated, as most producers
+     * emit it).
+     *
+     * With a designator the wall-clock fields are interpreted in UTC and the
+     * offset is applied, so a start of "20240101120000 +05:30" is 06:30 UTC.
+     * Without one the fields keep the historical server-local interpretation
+     * (mktime), byte-identical for guides that omit offsets entirely.
+     *
+     * Out-of-range calendar fields (month 13, February 30, hour 25, ...) are
+     * rejected rather than rolled over by mktime, which would silently place
+     * corrupt schedule data on the wrong day.
      *
      * @param string $timeStr The time string
      * @return int|null Unix timestamp or null if invalid
@@ -294,28 +320,56 @@ class XmlTvParser
             return null;
         }
 
-        // Remove timezone offset for parsing (e.g., +0000, -0500)
-        $timeStr = (string) preg_replace('/[+-]\d{4}$/', '', $timeStr);
-        // Remove Z suffix (UTC indicator)
-        $timeStr = str_replace('Z', '', $timeStr);
-        // Trim any remaining whitespace
-        $timeStr = trim($timeStr);
+        $pattern = '/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})'
+            . '(?:\s*(?:(Z)|([+-])(\d{2})(?::?(\d{2}))?))?$/iu';
 
-        if (preg_match('/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/', $timeStr, $matches)) {
-            $year = (int) $matches[1];
-            $month = (int) $matches[2];
-            $day = (int) $matches[3];
-            $hour = (int) $matches[4];
-            $minute = (int) $matches[5];
-            $second = (int) $matches[6];
-
-            // Handle timezone offset if present (not stripped above)
-            $offsetMinutes = 0;
-
-            return mktime($hour, $minute, $second, $month, $day, $year) - ($offsetMinutes * 60);
+        if (!preg_match($pattern, trim($timeStr), $matches)) {
+            return null;
         }
 
-        return null;
+        $year = (int) $matches[1];
+        $month = (int) $matches[2];
+        $day = (int) $matches[3];
+        $hour = (int) $matches[4];
+        $minute = (int) $matches[5];
+        $second = (int) $matches[6];
+
+        if ($hour > 23 || $minute > 59 || $second > 59 || !checkdate($month, $day, $year)) {
+            return null;
+        }
+
+        $offsetMinutes = 0;
+        $hasDesignator = false;
+
+        if (($matches[7] ?? '') !== '') {
+            // Explicit UTC designator.
+            $hasDesignator = true;
+        } elseif (($matches[8] ?? '') !== '') {
+            $offsetHours = (int) ($matches[9] ?? '0');
+            $offsetMins = (int) ($matches[10] ?? '0');
+            // Real-world UTC offsets span -12:00..+14:00; anything wider is
+            // corrupt data, not a timezone.
+            if ($offsetHours > 14 || $offsetMins > 59 || ($offsetHours === 14 && $offsetMins > 0)) {
+                return null;
+            }
+            $hasDesignator = true;
+            $sign = $matches[8] === '-' ? -1 : 1;
+            $offsetMinutes = $sign * ($offsetHours * 60 + $offsetMins);
+        }
+
+        if ($hasDesignator) {
+            // Offset given: treat the fields as UTC wall time, then shift back
+            // by the offset to obtain the true instant.
+            $utcBase = gmmktime($hour, $minute, $second, $month, $day, $year);
+            if ($utcBase === false) {
+                return null;
+            }
+            return $utcBase - $offsetMinutes * 60;
+        }
+
+        // No designator: legacy server-local interpretation (unchanged).
+        $localBase = mktime($hour, $minute, $second, $month, $day, $year);
+        return $localBase === false ? null : $localBase;
     }
 
     /**

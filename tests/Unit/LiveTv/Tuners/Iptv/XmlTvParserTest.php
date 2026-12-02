@@ -194,4 +194,161 @@ XML;
         $this->assertEquals('TV-14', $array['rating']);
         $this->assertEquals(2024, $array['year']);
     }
+
+    public function testParseRefusesBillionLaughsPayload(): void
+    {
+        // Internal entities declared in the DTD subset are expanded during
+        // parsing (XML spec behavior), so a hardening parser must refuse the
+        // payload outright rather than load it and inspect the result.
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv [
+<!ENTITY lol "lol">
+<!ENTITY lol1 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+<!ENTITY lol2 "&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;">
+<!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">
+]>
+<tv>
+  <programme channel="ch1" start="20240101120000" stop="20240101130000">
+    <title>&lol3;</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(0, $programmes);
+    }
+
+    public function testParseAcceptsExternalDtdReferenceWithoutInlineEntities(): void
+    {
+        // A DOCTYPE that only names an external DTD declares no inline
+        // entities; it must keep parsing (external resolution is disabled).
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv SYSTEM "xmltv.dtd">
+<tv>
+  <programme channel="ch1" start="20240101120000" stop="20240101130000">
+    <title>Dtd Programme</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(1, $programmes);
+        $this->assertEquals('Dtd Programme', $programmes[0]->title);
+    }
+
+    public function testColonTimezoneOffsetIsHonoured(): void
+    {
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240101120000 +05:30" stop="20240101130000 +05:30">
+    <title>Offset Programme</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(1, $programmes);
+        // 12:00 at UTC+05:30 is 06:30 UTC.
+        $this->assertSame(1704090600, $programmes[0]->startTime);
+        $this->assertSame(1704094200, $programmes[0]->endTime);
+    }
+
+    public function testCompactTimezoneOffsetsAreHonoured(): void
+    {
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240101120000+0530" stop="20240101120000-0500">
+    <title>Compact Offsets</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(1, $programmes);
+        // Same instant as "+05:30"; stop "-0500" is 17:00 UTC.
+        $this->assertSame(1704090600, $programmes[0]->startTime);
+        $this->assertSame(1704128400, $programmes[0]->endTime);
+    }
+
+    public function testUtcDesignatorIsHonoured(): void
+    {
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240101120000Z">
+    <title>Utc Programme</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(1, $programmes);
+        $this->assertSame(1704110400, $programmes[0]->startTime);
+    }
+
+    public function testZeroOffsetMatchesUtcDesignator(): void
+    {
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240101120000 +0000" stop="20240101120000Z">
+    <title>Zero Offset</title>
+  </programme>
+</tv>
+XML;
+
+        $programmes = $this->parser->parse($xml);
+
+        $this->assertCount(1, $programmes);
+        $this->assertSame(1704110400, $programmes[0]->startTime);
+        $this->assertSame(1704110400, $programmes[0]->endTime);
+    }
+
+    public function testImpossibleCalendarDatesAreRejected(): void
+    {
+        $month13 = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20241301120000" stop="20241301130000">
+    <title>Month Thirteen</title>
+  </programme>
+</tv>
+XML;
+
+        $feb30 = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240230120000" stop="20240230130000">
+    <title>February Thirty</title>
+  </programme>
+</tv>
+XML;
+
+        $this->assertCount(0, $this->parser->parse($month13));
+        $this->assertCount(0, $this->parser->parse($feb30));
+    }
+
+    public function testOutOfRangeTimezoneOffsetIsRejected(): void
+    {
+        // Real-world UTC offsets span -12:00..+14:00; +15:00 is corrupt data.
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="ch1" start="20240101120000 +1500" stop="20240101130000 +1500">
+    <title>Impossible Offset</title>
+  </programme>
+</tv>
+XML;
+
+        $this->assertCount(0, $this->parser->parse($xml));
+    }
 }

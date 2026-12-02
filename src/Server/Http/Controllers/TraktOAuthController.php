@@ -14,7 +14,6 @@ namespace Phlix\Server\Http\Controllers;
 use Phlix\Server\Integrations\Trakt\HttpClient;
 use Phlix\Server\Integrations\Trakt\DbTraktOAuthStateStore;
 use Phlix\Server\Integrations\Trakt\InvalidOAuthStateException;
-use Phlix\Server\Integrations\Trakt\SessionTraktOAuthStateStore;
 use Phlix\Server\Integrations\Trakt\TraktApi;
 use Phlix\Server\Integrations\Trakt\TraktOAuthStateStore;
 use Phlix\Server\Integrations\Trakt\TraktOperatorConfig;
@@ -69,10 +68,14 @@ final class TraktOAuthController
      * @param TraktOAuthStateStore|null $stateStore         Server-side store for the
      *                                                      per-request CSRF `state`
      *                                                      + PKCE `code_verifier`.
-     *                                                      Defaults to a
-     *                                                      `$_SESSION`-backed
-     *                                                      implementation matching
-     *                                                      prior behaviour.
+     *                                                      REQUIRED wiring: pass a
+     *                                                      store explicitly, or pass
+     *                                                      a $db Connection so the
+     *                                                      DB-backed {@see
+     *                                                      DbTraktOAuthStateStore}
+     *                                                      is built; supplying
+     *                                                      neither fails loudly at
+     *                                                      construction.
      * @param string|null               $configFile         Absolute path to the Trakt operator-creds
      *                                                      config file. Defaults to {@see
      *                                                      self::configPath()} (the real
@@ -90,7 +93,7 @@ final class TraktOAuthController
      * @param Connection|null           $db                 Workerman MySQL connection. When supplied,
      *                                                      the DB-backed {@see
      *                                                      DbTraktOAuthStateStore} is used instead of
-     *                                                      the `$_SESSION`-backed store to avoid race
+     *                                                      an explicitly-passed store to avoid race
      *                                                      conditions in Workerman.
      * @param PluginRepository|null     $plugins            Repository for reading/writing
      *                                                      plugin settings (used to
@@ -150,7 +153,12 @@ final class TraktOAuthController
         } elseif ($db !== null) {
             $this->stateStore = new DbTraktOAuthStateStore($db);
         } else {
-            $this->stateStore = new SessionTraktOAuthStateStore();
+            throw new \LogicException(
+                'TraktOAuthController requires an OAuth state store: pass $stateStore explicitly or'
+                . ' a $db Connection so the DB-backed DbTraktOAuthStateStore is built. The former'
+                . ' $_SESSION-backed store was removed — it is not request-scoped under a'
+                . ' process-resident (Workerman) server and cannot safely hold one-shot state.'
+            );
         }
     }
 

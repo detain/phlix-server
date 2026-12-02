@@ -18,7 +18,6 @@ use Phlix\Server\Integrations\Lastfm\LastfmApi;
 use Phlix\Server\Integrations\Lastfm\LastfmConfig;
 use Phlix\Server\Integrations\Lastfm\LastfmOAuthStateStore;
 use Phlix\Server\Integrations\Lastfm\LastfmSessionRepository;
-use Phlix\Server\Integrations\Lastfm\SessionLastfmOAuthStateStore;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Plugins\OAuth2\CallbackUrl;
@@ -68,12 +67,13 @@ final class LastfmController
      * @param LastfmSessionRepository      $sessions   Per-user session-key store.
      * @param LastfmApi                    $api        Last.fm HTTP client.
      * @param LastfmOAuthStateStore|null   $stateStore Server-side store for the
-     *     per-request CSRF `state` bound to the initiating user UUID. Defaults
-     *     to a `$_SESSION`-backed implementation, swappable for tests / DB-backed
-     *     production stores.
+     *     per-request CSRF `state` bound to the initiating user UUID. REQUIRED
+     *     wiring: pass a store explicitly, or pass a $db Connection so the
+     *     DB-backed {@see DbLastfmOAuthStateStore} is built; supplying neither
+     *     fails loudly at construction.
      * @param Connection|null             $db         Workerman MySQL connection.
-     *     When supplied, the DB-backed {@see DbLastfmOAuthStateStore} is used
-     *     instead of the `$_SESSION`-backed store to avoid race conditions.
+     *     When supplied without an explicit store, the DB-backed
+     *     {@see DbLastfmOAuthStateStore} is built to avoid race conditions.
      * @param SettingsRepository|null      $settings   When supplied, operator
      *     credentials saved in the admin Settings page (server_settings table)
      *     take precedence over the environment/file config.
@@ -91,7 +91,12 @@ final class LastfmController
         } elseif ($db !== null) {
             $this->stateStore = new DbLastfmOAuthStateStore($db);
         } else {
-            $this->stateStore = new SessionLastfmOAuthStateStore();
+            throw new \LogicException(
+                'LastfmController requires an OAuth state store: pass $stateStore explicitly or'
+                . ' a $db Connection so the DB-backed DbLastfmOAuthStateStore is built. The former'
+                . ' $_SESSION-backed store was removed — it is not request-scoped under a'
+                . ' process-resident (Workerman) server and cannot safely hold one-shot state.'
+            );
         }
         $this->settings = $settings;
     }

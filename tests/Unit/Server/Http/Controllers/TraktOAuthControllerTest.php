@@ -10,6 +10,7 @@ use Phlix\Server\Http\Controllers\TraktOAuthController;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use PHPUnit\Framework\TestCase;
+use Workerman\MySQL\Connection;
 
 /**
  * Covers the CSRF state validation, the M-4 privileged-callback gate, and the
@@ -500,6 +501,37 @@ final class TraktOAuthControllerTest extends TestCase
             }
         }
         $this->tempFiles = [];
+    }
+
+    /**
+     * S-metadata-20: the `$_SESSION`-backed fallback is deleted. A controller
+     * wired with neither an explicit store nor a Connection MUST fail loudly
+     * at construction — parking one-shot CSRF/PKCE state in a global that is
+     * not request-scoped under Workerman is never an acceptable default.
+     */
+    public function test_constructor_without_store_or_db_fails_loud(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('requires an OAuth state store');
+
+        new TraktOAuthController(logger: null);
+    }
+
+    /**
+     * Positive control for the fail-loud law: the production wiring shape
+     * (no explicit store, a Connection instead — Application.php passes
+     * exactly this) still constructs, building the DB-backed store from it.
+     * The Connection is a bare reflection instance; DbTraktOAuthStateStore
+     * only holds the handle at construction.
+     */
+    public function test_constructor_with_db_builds_the_db_backed_store(): void
+    {
+        /** @var Connection $db */
+        $db = (new \ReflectionClass(Connection::class))->newInstanceWithoutConstructor();
+
+        $controller = new TraktOAuthController(logger: null, db: $db);
+
+        self::assertInstanceOf(TraktOAuthController::class, $controller);
     }
 }
 

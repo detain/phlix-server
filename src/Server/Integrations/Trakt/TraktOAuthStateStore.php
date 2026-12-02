@@ -20,13 +20,12 @@ namespace Phlix\Server\Integrations\Trakt;
  * authorization code through a stolen state value.
  *
  * Implementations are expected to bind entries to whatever notion of
- * "user" the host already has (PHP session, JWT subject, DB row keyed
- * by user UUID, …). The default implementation in
- * {@see SessionTraktOAuthStateStore} uses `$_SESSION`, matching the
- * historic behaviour but lifted out into a swappable seam so the
- * controller becomes unit-testable and so production deployments that
- * run under Workerman (where `$_SESSION` is not request-scoped) can
- * provide a DB-backed implementation without touching controller logic.
+ * "user" the host already has (JWT subject, DB row keyed by user UUID, …).
+ * The production implementation is the DB-backed {@see DbTraktOAuthStateStore}:
+ * controllers require an explicit store or a Connection to build one and fail
+ * loudly at construction when neither is supplied. (The former `$_SESSION`-backed
+ * implementation was removed: under Workerman `$_SESSION` is not request-scoped,
+ * so a process-resident worker could leak or cross-redeem one-shot state.)
  *
  * @since 0.16.0
  */

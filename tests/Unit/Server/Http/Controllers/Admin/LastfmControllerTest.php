@@ -11,6 +11,7 @@ use Phlix\Server\Integrations\Lastfm\LastfmSessionRepository;
 use Phlix\Server\Http\Controllers\Admin\LastfmController;
 use Phlix\Server\Http\Request;
 use PHPUnit\Framework\TestCase;
+use Workerman\MySQL\Connection;
 
 /**
  * Unit tests for {@see LastfmController}.
@@ -264,6 +265,9 @@ final class LastfmControllerTest extends TestCase
             $config,
             $this->createMock(LastfmSessionRepository::class),
             $this->createMock(LastfmApi::class),
+            // S-metadata-20: the store is required wiring now; the not-configured
+            // short-circuit below never touches it — an inert in-memory seam.
+            new InMemoryLastfmOAuthStateStore(),
         );
 
         $request = new Request();
@@ -497,6 +501,56 @@ final class LastfmControllerTest extends TestCase
             '/app/admin/services?lastfm=error',
             $response->headers['Location'] ?? '',
         );
+    }
+
+    /**
+     * S-metadata-20: the `$_SESSION`-backed fallback is deleted. A controller
+     * wired with neither an explicit store nor a Connection MUST fail loudly
+     * at construction — parking one-shot CSRF state in a global that is not
+     * request-scoped under Workerman is never an acceptable default.
+     */
+    public function testConstructorWithoutStoreOrDbFailsLoud(): void
+    {
+        $config = LastfmConfig::fromArray([
+            'api_key'       => 'k',
+            'shared_secret' => 's',
+            'enabled'       => true,
+        ]);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('requires an OAuth state store');
+
+        new LastfmController(
+            $config,
+            $this->createMock(LastfmSessionRepository::class),
+            $this->createMock(LastfmApi::class),
+        );
+    }
+
+    /**
+     * Positive control for the fail-loud law: the production wiring shape
+     * (no explicit store, a Connection instead) still constructs — the
+     * DB-backed store is built from it. The Connection is a bare reflection
+     * instance; DbLastfmOAuthStateStore only holds the handle at construction.
+     */
+    public function testConstructorWithDbBuildsTheDbBackedStore(): void
+    {
+        $config = LastfmConfig::fromArray([
+            'api_key'       => 'k',
+            'shared_secret' => 's',
+            'enabled'       => true,
+        ]);
+        /** @var Connection $db */
+        $db = (new \ReflectionClass(Connection::class))->newInstanceWithoutConstructor();
+
+        $controller = new LastfmController(
+            $config,
+            $this->createMock(LastfmSessionRepository::class),
+            $this->createMock(LastfmApi::class),
+            db: $db,
+        );
+
+        self::assertInstanceOf(LastfmController::class, $controller);
     }
 }
 

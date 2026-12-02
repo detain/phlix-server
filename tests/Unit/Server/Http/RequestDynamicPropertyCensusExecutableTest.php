@@ -1517,7 +1517,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   and tracked-set count both measure 2220 at this commit. Re-pinned to
     //   restore guard equality, attributed; the phantom-control-path deletions
     //   are the -5 component and are disclosed in the commit message.
-    private const EXPECTED_PHP_FILES = 2220;
+    private const EXPECTED_PHP_FILES = 2216;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

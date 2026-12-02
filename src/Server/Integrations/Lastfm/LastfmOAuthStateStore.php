@@ -25,9 +25,12 @@ namespace Phlix\Server\Integrations\Lastfm;
  * The store is one-shot per `state`: after {@see consume()} the entry MUST
  * be deleted so a captured state value cannot be replayed.
  *
- * Implementations bind entries to whatever notion of "session" the host
- * already has. The default {@see SessionLastfmOAuthStateStore} uses
- * `$_SESSION`, mirroring {@see \Phlix\Server\Integrations\Trakt\SessionTraktOAuthStateStore}.
+ * Implementations bind entries to the initiating user's UUID. The
+ * production implementation is the DB-backed {@see DbLastfmOAuthStateStore}:
+ * controllers require an explicit store or a Connection to build one and fail
+ * loudly at construction when neither is supplied. (The former `$_SESSION`-backed
+ * implementation was removed: under Workerman `$_SESSION` is not request-scoped,
+ * mirroring the removal on the Trakt side.)
  *
  * @since 0.32.0
  */

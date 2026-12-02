@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\Repository\PluginRepository;
+use Phlix\Server\Integrations\Trakt\TraktOAuthStateStore;
 use Phlix\Server\Integrations\Trakt\TraktSettings;
 use Phlix\Server\Http\Controllers\TraktOAuthController;
 use Phlix\Server\Http\Request;
@@ -86,7 +87,29 @@ final class TraktSettingsPreservationTest extends TestCase
                 $captured = $settings;
             });
 
-        $controller = new TraktOAuthController(plugins: $plugins);
+        $controller = new TraktOAuthController(
+            // S-metadata-20: the store is required wiring now; disconnect()
+            // never touches it — this is an inert no-op seam.
+            stateStore: new class implements TraktOAuthStateStore {
+                public function put(string $state, string $codeVerifier, ?string $userId = null): void
+                {
+                }
+
+                /**
+                 * @return array{code_verifier: string, user_id: ?string}|null
+                 */
+                public function consumeWithIdentity(string $state): ?array
+                {
+                    return null;
+                }
+
+                public function consume(string $state): ?string
+                {
+                    return null;
+                }
+            },
+            plugins: $plugins,
+        );
         $controller->disconnect(new Request(), []);
 
         // Deliberately an assertion, NOT markTestSkipped(): if disconnect() ever

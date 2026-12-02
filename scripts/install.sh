@@ -88,6 +88,7 @@ HUB_URL=""         # PHLIX_HUB_URL — paired separately via scripts/pair-with-h
 WANT_TLS="auto"    # auto|yes|no
 SKIP_HAPROXY="no"  # --no-proxy: skip HAProxy install + config entirely
 PLAINTEXT_ACK="no" # --i-know-plaintext-internet-facing: explicit ack of the --no-proxy plaintext posture
+SNAPSHOT_ACK="no"  # --i-have-taken-a-db-snapshot: explicit ack of the --update pre-migration snapshot (platform-035)
 INTERACTIVE="auto" # auto|yes|no
 ASSUME_YES="no"
 ACTION="install" # install|update|uninstall
@@ -216,6 +217,39 @@ phlix_update_should_reexec() {
 	return 0
 }
 
+# Pre-migration checkpoint decision (phlix-server-platform-035): $1 = snapshot
+# ack flag, $2 = interactive mode (yes|no). Echoes "acked" when the ack flag
+# was given, "prompt" when an interactive typed confirmation is possible, or
+# "die" when neither applies — --update must never run forward-only destructive
+# migrations (e.g. migrations/122 orphan sweep, migrations/125 dedup collapse)
+# silently. -y alone does NOT bypass (same posture as the --no-proxy plaintext
+# ack). Pure decision helper (--self-test covers it).
+phlix_update_checkpoint_decision() {
+	local ack="${1:-}" interactive="${2:-}"
+	[ "$ack" = "yes" ] && {
+		echo "acked"
+		return 0
+	}
+	[ "$interactive" = "yes" ] && {
+		echo "prompt"
+		return 0
+	}
+	echo "die"
+}
+
+# The checkpoint step printed verbatim before the prompt (acceptance: the
+# --self-test dry run shows exactly what an interactive --update operator
+# must do). stdout, like log/info.
+phlix_update_checkpoint_notice() {
+	printf '    1. Take a CURRENT database snapshot before proceeding:\n'
+	printf '         Admin -> Maintenance -> storage snapshot, or\n'
+	printf '         mysqldump --single-transaction --routines --triggers <db> > pre-update.sql\n'
+	printf '    2. Pending migrations are FORWARD-ONLY: some DELETE/rewrite rows\n'
+	printf '         (e.g. migrations/122, migrations/125). A snapshot is the only rollback.\n'
+	printf '    3. Confirm the snapshot exists, then proceed — type "yes" at the\n'
+	printf '         prompt, or pass --i-have-taken-a-db-snapshot for scripted runs.\n'
+}
+
 # --self-test plumbing: equality assertions on plain stdout; nonzero exit if
 # any FAIL line was emitted.
 phlix_selftest_assert() {
@@ -282,6 +316,23 @@ phlix_run_self_tests() {
 	phlix_selftest_assert 'reexec: empty path => no' no "$f_none" || rc=1
 	rm -f "$f_real"
 
+	local d
+	d="$(phlix_update_checkpoint_decision yes no)"
+	phlix_selftest_assert 'checkpoint: ack flag + non-interactive => acked' acked "$d" || rc=1
+	d="$(phlix_update_checkpoint_decision yes yes)"
+	phlix_selftest_assert 'checkpoint: ack flag wins over interactive' acked "$d" || rc=1
+	d="$(phlix_update_checkpoint_decision no yes)"
+	phlix_selftest_assert 'checkpoint: no ack + interactive => prompt' prompt "$d" || rc=1
+	d="$(phlix_update_checkpoint_decision no no)"
+	phlix_selftest_assert 'checkpoint: no ack + non-interactive => die' die "$d" || rc=1
+	d="$(phlix_update_checkpoint_decision '' '')"
+	phlix_selftest_assert 'checkpoint: empty args => die' die "$d" || rc=1
+
+	# Dry-run proof (platform-035 acceptance): the checkpoint step itself
+	# prints verbatim on stdout, exactly as --update shows it.
+	info 'Pre-migration checkpoint step (printed verbatim on --update):'
+	phlix_update_checkpoint_notice
+
 	if command -v haproxy >/dev/null 2>&1; then
 		info "(haproxy found: '$(phlix_haproxy_installed_version)'; supports key-file bind: $(phlix_haproxy_supports_tls_key_file && echo yes || echo no))"
 	else
@@ -333,13 +384,22 @@ Options:
                           serving plaintext to every network ufw allows and
                           skip the interactive confirmation. REQUIRED for
                           non-interactive --no-proxy installs.
+  --i-have-taken-a-db-snapshot
+                          Acknowledge a current database snapshot exists and
+                          skip the interactive checkpoint prompt on --update
+                          (pending migrations are forward-only and some
+                          DELETE/rewrite rows). REQUIRED for non-interactive
+                          --update runs.
   --update                Update an existing install (reuses env file, pulls
-                          new code, runs composer + migrations, restarts service)
+                          new code, runs composer + forward-only migrations,
+                          restarts service). Requires a pre-migration
+                          snapshot acknowledgment (--i-have-taken-a-db-snapshot
+                          or a typed "yes"); -y alone does not bypass.
   --uninstall             Remove an existing (possibly partial) install
                           (prompts before each destructive step)
   --purge                 With --uninstall, also DROP the database and DELETE
                           the Let's Encrypt certificate (data loss)
-  --self-test             Run the installer's pure decision helpers (TLS-bind, self-update re-exec guard)
+  --self-test             Run the installer's pure decision helpers (TLS-bind, self-update re-exec, pre-migration checkpoint guards)
                           (no root, no network, no side effects) and exit
   -y, --non-interactive   Never prompt; use defaults/flags (auto when no TTY)
   --interactive           Force prompts even when piped
@@ -362,11 +422,11 @@ Examples:
   sudo bash install.sh --uninstall --purge -y
 
   # Update an existing install to the latest master (preserves env + secrets)
-  sudo bash install.sh --update -y
+  sudo bash install.sh --update -y --i-have-taken-a-db-snapshot
 
   # Update and switch to a different branch (a tag aborts on --update; tags are
   # for fresh installs only: install.sh --branch v1.2.3)
-  sudo bash install.sh --update --branch release-1.x -y
+  sudo bash install.sh --update --branch release-1.x -y --i-have-taken-a-db-snapshot
 EOF
 }
 
@@ -449,6 +509,10 @@ while [ $# -gt 0 ]; do
 		;;
 	--i-know-plaintext-internet-facing)
 		PLAINTEXT_ACK="yes"
+		shift
+		;;
+	--i-have-taken-a-db-snapshot)
+		SNAPSHOT_ACK="yes"
 		shift
 		;;
 	--update)
@@ -1749,6 +1813,34 @@ do_update() {
 		info "Commit       : $prev_commit  ->  (fetching…)"
 		info "Repo         : $REPO_URL"
 		echo
+		# Pre-migration checkpoint gate (phlix-server-platform-035): pending
+		# migrations are forward-only and some DELETE/rewrite rows
+		# (migrations/122 orphan sweep, migrations/125 dedup collapse), so the
+		# silent 'composer + migrations' path --update used to take could drop
+		# data with no rollback. A current database snapshot must be
+		# acknowledged — typed "yes" here, or --i-have-taken-a-db-snapshot for
+		# scripted runs. -y does NOT bypass (same posture as the plaintext ack).
+		log "Pre-migration checkpoint (platform-035)"
+		phlix_update_checkpoint_notice
+		local checkpoint_interactive="no"
+		if [ "$INTERACTIVE" = "yes" ] && [ -e /dev/tty ]; then
+			checkpoint_interactive="yes"
+		fi
+		case "$(phlix_update_checkpoint_decision "$SNAPSHOT_ACK" "$checkpoint_interactive")" in
+		acked)
+			info "Snapshot acknowledged (--i-have-taken-a-db-snapshot)."
+			;;
+		prompt)
+			read -r __snapshot_ok -p "Really proceed — a current database snapshot exists? Type 'yes' to continue: " </dev/tty || true
+			[ "${__snapshot_ok:-}" = "yes" ] || die "aborted: --update needs the typed 'yes' above, or --i-have-taken-a-db-snapshot if you accept the forward-only migration risk."
+			;;
+		die)
+			die "--update refuses to run silently when non-interactive: pending migrations are forward-only and some DELETE/rewrite rows (e.g. migrations/122, migrations/125). Snapshot the database, then re-run with --update --i-have-taken-a-db-snapshot."
+			;;
+		*)
+			die "internal: unknown checkpoint decision (installer bug, not a posture)"
+			;;
+		esac
 		confirm "Proceed with update?" || die "Aborted by user."
 
 		# 1. Pull updated code as the install dir owner.

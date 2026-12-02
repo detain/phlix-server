@@ -771,7 +771,7 @@ class SmartPlaylistEngineTest extends TestCase
             ->method('queryWithSmartRules')
             ->with(
                 $this->equalTo([['type' => 'actor', 'value' => 'Tom']]),
-                $this->equalTo([]),
+                $this->equalTo(['limit' => 100, 'offset' => 0]),
                 self::LIBRARY_ID
             )
             ->willReturn([
@@ -809,14 +809,26 @@ class SmartPlaylistEngineTest extends TestCase
         $matchCase = ['id' => 'a', 'metadata' => ['actors' => ['Tom Hanks'], 'addedAt' => 1]];
 
         $this->itemRepository
-            ->expects($this->once())
+            ->expects($this->exactly(2))
             ->method('queryWithSmartRules')
-            ->willReturn([
-                'items' => [$matchCase],
-                'total' => 2, // more rows exist than the page carried
-                'limit' => 100,
-                'offset' => 0,
-            ]);
+            ->willReturnOnConsecutiveCalls(
+                [
+                    'items' => [$matchCase],
+                    'total' => 2, // more rows exist than the page carried
+                    'limit' => 100,
+                    'offset' => 0,
+                ],
+                [
+                    // The continuation page comes back empty before the
+                    // reported total was reached — concurrent-set drift. The
+                    // paging contract exits conservatively: no partial superset
+                    // is trusted, the bounded walk takes over.
+                    'items' => [],
+                    'total' => 2,
+                    'limit' => 100,
+                    'offset' => 1,
+                ]
+            );
 
         $this->itemRepository
             ->method('getByLibrary')
@@ -883,6 +895,110 @@ class SmartPlaylistEngineTest extends TestCase
             ]],
             self::LIBRARY_ID,
             10,
+            'addedAt',
+            true
+        );
+
+        $this->assertCount(0, $result);
+    }
+
+    /**
+     * R2 (review issue 1): a superset larger than the repository's default
+     * page must be paged through to COMPLETION via SQL — two pages here,
+     * zero whole-library walks. The case-sensitive trap row arriving on
+     * page two proves the PHP re-filter still owns match semantics across
+     * merged pages.
+     */
+    public function testEvaluateOnScanPagesPushdownToCompletion(): void
+    {
+        $page1 = [];
+        for ($i = 0; $i < 50; $i++) {
+            $page1[] = ['id' => 'm' . $i, 'metadata' => ['actors' => ['Tom Hanks']]];
+        }
+
+        $page2 = [['id' => 'm50', 'metadata' => ['actors' => ['Tom Hanks']]]];
+        for ($i = 51; $i < 60; $i++) {
+            $page2[] = ['id' => 'm' . $i, 'metadata' => ['actors' => ['tom hanks']]];
+        }
+
+        $this->itemRepository
+            ->expects($this->exactly(2))
+            ->method('queryWithSmartRules')
+            ->willReturnCallback(
+                /** @param array<array<string, mixed>> $descriptors */
+                function (array $descriptors, array $params) use ($page1, $page2): array {
+                    $offset = (int) ($params['offset'] ?? 0);
+                    if ($offset === 0) {
+                        return ['items' => $page1, 'total' => 60, 'limit' => 100, 'offset' => 0];
+                    }
+
+                    return ['items' => $page2, 'total' => 60, 'limit' => 100, 'offset' => $offset];
+                }
+            );
+
+        $this->itemRepository
+            ->expects($this->never())
+            ->method('getByLibrary');
+
+        $result = $this->engine->evaluateOnScan(
+            ['logic' => 'and', 'rules' => [
+                ['field' => 'actors', 'op' => 'contains', 'value' => 'Tom'],
+            ]],
+            self::LIBRARY_ID,
+            0,
+            'addedAt',
+            true
+        );
+
+        $expected = [];
+        for ($i = 0; $i <= 50; $i++) {
+            $expected[] = 'm' . $i;
+        }
+
+        $this->assertSame($expected, array_map(static fn (array $item): string => (string) $item['id'], $result));
+    }
+
+    /**
+     * R2 teeth: paging never runs away past the bounded hydration budget. A
+     * never-completing superset (total 1001 > DEFAULT_SCAN_LIMIT) falls back
+     * to the walk exactly once the budget is spent — the mock throws on any
+     * query beyond the ten pages the budget allows, so removing the loop
+     * bound turns this test red.
+     */
+    public function testEvaluateOnScanStopsPushdownPagingAtHydrationBudget(): void
+    {
+        $calls = 0;
+
+        $this->itemRepository
+            ->method('queryWithSmartRules')
+            ->willReturnCallback(
+                /** @param array<array<string, mixed>> $descriptors */
+                function (array $descriptors, array $params) use (&$calls): array {
+                    $calls++;
+                    if ($calls > 10) {
+                        throw new \RuntimeException('pushdown paged past its hydration budget');
+                    }
+
+                    $offset = (int) ($params['offset'] ?? 0);
+                    $items = [];
+                    for ($i = $offset; $i < $offset + 100; $i++) {
+                        $items[] = ['id' => 'u' . $i, 'metadata' => ['actors' => ['Tom Hanks']]];
+                    }
+
+                    return ['items' => $items, 'total' => 1001, 'limit' => 100, 'offset' => $offset];
+                }
+            );
+
+        $this->itemRepository
+            ->method('getByLibrary')
+            ->willReturn([]); // the walk takes over after the budget exits
+
+        $result = $this->engine->evaluateOnScan(
+            ['logic' => 'and', 'rules' => [
+                ['field' => 'actors', 'op' => 'contains', 'value' => 'Tom'],
+            ]],
+            self::LIBRARY_ID,
+            0,
             'addedAt',
             true
         );

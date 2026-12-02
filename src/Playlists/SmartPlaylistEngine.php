@@ -40,6 +40,15 @@ class SmartPlaylistEngine
      */
     private const MAX_RULE_DEPTH = 64;
 
+    /**
+     * Page size for the SQL pushdown in {@see self::pushdownCandidates()}.
+     * The vocabulary query defaults to a smaller page, so mid-size match
+     * sets are paged through to a complete superset; this is the repo-wide
+     * page clamp (one bounded round of hydration never exceeds
+     * {@see self::DEFAULT_SCAN_LIMIT} rows).
+     */
+    private const PUSHDOWN_PAGE_SIZE = 100;
+
     public function __construct(
         private readonly ItemRepository $itemRepository,
     ) {
@@ -461,10 +470,11 @@ class SmartPlaylistEngine
      * top-K selection, random ones through reservoir sampling, and AND
      * chains of SQL-pushable leaves (`actors`/`directors` contains) ride
      * {@see \Phlix\Media\Library\ItemRepository::queryWithSmartRules()} as a
-     * prefilter when its pushdown-superset comes back complete (total fits
-     * the fetched page) — the PHP re-filter keeps the exact case-sensitive
-     * {@see RuleOperators} semantics. Operators the collections vocabulary
-     * cannot express with a provable superset stay on the bounded PHP walk.
+     * prefilter, paged through to a complete candidate superset within the
+     * same hydration budget — the PHP re-filter keeps the exact
+     * case-sensitive {@see RuleOperators} semantics. Operators the
+     * collections vocabulary cannot express with a provable superset stay on
+     * the bounded PHP walk.
      *
      * @param array<string, mixed> $rules Decoded JSON DSL (root group)
      * @param string $libraryId Library to fetch items from
@@ -522,8 +532,8 @@ class SmartPlaylistEngine
 
     /**
      * Maps a pure AND-chain of pushdown-safe leaves onto SQL descriptors and
-     * runs them, returning the candidates only when the SQL superset came
-     * back COMPLETE (its total fits the fetched page).
+     * pages them out of SQL until the candidate superset is provably COMPLETE
+     * (accumulation has reached the reported total) or falls out of budget.
      *
      * The eligible set is deliberately narrow and proven by clause semantics
      * against {@see RuleOperators}: `actors`/`directors` + `contains` build
@@ -535,10 +545,21 @@ class SmartPlaylistEngine
      * OR/NOT groupings cannot be expressed at all (the vocabulary ANDs
      * everything). Widening this is S-server-library-12 vocabulary territory.
      *
+     * Paging contract: the vocabulary query defaults to a 50-row page and
+     * the repo's clamp admits at most {@see self::PUSHDOWN_PAGE_SIZE} rows
+     * per page, so a match set larger than one page is accumulated page by
+     * page. The accumulation stops at {@see self::DEFAULT_SCAN_LIMIT} — the
+     * same hydration budget as the bounded walk; a superset beyond it is
+     * cheaper to walk than to page. Concurrent scans can shift a row across
+     * the LIMIT/OFFSET boundary between pages (double-hydrated or skipped
+     * exactly once); the walk reads page windows with the same exposure, so
+     * this shares the established posture rather than adding a new one.
+     *
      * @param RuleNode $root Root of the built rule tree
      * @param string $libraryId Library to query
      * @return list<array<string, mixed>>|null Complete candidate set, or null
-     *     when the tree is not pushable / the page is incomplete.
+     *     when the tree is not pushable / the superset exceeds the budget /
+     *     a page ended before the reported total was reached.
      */
     private function pushdownCandidates(RuleNode $root, string $libraryId): ?array
     {
@@ -547,14 +568,40 @@ class SmartPlaylistEngine
             return null;
         }
 
-        $result = $this->itemRepository->queryWithSmartRules($descriptors, [], $libraryId);
-        // Completeness only: a truncated superset page cannot vouch for the
-        // full match set, so the caller falls back to the bounded walk.
-        if ($result['total'] < 0 || $result['total'] > count($result['items'])) {
+        $page = $this->itemRepository->queryWithSmartRules(
+            $descriptors,
+            ['limit' => self::PUSHDOWN_PAGE_SIZE, 'offset' => 0],
+            $libraryId
+        );
+        if ($page['total'] < 0) {
             return null;
         }
+        $candidates = $page['items'];
+        if ($page['total'] <= count($candidates)) {
+            return $candidates;
+        }
 
-        return $result['items'];
+        $offset = count($candidates);
+        while ($offset < self::DEFAULT_SCAN_LIMIT) {
+            $page = $this->itemRepository->queryWithSmartRules(
+                $descriptors,
+                ['limit' => self::PUSHDOWN_PAGE_SIZE, 'offset' => $offset],
+                $libraryId
+            );
+            if ($page['total'] < 0) {
+                return null;
+            }
+            if ($page['items'] === []) {
+                return null;
+            }
+            $candidates = array_merge($candidates, $page['items']);
+            $offset += count($page['items']);
+            if ($page['total'] <= count($candidates)) {
+                return $candidates;
+            }
+        }
+
+        return null;
     }
 
     /**

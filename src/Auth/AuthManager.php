@@ -2561,10 +2561,13 @@ class AuthManager
 
         // S-server-auth-04 (finding phlix-server-auth-009): the LIVE account
         // status is checked at the same chokepoint, in the same voice. The
-        // password, OIDC/GitHub and refresh legs each carried their own status
-        // gate, but every surface that funnels through this seam — WebAuthn
-        // finish, QuickConnect token, profile switch, the OAuth callbacks —
-        // minted a full pair for a disabled or pending row. A refusal here
+        // password and refresh legs each carried their own status checks, but
+        // every surface that funnels through this seam — WebAuthn finish,
+        // QuickConnect token, profile switch — minted a full pair for a
+        // disabled or pending row. The Github/OIDC callbacks and the hub-token
+        // exchange mint through the JWT handler OUTSIDE this seam and have no
+        // live-status gate of their own — a separate residual, not covered by
+        // this arm. A refusal here
         // audits 'account_<status>' and throws the typed AccountInactiveException
         // whose 403 boundaries SRV-M17 owns; nothing is minted. The check runs
         // AFTER the hold guard so the shipped password-change envelopes stay

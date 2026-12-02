@@ -41,65 +41,65 @@ final class ProfilesInlineEnvelopeAdoptionTest extends TestCase
         return [
             'profiles_unauthorized_401' => [
                 401, 'Unauthorized', [],
-                "{\n    \"error\": \"Unauthorized\"\n}",
+                "{\"error\":\"Unauthorized\"}",
             ],
             'profiles_name_required_400' => [
                 400, 'Profile name is required', [],
-                "{\n    \"error\": \"Profile name is required\"\n}",
+                "{\"error\":\"Profile name is required\"}",
             ],
             'profiles_dynamic_message_400' => [
                 // Feed shape ×3 (146/239/527): json(['error' => $e->getMessage()])
                 400, 'boom from getMessage()', [],
-                "{\n    \"error\": \"boom from getMessage()\"\n}",
+                "{\"error\":\"boom from getMessage()\"}",
             ],
             'profiles_invalid_id_400' => [
                 400, 'Invalid profile ID', [],
-                "{\n    \"error\": \"Invalid profile ID\"\n}",
+                "{\"error\":\"Invalid profile ID\"}",
             ],
             'profiles_not_found_404' => [
                 404, 'Profile not found', [],
-                "{\n    \"error\": \"Profile not found\"\n}",
+                "{\"error\":\"Profile not found\"}",
             ],
             'profiles_content_rating_text_400' => [
                 400, 'The content rating must be text', [],
-                "{\n    \"error\": \"The content rating must be text\"\n}",
+                "{\"error\":\"The content rating must be text\"}",
             ],
             'profiles_pin_text_400' => [
                 400, 'The PIN must be text', [],
-                "{\n    \"error\": \"The PIN must be text\"\n}",
+                "{\"error\":\"The PIN must be text\"}",
             ],
             'profiles_pin_length_400' => [
                 400, 'Invalid PIN length', [],
-                "{\n    \"error\": \"Invalid PIN length\"\n}",
+                "{\"error\":\"Invalid PIN length\"}",
             ],
             'profiles_pin_digits_400' => [
                 400, 'PIN must contain only digits', [],
-                "{\n    \"error\": \"PIN must contain only digits\"\n}",
+                "{\"error\":\"PIN must contain only digits\"}",
             ],
             'profiles_pin_required_400' => [
                 400, 'PIN is required', [],
-                "{\n    \"error\": \"PIN is required\"\n}",
+                "{\"error\":\"PIN is required\"}",
             ],
             'profiles_no_file_400' => [
                 400, 'No file uploaded', [],
-                "{\n    \"error\": \"No file uploaded\"\n}",
+                "{\"error\":\"No file uploaded\"}",
             ],
             'profiles_upload_error_concat_400' => [
                 // Feed shape (514-516): 'Upload error: ' . UploadErrorMessages::describe($error)
                 400,
                 'Upload error: ' . UploadErrorMessages::describe(UPLOAD_ERR_INI_SIZE),
                 [],
-                "{\n    \"error\": \"Upload error: "
+                "{\"error\":\"Upload error: "
                 . UploadErrorMessages::describe(UPLOAD_ERR_INI_SIZE)
-                . "\"\n}",
+                . "\"}",
             ],
             'profiles_invalid_file_data_400' => [
                 400, 'Invalid file data', [],
-                "{\n    \"error\": \"Invalid file data\"\n}",
+                "{\"error\":\"Invalid file data\"}",
             ],
             'profiles_storage_error_500' => [
                 500, 'Storage error, please try again later', [],
-                "{\n    \"error\": \"Storage error, please try again later\"\n}",
+                "{\"error\":\"Storage error, please try again later\"}",
             ],
         ];
     }
@@ -179,7 +179,7 @@ final class ProfilesInlineEnvelopeAdoptionTest extends TestCase
 
         // Key-order law, golden: error first, code second — byte-pinned.
         self::assertSame(
-            "{\n    \"error\": \"" . $message . "\",\n    \"code\": \"" . $code . "\"\n}",
+            "{\"error\":\"" . $message . "\",\"code\":\"" . $code . "\"}",
             $adopted->body,
         );
 

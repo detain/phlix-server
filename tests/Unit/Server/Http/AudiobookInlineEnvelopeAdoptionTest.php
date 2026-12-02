@@ -34,23 +34,23 @@ final class AudiobookInlineEnvelopeAdoptionTest extends TestCase
         return [
             'audiobook_id_required_400' => [
                 400, 'Audiobook ID is required', [],
-                "{\n    \"error\": \"Audiobook ID is required\"\n}",
+                "{\"error\":\"Audiobook ID is required\"}",
             ],
             'audiobook_not_found_404' => [
                 404, 'Audiobook not found', [],
-                "{\n    \"error\": \"Audiobook not found\"\n}",
+                "{\"error\":\"Audiobook not found\"}",
             ],
             'audiobook_authentication_required_401' => [
                 401, 'Authentication required', [],
-                "{\n    \"error\": \"Authentication required\"\n}",
+                "{\"error\":\"Authentication required\"}",
             ],
             'audiobook_file_size_failed_500' => [
                 500, 'Failed to get file size', [],
-                "{\n    \"error\": \"Failed to get file size\"\n}",
+                "{\"error\":\"Failed to get file size\"}",
             ],
             'audiobook_invalid_range_length_416' => [
                 416, 'Invalid range length', [],
-                "{\n    \"error\": \"Invalid range length\"\n}",
+                "{\"error\":\"Invalid range length\"}",
             ],
         ];
     }
@@ -135,6 +135,6 @@ final class AudiobookInlineEnvelopeAdoptionTest extends TestCase
             ],
             $adopted->headers,
         );
-        self::assertSame("{\n    \"error\": \"Range not satisfiable\"\n}", $adopted->body);
+        self::assertSame("{\"error\":\"Range not satisfiable\"}", $adopted->body);
     }
 }

@@ -39,8 +39,9 @@ use Phlix\Server\Http\Response;
  *    capability: the hub's CorsPolicy never emits Allow-Credentials, the
  *    A-19 ratified divergence, pinned on the hub corpus).
  *
- * JSON whitespace divergence (A-03/R-11, intentional, NOT harmonized by this
- * lane): the server encodes with JSON_PRETTY_PRINT, the hub compact. Both sides
+ * JSON whitespace (A-03/R-11): harmonized at S-http-07 — the server now encodes
+ * compact by default like the hub, with pretty available only under the
+ * `PHLIX_JSON_PRETTY` debug knob. Both sides
  * pin their own bytes here; the shapes (key sets, order) are claimed identical.
  */
 final class EnvelopeWireCorpusTest extends TestCase
@@ -60,7 +61,7 @@ final class EnvelopeWireCorpusTest extends TestCase
                 'not_found',
                 'Item not found',
                 [],
-                "{\n    \"error\": \"Item not found\",\n    \"code\": \"not_found\"\n}",
+                "{\"error\":\"Item not found\",\"code\":\"not_found\"}",
             ],
             'extra_fields_409' => [
                 409,
@@ -69,15 +70,14 @@ final class EnvelopeWireCorpusTest extends TestCase
                 ['message' => 'nope', 'detail' => 'why'],
                 // Insertion order law: error, code, then extras in their own
                 // order (left-biased union in Response::error()).
-                "{\n    \"error\": \"nope\",\n    \"code\": \"conflict\",\n"
-                . "    \"message\": \"nope\",\n    \"detail\": \"why\"\n}",
+                "{\"error\":\"nope\",\"code\":\"conflict\",\"message\":\"nope\",\"detail\":\"why\"}",
             ],
             'reserved_word_code_429_manual' => [
                 429,
                 'rate_limited',
                 'Too Many Requests',
                 [],
-                "{\n    \"error\": \"Too Many Requests\",\n    \"code\": \"rate_limited\"\n}",
+                "{\"error\":\"Too Many Requests\",\"code\":\"rate_limited\"}",
             ],
         ];
     }
@@ -113,7 +113,7 @@ final class EnvelopeWireCorpusTest extends TestCase
 
         self::assertSame(429, $response->statusCode);
         self::assertSame(
-            "{\n    \"error\": \"Too Many Requests\",\n    \"code\": \"rate_limited\"\n}",
+            "{\"error\":\"Too Many Requests\",\"code\":\"rate_limited\"}",
             $response->body,
         );
         // Retry-After is written BEFORE json() runs: the header map order is
@@ -303,7 +303,7 @@ final class EnvelopeWireCorpusTest extends TestCase
         );
         // The envelope body itself is untouched by decoration.
         self::assertSame(
-            "{\n    \"error\": \"Too Many Requests\",\n    \"code\": \"rate_limited\"\n}",
+            "{\"error\":\"Too Many Requests\",\"code\":\"rate_limited\"}",
             $response->body,
         );
     }

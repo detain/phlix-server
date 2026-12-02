@@ -32,47 +32,47 @@ final class BookInlineEnvelopeAdoptionTest extends TestCase
         return [
             'book_library_id_required_400' => [
                 400, 'Library ID is required', [],
-                "{\n    \"error\": \"Library ID is required\"\n}",
+                "{\"error\":\"Library ID is required\"}",
             ],
             'book_library_not_found_404' => [
                 404, 'Library not found', [],
-                "{\n    \"error\": \"Library not found\"\n}",
+                "{\"error\":\"Library not found\"}",
             ],
             'book_not_a_book_library_404' => [
                 404, 'Not a book library', [],
-                "{\n    \"error\": \"Not a book library\"\n}",
+                "{\"error\":\"Not a book library\"}",
             ],
             'book_book_id_required_400' => [
                 400, 'Book ID is required', [],
-                "{\n    \"error\": \"Book ID is required\"\n}",
+                "{\"error\":\"Book ID is required\"}",
             ],
             'book_not_found_404' => [
                 404, 'Book not found', [],
-                "{\n    \"error\": \"Book not found\"\n}",
+                "{\"error\":\"Book not found\"}",
             ],
             'book_authentication_required_401' => [
                 401, 'Authentication required', [],
-                "{\n    \"error\": \"Authentication required\"\n}",
+                "{\"error\":\"Authentication required\"}",
             ],
             'book_progress_unavailable_503' => [
                 503, 'Progress tracking not available', [],
-                "{\n    \"error\": \"Progress tracking not available\"\n}",
+                "{\"error\":\"Progress tracking not available\"}",
             ],
             'book_cover_not_found_404' => [
                 404, 'Cover not found', [],
-                "{\n    \"error\": \"Cover not found\"\n}",
+                "{\"error\":\"Cover not found\"}",
             ],
             'book_cover_read_failed_500' => [
                 500, 'Failed to read cover', [],
-                "{\n    \"error\": \"Failed to read cover\"\n}",
+                "{\"error\":\"Failed to read cover\"}",
             ],
             'book_file_not_found_404' => [
                 404, 'File not found', [],
-                "{\n    \"error\": \"File not found\"\n}",
+                "{\"error\":\"File not found\"}",
             ],
             'book_file_read_failed_500' => [
                 500, 'Failed to read file', [],
-                "{\n    \"error\": \"Failed to read file\"\n}",
+                "{\"error\":\"Failed to read file\"}",
             ],
         ];
     }
@@ -134,6 +134,6 @@ final class BookInlineEnvelopeAdoptionTest extends TestCase
         // exactly that byte sequence.
         $body = (new Response())->errorPlain(404, 'File not found')->body;
 
-        self::assertSame("{\n    \"error\": \"File not found\"\n}", $body);
+        self::assertSame("{\"error\":\"File not found\"}", $body);
     }
 }

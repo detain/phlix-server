@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Server\Workerman\BodylessResponse;
 use Workerman\Protocols\Http\Response as WorkermanResponse;
 
@@ -95,9 +96,19 @@ class Response
     /**
      * Adds a response header.
      *
+     * Boundary law (finding phlix-server-http-010, S-http-07): neither the
+     * name nor the value may contain CR, LF, or NUL. Both are interpolated
+     * verbatim into the wire by send()/toString() as "Name: value\r\n", so
+     * any of those three bytes in caller data is a response-splitting /
+     * header-injection primitive. Violations fail loud with an
+     * InvalidArgumentException naming the offending header — silent
+     * strip-repair would still emit a line the caller never meant.
+     *
      * @param string $name The header name
      * @param string $value The header value
      * @return self For method chaining
+     *
+     * @throws \InvalidArgumentException If name or value carries CR, LF, or NUL
      *
      * @example
      * ```php
@@ -106,8 +117,34 @@ class Response
      */
     public function header(string $name, string $value): self
     {
+        if (preg_match('/[\r\n\x00]/', $name) === 1) {
+            throw new \InvalidArgumentException(sprintf(
+                'Response::header(): header name "%s" contains a CR, LF, or NUL byte; '
+                . 'refusing a header that could split the response',
+                self::visible($name)
+            ));
+        }
+
+        if (preg_match('/[\r\n\x00]/', $value) === 1) {
+            throw new \InvalidArgumentException(sprintf(
+                'Response::header(): value for header "%s" contains a CR, LF, or NUL byte; '
+                . 'refusing a header that could split the response',
+                self::visible($name)
+            ));
+        }
+
         $this->headers[$name] = $value;
         return $this;
+    }
+
+    /**
+     * Render control bytes as escapes so a guilty name/value is safe to
+     * quote inside the very error that names it — the fault text must not
+     * carry the injection onward into whichever log prints it.
+     */
+    private static function visible(string $text): string
+    {
+        return addcslashes($text, "\r\n\x00");
     }
 
     /**
@@ -134,7 +171,14 @@ class Response
      *
      * Automatically sets Content-Type to application/json, seeds
      * `Cache-Control: no-store` for the staleness-safe default (see below),
-     * and encodes the data with pretty printing.
+     * and encodes the data COMPACT by default (finding phlix-server-http-033,
+     * S-http-07). The old unconditional JSON_PRETTY_PRINT padded every API
+     * body ~2x and was the corpus's named "intentional, NOT harmonized"
+     * whitespace divergence from the hub; that divergence is now closed in
+     * the hub's direction. Pretty output survives as an opt-in debug knob —
+     * `PHLIX_JSON_PRETTY` (EnvConfig bool grammar: 1/true/yes/on) — so
+     * curl-and-eye debugging keeps its affordance without the production
+     * bytes paying for it. No `; charset=utf-8` either way (INFO-SERVER-19).
      *
      * The Content-Type deliberately carries no `; charset=utf-8` parameter
      * (INFO-SERVER-19). RFC 8259 fixes JSON text encoding to UTF-8 and
@@ -180,7 +224,15 @@ class Response
         if (!$this->hasHeader('Cache-Control')) {
             $this->headers['Cache-Control'] = 'no-store';
         }
-        $this->body = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        // Compact by default (S-http-07): the flags are built here, once, so
+        // every envelope produced through this seam (json/error/errorPlain/
+        // rateLimitedBody callers) shares one encoder law. JSON_PRETTY_PRINT
+        // is debug-opt-in, never the production wire shape.
+        $flags = JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR;
+        if (EnvConfig::bool('PHLIX_JSON_PRETTY')) {
+            $flags |= JSON_PRETTY_PRINT;
+        }
+        $this->body = json_encode($data, $flags);
         return $this;
     }
 
@@ -515,8 +567,13 @@ class Response
     /**
      * Adds multiple headers at once.
      *
+     * Each pair is written through {@see header()}, so the CR/LF/NUL
+     * boundary law holds at every public write seam into $headers (S-http-07).
+     *
      * @param array<string, string> $headers Associative array of header names to values
      * @return self For method chaining
+     *
+     * @throws \InvalidArgumentException If any name or value carries CR, LF, or NUL
      *
      * @example
      * ```php
@@ -529,7 +586,7 @@ class Response
     public function withHeaders(array $headers): self
     {
         foreach ($headers as $name => $value) {
-            $this->headers[$name] = $value;
+            $this->header($name, $value);
         }
         return $this;
     }

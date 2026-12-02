@@ -302,4 +302,141 @@ class ResponseTest extends TestCase
         $this->assertArrayNotHasKey('Content-Range', $response->headers);
         $this->assertArrayNotHasKey('Accept-Ranges', $response->headers);
     }
+
+    // ------------------------------------------------------------------
+    // S-http-07 — header() CRLF boundary law (finding phlix-server-http-010)
+    //
+    // send()/toString() interpolate "Name: value\r\n" verbatim onto the wire,
+    // so CR, LF, or NUL in caller-supplied name or value is a response-
+    // splitting primitive (the classic "\r\nX-Injected: 1" smuggles a second
+    // header — or, with a blank line, a whole body — into the reply). The law
+    // is FAIL-LOUD: an InvalidArgumentException naming the offending header.
+    // Silent strip-repair was rejected: a repaired header still emits a line
+    // the caller never meant, and half-spared injection is the worst outcome.
+    // ------------------------------------------------------------------
+
+    public function test_header_rejects_value_containing_crlf_injection_sequence(): void
+    {
+        try {
+            (new Response())->header('X-Test-Header', "safe\r\nX-Injected: 1");
+            $this->fail('Response::header() accepted a value containing a CRLF injection sequence');
+        } catch (\InvalidArgumentException $e) {
+            // The boundary law's whole point is that the fault reaches the
+            // developer as text — but the exception message itself must not
+            // smuggle the raw control bytes onward into whatever log prints it.
+            $this->assertStringContainsString('X-Test-Header', $e->getMessage());
+            $this->assertStringNotContainsString("\r", $e->getMessage());
+            $this->assertStringNotContainsString("\n", $e->getMessage());
+        }
+    }
+
+    public function test_header_rejects_value_containing_lone_line_feed(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        (new Response())->header('X-Test-Header', "value\nwith-lone-LF");
+    }
+
+    public function test_header_rejects_value_containing_nul_byte(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        (new Response())->header('X-Test-Header', "value\x00with-NUL");
+    }
+
+    public function test_header_rejects_name_containing_crlf(): void
+    {
+        try {
+            (new Response())->header("X-Bad\r\nName", 'value');
+            $this->fail('Response::header() accepted a name containing a CRLF sequence');
+        } catch (\InvalidArgumentException $e) {
+            // Same message-hygiene law for the name side: the guilty name is
+            // quoted escaped, never raw (addcslashes output is expected).
+            $this->assertStringNotContainsString("\r", $e->getMessage());
+            $this->assertStringNotContainsString("\n", $e->getMessage());
+        }
+    }
+
+    /**
+     * The guard must be narrow: ordinary legal header text (spaces, colons,
+     * semicolons, commas, '=', long tokens) still passes. An over-broad
+     * sanitizer that reddened legitimate values would be its own defect.
+     */
+    public function test_header_accepts_legal_values(): void
+    {
+        $response = (new Response())
+            ->header('Content-Type', 'text/html; charset=utf-8')
+            ->header('Cache-Control', 'public, max-age=31536000, immutable')
+            ->header('Location', 'https://example.com/a/b?c=d&e=f#g');
+
+        $this->assertSame('text/html; charset=utf-8', $response->headers['Content-Type']);
+        $this->assertSame('public, max-age=31536000, immutable', $response->headers['Cache-Control']);
+        $this->assertSame('https://example.com/a/b?c=d&e=f#g', $response->headers['Location']);
+    }
+
+    /**
+     * withHeaders() is the second public write seam into $headers; routing it
+     * through header() keeps the boundary law universal (a guard with a
+     * bypass door is documentation, not enforcement).
+     */
+    public function test_with_headers_routes_through_the_header_guard(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        (new Response())->withHeaders(['X-Test-Header' => "ok\r\nX-Injected: 1"]);
+    }
+
+    // ------------------------------------------------------------------
+    // S-http-07 — compact-by-default JSON wire shape (finding
+    // phlix-server-http-033): json() dropped its unconditional
+    // JSON_PRETTY_PRINT. Production bytes are compact on both hosts,
+    // harmonizing with the hub; pretty output survives only as an opt-in
+    // debug knob (PHLIX_JSON_PRETTY, EnvConfig bool grammar) so
+    // curl-and-eye debugging keeps its affordance.
+    // ------------------------------------------------------------------
+
+    public function test_json_body_is_compact_by_default(): void
+    {
+        $response = (new Response())->json([
+            'key' => 'value',
+            'nested' => ['a' => 1, 'b' => true],
+        ]);
+
+        $this->assertSame('{"key":"value","nested":{"a":1,"b":true}}', $response->body);
+        $this->assertStringNotContainsString("\n", $response->body);
+    }
+
+    /**
+     * JSON_UNESCAPED_SLASHES carries over unchanged: URLs are the bulk of
+     * this API's payloads and \/ noise would itself be a wire move.
+     */
+    public function test_json_body_keeps_unescaped_slashes(): void
+    {
+        $response = (new Response())->json(['url' => 'https://example.com/a/b']);
+
+        $this->assertSame('{"url":"https://example.com/a/b"}', $response->body);
+    }
+
+    public function test_json_body_pretty_prints_only_under_the_debug_knob(): void
+    {
+        $previous = getenv('PHLIX_JSON_PRETTY');
+
+        try {
+            putenv('PHLIX_JSON_PRETTY=1');
+            $pretty = (new Response())->json(['key' => 'value']);
+            $this->assertSame("{\n    \"key\": \"value\"\n}", $pretty->body);
+
+            // Explicit false word answers compact (EnvConfig grammar, not a
+            // mere isset() check — "0" must be a deliberate OFF).
+            putenv('PHLIX_JSON_PRETTY=0');
+            $off = (new Response())->json(['key' => 'value']);
+            $this->assertSame('{"key":"value"}', $off->body);
+        } finally {
+            if ($previous === false) {
+                putenv('PHLIX_JSON_PRETTY=');
+            } else {
+                putenv('PHLIX_JSON_PRETTY=' . $previous);
+            }
+        }
+    }
 }

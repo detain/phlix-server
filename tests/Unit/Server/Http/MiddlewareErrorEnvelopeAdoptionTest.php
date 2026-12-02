@@ -54,93 +54,93 @@ final class MiddlewareErrorEnvelopeAdoptionTest extends TestCase
         return [
             'qc_401_unauthorized' => [
                 401, 'unauthorized', 'Unauthorized',
-                "{\n    \"error\": \"Unauthorized\",\n    \"code\": \"unauthorized\"\n}",
+                "{\"error\":\"Unauthorized\",\"code\":\"unauthorized\"}",
             ],
             'qc_400_approve_secret_required' => [
                 400, 'invalid_request', 'Pairing secret is required',
-                "{\n    \"error\": \"Pairing secret is required\",\n    \"code\": \"invalid_request\"\n}",
+                "{\"error\":\"Pairing secret is required\",\"code\":\"invalid_request\"}",
             ],
             'qc_400_token_secret_required' => [
                 400, 'invalid_request', 'Pairing secret is required',
-                "{\n    \"error\": \"Pairing secret is required\",\n    \"code\": \"invalid_request\"\n}",
+                "{\"error\":\"Pairing secret is required\",\"code\":\"invalid_request\"}",
             ],
             'qc_403_invalid_secret' => [
                 403, 'invalid_secret', 'Invalid pairing secret',
-                "{\n    \"error\": \"Invalid pairing secret\",\n    \"code\": \"invalid_secret\"\n}",
+                "{\"error\":\"Invalid pairing secret\",\"code\":\"invalid_secret\"}",
             ],
             'qc_409_not_pending' => [
                 409, 'pairing_not_pending', 'Pairing is not pending',
-                "{\n    \"error\": \"Pairing is not pending\",\n    \"code\": \"pairing_not_pending\"\n}",
+                "{\"error\":\"Pairing is not pending\",\"code\":\"pairing_not_pending\"}",
             ],
             'qc_403_dynamic_exception_sample' => [
                 403, 'auth.password_change_required', 'Password change required',
-                "{\n    \"error\": \"Password change required\",\n    \"code\": \"auth.password_change_required\"\n}",
+                "{\"error\":\"Password change required\",\"code\":\"auth.password_change_required\"}",
             ],
             'qc_400_consent_required' => [
                 400, 'consent_required', 'Telemetry requires explicit opt-in consent',
-                "{\n    \"error\": \"Telemetry requires explicit opt-in consent\",\n    \"code\": \"consent_required\"\n}",
+                "{\"error\":\"Telemetry requires explicit opt-in consent\",\"code\":\"consent_required\"}",
             ],
             'qc_400_instance_id_shape' => [
                 400, 'invalid_payload',
                 'Instance ID must be an opaque ID of 8-64 [A-Za-z0-9._-] characters',
-                "{\n    \"error\": \"Instance ID must be an opaque ID of 8-64 [A-Za-z0-9._-] characters\",\n    \"code\": \"invalid_payload\"\n}",
+                "{\"error\":\"Instance ID must be an opaque ID of 8-64 [A-Za-z0-9._-] characters\",\"code\":\"invalid_payload\"}",
             ],
             'qc_400_version_concat' => [
                 400, 'invalid_payload',
                 'Version is required (max ' . ClientHeartbeatStoreInterface::MAX_VERSION_LENGTH . ' characters)',
-                "{\n    \"error\": \"Version is required (max 32 characters)\",\n    \"code\": \"invalid_payload\"\n}",
+                "{\"error\":\"Version is required (max 32 characters)\",\"code\":\"invalid_payload\"}",
             ],
             'qc_400_client_type_concat' => [
                 400, 'invalid_payload',
                 'Client type is required (max ' . ClientHeartbeatStoreInterface::MAX_CLIENT_TYPE_LENGTH . ' characters)',
-                "{\n    \"error\": \"Client type is required (max 32 characters)\",\n    \"code\": \"invalid_payload\"\n}",
+                "{\"error\":\"Client type is required (max 32 characters)\",\"code\":\"invalid_payload\"}",
             ],
             'qc_400_build_token_concat' => [
                 400, 'invalid_payload',
                 'Build token must be text of at most ' . ClientHeartbeatStoreInterface::MAX_BUILD_TOKEN_LENGTH . ' characters',
-                "{\n    \"error\": \"Build token must be text of at most 64 characters\",\n    \"code\": \"invalid_payload\"\n}",
+                "{\"error\":\"Build token must be text of at most 64 characters\",\"code\":\"invalid_payload\"}",
             ],
             'qc_404_pairing_not_found' => [
                 404, 'pairing_not_found', 'Pairing not found',
-                "{\n    \"error\": \"Pairing not found\",\n    \"code\": \"pairing_not_found\"\n}",
+                "{\"error\":\"Pairing not found\",\"code\":\"pairing_not_found\"}",
             ],
             'qc_403_pairing_without_profile' => [
                 403, 'profile.not_found',
                 'This pairing was approved without a profile. Approve it again from a session with a profile.',
-                "{\n    \"error\": \"This pairing was approved without a profile. Approve it again from a session with a profile.\",\n    \"code\": \"profile.not_found\"\n}",
+                "{\"error\":\"This pairing was approved without a profile. Approve it again from a session with a profile.\",\"code\":\"profile.not_found\"}",
             ],
             'qc_403_profile_no_longer_owned' => [
                 403, 'profile.not_found',
                 'The profile this pairing was approved for is no longer available. Approve the pairing again.',
-                "{\n    \"error\": \"The profile this pairing was approved for is no longer available. Approve the pairing again.\",\n    \"code\": \"profile.not_found\"\n}",
+                "{\"error\":\"The profile this pairing was approved for is no longer available. Approve the pairing again.\",\"code\":\"profile.not_found\"}",
             ],
             'qc_503_storage_unavailable' => [
                 503, 'storage_unavailable', 'Quick-connect storage is not available on this server',
-                "{\n    \"error\": \"Quick-connect storage is not available on this server\",\n    \"code\": \"storage_unavailable\"\n}",
+                "{\"error\":\"Quick-connect storage is not available on this server\",\"code\":\"storage_unavailable\"}",
             ],
             'signed_401_auth_required' => [
                 401, 'auth.required', 'Unauthorized',
-                "{\n    \"error\": \"Unauthorized\",\n    \"code\": \"auth.required\"\n}",
+                "{\"error\":\"Unauthorized\",\"code\":\"auth.required\"}",
             ],
             'admin_401_auth_required' => [
                 401, 'auth.required', 'Unauthorized',
-                "{\n    \"error\": \"Unauthorized\",\n    \"code\": \"auth.required\"\n}",
+                "{\"error\":\"Unauthorized\",\"code\":\"auth.required\"}",
             ],
             'admin_403_not_admin' => [
                 403, 'auth.not_admin', 'Forbidden',
-                "{\n    \"error\": \"Forbidden\",\n    \"code\": \"auth.not_admin\"\n}",
+                "{\"error\":\"Forbidden\",\"code\":\"auth.not_admin\"}",
             ],
             'dlna_403_forbidden' => [
                 403, 'dlna.forbidden', 'DLNA access is not permitted from this network address',
-                "{\n    \"error\": \"DLNA access is not permitted from this network address\",\n    \"code\": \"dlna.forbidden\"\n}",
+                "{\"error\":\"DLNA access is not permitted from this network address\",\"code\":\"dlna.forbidden\"}",
             ],
             'authmw_401_auth_required' => [
                 401, 'auth.required', 'Unauthorized',
-                "{\n    \"error\": \"Unauthorized\",\n    \"code\": \"auth.required\"\n}",
+                "{\"error\":\"Unauthorized\",\"code\":\"auth.required\"}",
             ],
             'casting_404_disabled_sample' => [
                 404, 'casting.disabled', 'Rtsp casting is disabled on this server.',
-                "{\n    \"error\": \"Rtsp casting is disabled on this server.\",\n    \"code\": \"casting.disabled\"\n}",
+                "{\"error\":\"Rtsp casting is disabled on this server.\",\"code\":\"casting.disabled\"}",
             ],
         ];
     }
@@ -181,7 +181,7 @@ final class MiddlewareErrorEnvelopeAdoptionTest extends TestCase
         $this->assertInstanceOf(Response::class, $response);
         $this->assertSame(401, $response->statusCode);
         $this->assertSame(
-            "{\n    \"error\": \"Unauthorized\",\n    \"code\": \"auth.required\"\n}",
+            "{\"error\":\"Unauthorized\",\"code\":\"auth.required\"}",
             $response->body,
         );
         $this->assertSame(
@@ -202,7 +202,7 @@ final class MiddlewareErrorEnvelopeAdoptionTest extends TestCase
         $this->assertInstanceOf(Response::class, $response);
         $this->assertSame(401, $response->statusCode);
         $this->assertSame(
-            "{\n    \"error\": \"Unauthorized\",\n    \"code\": \"auth.required\"\n}",
+            "{\"error\":\"Unauthorized\",\"code\":\"auth.required\"}",
             $response->body,
         );
         $this->assertSame(

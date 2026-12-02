@@ -357,8 +357,10 @@ final class RelayImageDispatchTest extends TestCase
      * ⚠ The status alone is NOT enough and must not be trimmed back to it. Both
      * the router and the image stage answer 404 — the stage's own misses are
      * `Avatar not found` / `{"error":"Artwork not found"}`, the router's is its
-     * `"error": "Not Found"` envelope — so a status-only assertion compares two
-     * 404s and proves nothing about which produced it. Measured: loosening
+     * `"error":"Not Found"` envelope (compact bytes since S-http-07; the
+     * discriminator is the message, not the whitespace) — so a status-only
+     * assertion compares two 404s and proves nothing about which produced it.
+     * Measured: loosening
      * `AVATAR_PATTERN` to swallow `/api/v1/users/avatar` left a status-only
      * version of this test GREEN.
      */
@@ -377,7 +379,7 @@ final class RelayImageDispatchTest extends TestCase
     private static function assertRouterProducedThe404(Response $response, string $path): void
     {
         self::assertStringContainsString(
-            '"error": "Not Found"',
+            '"error":"Not Found"',
             $response->body,
             "{$path} must be 404d by the ROUTER — this body is the image stage's own miss instead.",
         );

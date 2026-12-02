@@ -70,7 +70,7 @@ final class AccessScheduleHeadNoBodyWireTest extends TestCase
     /** The JSON entity — computed, never transcribed (S105/S113 rule). */
     private function entity(): string
     {
-        return (string) json_encode(self::ERROR, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        return (string) json_encode(self::ERROR, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
     /**

@@ -43,112 +43,112 @@ final class InlineErrorEnvelopeAdoptionTest extends TestCase
         return [
             'wpr_library_not_found_404' => [
                 404, 'Library not found', [],
-                "{\n    \"error\": \"Library not found\"\n}",
+                "{\"error\":\"Library not found\"}",
             ],
             'wpr_item_not_found_404' => [
                 404, 'Item not found', [],
-                "{\n    \"error\": \"Item not found\"\n}",
+                "{\"error\":\"Item not found\"}",
             ],
             'wpr_chapter_search_503' => [
                 503, 'Chapter search not available', [],
-                "{\n    \"error\": \"Chapter search not available\"\n}",
+                "{\"error\":\"Chapter search not available\"}",
             ],
             'wpr_unauthorized_401' => [
                 401, 'Unauthorized', [],
-                "{\n    \"error\": \"Unauthorized\"\n}",
+                "{\"error\":\"Unauthorized\"}",
             ],
             'wpr_media_type_required_400' => [
                 400, 'Media type is required', [],
-                "{\n    \"error\": \"Media type is required\"\n}",
+                "{\"error\":\"Media type is required\"}",
             ],
             'wpr_around_bounds_400' => [
                 400, 'The around value must be between 1 and 300', [],
-                "{\n    \"error\": \"The around value must be between 1 and 300\"\n}",
+                "{\"error\":\"The around value must be between 1 and 300\"}",
             ],
             'wpr_profile_not_available_503' => [
                 503, 'Profile not available', [],
-                "{\n    \"error\": \"Profile not available\"\n}",
+                "{\"error\":\"Profile not available\"}",
             ],
             'wpr_no_active_profile_404' => [
                 404, 'No active profile found', [],
-                "{\n    \"error\": \"No active profile found\"\n}",
+                "{\"error\":\"No active profile found\"}",
             ],
             'wpr_dynamic_message_400' => [
                 // Feed shape: (new Response())->status(400)->json(['error' => $e->getMessage()])
                 400, 'boom from getMessage()', [],
-                "{\n    \"error\": \"boom from getMessage()\"\n}",
+                "{\"error\":\"boom from getMessage()\"}",
             ],
             'wpr_service_unavailable_503_interp' => [
                 // Feed shape: "{$surface} isn't available ... The {$service} service isn't running."
                 503,
                 "Favorites isn't available on this server. The user data store service isn't running.",
                 [],
-                "{\n    \"error\": \"Favorites isn't available on this server."
-                . " The user data store service isn't running.\"\n}",
+                "{\"error\":\"Favorites isn't available on this server."
+                . " The user data store service isn't running.\"}",
             ],
             'wpr_settings_invalid_400' => [
                 400, 'The submitted settings are not valid', [],
-                "{\n    \"error\": \"The submitted settings are not valid\"\n}",
+                "{\"error\":\"The submitted settings are not valid\"}",
             ],
             'wpr_invalid_request_body_400' => [
                 400, 'Invalid request body', [],
-                "{\n    \"error\": \"Invalid request body\"\n}",
+                "{\"error\":\"Invalid request body\"}",
             ],
             'mic_chapter_missing_404' => [
                 404, 'Chapter not found', ['message' => 'That chapter does not exist.'],
-                "{\n    \"error\": \"Chapter not found\",\n    \"message\": \"That chapter does not exist.\"\n}",
+                "{\"error\":\"Chapter not found\",\"message\":\"That chapter does not exist.\"}",
             ],
             'mic_chapter_bad_start_404' => [
                 404, 'Chapter not found', ['message' => 'Chapter start time is invalid.'],
-                "{\n    \"error\": \"Chapter not found\",\n    \"message\": \"Chapter start time is invalid.\"\n}",
+                "{\"error\":\"Chapter not found\",\"message\":\"Chapter start time is invalid.\"}",
             ],
             'mic_chapter_thumb_404' => [
                 404, 'Chapter not found', ['message' => 'Chapter thumbnail not found.'],
-                "{\n    \"error\": \"Chapter not found\",\n    \"message\": \"Chapter thumbnail not found.\"\n}",
+                "{\"error\":\"Chapter not found\",\"message\":\"Chapter thumbnail not found.\"}",
             ],
             'mic_q_required_400' => [
                 // Feed shape: interpolated "Query parameter \"q\" is required" (escaped quotes on wire).
                 400, 'Query parameter "q" is required', [],
-                "{\n    \"error\": \"Query parameter \\\"q\\\" is required\"\n}",
+                "{\"error\":\"Query parameter \\\"q\\\" is required\"}",
             ],
             'mic_file_not_found_404' => [
                 404, 'File not found on disk', [],
-                "{\n    \"error\": \"File not found on disk\"\n}",
+                "{\"error\":\"File not found on disk\"}",
             ],
             'mic_no_playable_404' => [
                 404, 'No playable items found', [],
-                "{\n    \"error\": \"No playable items found\"\n}",
+                "{\"error\":\"No playable items found\"}",
             ],
             'mic_not_series_400' => [
                 400, 'Item is not a series', [],
-                "{\n    \"error\": \"Item is not a series\"\n}",
+                "{\"error\":\"Item is not a series\"}",
             ],
             'mic_no_valid_fields_400' => [
                 400, 'No valid fields to update', [],
-                "{\n    \"error\": \"No valid fields to update\"\n}",
+                "{\"error\":\"No valid fields to update\"}",
             ],
             'mic_body_not_object_400' => [
                 400, 'Request body must be a JSON object', [],
-                "{\n    \"error\": \"Request body must be a JSON object\"\n}",
+                "{\"error\":\"Request body must be a JSON object\"}",
             ],
             'mic_patch_not_object_400' => [
                 400, 'Metadata JSON (metadata_json) must be a JSON object', [],
-                "{\n    \"error\": \"Metadata JSON (metadata_json) must be a JSON object\"\n}",
+                "{\"error\":\"Metadata JSON (metadata_json) must be a JSON object\"}",
             ],
             'mic_patch_too_large_400_concat' => [
                 // Feed shape: literal . self::METADATA_PATCH_MAX_BYTES . '-byte limit' (65536).
                 400, 'Metadata JSON (metadata_json) exceeds the 65536-byte limit', [],
-                "{\n    \"error\": \"Metadata JSON (metadata_json) exceeds the 65536-byte limit\"\n}",
+                "{\"error\":\"Metadata JSON (metadata_json) exceeds the 65536-byte limit\"}",
             ],
             'mic_patch_unknown_keys_concat' => [
                 // Feed shape: literal . implode(', ', $names) for ['title', 'year'].
                 400, 'Metadata JSON (metadata_json) contains unsupported keys: title, year', [],
-                "{\n    \"error\": \"Metadata JSON (metadata_json) contains unsupported keys: title, year\"\n}",
+                "{\"error\":\"Metadata JSON (metadata_json) contains unsupported keys: title, year\"}",
             ],
             'mic_shape_violation_interp' => [
                 // Feed shape: "metadata_json.{$key} must be {$expectedShape}".
                 400, 'metadata_json.title must be string', [],
-                "{\n    \"error\": \"metadata_json.title must be string\"\n}",
+                "{\"error\":\"metadata_json.title must be string\"}",
             ],
         ];
     }
@@ -224,7 +224,7 @@ final class InlineErrorEnvelopeAdoptionTest extends TestCase
         // Left-biased union law: error first, extras after (same order the
         // legacy chapter-site literals wrote them).
         self::assertSame(
-            "{\n    \"error\": \"Chapter not found\",\n    \"message\": \"That chapter does not exist.\"\n}",
+            "{\"error\":\"Chapter not found\",\"message\":\"That chapter does not exist.\"}",
             $body,
         );
     }

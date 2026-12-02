@@ -16,8 +16,8 @@ use PHPUnit\Framework\TestCase;
  * an `Allow` header on it; `Router::notFoundOrMethodNotAllowed()` now splits the
  * three dispatch miss sites on exactly that line.
  *
- * The envelope is pinned to the 404's shape (flat `{error, message}`, JSON_PRETTY_PRINT,
- * NO `code` key) — no new wire error codes is a frozen contract here; only the
+ * The envelope is pinned to the 404's shape (flat `{error, message}`, compact by default
+ * since S-http-07, NO `code` key) — no new wire error codes is a frozen contract here; only the
  * status line and the `Allow` header are new on the wire.
  *
  * The 404 side of the boundary stays owned by RouterHeadNotFoundTest (its
@@ -48,7 +48,7 @@ final class RouterMethodNotAllowedTest extends TestCase
                 'error' => 'Method Not Allowed',
                 'message' => 'The requested resource does not support ' . $method . ' (allowed: ' . $allow . ').',
             ],
-            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
         );
     }
 
@@ -104,7 +104,7 @@ final class RouterMethodNotAllowedTest extends TestCase
         self::assertArrayNotHasKey('Allow', $response->headers);
         self::assertSame((string) json_encode(
             ['error' => 'Not Found', 'message' => 'The requested resource was not found.'],
-            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
         ), (string) $response->body);
     }
 

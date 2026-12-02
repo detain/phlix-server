@@ -719,7 +719,7 @@ class CookieDualEmitTest extends TestCase
     /** @param array<string, mixed> $payload */
     private static function jsonBody(array $payload): string
     {
-        return json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        return json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
     private function loginManager(): AuthManager

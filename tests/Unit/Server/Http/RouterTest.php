@@ -537,7 +537,7 @@ class RouterTest extends TestCase
         $response = $this->router->dispatch($this->makeRequest('HEAD', '/dlna/stream/abc123'));
 
         $wire = (string) $response->toWorkermanResponse();
-        $json = (string) json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $json = (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         // A refusal that set no length of its own is rendered head-only with the
         // length its GET would have carried, so the expectation is derived from the
@@ -594,7 +594,7 @@ class RouterTest extends TestCase
         $response = $this->router->dispatch($this->makeRequest('HEAD', '/dlna/control'));
 
         $wire = (string) $response->toWorkermanResponse();
-        $refusalJson = (string) json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $refusalJson = (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         // S113: see the sibling test above for why the expected length is the
         // refusal's real size rather than the pre-S113 `Content-Length: 0`.
         $this->assertSame(

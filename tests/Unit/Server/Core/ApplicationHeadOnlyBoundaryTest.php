@@ -119,7 +119,7 @@ final class ApplicationHeadOnlyBoundaryTest extends TestCase
             'code' => 'access.scheduled',
             'message' => self::WINDOW_COPY,
         ];
-        $json = (string) json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $json = (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         $shortCircuit = function (Request $request, callable $next): Response {
             $result = (new Response())->status(403)->json([

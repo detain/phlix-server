@@ -3290,7 +3290,7 @@ class TranscodeManagerTest extends TestCase
         $runner = new ToneMapThreadingSpyRunner('FALLBACK_DERIVED_TONEMAP_FILTER');
         $cmd = $runner->buildSegmentCommand('/in.mkv', '/out/seg-v480p-00002.ts', 12.0, 6.0, $segParams);
 
-        $this->assertStringContainsString('-vf "' . $canon, $cmd);
+        $this->assertStringContainsString("-vf '" . $canon, $cmd);
         $this->assertStringNotContainsString('FALLBACK_DERIVED_TONEMAP_FILTER', $cmd);
         // SV-1.6 ordering: tone-map precedes the rung scale in the -vf chain.
         $tonePos = strpos($cmd, $canon);

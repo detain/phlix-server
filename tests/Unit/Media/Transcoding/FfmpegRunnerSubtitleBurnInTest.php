@@ -19,8 +19,11 @@ use Phlix\Media\Transcoding\Hwaccel\HwaccelRegistry;
  *
  * These tests assert a per-segment command built with subtitle burn-in
  * enabled (via the new `subtitle_burn_in` segment param) actually includes
- * the (colon/backslash-escaping-corrected) subtitle filter in its `-vf`
- * filter chain, for both the software and HW-accelerated segment builders.
+ * the (colon/comma/backslash-escaping-corrected) subtitle filter in its
+ * `-vf` filter chain, for both the software and HW-accelerated segment
+ * builders — and, since S-server-stream-13, that the chain lands in a
+ * shell single-quoted context (no live `$`/backtick expansion) while style
+ * payloads outside the seam allowlist are refused outright.
  */
 final class FfmpegRunnerSubtitleBurnInTest extends TestCase
 {
@@ -102,7 +105,10 @@ final class FfmpegRunnerSubtitleBurnInTest extends TestCase
             'subtitle_burn_in' => ['path' => $this->vttPath, 'format' => 'vtt'],
         ]);
 
-        $this->assertStringContainsString('-vf "', $cmd);
+        // S-server-stream-13: the emitted -vf graph is shell single-quoted
+        // (escapeshellarg), never the old double-quoted shell-live context.
+        $this->assertStringContainsString("-vf '", $cmd);
+        $this->assertStringNotContainsString('-vf "', $cmd);
         $this->assertStringContainsString('subtitles=' . $this->vttPath, $cmd);
         // Subtitle burn-in (a software filter) must precede the scale filter in
         // the chain, matching the established software-filter-before-scale ordering.
@@ -168,5 +174,87 @@ final class FfmpegRunnerSubtitleBurnInTest extends TestCase
 
         $this->assertNotNull($cmd);
         $this->assertStringNotContainsString('subtitles=', $cmd);
+    }
+
+    /**
+     * S-server-stream-13 executed conviction: a sidecar path that carries the
+     * shell metacharacters `$(`…`)` is passed to ffmpeg verbatim and INERT —
+     * the emitted `-vf` argument is shell single-quoted, so re-parsing the
+     * built command fragment with the real shell yields the literal filter
+     * graph, never a command-substituted one. The pre-fix double-quoted form
+     * (`-vf "…"`) lets the shell expand `$(pwned)` at this very step.
+     */
+    public function testBuildSegmentCommandShellContextIsInertToCommandSubstitutionInPath(): void
+    {
+        $hostilePath = '/tmp/phlix_$(pwned)_' . uniqid('', true) . '.vtt';
+        file_put_contents($hostilePath, "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHi\n");
+        try {
+            $runner = new FfmpegRunner('/usr/bin/ffmpeg', '/usr/bin/ffprobe', '/tmp');
+
+            $cmd = $runner->buildSegmentCommand('/input.mkv', '/tmp/out.ts', 0.0, 6.0, [
+                'video_codec' => 'libx264',
+                'subtitle_burn_in' => ['path' => $hostilePath, 'format' => 'vtt'],
+            ]);
+
+            // The graph rides through untouched (no metacharacter is a
+            // filtergraph escape target) inside a single-quoted -vf argument.
+            $this->assertStringContainsString(
+                " -vf '" . 'subtitles=' . $hostilePath . "'",
+                $cmd
+            );
+
+            // Executed proof: hand the emitted `-vf '<graph>'` fragment to a
+            // real shell and confirm it word-splits to the literal graph.
+            $this->assertSame(1, preg_match("/ -vf '[^']*'/", $cmd, $match));
+            $resolved = shell_exec('set -- ' . $match[0] . ' 2>/dev/null; printf %s "$2"');
+            $this->assertSame('subtitles=' . $hostilePath, $resolved);
+        } finally {
+            if (is_file($hostilePath)) {
+                unlink($hostilePath);
+            }
+        }
+    }
+
+    /**
+     * S-server-stream-13: a backtick-bearing font name in the burn-in style
+     * is rejected at the SubtitleStyleOptions seam before any filtergraph is
+     * built — the builder must throw, not splice the payload into `-vf`.
+     */
+    public function testBuildSegmentCommandRefusesBacktickStyleFontName(): void
+    {
+        $runner = new FfmpegRunner('/usr/bin/ffmpeg', '/usr/bin/ffprobe', '/tmp');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('font_name is outside the ffmpeg filtergraph allowlist');
+
+        $runner->buildSegmentCommand('/input.mkv', '/tmp/out.ts', 0.0, 6.0, [
+            'video_codec' => 'libx264',
+            'subtitle_burn_in' => [
+                'path' => $this->vttPath,
+                'format' => 'srt',
+                'style' => ['font_name' => 'Arial`touch /tmp/phlix-pwned`'],
+            ],
+        ]);
+    }
+
+    /**
+     * S-server-stream-13: a `$(…)` command-substitution font name is refused
+     * at the seam as well (the payload never reaches the emitted command).
+     */
+    public function testBuildSegmentCommandRefusesCommandSubstitutionStyleFontName(): void
+    {
+        $runner = new FfmpegRunner('/usr/bin/ffmpeg', '/usr/bin/ffprobe', '/tmp');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('font_name is outside the ffmpeg filtergraph allowlist');
+
+        $runner->buildSegmentCommand('/input.mkv', '/tmp/out.ts', 0.0, 6.0, [
+            'video_codec' => 'libx264',
+            'subtitle_burn_in' => [
+                'path' => $this->vttPath,
+                'format' => 'srt',
+                'style' => ['font_name' => '$(touch /tmp/phlix-pwned)'],
+            ],
+        ]);
     }
 }

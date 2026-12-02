@@ -53,11 +53,16 @@ final class FfmpegRunnerSegmentFormatTest extends TestCase
 {
     /**
      * Captured from `origin/master` @ 969f68a1. See the class docblock.
+     *
+     * S-server-stream-13 re-capture: the `-vf` field is now emitted shell
+     * single-quoted (escapeshellarg), so every literal below carries
+     * `-vf '…'` instead of the old double-quoted `-vf "…"`; the graphs are
+     * otherwise byte-identical (scale/tone-map tokens hold no `'` or `\`).
      */
     private const MASTER_VIDEO = "'/usr/bin/ffmpeg' -nostdin -y -hide_banner -loglevel error -ss 252"
         . " -i '/media/in.mkv' -t 6 -map 0:v:0 -map 0:a:0? -dn -sn -c:v libx264 -preset veryfast -crf 23"
         . ' -maxrate 3000000 -bufsize 6000000'
-        . ' -vf "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"'
+        . " -vf 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2'"
         . " -force_key_frames 'expr:eq(n,0)' -pix_fmt yuv420p -profile:v high -level 4.1"
         . ' -c:a aac -b:a 128k -ac 2 -muxdelay 0 -muxpreload 0 -output_ts_offset 252'
         . " -f mpegts '/tmp/segs/job1/seg-v720p-00042.ts'";
@@ -77,7 +82,7 @@ final class FfmpegRunnerSegmentFormatTest extends TestCase
     private const WAVE_C_VIDEO = "'/usr/bin/ffmpeg' -nostdin -y -hide_banner -loglevel error -ss 252"
         . " -i '/media/in.mkv' -t 6 -map 0:v:0 -map 0:a:0? -dn -sn -c:v libx264 -preset veryfast -crf 23"
         . ' -threads 4 -maxrate 3000000 -bufsize 6000000'
-        . ' -vf "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"'
+        . " -vf 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2'"
         . " -force_key_frames 'expr:eq(n,0)' -pix_fmt yuv420p -profile:v high -level 4.1"
         . ' -c:a aac -b:a 128k -ac 2 -muxdelay 0 -muxpreload 0 -output_ts_offset 252'
         . " -f mpegts '/tmp/segs/job1/seg-v720p-00042.ts'";
@@ -698,11 +703,12 @@ final class FfmpegRunnerSegmentFormatTest extends TestCase
     }
 
     /**
-     * The `-vf "…"` chain of a built command, or `''` when there is none.
+     * The `-vf '…'` chain of a built command (shell single-quoted since
+     * S-server-stream-13), or `''` when there is none.
      */
     private function videoFilterChain(string $cmd): string
     {
-        return preg_match('/ -vf "([^"]*)"/', $cmd, $m) === 1 ? $m[1] : '';
+        return preg_match("/ -vf '([^']*)'/", $cmd, $m) === 1 ? $m[1] : '';
     }
 
     public function test_the_hwaccel_builder_honours_both_containers(): void

@@ -454,13 +454,14 @@ final class FfmpegRunnerHwaccelTest extends TestCase
         );
 
         $this->assertNotNull($cmd);
-        // A video filter chain is present …
-        $this->assertStringContainsString('-vf "', $cmd);
+        // A video filter chain is present … (shell single-quoted since
+        // S-server-stream-13; the -af audio flag keeps its own assembler).
+        $this->assertStringContainsString("-vf '", $cmd);
         $this->assertStringContainsString('scale=1280:720', $cmd);
         // … and the loudnorm target lives on the separate audio filter flag.
         $this->assertStringContainsString('-af "loudnorm=I=-23:LRA=7:TP=-2"', $cmd);
         // loudnorm must NOT have leaked into the video (-vf) filter chain.
-        $this->assertDoesNotMatchRegularExpression('/-vf "[^"]*loudnorm/', $cmd);
+        $this->assertDoesNotMatchRegularExpression("/-vf '[^']*loudnorm/", $cmd);
     }
 
     /**

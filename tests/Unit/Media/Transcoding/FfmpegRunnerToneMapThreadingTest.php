@@ -112,7 +112,7 @@ final class FfmpegRunnerToneMapThreadingTest extends TestCase
             'tone_map_filter' => self::CANON_TONE_MAP,
         ]);
 
-        $this->assertStringContainsString('-vf "' . self::CANON_TONE_MAP . '"', $cmd);
+        $this->assertStringContainsString("-vf '" . self::CANON_TONE_MAP . "'", $cmd);
         $this->assertStringNotContainsString(self::FALLBACK_TONE_MAP, $cmd);
         $this->assertNoReDerive($runner);
     }
@@ -132,7 +132,7 @@ final class FfmpegRunnerToneMapThreadingTest extends TestCase
             // no tone_map_filter
         ]);
 
-        $this->assertStringContainsString('-vf "' . self::FALLBACK_TONE_MAP . '"', $cmd);
+        $this->assertStringContainsString("-vf '" . self::FALLBACK_TONE_MAP . "'", $cmd);
         $this->assertSame(1, $runner->getToneMappingProfileCalls, 'fallback must re-derive exactly once');
         $this->assertSame(0, $runner->needsToneMappingCalls, 'require_hdr_tone_map short-circuits needsToneMapping()');
     }
@@ -151,7 +151,7 @@ final class FfmpegRunnerToneMapThreadingTest extends TestCase
             // no require_hdr_tone_map, no tone_map_filter
         ]);
 
-        $this->assertStringContainsString('-vf "' . self::FALLBACK_TONE_MAP . '"', $cmd);
+        $this->assertStringContainsString("-vf '" . self::FALLBACK_TONE_MAP . "'", $cmd);
         $this->assertSame(1, $runner->needsToneMappingCalls);
         $this->assertSame(1, $runner->getToneMappingProfileCalls);
     }

@@ -508,4 +508,57 @@ class SubtitleBurnerTest extends TestCase
         $burnerSoftware = $factory->createForVendor('software', $ffmpeg);
         $this->assertInstanceOf(SubtitleBurner::class, $burnerSoftware);
     }
+
+    /**
+     * S-server-stream-13 comma hole: ',' separates filters in the graph, so an
+     * unescaped comma inside a sidecar path splices a bogus extra filter. The
+     * escape pair must round-trip to the same 3-backslash shape the colon arm
+     * has (each parser pass contributes), never leave a bare comma. VTT is
+     * used (not SRT) so no `:force_style='...'` suffix is appended.
+     */
+    public function test_filtergraph_escaping_comma_in_path(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::VTT,
+            path: '/var/subtitles/movie, final.srt'
+        );
+
+        $filter = $burner->getBurnInFilter($track);
+
+        // A bare (unescaped) comma must not survive in the path segment.
+        $this->assertStringNotContainsString('movie, final', $filter);
+        $expectedPath = '/var/subtitles/movie' . str_repeat('\\', 3) . ', final.srt';
+        $this->assertSame('subtitles=' . $expectedPath, $filter);
+    }
+
+    /**
+     * S-server-stream-13: a hostile style payload (`'`, `,` plus `$(…)` in the
+     * font name) is refused at the SubtitleStyleOptions seam inside
+     * getBurnInFilter() — the exception propagates before any filtergraph is
+     * spliced, so the payload can never reach an emitted command.
+     */
+    public function test_get_burn_in_filter_rejects_hostile_style_font(): void
+    {
+        $ffmpeg = $this->createMockFfmpegRunner();
+        $burner = new SubtitleBurner($ffmpeg);
+
+        $track = new SubtitleTrack(
+            index: '2',
+            language: 'eng',
+            label: 'English',
+            format: SubtitleFormat::SRT,
+            path: '/var/subtitles/movie.srt'
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('font_name is outside the ffmpeg filtergraph allowlist');
+
+        $burner->getBurnInFilter($track, ['font_name' => "x',\$(pwned)"]);
+    }
 }

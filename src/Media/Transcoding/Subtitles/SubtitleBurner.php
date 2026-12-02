@@ -163,10 +163,12 @@ class SubtitleBurner
      * injects literal single quotes into the filtergraph, causing FFmpeg to
      * fail parsing.
      *
-     * Per FFmpeg's filtergraph escaping rules, three characters are
+     * Per FFmpeg's filtergraph escaping rules, four characters are
      * backslash-escaped in this order (order matters — escaping '\' first
      * avoids double-escaping the backslashes just inserted by the later
-     * steps): '\\' itself, then "'", then ':'.
+     * steps): '\\' itself, then "'", then ':', then ',' (the comma arm added
+     * by S-server-stream-13 — ',' separates filters in the chain, so an
+     * unescaped comma in a path splices a bogus extra filter onto the graph).
      *
      * The `subtitles`/`ass` filters specifically parse their `filename`
      * argument TWICE: once by the general filtergraph option-value tokenizer
@@ -205,8 +207,8 @@ class SubtitleBurner
 
     /**
      * A single round of FFmpeg's generic filtergraph value escaping: escape
-     * '\\' then "'" then ':', in that order (escaping '\' first avoids
-     * double-escaping the backslashes the later steps insert).
+     * '\\' then "'" then ':' then ',', in that order (escaping '\' first
+     * avoids double-escaping the backslashes the later steps insert).
      *
      * @param string $value The raw value to escape
      *
@@ -221,6 +223,11 @@ class SubtitleBurner
         // ':' separates a filter's key=value options — an unescaped colon in the
         // value (e.g. a Windows drive letter) truncates/corrupts the filtergraph.
         $value = str_replace(':', '\\:', $value);
+        // ',' separates filters in the chain — an unescaped comma in the value
+        // splices an extra filter onto the graph (S-server-stream-13: the
+        // historical comma hole; a directory or filename containing a comma,
+        // e.g. "movie, final.srt", silently became two bogus filters).
+        $value = str_replace(',', '\\,', $value);
         return $value;
     }
 
@@ -272,8 +279,16 @@ class SubtitleBurner
         if ($track->format === SubtitleFormat::SRT) {
             $ass_style = $style->toAssStyle();
             if ($ass_style !== '') {
-                // force_style value is already 'escaped' via the ASS style format
-                // which uses semicolon-separated key=value pairs with proper quoting
+                // S-server-stream-13 truth pass (the old comment here — "value
+                // is already escaped via the ASS style format" — was false):
+                // the protection comes from the SubtitleStyleOptions seam,
+                // which whitelist-rejects every quote, comma, colon, backslash
+                // and shell metacharacter in the spliced tokens before this
+                // line can ever run. The commas that DO appear inside the
+                // value are the ASS key=value separators force_style expects;
+                // the surrounding single quotes protect them from the
+                // filtergraph tokenizer, and the whole graph reaches ffmpeg
+                // verbatim through the shell single-quoted -vf context.
                 $filter .= sprintf(":force_style='%s'", $ass_style);
             }
         }

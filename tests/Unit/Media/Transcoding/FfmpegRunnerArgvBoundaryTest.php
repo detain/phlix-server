@@ -22,7 +22,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
  * Every `segment_params` string that the builders splice into the command line
  * UNESCAPED (`-c:v`, `-preset`, `-c:a`, `-b:a`, `-pix_fmt`, `-profile:v`,
  * `-level`, and the threaded `tone_map_filter` that lands inside the
- * double-quoted `-vf "…"` context) is now read through
+ * single-quoted `-vf '…'` context — escapeshellarg since S-server-stream-13)
+ * is now read through
  * `FfmpegRunner::argvParam()`, which rejects anything outside its slot's
  * family — before a command is built. These pins are the fail-loud proof: the
  * rejection arm for each slot family, and the acceptance arm proving every
@@ -129,7 +130,7 @@ final class FfmpegRunnerArgvBoundaryTest extends TestCase
             ],
         );
 
-        $this->assertStringContainsString('-vf "' . $zscale . '"', $cmd);
+        $this->assertStringContainsString("-vf '" . $zscale . "'", $cmd);
     }
 
     public function testEmptyCodecFallsBackToDefaultNotRejection(): void

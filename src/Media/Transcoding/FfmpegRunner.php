@@ -872,7 +872,7 @@ class FfmpegRunner
      * ```php
      * $toneMapFilter = $runner->getToneMappingProfile($input, $output, 'libx264');
      * if ($toneMapFilter !== null) {
-     *     $cmd .= ' -vf "' . $toneMapFilter . '"';
+     *     $cmd .= ' -vf ' . escapeshellarg($toneMapFilter);
      * }
      * ```
      *
@@ -1911,7 +1911,10 @@ class FfmpegRunner
      * refuses to depend on: one future param writer wired to request input, or
      * one hand-edited `transcode_jobs.segment_params` row, would otherwise
      * become argument injection inside the shell string (and inside the
-     * double-quoted `-vf` context). A value outside its slot's family is
+     * `-vf` filter context — shell-verbatim single-quoted since
+     * S-server-stream-13, where a metacharacter only survives as graph
+     * poison rather than shell payload, but is still rejected outright).
+     * A value outside its slot's family is
      * REJECTED before any command is built: fail loud, never sanitize. The
      * offending payload is deliberately never logged verbatim — it is the
      * injection attempt itself — only the slot name is.
@@ -1991,7 +1994,10 @@ class FfmpegRunner
      * ffmpeg filtergraph restricted to the shell- and quote-safe token set the
      * two house graphs (zscale/libplacebo) actually use — letters, digits,
      * `_ = : % ,` — which excludes every character (`" ' \ $ ` ; space & | < >`)
-     * that could break out of the `-vf "…"` double-quoted context. Length caps
+     * that could break out of the `-vf` quoting at the shell level (single-
+     * quoted verbatim since S-server-stream-13; the allowlist predates and
+     * independently outlives that change as the graph-level belt) or splice
+     * an extra filter onto the graph. Length caps
      * keep a bloated row from smearing across the process table.
      *
      * @var array<string, string>
@@ -2067,11 +2073,21 @@ class FfmpegRunner
     /**
      * E-12: canonical `-vf` assembly for a composed filter list.
      *
+     * S-server-stream-13: the graph is emitted inside a shell SINGLE-quoted
+     * context via escapeshellarg(), so its bytes reach ffmpeg verbatim. The
+     * former double-quoted `-vf "…"` shape left every `$` and backtick that
+     * made it through the upstream whitelists shell-live in the spawned
+     * command string; single-quoting closes that whole character class at
+     * the shell boundary, and escapeshellarg's own `'\''` surgery keeps the
+     * filtergraph-level quotes (e.g. force_style='…') byte-intact. Graph-
+     * level integrity (no smuggled `,`/`:`/`'` separators) remains the
+     * whitelists' and SubtitleBurner's filtergraphEscape()'s job.
+     *
      * @param array<int, string> $filters
      */
     private static function videoFilterArg(array $filters): string
     {
-        return ' -vf "' . implode(',', $filters) . '"';
+        return ' -vf ' . escapeshellarg(implode(',', $filters));
     }
 
     /**

@@ -12,11 +12,11 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\FastPath;
 
 use Phlix\Auth\SignedUrl;
+use Phlix\Common\Time\HttpDate;
 use Phlix\Media\Storage\ArtworkStorage;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 
-use function gmdate;
 use function is_string;
 use function json_encode;
 use function sprintf;
@@ -134,7 +134,9 @@ final class ArtworkByteResponder
         $stat = stat($artworkPath);
         $mtime = $stat !== false ? (int) $stat['mtime'] : 0;
         $etag = $stat !== false ? sprintf('"%x-%x"', $stat['size'], $stat['mtime']) : '';
-        $lastModified = $mtime > 0 ? gmdate('D, d M Y H:i:s', $mtime) . ' GMT' : '';
+        // The format is the HttpDate SSOT (S-server-http-024) — byte-identical
+        // to every other Last-Modified carrier in the http group.
+        $lastModified = $mtime > 0 ? HttpDate::gmt($mtime) : '';
 
         $ifNoneMatch = $request->getHeader('if-none-match');
         $ifModifiedSince = $request->getHeader('if-modified-since');

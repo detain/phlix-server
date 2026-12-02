@@ -124,7 +124,14 @@ final class PreRouterFastPathsSyntheticSessionBucketTest extends TestCase
                 }
                 if (str_starts_with($sql, 'INSERT INTO active_streams')) {
                     $this->registeredSessions[] = (string) (($binds ?? [])[2] ?? '');
-                    return null;
+                    // The conditional INSERT … WHERE count < limit (auth-023)
+                    // refuses on WriteResult::wroteNothing(). A real written
+                    // row returns a truthy insert id (active_streams carries an
+                    // AUTO_INCREMENT key); null models only the LOST-RACE arm.
+                    // Scripted successes must therefore return a truthy id —
+                    // pre-repair this fake returned null and every fresh
+                    // registration was refused with a 429.
+                    return 1;
                 }
                 return [];
             }
@@ -339,5 +346,145 @@ final class PreRouterFastPathsSyntheticSessionBucketTest extends TestCase
                 'no device → no registration attempt at all',
             );
         }
+    }
+
+    // ------------------------------------------------------------------
+    // S-server-http-035: active_streams.session_id / device_id are VARCHAR(100)
+    // and every carrier of them is client-declared. Pre-fix an over-long value
+    // reached the registerStream bind unbounded — MySQL 1406 threw uncaught and
+    // EVERY such request was a 500 plus an error-log line, on both twins. Cap
+    // law: an over-long candidate reads as ABSENT so the documented ladder /
+    // UA-hash fallback semantics survive byte-identically — the cap can never
+    // reclassify a device-bearing request into the pass-through above.
+    // ------------------------------------------------------------------
+
+    public function testOverlongQuerySessionIdFallsToSyntheticBucket(): void
+    {
+        $request = $this->streamRequest(['X-Device-Id' => 'device-1']);
+        $request->query['session_id'] = str_repeat('q', 101);
+
+        $response = $this->makeFastPaths()->dispatch($request);
+
+        self::assertNotNull($response);
+        self::assertSame(200, $response->statusCode, 'an over-long session id must never 500 the request');
+        $insert = $this->lastInsert();
+        self::assertSame('device-1', $insert['binds'][1] ?? null);
+        self::assertSame(
+            StreamLimitMiddleware::syntheticSessionBucket('p1', 'device-1'),
+            $insert['binds'][2] ?? null,
+            'the over-long leg reads absent; the ladder must fall through to the M-3 bucket',
+        );
+    }
+
+    public function testOverlongCanonicalHeaderFallsToNextLadderLeg(): void
+    {
+        // Cap-as-absent keeps precedence intact: an over-long canonical header
+        // yields to a healthy legacy header leg rather than ending the ladder.
+        $response = $this->makeFastPaths()->dispatch($this->streamRequest([
+            'X-Device-Id' => 'device-1',
+            'X-Phlix-Session-Id' => str_repeat('c', 101),
+            'X-Session-Id' => 'sess-ok',
+        ]));
+
+        self::assertNotNull($response);
+        self::assertSame(200, $response->statusCode);
+        self::assertSame('sess-ok', $this->lastInsert()['binds'][2] ?? null);
+    }
+
+    public function testOverlongDeviceIdFallsBackToUserAgentHash(): void
+    {
+        $response = $this->makeFastPaths()->dispatch($this->streamRequest([
+            'X-Device-Id' => str_repeat('d', 101),
+            'User-Agent' => 'PhlixIdCapTest/1.0',
+        ]));
+
+        self::assertNotNull($response);
+        self::assertSame(200, $response->statusCode);
+
+        $insert = $this->lastInsert();
+        $expectedDevice = hash('sha256', 'PhlixIdCapTest/1.0');
+        self::assertSame(
+            $expectedDevice,
+            $insert['binds'][1] ?? null,
+            'over-long header → the UA-hash leg, never the no-device pass-through (cap-dodge class)',
+        );
+        self::assertSame(
+            StreamLimitMiddleware::syntheticSessionBucket('p1', $expectedDevice),
+            $insert['binds'][2] ?? null,
+        );
+    }
+
+    public function testHundredCharIdsAreAcceptedVerbatim(): void
+    {
+        $device = str_repeat('d', 100);
+        $session = str_repeat('s', 100);
+
+        $response = $this->makeFastPaths()->dispatch($this->streamRequest([
+            'X-Device-Id' => $device,
+            'X-Session-Id' => $session,
+        ]));
+
+        self::assertNotNull($response);
+        self::assertSame(200, $response->statusCode);
+        $insert = $this->lastInsert();
+        self::assertSame($device, $insert['binds'][1] ?? null);
+        self::assertSame($session, $insert['binds'][2] ?? null, 'exactly the column width is valid');
+    }
+
+    /**
+     * The helper IS the SSOT: both twins' ladders run every client-declared
+     * leg through it, so the cap cannot drift between the paths (mirrors the
+     * syntheticSessionBucket() pair law this file exists for).
+     */
+    public function testCappedTrackingIdHelperIsTheSharedColumnWidthSsot(): void
+    {
+        self::assertSame(100, StreamLimitMiddleware::MAX_TRACKED_ID_LENGTH);
+        self::assertNull(StreamLimitMiddleware::cappedTrackingId(str_repeat('x', 101)));
+        self::assertSame(str_repeat('x', 100), StreamLimitMiddleware::cappedTrackingId(str_repeat('x', 100)));
+        self::assertSame('x', StreamLimitMiddleware::cappedTrackingId('x'));
+        self::assertNull(StreamLimitMiddleware::cappedTrackingId(''), 'empty stays absent, as before');
+        self::assertNull(StreamLimitMiddleware::cappedTrackingId(null));
+        self::assertNull(StreamLimitMiddleware::cappedTrackingId(['array']), 'shape is untrusted at the boundary');
+    }
+
+    /**
+     * Middleware-side conviction by direct ladder probe (the middleware runs
+     * the SAME capped legs; its own suite covers the end-to-end cap):
+     * S-server-http-022 dead-leg removal + S-server-http-035 cap both land
+     * here. queryString() reads the very map the removed second leg probed,
+     * so the deletion changes no reachable outcome; the caps make an
+     * over-long first leg yield to the next leg, which pre-fix returned the
+     * over-long string itself.
+     */
+    public function testMiddlewareLadderLegsHonourTheSharedCapAndPrecedence(): void
+    {
+        $middleware = (new \ReflectionClass(StreamLimitMiddleware::class))->newInstanceWithoutConstructor();
+        $getSessionId = new \ReflectionMethod(StreamLimitMiddleware::class, 'getSessionId');
+        $getDeviceId = new \ReflectionMethod(StreamLimitMiddleware::class, 'getDeviceId');
+
+        $request = new Request();
+        $request->query['session_id'] = str_repeat('q', 101);
+        $request->headers = ['X-Session-Id' => 'sess-ok'];
+        self::assertSame(
+            'sess-ok',
+            $getSessionId->invoke($middleware, $request),
+            'over-long query leg must yield to the healthy header leg',
+        );
+
+        $request->headers = [];
+        self::assertNull(
+            $getSessionId->invoke($middleware, $request),
+            'every leg over-long → null, caller synthesizes',
+        );
+
+        $request->query['session_id'] = 'sess-query';
+        self::assertSame('sess-query', $getSessionId->invoke($middleware, $request), 'in-width values still win first');
+
+        $request->headers = ['X-Device-ID' => str_repeat('d', 101), 'User-Agent' => 'PhlixTest/2.0'];
+        self::assertSame(
+            hash('sha256', 'PhlixTest/2.0'),
+            $getDeviceId->invoke($middleware, $request),
+            'over-long device header falls to the UA-hash leg, mirroring the twin',
+        );
     }
 }

@@ -90,9 +90,22 @@ final class StreamLimitSyntheticSessionBucketTest extends TestCase
                 if (str_starts_with($sql, 'SELECT COUNT(*) as cnt')) {
                     return $this->script['count'] ?? [['cnt' => '0']];
                 }
+                if (str_starts_with($sql, 'UPDATE active_streams')) {
+                    // Heartbeat write after a successful registration/refresh;
+                    // the real client answers a 1-row UPDATE truthy. Without a
+                    // scripted arm the default `[]` tripped wroteNothing() in
+                    // recordHeartbeatQuery and cleared the memo + self-clearing
+                    // timer on every service method (S-server-http-16: this
+                    // fake pre-dated the heartbeat-write path).
+                    return 1;
+                }
                 if (str_starts_with($sql, 'INSERT INTO active_streams')) {
                     $this->sessionRowExists = true;
-                    return null;
+                    // The conditional insert (auth-023) refuses on
+                    // WriteResult::wroteNothing(); a real written row returns a
+                    // truthy insert id (active_streams has an AUTO_INCREMENT
+                    // key) — null models only the lost-race arm.
+                    return 1;
                 }
                 return [];
             }

@@ -169,6 +169,54 @@ final class StreamLimitMiddleware
         return 'synthetic:' . hash('sha256', $profileId . '|' . $deviceId);
     }
 
+    /** The VARCHAR(100) width of the active_streams session_id / device_id columns. */
+    public const MAX_TRACKED_ID_LENGTH = 100;
+
+    /**
+     * Boundary cap for a client-declared stream-tracking id (S-server-http-035).
+     *
+     * Every carrier of `session_id` (query param, canonical header, legacy
+     * header) and the `X-Device-ID` header is client-declared, and both land in
+     * VARCHAR(100) columns of the registerStream INSERT. Nothing bounded them
+     * before the DB saw the value: on strict MySQL an over-long one raised
+     * error 1406 uncaught — every such request was a 500 plus an error-log
+     * line, on BOTH twins (this middleware and the pre-router direct-play
+     * path). The UA-hash fallback leg is 64 hex by construction and the
+     * synthetic bucket 74 chars; only the raw client values needed the cap.
+     *
+     * An over-long candidate reads as ABSENT, which keeps every documented
+     * property intact: a session leg falls through to the NEXT leg (and
+     * eventually the M-3 synthetic bucket), and an over-long device header
+     * falls through to the UA-hash leg — the cap can therefore never push a
+     * request into the documented "no device name at all" pass-through, so it
+     * cannot become a cap-dodge. Exactly 100 chars is the column width, so it
+     * is accepted verbatim.
+     *
+     * SINGLE SOURCE OF TRUTH for both twins, mirroring
+     * {@see self::syntheticSessionBucket()} above — the ladders in
+     * {@see self::getSessionId()}/{@see self::getDeviceId()} and in
+     * {@see \Phlix\Server\Http\FastPath\PreRouterFastPaths} run every
+     * client-declared leg through this helper, so the cap cannot drift
+     * between the paths.
+     *
+     * @param mixed $candidate A raw header/query value — shape untrusted at the boundary.
+     *
+     * @return string|null The candidate when it is a non-empty string within the
+     *                     column width, or null to mean "absent: continue the ladder".
+     */
+    public static function cappedTrackingId(mixed $candidate): ?string
+    {
+        if (!is_string($candidate) || $candidate === '') {
+            return null;
+        }
+
+        if (strlen($candidate) > self::MAX_TRACKED_ID_LENGTH) {
+            return null;
+        }
+
+        return $candidate;
+    }
+
     /**
      * Resolve the profile ID from a profile array.
      *
@@ -193,15 +241,20 @@ final class StreamLimitMiddleware
     /**
      * Extract the device ID from the request.
      *
+     * The client-declared header leg runs through
+     * {@see self::cappedTrackingId()} (S-server-http-035): an over-long header
+     * reads as absent and the request falls through to the UA-hash leg — which
+     * is 64 hex characters and cannot overflow the column either.
+     *
      * @param Request $request The incoming request.
      *
      * @return string|null The device ID, or null if not found.
      */
     private function getDeviceId(Request $request): ?string
     {
-        // Try header first
-        $deviceId = $request->getHeader('X-Device-ID');
-        if (is_string($deviceId) && $deviceId !== '') {
+        // Try header first (column-width capped).
+        $deviceId = self::cappedTrackingId($request->getHeader('X-Device-ID'));
+        if ($deviceId !== null) {
             return $deviceId;
         }
 
@@ -233,8 +286,13 @@ final class StreamLimitMiddleware
      * cap cannot be dodged by never sending an id), not secrecy of the id;
      * a client rotating invented ids burns a distinct slot per invented row
      * against its own profile's cap and the 60 s silent-row sweep reclaims
-     * them. PreRouterFastPaths::getStreamSessionId() is the direct-play twin
-     * of this ladder — the two MUST stay byte-identical in precedence.
+     * them. Every leg is additionally width-capped via
+     * {@see self::cappedTrackingId()} (S-server-http-035): an over-long value
+     * reads as ABSENT so the ladder continues (and ultimately reaches the
+     * synthetic bucket) instead of pushing a >VARCHAR(100) bind into the
+     * registerStream INSERT and 500ing every such request.
+     * PreRouterFastPaths::getStreamSessionId() is the direct-play twin of
+     * this ladder — the two MUST stay byte-identical in precedence.
      *
      * @param Request $request The incoming request.
      *
@@ -242,27 +300,24 @@ final class StreamLimitMiddleware
      */
     private function getSessionId(Request $request): ?string
     {
-        // Check for session_id query param (used by HLS clients)
-        $sessionId = $request->queryString('session_id');
-        if (is_string($sessionId) && $sessionId !== '') {
-            return $sessionId;
-        }
-
-        // Check for session_id in route params (if any)
-        $sessionId = $request->query['session_id'] ?? null;
-        if (is_string($sessionId) && $sessionId !== '') {
+        // Check for session_id query param (used by HLS clients).
+        // queryString() reads the very map the removed second leg probed
+        // directly — and is strictly broader (it also coerces scalars) — so
+        // that leg was unreachable for any input (S-server-http-022).
+        $sessionId = self::cappedTrackingId($request->queryString('session_id'));
+        if ($sessionId !== null) {
             return $sessionId;
         }
 
         // Canonical header — the spelling every first-party client sends.
-        $sessionId = $request->getHeader('X-Phlix-Session-ID');
-        if (is_string($sessionId) && $sessionId !== '') {
+        $sessionId = self::cappedTrackingId($request->getHeader('X-Phlix-Session-ID'));
+        if ($sessionId !== null) {
             return $sessionId;
         }
 
         // Legacy X-Session-ID header, kept working as a fallback.
-        $sessionId = $request->getHeader('X-Session-ID');
-        if (is_string($sessionId) && $sessionId !== '') {
+        $sessionId = self::cappedTrackingId($request->getHeader('X-Session-ID'));
+        if ($sessionId !== null) {
             return $sessionId;
         }
 

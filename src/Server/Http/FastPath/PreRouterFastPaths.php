@@ -13,6 +13,7 @@ namespace Phlix\Server\Http\FastPath;
 
 use Phlix\Auth\SignedUrl;
 use Phlix\Auth\UserProfileManager;
+use Phlix\Common\Time\HttpDate;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Media\Storage\ArtworkStorage;
@@ -117,6 +118,22 @@ final class PreRouterFastPaths
 
     /** `GET /api/v1/artwork/{itemId}`. */
     private const ARTWORK_PATTERN = '#^/api/v1/artwork/([^/]+)$#';
+
+    /**
+     * The id charset the artwork/avatar storage layers tolerate (S-server-http-025).
+     *
+     * Both patterns above capture `([^/]+)` — any run except a slash — and both
+     * storages guard their own inputs (`ArtworkStorage::itemDir()` throws
+     * InvalidArgumentException outside this set; `AvatarStorage::path()`
+     * concatenates raw, after which `is_file()` raises a ValueError on an
+     * embedded NUL). Reaching those guards from the fast path produced a 500
+     * where the router path would answer 404/400. Valid ids (UUIDs —
+     * hex plus dashes) are inside this charset by construction, so the gate
+     * only rejects inputs that were never resolvable: a syntactically invalid
+     * id is answered with the SAME flat miss response a storage miss gets,
+     * BEFORE any storage call. The storage-side guards remain as deep defence.
+     */
+    private const STORAGE_ID_PATTERN = '/^[A-Za-z0-9-]+$/';
 
     /** `GET /media/{id}/stream` — the direct-play byte stream (S301). */
     private const STREAM_PATTERN = '#^/media/(?P<id>[^/]+)/stream$#';
@@ -286,6 +303,15 @@ final class PreRouterFastPaths
             }
         }
 
+        // A syntactically invalid id never resolves: answer the flat miss
+        // BEFORE the storage layer is touched (S-server-http-025). Pre-fix the
+        // raw capture reached AvatarStorage::path() concatenation, where a NUL
+        // byte made is_file() raise a ValueError — a 500, and a path-shape
+        // oracle no router request ever earned.
+        if (preg_match(self::STORAGE_ID_PATTERN, $targetUserId) !== 1) {
+            return (new Response())->status(404)->text('Avatar not found');
+        }
+
         $avatarPath = $this->avatarStorage->path($targetUserId);
 
         if ($avatarPath === null || !is_file($avatarPath) || !is_readable($avatarPath)) {
@@ -383,6 +409,16 @@ final class PreRouterFastPaths
         $scheduleDenial = $this->scheduleDenial($request);
         if ($scheduleDenial !== null) {
             return $scheduleDenial;
+        }
+
+        // S-server-http-025: a syntactically invalid item id reaches
+        // ArtworkStorage::itemDir(), which THROWS InvalidArgumentException
+        // outside [A-Za-z0-9-] — escaping the fast path as a 500. Answer the
+        // flat miss here instead (same shape and same position behind
+        // auth/schedule as a storage miss), keeping the storage-side charset
+        // guard as deep defence for every other caller.
+        if (preg_match(self::STORAGE_ID_PATTERN, $itemId) !== 1) {
+            return ArtworkByteResponder::notFound();
         }
 
         // S73: resize-then-cache on a miss. A stored variant answers directly;
@@ -673,9 +709,9 @@ final class PreRouterFastPaths
         $rangeStale = false;
         if (is_string($ifRange) && $ifRange !== '') {
             $rangeMtime = filemtime($path);
-            $rangeValidator = $rangeMtime === false
-                ? null
-                : gmdate('D, d M Y H:i:s', $rangeMtime) . ' GMT';
+            // The validator format is the HttpDate SSOT (S-server-http-024),
+            // byte-identical to the Last-Modified every carrier emits.
+            $rangeValidator = $rangeMtime === false ? null : HttpDate::gmt($rangeMtime);
             $rangeStale = $rangeValidator === null || trim($ifRange) !== $rangeValidator;
         }
 
@@ -991,12 +1027,18 @@ final class PreRouterFastPaths
     /**
      * Extract the device ID from a request for stream tracking.
      *
+     * TWIN of StreamLimitMiddleware::getDeviceId(): the client-declared header
+     * leg runs through the shared width cap (S-server-http-035) so an
+     * over-long X-Device-ID reads as absent and falls to the UA-hash leg — the
+     * VARCHAR(100) INSERT bind can never see an over-long value on this path
+     * either. The UA hash (64 hex) is bounded by construction.
+     *
      * @param Request $request The request being served.
      */
     private function getStreamDeviceId(Request $request): ?string
     {
-        $deviceId = $request->getHeader('x-device-id');
-        if (is_string($deviceId) && $deviceId !== '') {
+        $deviceId = StreamLimitMiddleware::cappedTrackingId($request->getHeader('x-device-id'));
+        if ($deviceId !== null) {
             return $deviceId;
         }
 
@@ -1018,25 +1060,31 @@ final class PreRouterFastPaths
      * per-profile cap under-counts; see the middleware's ladder docblock for
      * the full trust-boundary statement.
      *
+     * Every leg runs through {@see StreamLimitMiddleware::cappedTrackingId()}
+     * (S-server-http-035), the middleware's shared column-width SSOT: an
+     * over-long value reads as ABSENT, so the ladder continues and the M-3
+     * synthetic bucket catches it (74 chars, inside the column) instead of a
+     * >VARCHAR(100) bind 500ing every such registerStream INSERT.
+     *
      * @param Request $request The request being served.
      */
     private function getStreamSessionId(Request $request): ?string
     {
         // Query param first (used by HLS clients)
-        $sessionId = $request->query['session_id'] ?? null;
-        if (is_string($sessionId) && $sessionId !== '') {
+        $sessionId = StreamLimitMiddleware::cappedTrackingId($request->query['session_id'] ?? null);
+        if ($sessionId !== null) {
             return $sessionId;
         }
 
         // Canonical header — the spelling first-party clients actually send.
-        $sessionId = $request->getHeader('x-phlix-session-id');
-        if (is_string($sessionId) && $sessionId !== '') {
+        $sessionId = StreamLimitMiddleware::cappedTrackingId($request->getHeader('x-phlix-session-id'));
+        if ($sessionId !== null) {
             return $sessionId;
         }
 
         // Legacy header, kept working as a fallback.
-        $sessionId = $request->getHeader('x-session-id');
-        if (is_string($sessionId) && $sessionId !== '') {
+        $sessionId = StreamLimitMiddleware::cappedTrackingId($request->getHeader('x-session-id'));
+        if ($sessionId !== null) {
             return $sessionId;
         }
 

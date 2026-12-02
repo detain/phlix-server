@@ -147,6 +147,41 @@ final class HttpDateTest extends TestCase
     }
 
     /**
+     * S-server-http-024: the two http-group survivors the E-16 census left open —
+     * the direct-play If-Range validator (PreRouterFastPaths) and the shared
+     * artwork Last-Modified mint (ArtworkByteResponder) — now route through
+     * HttpDate too, under the SAME quote-agnostic anti-re-inline rule as the
+     * migrated four. The validator is an emit-and-compare pair: the If-Range
+     * comparison must be minted with the exact grammar every carrier emits,
+     * which is precisely what the SSOT guarantees for both sides.
+     */
+    public function test_the_http_group_survivors_delegate_to_httpdate(): void
+    {
+        $repoRoot = dirname(__DIR__, 4);
+        $sites = [
+            'src/Server/Http/FastPath/PreRouterFastPaths.php',
+            'src/Server/Http/FastPath/ArtworkByteResponder.php',
+        ];
+
+        foreach ($sites as $relative) {
+            $path = $repoRoot . '/' . $relative;
+            $this->assertFileExists($path);
+            $source = (string) file_get_contents($path);
+
+            $this->assertDoesNotMatchRegularExpression(
+                self::grammar_intrusion_pattern(),
+                $source,
+                $relative . ' must not hand-build the HTTP-date grammar (S-server-http-024).'
+            );
+            $this->assertStringContainsString(
+                'HttpDate::',
+                $source,
+                $relative . ' must mint its HTTP dates through the SSOT (S-server-http-024).'
+            );
+        }
+    }
+
+    /**
      * Grammar intrusion pattern used by BOTH the carrier census and its canary
      * leg, so the two can never drift apart. Deliberately quote-agnostic (r3
      * review Minor / M4 probe): the grammar bytes appearing ANYWHERE in a

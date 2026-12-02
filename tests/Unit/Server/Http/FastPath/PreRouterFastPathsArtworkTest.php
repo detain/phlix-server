@@ -751,4 +751,54 @@ final class PreRouterFastPathsArtworkTest extends TestCase
         self::assertNotNull($resp->file);
         self::assertSame($this->artworkPath, $resp->file['file']);
     }
+
+    // ------------------------------------------------------------------
+    // S-server-http-025: a syntactically invalid item id is a flat 404 AT THE
+    // FAST-PATH BOUNDARY. Pre-fix the `([^/]+)` capture reached
+    // ArtworkStorage::itemDir(), which throws InvalidArgumentException for
+    // characters outside [A-Za-z0-9-] — the exception escaped the pre-router
+    // into the HttpHandler Throwable catch and every such request was a 500.
+    // The storage-side guard is simulated here (the mock throws exactly what
+    // the real storage throws) and must never be reached.
+    // ------------------------------------------------------------------
+
+    public function testInvalidCharsetItemIdIsFlat404BeforeAnyStorageCall(): void
+    {
+        $storage = $this->createMock(ArtworkStorage::class);
+        $storage->expects(self::never())->method('variantPath')->willThrowException(
+            new \InvalidArgumentException('item id contains characters outside the storage charset'),
+        );
+        $storage->expects(self::never())->method('ensureVariant');
+        $fastPaths = $this->fastPathsWithSchedule($storage, [], ['id' => 'p-open']);
+
+        $resp = $this->invokeAs($fastPaths, $this->unsignedRequest('bad.id', 'w500'), 'user-abc-123');
+
+        self::assertInstanceOf(WorkermanResponse::class, $resp);
+        self::assertSame(404, $resp->getStatusCode());
+        self::assertStringContainsString('Artwork not found', $resp->rawBody());
+        self::assertSame('application/json; charset=utf-8', $resp->getHeader('Content-Type'));
+    }
+
+    public function testNulByteItemIdIsFlat404BeforeAnyStorageCall(): void
+    {
+        // The NUL class of the finding, carried on the raw Request (the
+        // Workerman request-line parser is not what the boundary gate has to
+        // survive). Pre-fix this id reached the storage layer; post-fix it is
+        // outside the charset gate and answered with the same flat miss.
+        $storage = $this->createMock(ArtworkStorage::class);
+        $storage->expects(self::never())->method('variantPath');
+        $storage->expects(self::never())->method('ensureVariant');
+        $fastPaths = $this->fastPathsWithSchedule($storage, [], ['id' => 'p-open']);
+
+        $request = new Request();
+        $request->method = 'GET';
+        $request->path = "/api/v1/artwork/bad\0id";
+        $request->userId = 'user-abc-123';
+
+        $resp = $fastPaths->dispatch($request)?->toWorkermanResponse();
+
+        self::assertInstanceOf(WorkermanResponse::class, $resp);
+        self::assertSame(404, $resp->getStatusCode());
+        self::assertStringContainsString('Artwork not found', $resp->rawBody());
+    }
 }

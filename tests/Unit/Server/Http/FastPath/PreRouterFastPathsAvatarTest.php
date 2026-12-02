@@ -283,4 +283,56 @@ final class PreRouterFastPathsAvatarTest extends TestCase
         $this->assertInstanceOf(\Workerman\Protocols\Http\Response::class, $result);
         $this->assertSame(404, $result->getStatusCode());
     }
+
+    // ------------------------------------------------------------------
+    // S-server-http-025: a syntactically invalid user id is a flat 404 AT THE
+    // FAST-PATH BOUNDARY, before the storage layer is touched.
+    // AvatarStorage::path() concatenates the raw id (it has no internal
+    // charset guard); pre-fix a NUL byte inside the resulting path made
+    // is_file() raise a ValueError — a 500 escaping the pre-router into the
+    // HttpHandler Throwable catch. The spy storage below fails the test if
+    // the boundary ever lets such an id through.
+    // ------------------------------------------------------------------
+
+    /** A stage whose AvatarStorage records (and must never see) a path() call. */
+    private function fastPathsWithSpyAvatar(): PreRouterFastPaths
+    {
+        $storage = $this->createMock(AvatarStorage::class);
+        $storage->expects(self::never())->method('path');
+
+        return new PreRouterFastPaths(
+            $this->createMock(ArtworkStorage::class),
+            $storage,
+            $this->openScheduleContainer(),
+        );
+    }
+
+    public function testInvalidCharsetUserIdIsFlat404BeforeStorage(): void
+    {
+        $wr = $this->makeWorkermanRequest('GET', '/api/v1/users/user.1/avatar', []);
+
+        $result = $this->dispatch($wr, 'user-1', $this->fastPathsWithSpyAvatar());
+
+        $this->assertInstanceOf(\Workerman\Protocols\Http\Response::class, $result);
+        $this->assertSame(404, $result->getStatusCode());
+        $this->assertSame('Avatar not found', (string) $result->rawBody());
+    }
+
+    public function testNulByteUserIdIsFlat404BeforeStorage(): void
+    {
+        // Raw Request carrier: a NUL in the request line would not survive
+        // the Workerman parser, but the boundary gate must hold for whatever
+        // a future transport hands to dispatch(). Pre-fix this id reached
+        // path() concatenation and is_file() raised the ValueError.
+        $request = new Request();
+        $request->method = 'GET';
+        $request->path = "/api/v1/users/bad\0id/avatar";
+        $request->userId = 'user-1';
+
+        $result = $this->fastPathsWithSpyAvatar()->dispatch($request)?->toWorkermanResponse();
+
+        $this->assertInstanceOf(\Workerman\Protocols\Http\Response::class, $result);
+        $this->assertSame(404, $result->getStatusCode());
+        $this->assertSame('Avatar not found', (string) $result->rawBody());
+    }
 }

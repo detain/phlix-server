@@ -20,13 +20,19 @@ use Closure;
  * Each key tracks an attempt count and a window-reset timestamp. When the
  * window expires the bucket restarts; over the configured maximum the
  * bucket reports {@see RateLimitState::$limited}. The backing array is
- * capped (`$cap`, default 10k keys): on insert, expired buckets are swept
- * first and, if the map is still at the cap, the OLDEST-resetting bucket
- * is evicted. This deliberately avoids the classic resident-memory leak of
- * an unbounded per-worker map (one entry per distinct IP, never reclaimed),
- * which grows slowly but forever under Workerman/Swoole. There is no
- * `static` state here; the map is an instance field with a hard size
- * ceiling.
+ * capped (`$cap`, default 10k keys): admitting a brand-new key at the cap
+ * runs SAMPLED eviction — one bounded scan of at most `$evictionSample`
+ * buckets (rotating cursor, so every region is visited across events)
+ * reclaiming an expired bucket when the sample holds one and otherwise
+ * evicting the soonest-resetting bucket in the sample. Full-map sweeps were
+ * dropped deliberately: under a distinct-key flood they turned every insert
+ * into two O(cap) scans (S-server-platform-13 / finding phlix-server-platform-049).
+ * The cap SEMANTICS are unchanged — the map never exceeds `$cap`, every new
+ * key is admitted, and expired entries are reclaimed. This deliberately
+ * avoids the classic resident-memory leak of an unbounded per-worker map
+ * (one entry per distinct IP, never reclaimed), which grows slowly but
+ * forever under Workerman/Swoole. There is no `static` state here; the map
+ * is an instance field with a hard size ceiling.
  *
  * SCOPE / CAVEAT: state is held in THIS worker process only. Under
  * `workers > 1` (or multiple boxes) each worker keeps an independent
@@ -61,6 +67,12 @@ final class RateLimiter implements RateLimiterInterface
     /** Validated key-count ceiling (>= 1). */
     private readonly int $cap;
 
+    /** Validated per-event eviction sample size (>= 1). */
+    private readonly int $evictionSample;
+
+    /** Next sampled-eviction window start (rotates across events). */
+    private int $evictCursor = 0;
+
     /**
      * Monotonic-enough clock returning a unix timestamp. Injectable so
      * tests can advance time deterministically; defaults to {@see time()}.
@@ -70,20 +82,23 @@ final class RateLimiter implements RateLimiterInterface
     private readonly Closure $clock;
 
     /**
-     * @param int                    $windowSeconds length of the counting window in seconds
-     * @param int                    $maxAttempts   attempts allowed within a window before `limited`
-     * @param int                    $cap           maximum number of distinct keys retained in memory
-     * @param (callable(): int)|null $clock         unix-timestamp source (defaults to {@see time()})
+     * @param int                    $windowSeconds  length of the counting window in seconds
+     * @param int                    $maxAttempts    attempts allowed within a window before `limited`
+     * @param int                    $cap            maximum number of distinct keys retained in memory
+     * @param (callable(): int)|null $clock          unix-timestamp source (defaults to {@see time()})
+     * @param int                    $evictionSample buckets inspected per at-cap eviction event (>= 1)
      */
     public function __construct(
         int $windowSeconds = 900,
         int $maxAttempts = 5,
         int $cap = 10000,
         ?callable $clock = null,
+        int $evictionSample = 64,
     ) {
         $this->windowSeconds = $windowSeconds > 0 ? $windowSeconds : 1;
         $this->maxAttempts = $maxAttempts > 0 ? $maxAttempts : 1;
         $this->cap = $cap > 0 ? $cap : 1;
+        $this->evictionSample = $evictionSample > 0 ? $evictionSample : 1;
 
         $this->clock = $clock !== null
             ? Closure::fromCallable($clock)
@@ -171,39 +186,52 @@ final class RateLimiter implements RateLimiterInterface
     }
 
     /**
-     * Active eviction: drop expired buckets first, then — if still at the
-     * cap — drop the bucket whose window resets soonest (the oldest /
-     * closest-to-expiry entry). Keeps the map bounded by `$cap`.
+     * Sampled active eviction: at the cap, inspect ONE bounded window of at
+     * most `$evictionSample` buckets — reclaiming an expired bucket when the
+     * window holds one (one reclaim already admits the new key), otherwise
+     * evicting the soonest-resetting bucket within the window. The window
+     * start rotates (cursor advances past each scanned region), so repeated
+     * events sweep the whole map without ever paying a full O(cap) scan per
+     * insert (finding phlix-server-platform-049). Cap semantics are intact:
+     * the map never exceeds `$cap`, every new key is admitted, expired
+     * entries are reclaimed (an expired bucket in view ALWAYS wins over a
+     * live eviction, exactly as the previous full-sweep policy guaranteed for
+     * the first expired entry it found).
      */
     private function evictIfNeeded(int $now): void
     {
-        if (count($this->buckets) < $this->cap) {
+        $count = count($this->buckets);
+        if ($count < $this->cap) {
             return;
         }
 
-        // Sweep expired entries first — cheap reclamation.
-        foreach ($this->buckets as $k => $bucket) {
-            if ($bucket['reset_at'] <= $now) {
+        $keys = array_keys($this->buckets);
+        $sample = $this->evictionSample < $count ? $this->evictionSample : $count;
+        $start = $this->evictCursor % $count;
+        // Next event resumes right after the region this one scanned.
+        $this->evictCursor = ($start + $sample) % $count;
+
+        $victim = null;
+        $victimReset = PHP_INT_MAX;
+
+        for ($i = 0; $i < $sample; $i++) {
+            /** @var string $k */
+            $k = $keys[($start + $i) % $count];
+            $reset = $this->buckets[$k]['reset_at'];
+
+            if ($reset <= $now) {
                 unset($this->buckets[$k]);
+                return;
+            }
+
+            if ($reset < $victimReset) {
+                $victimReset = $reset;
+                $victim = $k;
             }
         }
 
-        if (count($this->buckets) < $this->cap) {
-            return;
-        }
-
-        // Still full of live buckets: evict the soonest-expiring one.
-        $oldestKey = null;
-        $oldestReset = PHP_INT_MAX;
-        foreach ($this->buckets as $k => $bucket) {
-            if ($bucket['reset_at'] < $oldestReset) {
-                $oldestReset = $bucket['reset_at'];
-                $oldestKey = $k;
-            }
-        }
-
-        if ($oldestKey !== null) {
-            unset($this->buckets[$oldestKey]);
+        if ($victim !== null) {
+            unset($this->buckets[$victim]);
         }
     }
 }

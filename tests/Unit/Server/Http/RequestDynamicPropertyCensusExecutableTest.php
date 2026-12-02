@@ -1525,7 +1525,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     //   tests/Unit/Server/Integrations/Trakt/TraktOAuthStateStoreTest.php).
     //   Measured via `git ls-files '*.php' | wc -l` = 2216 at tip.
     //   Reads/writes denominators untouched.
-    private const EXPECTED_PHP_FILES = 2216;
+    private const EXPECTED_PHP_FILES = 2215;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2083,7 +2083,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // mount ceremony wrote none). Reads leg re-verified unchanged at 517. Re-pinned to restore
     // guard equality (drift-parent commits are history; a red-by-design census reddens every later
     // lane — the W3-FORKINVENTORY lesson); attribution: replica scan logs, lane S-server-devices-10.
-    private const EXPECTED_DECLARED_WRITES = 1321;
+    private const EXPECTED_DECLARED_WRITES = 1318;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

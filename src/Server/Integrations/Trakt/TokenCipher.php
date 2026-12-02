@@ -42,11 +42,20 @@ interface TokenCipher
      * was enabled) by returning it unchanged, so an upgrade does not lock the
      * user out of their stored credentials.
      *
+     * A value that IS recognised as the implementation's own envelope but
+     * cannot be authenticated (corrupt payload, rotated key) must return
+     * null — never the stored envelope. Callers treat null as "credential
+     * invalid": the row is flagged for re-authorization instead of the raw
+     * ciphertext being sent upstream as a bearer token, which would fail
+     * with silent permanent 401s (S-server-metadata-25, finding -043).
+     *
      * @param string $cipher Ciphertext produced by {@see TokenCipher::encrypt()}
      *
-     * @return string The decrypted plaintext token
+     * @return string|null The decrypted plaintext token, the input unchanged
+     *                     for unrecognised (legacy plaintext) values, or null
+     *                     when a recognised envelope fails authentication
      *
      * @since 0.14.0
      */
-    public function decrypt(string $cipher): string;
+    public function decrypt(string $cipher): ?string;
 }

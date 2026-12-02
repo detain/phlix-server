@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Integrations\Lastfm;
 
+use Phlix\Server\Integrations\Trakt\TokenCipher;
 use Phlix\Shared\Database\UpsertSyntax;
 use Workerman\MySQL\Connection;
 
@@ -22,16 +23,30 @@ use Workerman\MySQL\Connection;
  * keys do not expire on the Last.fm side unless the user revokes them
  * from their account settings.
  *
+ * At-rest posture (S-server-metadata-25, finding -013): an optional
+ * {@see TokenCipher} leg encrypts the session key before it lands in the
+ * column and decrypts it on read. The shared Trakt cipher round-trips
+ * legacy untagged plaintext rows unchanged, so enabling a cipher over an
+ * existing table is drop-in; a recognised envelope that fails
+ * authentication makes the row read as "not connected" (re-authorization
+ * needed) rather than handing a raw `v1:` string to Last.fm.
+ *
  * @package Phlix\Server\Integrations\Lastfm
  * @since 0.15.0
  */
 class LastfmSessionRepository
 {
     /**
-     * @param Connection $db Workerman MySQL connection (positional params).
+     * @param Connection   $db     Workerman MySQL connection (positional params).
+     * @param TokenCipher|null $cipher Optional at-rest cipher for the session
+     *                                 key. Null (the default) stores and reads
+     *                                 the key as-is, preserving the legacy
+     *                                 wiring for every existing caller.
      */
-    public function __construct(private readonly Connection $db)
-    {
+    public function __construct(
+        private readonly Connection $db,
+        private readonly ?TokenCipher $cipher = null,
+    ) {
     }
 
     /**
@@ -40,7 +55,9 @@ class LastfmSessionRepository
      * @param string $userId Phlix user UUID.
      *
      * @return array{user_id: string, session_key: string, connected_at: string}|null
-     *         Session row or null when the user has not connected Last.fm.
+     *         Session row (session key decrypted when a cipher is configured),
+     *         or null when the user has not connected Last.fm or the stored
+     *         envelope cannot be authenticated (re-authorization needed).
      */
     public function findByUserId(string $userId): ?array
     {
@@ -61,6 +78,18 @@ class LastfmSessionRepository
         if (!is_string($userIdVal) || !is_string($sessionKey) || !is_string($connectedAt)) {
             return null;
         }
+        if ($this->cipher !== null) {
+            $plain = $this->cipher->decrypt($sessionKey);
+            if ($plain === null) {
+                // Recognised envelope, failed authentication (key rotation or
+                // corruption): report the user as not connected so the UI
+                // prompts a re-authorization, instead of shipping a raw
+                // 'v1:...' string to Last.fm as a session key (finding -043).
+                error_log('lastfm: stored session key failed to decrypt; the row requires re-authorization.');
+                return null;
+            }
+            $sessionKey = $plain;
+        }
         return [
             'user_id'      => $userIdVal,
             'session_key'  => $sessionKey,
@@ -72,20 +101,22 @@ class LastfmSessionRepository
      * Persist (or refresh) a user's Last.fm session key.
      *
      * Uses an `INSERT ... ON DUPLICATE KEY UPDATE` so reconnecting silently
-     * replaces the previous key.
+     * replaces the previous key. When a cipher is configured the key is
+     * encrypted before it lands in the column (finding -013).
      *
      * @param string $userId     Phlix user UUID.
      * @param string $sessionKey Session key returned by `auth.getSession`.
      */
     public function save(string $userId, string $sessionKey): void
     {
+        $stored = $this->cipher !== null ? $this->cipher->encrypt($sessionKey) : $sessionKey;
         $this->db->query(
             UpsertSyntax::adapt('INSERT INTO lastfm_sessions (user_id, session_key, connected_at)
              VALUES (?, ?, NOW())
               AS new_row
              ON DUPLICATE KEY UPDATE session_key = new_row.session_key,
                                      connected_at = new_row.connected_at'),
-            [$userId, $sessionKey]
+            [$userId, $stored]
         );
     }
 

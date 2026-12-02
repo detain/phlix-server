@@ -7,14 +7,20 @@ namespace Phlix\Tests\Unit\Auth;
 use Phlix\Admin\SettingsRepository;
 use Phlix\Auth\AccountInactiveException;
 use Phlix\Auth\AuthManager;
+use Phlix\Auth\AuthProviderRegistry;
 use Phlix\Auth\JwtHandler;
+use Phlix\Auth\ProviderManager;
 use Phlix\Auth\SignupDisabledException;
+use Phlix\Auth\UserProfileManager;
 use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Shared\Auth\AuthResult;
+use Phlix\Shared\Auth\ProviderInterface;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use RuntimeException;
+use Workerman\MySQL\Connection;
 
 /**
  * Verifies the S1 signup-approval gate in {@see AuthManager::register()} and
@@ -23,6 +29,9 @@ use RuntimeException;
  *  - register() honours `auth.signup_mode` (open|approval|disabled).
  *  - first user always bootstraps active+admin regardless of mode.
  *  - login() rejects non-active accounts with distinct error codes.
+ *  - provider just-in-time creation honours the same mode: approval parks
+ *    the new account pending with no session, disabled refuses it outright
+ *    (S-server-auth-07, finding phlix-server-auth-006).
  *
  * Mirrors the existing AuthManager test setup (createMock UserRepository,
  * real JwtHandler, mocked AuditLogger, silent StructuredLogger). The
@@ -581,5 +590,347 @@ final class AuthManagerSignupGateTest extends TestCase
         $info = $this->manager($repo, 'open', $jwt)->validateAccessToken($accessToken);
         $this->assertIsArray($info);
         $this->assertSame('user-9', $info['user_id']);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // S-server-auth-07 — provider JIT accounts honour signup_mode
+    //
+    // Repository level: a mode threaded into findOrCreateByExternalId()
+    // decides the status the new row lands on (approval -> pending row,
+    // disabled -> refusal with ZERO writes, open / first-user -> the
+    // legacy byte-identical INSERT) and reports it back through the
+    // by-ref out-param; a null mode keeps the pre-fix shape untouched.
+    //
+    // Manager level: loginWithProvider() threads its resolved mode into
+    // the JIT create, skips first-profile creation for a pending row,
+    // and the existing S-server-auth-04 mint seam refuses the pending
+    // account's session — audited account_pending, zero tokens minted.
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * A real UserRepository over a mocked Connection that records every
+     * write into &$writes and answers SELECT COUNT(*) with $userCount
+     * (every other read is empty — no identity, no fallback row, so the
+     * create branch runs).
+     *
+     * @param list<array{0: string, 1: ?array<int, mixed>}> $writes
+     */
+    private function recordingRepo(int $userCount, array &$writes): UserRepository
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function ($sql, $params = null, $fetchmode = null) use ($userCount, &$writes) {
+                $trimmed = trim((string) $sql);
+
+                if (stripos($trimmed, 'SELECT COUNT(*)') === 0) {
+                    return [['c' => $userCount]];
+                }
+
+                if (stripos($trimmed, 'SELECT') === 0) {
+                    return [];
+                }
+
+                $writes[] = [$trimmed, is_array($params) ? array_values($params) : null];
+
+                return true;
+            }
+        );
+
+        return new UserRepository($db);
+    }
+
+    /**
+     * AuthManager wired for the provider-JIT legs: a real ProviderManager
+     * whose provider authenticates an unknown external identity, so the
+     * JIT create branch of loginWithProvider() runs against $repo.
+     *
+     * @param \PHPUnit\Framework\MockObject\MockObject&UserRepository $repo
+     */
+    private function providerJitManager(
+        UserRepository $repo,
+        ?string $mode,
+        JwtHandler $jwt,
+        AuditLogger $audit,
+        UserProfileManager $profiles
+    ): AuthManager {
+        $registry = new AuthProviderRegistry();
+        $provider = $this->createMock(ProviderInterface::class);
+        $provider->method('name')->willReturn('oidc');
+        $provider->method('authenticate')->willReturn(new AuthResult(
+            success: true,
+            userId: null,
+            externalId: 'oidc|ext-123',
+            attributes: ['provider' => 'oidc']
+        ));
+        $registry->registerProvider($provider);
+
+        $settings = null;
+        if ($mode !== null) {
+            $settings = $this->createMock(SettingsRepository::class);
+            $settings->method('getEffective')->with('auth.signup_mode')->willReturn($mode);
+        }
+
+        return new AuthManager(
+            $repo,
+            $jwt,
+            $audit,
+            $this->silentLogger(),
+            null,
+            null,
+            new ProviderManager($registry, $repo),
+            null,
+            $settings,
+            null,
+            $profiles
+        );
+    }
+
+    public function test_jit_disabled_mode_refuses_before_any_write(): void
+    {
+        $writes = [];
+        $repo = $this->recordingRepo(1, $writes);
+        $created = false;
+        $newUserStatus = null;
+
+        try {
+            $repo->findOrCreateByExternalId('oidc', 'ext-1', null, null, $created, 'disabled', $newUserStatus);
+            $this->fail('expected the disabled JIT create to be refused');
+        } catch (SignupDisabledException $e) {
+            $this->assertSame('Signups are currently disabled.', $e->getMessage());
+        }
+
+        // The refusal carries the pre-existing wire code — no new vocabulary.
+        $this->assertSame('auth.signups_disabled', SignupDisabledException::ERROR_CODE);
+        // The transaction never opened: zero writes of any kind.
+        $this->assertSame([], $writes);
+        // S81 out-param convention: the refusal reports nothing (false stays).
+        $this->assertFalse($created);
+        $this->assertNull($newUserStatus);
+    }
+
+    public function test_jit_approval_mode_lands_pending_row_with_status_column(): void
+    {
+        $writes = [];
+        $repo = $this->recordingRepo(1, $writes);
+        $created = false;
+        $newUserStatus = null;
+
+        $repo->findOrCreateByExternalId(
+            'oidc',
+            'ext-2',
+            'ext@example.com',
+            'Ext',
+            $created,
+            'approval',
+            $newUserStatus
+        );
+
+        $this->assertTrue($created);
+        $this->assertSame('pending', $newUserStatus);
+
+        $this->assertNotEmpty($writes);
+        [$usersSql, $usersParams] = $writes[0];
+        $this->assertStringStartsWith(
+            'INSERT INTO users (id, username, email, display_name, provider, external_id, password_hash, status)',
+            $usersSql
+        );
+        $this->assertIsArray($usersParams);
+        $this->assertSame('pending', $usersParams[7]);
+    }
+
+    public function test_jit_open_mode_creates_active_with_legacy_columns(): void
+    {
+        $writes = [];
+        $repo = $this->recordingRepo(1, $writes);
+        $created = false;
+        $newUserStatus = null;
+
+        $repo->findOrCreateByExternalId('oidc', 'ext-3', null, null, $created, 'open', $newUserStatus);
+
+        $this->assertTrue($created);
+        $this->assertSame('active', $newUserStatus);
+        [$usersSql] = $writes[0];
+        $this->assertStringNotContainsString('status', $usersSql);
+        $this->assertStringContainsString('VALUES (?, ?, ?, ?, ?, ?, ?)', $usersSql);
+    }
+
+    public function test_jit_null_mode_insert_is_byte_identical_to_open_mode(): void
+    {
+        $writesA = [];
+        $repoA = $this->recordingRepo(1, $writesA);
+
+        $createdA = false;
+        $statusA = 'unset';
+        $repoA->findOrCreateByExternalId('oidc', 'ext-4', 'a@example.com', 'A', $createdA, null, $statusA);
+        $this->assertNotEmpty($writesA);
+        $legacySql = $writesA[0][0];
+        $legacyParams = $writesA[0][1];
+        // A legacy (null-mode) caller learns nothing: the out-param is untouched.
+        $this->assertSame('unset', $statusA);
+        $this->assertIsArray($legacyParams);
+
+        $writesB = [];
+        $repoB = $this->recordingRepo(1, $writesB);
+        $createdB = false;
+        $statusB = null;
+        $repoB->findOrCreateByExternalId('oidc', 'ext-4', 'a@example.com', 'A', $createdB, 'open', $statusB);
+        $this->assertSame('active', $statusB);
+        $this->assertIsArray($writesB[0][1]);
+
+        // Same inputs, different uuid — the statement shape and every
+        // non-primary-key binding line up: the legacy row is byte-for-byte.
+        $this->assertSame($legacySql, $writesB[0][0]);
+        $this->assertSame(array_slice($legacyParams, 1), array_slice($writesB[0][1], 1));
+    }
+
+    public function test_jit_first_user_bypasses_disabled_gate(): void
+    {
+        $writes = [];
+        $repo = $this->recordingRepo(0, $writes);
+        $created = false;
+        $newUserStatus = null;
+
+        $repo->findOrCreateByExternalId('oidc', 'ext-5', null, null, $created, 'disabled', $newUserStatus);
+
+        $this->assertTrue($created);
+        $this->assertSame('active', $newUserStatus);
+        $this->assertStringNotContainsString('status', $writes[0][0]);
+    }
+
+    public function test_jit_unknown_mode_fails_closed_to_pending(): void
+    {
+        $writes = [];
+        $repo = $this->recordingRepo(1, $writes);
+        $created = false;
+        $newUserStatus = null;
+
+        $repo->findOrCreateByExternalId('oidc', 'ext-6', null, null, $created, 'banana', $newUserStatus);
+
+        $this->assertTrue($created);
+        $this->assertSame('pending', $newUserStatus);
+    }
+
+    public function test_provider_jit_approval_mode_parks_pending_and_mints_nothing(): void
+    {
+        $seen = [];
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+                $created = true;
+                $newUserStatus = 'pending';
+
+                return 'user-ext-new';
+            }
+        );
+        $repo->method('getStatus')->willReturn('pending');
+        $repo->expects($this->never())->method('updateLastLogin');
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+        $jwt->expects($this->never())->method('createRefreshToken');
+
+        $profiles = $this->createMock(UserProfileManager::class);
+        $profiles->expects($this->never())->method('create');
+
+        $audit = $this->createMock(AuditLogger::class);
+        $audit->expects($this->once())->method('logFailedAuth')
+            ->with('account_pending', $this->callback(
+                static fn (array $context): bool => ($context['username'] ?? null) === 'oidc:ext-123'
+            ));
+
+        $manager = $this->providerJitManager($repo, 'approval', $jwt, $audit, $profiles);
+
+        try {
+            $manager->loginWithProvider('oidc:ext-123', ['id_token' => 'x'], 'device-1');
+            $this->fail('expected the pending JIT account to be refused a session');
+        } catch (\InvalidArgumentException $e) {
+            // The auth-04 mint-seam voice, reused verbatim for a pending JIT row.
+            $this->assertSame('Account is not active', $e->getMessage());
+        }
+
+        $this->assertSame('approval', $seen['mode']);
+    }
+
+    public function test_provider_jit_disabled_mode_audits_and_propagates_the_refusal(): void
+    {
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findOrCreateByExternalId')
+            ->willThrowException(new SignupDisabledException());
+        $repo->expects($this->never())->method('getStatus');
+
+        $jwt = $this->createMock(JwtHandler::class);
+        $jwt->expects($this->never())->method('createAccessToken');
+
+        $profiles = $this->createMock(UserProfileManager::class);
+        $profiles->expects($this->never())->method('create');
+
+        $audit = $this->createMock(AuditLogger::class);
+        $audit->expects($this->once())->method('logFailedAuth')
+            ->with('signups_disabled', $this->callback(
+                static fn (array $context): bool => ($context['username'] ?? null) === 'oidc:ext-123'
+            ));
+
+        $manager = $this->providerJitManager($repo, 'disabled', $jwt, $audit, $profiles);
+
+        $this->expectException(SignupDisabledException::class);
+        $manager->loginWithProvider('oidc:ext-123', ['id_token' => 'x'], 'device-1');
+    }
+
+    public function test_provider_jit_open_mode_threads_mode_and_mints_session(): void
+    {
+        $seen = [];
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findOrCreateByExternalId')->willReturnCallback(
+            static function (
+                string $provider,
+                string $externalId,
+                ?string $email = null,
+                ?string $displayName = null,
+                ?bool &$created = null,
+                ?string $signupMode = null,
+                ?string &$newUserStatus = null
+            ) use (&$seen): string {
+                $seen['mode'] = $signupMode;
+                $created = true;
+                $newUserStatus = 'active';
+
+                return 'user-ext-new';
+            }
+        );
+        $repo->method('getStatus')->willReturn('active');
+        $repo->method('findById')->willReturn([
+            'id' => 'user-ext-new',
+            'username' => 'oidc:ext-123',
+            'email' => 'ext@example.com',
+            'display_name' => 'Ext',
+            'is_admin' => 0,
+            'password_hash' => null,
+        ]);
+
+        $profiles = $this->createMock(UserProfileManager::class);
+        $profiles->expects($this->once())->method('create')
+            ->with('user-ext-new', ['name' => AuthManager::FIRST_PROFILE_NAME]);
+
+        $manager = $this->providerJitManager(
+            $repo,
+            'open',
+            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            $this->createMock(AuditLogger::class),
+            $profiles
+        );
+
+        $result = $manager->loginWithProvider('oidc:ext-123', ['id_token' => 'x'], 'device-1');
+
+        $this->assertSame('user-ext-new', $result['user']['id']);
+        $this->assertSame('open', $seen['mode']);
     }
 }

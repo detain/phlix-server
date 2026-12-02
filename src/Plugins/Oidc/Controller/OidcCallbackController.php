@@ -21,11 +21,14 @@ use Phlix\Plugins\Oidc\Plugin as OidcPlugin;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Server\Http\Controllers\AuthController;
+use Phlix\Admin\SettingsRepository;
+use Phlix\Auth\AccountInactiveException;
 use Phlix\Auth\AuthProviderBootstrapper;
 use Phlix\Auth\AuthProviderRegistry;
 use Phlix\Auth\CookiePolicy;
 use Phlix\Auth\JwtHandler;
 use Phlix\Auth\PasswordChangeRequiredException;
+use Phlix\Auth\SignupDisabledException;
 use Phlix\Auth\UserIdentityRepository;
 use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\LoggerFactory;
@@ -96,6 +99,14 @@ final class OidcCallbackController
      * binds the container singleton.
      */
     private CookiePolicy $cookiePolicy;
+
+    /**
+     * S-server-auth-07: the DB handle is kept so the JIT branch can read
+     * `auth.signup_mode` through SettingsRepository exactly like the rest of
+     * the auth stack does. Null on hand-built test constructions → the JIT
+     * leg reports "no gate resolved" and keeps the legacy active-create.
+     */
+    private ?Connection $db;
 
     /** This server's OIDC callback path (the tail of the absolute redirect_uri). */
     private const string CALLBACK_PATH = '/auth/oidc/callback';
@@ -170,6 +181,7 @@ final class OidcCallbackController
         $this->identities = $identities;
         $this->plugin = $plugin;
         $this->cookiePolicy = $cookiePolicy ?? new CookiePolicy();
+        $this->db = $db;
 
         if ($stateStore !== null) {
             $this->stateStore = $stateStore;
@@ -546,12 +558,59 @@ final class OidcCallbackController
                 ? $result->attributes['provider']
                 : 'oidc';
 
+            // S-server-auth-07: the JIT create honors `auth.signup_mode`.
+            // The mode is resolved from the same settings store the rest of
+            // the auth stack reads; the repository then parks approval-mode
+            // first-logins on the 'pending' status (no token mint below) and
+            // refuses disabled-mode ones outright with register()'s
+            // SignupDisabledException voice.
+            $signupMode = $this->resolveJitSignupMode();
+            $jitCreated = null;
+            $newUserStatus = null;
+
             if ($userId === null) {
-                $userId = $this->userRepository->findOrCreateByExternalId(
-                    $provider,
-                    $externalId,
-                    $email,
-                    $displayName,
+                try {
+                    $userId = $this->userRepository->findOrCreateByExternalId(
+                        $provider,
+                        $externalId,
+                        $email,
+                        $displayName,
+                        $jitCreated,
+                        $signupMode,
+                        $newUserStatus,
+                    );
+                } catch (SignupDisabledException $e) {
+                    // Known signup-disabled voice (register()'s own machine
+                    // code — zero new wire codes); detail to the auth log, not
+                    // the URL beyond the stable code.
+                    LoggerFactory::get(LogChannels::AUTH)->warning(
+                        'OIDC login refused: signups are closed on this server',
+                        [
+                            'external_id' => $externalId,
+                            'error' => $e->getMessage(),
+                        ],
+                    );
+
+                    return StateCorrelation::errorRedirect(
+                        $redirectUri,
+                        SignupDisabledException::ERROR_CODE,
+                        self::CORRELATION_COOKIE,
+                    );
+                }
+            }
+
+            // S-server-auth-07: an approval-parked JIT account must leave this
+            // callback with NO session — zero token mint, zero auth cookies.
+            if ($newUserStatus === 'pending') {
+                LoggerFactory::get(LogChannels::AUTH)->warning(
+                    'OIDC JIT account parked for administrator approval; no session issued',
+                    ['external_id' => $externalId],
+                );
+
+                return StateCorrelation::errorRedirect(
+                    $redirectUri,
+                    AccountInactiveException::ERROR_PENDING,
+                    self::CORRELATION_COOKIE,
                 );
             }
 
@@ -594,6 +653,38 @@ final class OidcCallbackController
 
             return StateCorrelation::errorRedirect($redirectUri, 'internal', self::CORRELATION_COOKIE);
         }
+    }
+
+    /**
+     * S-server-auth-07: resolve `auth.signup_mode` for the just-in-time JIT
+     * create, mirroring AuthManager::resolveSignupMode()'s fail-closed law.
+     *
+     * The controller already holds the Connection production DI binds the
+     * state store on, so the settings read uses the SHIPPED store semantics
+     * (DB override, then the config-file default — currently 'approval').
+     * A store that cannot be read fails closed to 'approval'; a hand-built
+     * construction without a DB reports "no gate resolved" (null) so the
+     * repository keeps its legacy byte-identical active-create.
+     */
+    private function resolveJitSignupMode(): ?string
+    {
+        if ($this->db === null) {
+            return null;
+        }
+
+        try {
+            $mode = (new SettingsRepository($this->db))->getEffective('auth.signup_mode');
+        } catch (\Throwable $e) {
+            error_log('auth.signup_mode read failed for provider JIT: ' . $e->getMessage());
+
+            return 'approval';
+        }
+
+        if (!is_string($mode)) {
+            return 'approval';
+        }
+
+        return in_array($mode, ['open', 'approval', 'disabled'], true) ? $mode : 'approval';
     }
 
     /**

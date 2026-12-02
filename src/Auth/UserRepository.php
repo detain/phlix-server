@@ -1414,6 +1414,17 @@ class UserRepository
      * @param string $externalId  Provider's unique identifier.
      * @param string|null $email  User's email (used as username seed).
      * @param string|null $displayName User's display name.
+     * @param string|null $signupMode Resolved `auth.signup_mode` that gates a
+     *                             just-in-time creation ('open'|'approval'|
+     *                             'disabled'); unknown values fail closed to
+     *                             'approval'. NULL means no gate was resolved
+     *                             and keeps the legacy active-row behavior
+     *                             byte-identical (S-server-auth-07).
+     * @param string|null $newUserStatus Out-flag: the `users.status` a NEWLY
+     *                             created account landed on ('active'|
+     *                             'pending'). Left untouched for pre-existing
+     *                             owners and ungated callers so they observe
+     *                             the legacy shape (nothing reported).
      *
      * @return string The local user UUID (existing or newly created).
      *
@@ -1434,7 +1445,9 @@ class UserRepository
         string $externalId,
         ?string $email = null,
         ?string $displayName = null,
-        ?bool &$created = null
+        ?bool &$created = null,
+        ?string $signupMode = null,
+        ?string &$newUserStatus = null
     ): string {
         // S47 LOGIN-READ REPOINT (the riskiest change): resolve the owning user
         // via the forward-looking `user_identities` join table (migration 092)
@@ -1517,6 +1530,31 @@ class UserRepository
             ? $email
             : $provider . '+' . $identityHash . '@no-email.local';
 
+        // S-server-auth-07: a just-in-time provider account must honour
+        // `auth.signup_mode` exactly like AuthManager::register() does. Before
+        // this the INSERT below omitted `status` and the migration-037 ENUM
+        // DEFAULT ('active') made every provider first-login self-serve an
+        // ACTIVE account — silently bypassing both the approval queue and a
+        // closed signup. Callers thread their resolved mode; an unknown value
+        // fails closed to 'approval' (same law as resolveSignupMode()), and
+        // the first-user bootstrap exception mirrors register() so a fresh
+        // server is never locked out of its own admin account. 'disabled'
+        // refuses BEFORE the transaction opens: zero writes.
+        $gatedStatus = null;
+        if ($signupMode !== null) {
+            $mode = in_array($signupMode, ['open', 'approval', 'disabled'], true)
+                ? $signupMode
+                : 'approval';
+
+            if ($mode !== 'open' && $this->countUsers() > 0) {
+                if ($mode === 'disabled') {
+                    throw new SignupDisabledException();
+                }
+
+                $gatedStatus = 'pending';
+            }
+        }
+
         // password_hash stays NULL: an external identity has no local password,
         // and a fake '' hash could interfere with password verification.
         //
@@ -1534,19 +1572,39 @@ class UserRepository
         $this->db->beginTrans();
 
         try {
-            $this->db->query(
-                "INSERT INTO users (id, username, email, display_name, provider, external_id, password_hash)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [
-                    $id,
-                    $username,
-                    $emailValue,
-                    $displayName ?? $username,
-                    $provider,
-                    $externalId,
-                    null,
-                ],
-            );
+            if ($gatedStatus === null) {
+                $this->db->query(
+                    "INSERT INTO users (id, username, email, display_name, provider, external_id, password_hash)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        $id,
+                        $username,
+                        $emailValue,
+                        $displayName ?? $username,
+                        $provider,
+                        $externalId,
+                        null,
+                    ],
+                );
+            } else {
+                // S-server-auth-07: approval-gated JIT lands the row straight on
+                // the `pending` status, never the ENUM default — the same row
+                // shape register() writes for an approval-mode signup.
+                $this->db->query(
+                    "INSERT INTO users (id, username, email, display_name, provider, external_id, password_hash, status)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        $id,
+                        $username,
+                        $emailValue,
+                        $displayName ?? $username,
+                        $provider,
+                        $externalId,
+                        null,
+                        $gatedStatus,
+                    ],
+                );
+            }
 
             $this->db->query(
                 "INSERT INTO user_settings (user_id) VALUES (?)",
@@ -1577,6 +1635,13 @@ class UserRepository
         // existing owner and must NOT trigger first-profile creation.
         if ($created !== null) {
             $created = true;
+        }
+
+        // S-server-auth-07: a gated caller learns the status the new account
+        // landed on so it can refuse the token mint for a pending row. An
+        // ungated (null-mode) caller keeps the legacy shape: nothing reported.
+        if ($signupMode !== null) {
+            $newUserStatus = $gatedStatus ?? 'active';
         }
 
         return $id;

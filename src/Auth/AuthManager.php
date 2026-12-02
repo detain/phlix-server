@@ -1613,20 +1613,47 @@ class AuthManager
                 : 'external';
 
             $created = null;
-            $userId = $this->userRepository->findOrCreateByExternalId(
-                $provider,
-                $externalId,
-                $email,
-                $displayName,
-                $created,
-            );
+            // S-server-auth-07: the JIT creation honors `auth.signup_mode`
+            // exactly like register() — the same resolved mode is threaded
+            // into the repository so an approval queue parks the new row as
+            // 'pending' (and the mint seam below refuses it) while a closed
+            // signup refuses the create outright with the register()
+            // SignupDisabledException voice. A pre-existing owner is
+            // unaffected (the repository gates only its create branch).
+            $newUserStatus = null;
+            try {
+                $userId = $this->userRepository->findOrCreateByExternalId(
+                    $provider,
+                    $externalId,
+                    $email,
+                    $displayName,
+                    $created,
+                    $this->resolveSignupMode(),
+                    $newUserStatus,
+                );
+            } catch (SignupDisabledException $e) {
+                // Same audit voice register() logs when it refuses a signup;
+                // the exception keeps propagating to the HTTP boundary.
+                $this->auditLogger->logFailedAuth('signups_disabled', [
+                    'username' => $username,
+                ]);
+
+                throw $e;
+            }
 
             // S81: a NEW external-provider account (OIDC/GitHub/LDAP) starts
             // with its first profile, exactly like a local signup — wiring
             // register() alone would leave every external signup profile-less
             // (the S81 blocker record). Only the create path reports
             // `$created === true`; a pre-existing owner keeps their profiles.
-            if ($created === true && $this->profileManager !== null) {
+            // S-server-auth-07: an approval-parked JIT row skips profile
+            // creation too — register() only wires profiles for ACTIVE
+            // signups (the S81 heal runs when an admin approves).
+            if (
+                $created === true
+                && $newUserStatus !== 'pending'
+                && $this->profileManager !== null
+            ) {
                 $this->profileManager->create($userId, [
                     'name' => self::FIRST_PROFILE_NAME,
                 ]);

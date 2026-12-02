@@ -13,6 +13,7 @@ namespace Phlix\Plugins\Catalog;
 
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\PluginLoader;
 
@@ -32,6 +33,14 @@ use Phlix\Plugins\PluginLoader;
  *
  * The network fetch is injectable for offline tests.
  *
+ * SECURITY (phlix-server-plugins-002): a catalog entry's repo URL is
+ * attacker-influenced content — third-party catalogs are a supported
+ * configuration. Both fetch legs through this service are therefore
+ * validated before any socket is opened: the update-check refuses a
+ * non-public (link-local/private/loopback) or local-scheme manifest URL,
+ * and the update leg installs strictly under the catalog-sourced posture
+ * the loader and installer enforce (local schemes never admitted).
+ *
  * @package Phlix\Plugins\Catalog
  * @since 0.39.0
  */
@@ -39,6 +48,13 @@ final class PluginUpdateService
 {
     /** Per-fetch timeout (seconds) for a plugin's manifest. */
     private const FETCH_TIMEOUT = 10;
+
+    /**
+     * Fixed curated copy for every manifest-fetch failure surface —
+     * transport death and a refused catalog source alike (INFO-SERVER-62:
+     * the wire never carries cause prose; repo + reason go to the log).
+     */
+    private const CURATED_FETCH_FAILURE = 'The plugin manifest could not be fetched from its catalog repository.';
 
     /** @var callable(string, int): string */
     private $fetcher;
@@ -142,7 +158,11 @@ final class PluginUpdateService
         // un-pinned (schemaVersion 1 / third-party) entry yields [null, null]
         // and stays on the default-deny path unchanged.
         [$sha, $ref] = $this->catalog->pinFor($repo);
-        return $this->loader->install($repo, $sha, $ref);
+        // phlix-server-plugins-002/036: this source URL is catalog content, so
+        // the install runs under the catalog-sourced posture — the loader and
+        // installer refuse local schemes outright and every http(s) leg faces
+        // the SSRF guard before a socket opens.
+        return $this->loader->install($repo, $sha, $ref, true);
     }
 
     /**
@@ -202,13 +222,19 @@ final class PluginUpdateService
      * Fetch a repository's own `plugin.json` and return its `version`, or null
      * when the manifest has no usable version string.
      *
-     * @throws \RuntimeException Fixed curated copy on transport failure or
-     *         non-JSON response — the real cause is logged, never carried
-     *         (INFO-SERVER-62, E2 laundering leg).
+     * @throws \RuntimeException Fixed curated copy on transport failure, a
+     *         refused catalog source, or non-JSON response — the real cause is
+     *         logged, never carried (INFO-SERVER-62, E2 laundering leg;
+     *         plugins-002 guard leg).
      */
     private function fetchLatestVersion(string $repo): ?string
     {
         $url = CatalogSourceResolver::normalize($repo, 'plugin.json');
+
+        // phlix-server-plugins-002: the refusal runs BEFORE the fetcher is
+        // even invoked, so a hostile catalog entry (repo resolved to a
+        // link-local/private address or a local scheme) opens no socket.
+        $this->assertCatalogSourceAllowed($repo, $url);
 
         try {
             $body = ($this->fetcher)($url, self::FETCH_TIMEOUT);
@@ -229,11 +255,7 @@ final class PluginUpdateService
                 ['repo' => $repo, 'exception' => get_class($e), 'message' => $e->getMessage()]
             );
 
-            throw new \RuntimeException(
-                'The plugin manifest could not be fetched from its catalog repository.',
-                0,
-                $e,
-            );
+            throw new \RuntimeException(self::CURATED_FETCH_FAILURE, 0, $e);
         }
 
         /** @var mixed $decoded */
@@ -244,5 +266,42 @@ final class PluginUpdateService
 
         $version = $decoded['version'] ?? null;
         return is_string($version) && trim($version) !== '' ? trim($version) : null;
+    }
+
+    /**
+     * Per-leg source guard for catalog-driven fetches
+     * (phlix-server-plugins-002). The manifest URL a catalog entry resolves
+     * to must be http(s) and SSRF-public; a local scheme or any non-public
+     * resolution (loopback, link-local — the cloud metadata address is the
+     * reference attack — private ranges) is refused before a socket opens.
+     * Refusal detail goes to the PLUGINS log; the exception carries only
+     * the curated copy, so every wire surface a row reaches stays
+     * information-free (INFO-SERVER-62 posture).
+     *
+     * @throws \RuntimeException Carrying {@see self::CURATED_FETCH_FAILURE}.
+     */
+    private function assertCatalogSourceAllowed(string $repo, string $url): void
+    {
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            LoggerFactory::get(LogChannels::PLUGINS)->error(
+                'Plugin catalog source refused',
+                ['repo' => $repo, 'reason' => 'local or unsupported scheme: ' . $scheme]
+            );
+
+            throw new \RuntimeException(self::CURATED_FETCH_FAILURE);
+        }
+
+        try {
+            SsrfGuard::assertPublicUrl($url);
+        } catch (\InvalidArgumentException $e) {
+            LoggerFactory::get(LogChannels::PLUGINS)->error(
+                'Plugin catalog source refused',
+                ['repo' => $repo, 'reason' => $e->getMessage()]
+            );
+
+            throw new \RuntimeException(self::CURATED_FETCH_FAILURE, 0, $e);
+        }
     }
 }

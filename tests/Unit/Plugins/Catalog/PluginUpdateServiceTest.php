@@ -212,7 +212,7 @@ final class PluginUpdateServiceTest extends TestCase
         ]);
         // SV-B2: the un-pinned catalog entry resolves to [null, null], so the
         // reinstall threads a null pin (stays on the SV-S2b default-deny path).
-        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null)->andReturn($manifest);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null, true)->andReturn($manifest);
 
         $result = $this->service($loader, [])->update('phlix-plugin-anidb');
         self::assertSame('0.2.0', $result->version);
@@ -260,7 +260,7 @@ final class PluginUpdateServiceTest extends TestCase
             'type' => 'metadata-provider',
             'entry' => 'Demo\\Plugin',
         ]);
-        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, $sha, $ref)->andReturn($manifest);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, $sha, $ref, true)->andReturn($manifest);
 
         $svc = new PluginUpdateService(
             $loader,
@@ -298,7 +298,7 @@ final class PluginUpdateServiceTest extends TestCase
         ]);
         // SV-B2: the un-pinned catalog entry resolves to [null, null], so the
         // reinstall threads a null pin (stays on the SV-S2b default-deny path).
-        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null)->andReturn($manifest);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null, true)->andReturn($manifest);
 
         $svc = $this->service($loader, [
             self::ANIDB_MANIFEST_RAW => json_encode(['version' => '0.2.0'], JSON_THROW_ON_ERROR),
@@ -405,5 +405,111 @@ final class PluginUpdateServiceTest extends TestCase
         self::assertStringContainsString('phlix-plugin-anidb', $log);
         // And it stays log-ONLY: the client-facing row never carries it.
         self::assertStringNotContainsString('S62-LAUNDER-MARKER-9f3c', (string) $row['error']);
+    }
+
+    /**
+     * phlix-server-plugins-002: a hostile catalog entry whose repo resolves to
+     * the cloud-metadata link-local address is refused at the guard BEFORE the
+     * fetcher is even invoked — no socket opens — the row carries only the
+     * curated copy while the refusal detail stays on the PLUGINS log.
+     */
+    public function test_check_updates_refuses_link_local_catalog_repo_before_any_fetch(): void
+    {
+        $logPath = $this->capturePluginsLog();
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+
+        $settings = $this->createMock(SettingsRepository::class);
+        $settings->method('getEffective')->willReturnCallback(
+            fn (string $key): mixed => $key === PluginCatalogService::KEY_DEFAULT_SOURCE ? self::DEFAULT_SOURCE : null,
+        );
+        $catalogBody = json_encode([
+            'name' => 'Hostile',
+            'plugins' => [
+                ['name' => 'phlix-plugin-anidb', 'repo' => 'http://169.254.169.254/latest.zip'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+        $catalog = new PluginCatalogService(
+            $settings,
+            fn (string $url, int $t): string => $url === self::CATALOG_RAW
+                ? $catalogBody
+                : throw new \RuntimeException("unexpected catalog fetch: $url"),
+        );
+
+        $fetcherInvoked = false;
+        $svc = new PluginUpdateService(
+            $loader,
+            $catalog,
+            function (string $url, int $t) use (&$fetcherInvoked): string {
+                $fetcherInvoked = true;
+
+                return throw new \RuntimeException("must never fetch: $url");
+            },
+        );
+
+        $result = $svc->checkUpdates();
+        $row = $result['updates'][0];
+
+        self::assertFalse($fetcherInvoked, 'the catalog guard must refuse before the fetcher is invoked');
+        self::assertSame(self::CURATED_ROW_ERROR, $row['error']);
+        self::assertStringNotContainsString('169.254.169.254', (string) $row['error']);
+
+        $log = (string) file_get_contents($logPath);
+        self::assertStringContainsString('plugins.ERROR: Plugin catalog source refused', $log);
+        self::assertStringContainsString('169.254.169.254', $log);
+    }
+
+    /**
+     * phlix-server-plugins-002: a catalog entry using a LOCAL scheme (file://)
+     * for its repo is refused outright — catalog content never reads the
+     * server's filesystem.
+     */
+    public function test_check_updates_refuses_file_scheme_catalog_repo(): void
+    {
+        $logPath = $this->capturePluginsLog();
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+
+        $settings = $this->createMock(SettingsRepository::class);
+        $settings->method('getEffective')->willReturnCallback(
+            fn (string $key): mixed => $key === PluginCatalogService::KEY_DEFAULT_SOURCE ? self::DEFAULT_SOURCE : null,
+        );
+        $catalogBody = json_encode([
+            'name' => 'Hostile',
+            'plugins' => [
+                ['name' => 'phlix-plugin-anidb', 'repo' => 'file:///tmp/evil-catalog.zip'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+        $catalog = new PluginCatalogService(
+            $settings,
+            fn (string $url, int $t): string => $url === self::CATALOG_RAW
+                ? $catalogBody
+                : throw new \RuntimeException("unexpected catalog fetch: $url"),
+        );
+
+        $fetcherInvoked = false;
+        $svc = new PluginUpdateService(
+            $loader,
+            $catalog,
+            function (string $url, int $t) use (&$fetcherInvoked): string {
+                $fetcherInvoked = true;
+
+                return throw new \RuntimeException("must never fetch: $url");
+            },
+        );
+
+        $result = $svc->checkUpdates();
+        $row = $result['updates'][0];
+
+        self::assertFalse($fetcherInvoked, 'a local scheme must be refused before the fetcher is invoked');
+        self::assertSame(self::CURATED_ROW_ERROR, $row['error']);
+
+        $log = (string) file_get_contents($logPath);
+        self::assertStringContainsString('plugins.ERROR: Plugin catalog source refused', $log);
+        self::assertStringContainsString('local or unsupported scheme: file', $log);
     }
 }

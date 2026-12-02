@@ -140,6 +140,9 @@ class PluginLoader
      *        entry (SV-S1b/SV-S2b). `null` = un-pinned install, which is
      *        refused by default-deny unless `PHLIX_PLUGINS_ALLOW_UNVERIFIED=1`.
      * @param string|null $pinnedRef Pinned commit sha to download (SV-S1b).
+     * @param bool $catalogSourced Set when the source URL arrives from a
+     *        catalog entry: local schemes are then refused outright and every
+     *        network leg faces the SSRF guard (phlix-server-plugins-002/036).
      *
      * @return Manifest Parsed manifest of the installed plugin.
      *
@@ -147,17 +150,21 @@ class PluginLoader
      *
      * @since 0.10.0
      */
-    public function install(string $sourceUrl, ?string $expectedSha256 = null, ?string $pinnedRef = null): Manifest
-    {
+    public function install(
+        string $sourceUrl,
+        ?string $expectedSha256 = null,
+        ?string $pinnedRef = null,
+        bool $catalogSourced = false,
+    ): Manifest {
         // SECURITY (SV-S2b, default-deny): an install with no pinned artifact
         // digest is unverified. Refuse it before we even fetch bytes, unless the
         // operator has explicitly opted into unverified installs. This is
         // checked here (the single install chokepoint) so both the admin UI and
         // the auto-updater inherit it. file:// dev/test sources are exempt — see
         // assertVerifiedOrOverride().
-        $this->assertVerifiedOrOverride($sourceUrl, $expectedSha256);
+        $this->assertVerifiedOrOverride($sourceUrl, $expectedSha256, $catalogSourced);
 
-        [$manifest, $directory] = $this->installer->install($sourceUrl, $expectedSha256, $pinnedRef);
+        [$manifest, $directory] = $this->installer->install($sourceUrl, $expectedSha256, $pinnedRef, $catalogSourced);
         return $this->finalizeInstall($manifest, $directory, $sourceUrl);
     }
 
@@ -1196,22 +1203,52 @@ class PluginLoader
      * pinned by a sha256 digest, unless the operator set
      * {@see self::ALLOW_UNVERIFIED_ENV}.
      *
-     * `file://` sources (local dev checkouts, integration-test fixtures) are
-     * always allowed — they are operator-local bytes, not a remote catalog
-     * artifact, so the supply-chain pin does not apply to them.
+     * Local sources (`file://` or a bare path) are subject to the
+     * phlix-server-plugins-003/036 rules, not the "always allowed" posture
+     * this gate once had:
+     *  - a CATALOG-SOURCED install never accepts a local source — catalog
+     *    content must not be able to steer the server's own filesystem;
+     *  - when local source roots are configured
+     *    ({@see HttpInstaller::localSourcesRoots()}, non-null), a local
+     *    source must resolve inside one of them; outside is refused.
+     * With no roots configured the legacy operator-local/dev posture stands
+     * (the supply-chain pin does not apply to bytes already on the box).
      *
-     * @throws PluginInstallException When the source is remote, un-pinned, and
-     *         the override is not enabled.
+     * @throws PluginInstallException When the source is catalog-sourced and
+     *         local, when a local source is outside the configured roots, or
+     *         when the source is remote, un-pinned, and the override is not
+     *         enabled.
      */
-    private function assertVerifiedOrOverride(string $sourceUrl, ?string $expectedSha256): void
+    private function assertVerifiedOrOverride(string $sourceUrl, ?string $expectedSha256, bool $catalogSourced): void
     {
+        $scheme = strtolower((string) parse_url(trim($sourceUrl), PHP_URL_SCHEME));
+        $isLocal = $scheme === 'file' || $scheme === '';
+
+        if ($catalogSourced && $isLocal) {
+            // phlix-server-plugins-003/036: never let catalog content point at
+            // local files — checked before the pinned early-return on purpose.
+            throw new PluginInstallException(sprintf(
+                'Refusing catalog-sourced plugin install from %s: local file sources are never allowed.',
+                $sourceUrl,
+            ));
+        }
+
+        if ($isLocal && HttpInstaller::localSourcesRoots() !== null) {
+            if (!HttpInstaller::pathWithinLocalSourceRoots($sourceUrl)) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing local plugin source %s: path is outside the configured local plugin source roots '
+                    . '(PHLIX_PLUGINS_LOCAL_SOURCES / config local_sources_roots).',
+                    $sourceUrl,
+                ));
+            }
+        }
+
         if ($expectedSha256 !== null && $expectedSha256 !== '') {
             return; // pinned — SV-S1b verifies the bytes against this digest.
         }
 
-        $scheme = strtolower((string) parse_url(trim($sourceUrl), PHP_URL_SCHEME));
-        if ($scheme === 'file' || $scheme === '') {
-            return; // local source — supply-chain pin is not applicable.
+        if ($isLocal) {
+            return; // local source inside (unconfigured) trust — pin is not applicable.
         }
 
         if (self::allowUnverifiedInstalls()) {

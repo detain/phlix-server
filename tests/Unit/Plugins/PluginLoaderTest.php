@@ -407,7 +407,7 @@ final class PluginLoaderTest extends TestCase
         $ref = str_repeat('b', 40);
         $this->expect($this->installer, 'install')
             ->once()
-            ->with('https://example.test/plugin.tar.gz', $sha, $ref)
+            ->with('https://example.test/plugin.tar.gz', $sha, $ref, false)
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
@@ -441,7 +441,7 @@ final class PluginLoaderTest extends TestCase
         try {
             $this->expect($this->installer, 'install')
                 ->once()
-                ->with('https://example.test/plugin.tar.gz', null, null)
+                ->with('https://example.test/plugin.tar.gz', null, null, false)
                 ->andReturn([$manifest, $this->stagedDir]);
             $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
             $this->expect($this->composer, 'install')->once();
@@ -463,7 +463,7 @@ final class PluginLoaderTest extends TestCase
         $manifest = $this->manifest();
         $this->expect($this->installer, 'install')
             ->once()
-            ->with('file:///tmp/plugin.tar.gz', null, null)
+            ->with('file:///tmp/plugin.tar.gz', null, null, false)
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
@@ -1700,5 +1700,81 @@ final class GarbageHandlerPlugin implements LifecycleInterface
     private function malformedSubscriptions(): mixed
     {
         return [PlaybackStarted::class => 12345];
+    }
+
+    /**
+     * phlix-server-plugins-003/036: a catalog-sourced install never accepts a
+     * local file source — not even when pinned. The refusal happens in the
+     * loader gate, before the installer is touched.
+     */
+    public function test_install_catalog_sourced_refuses_local_source_even_when_pinned(): void
+    {
+        $this->installer->shouldNotReceive('install');
+        $this->composer->shouldNotReceive('install');
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('local file sources are never allowed');
+
+        $this->makeLoader()->install('file:///tmp/evil.tar.gz', str_repeat('a', 64), null, true);
+    }
+
+    /**
+     * phlix-server-plugins-003: with local source roots configured, a local
+     * source outside every root is refused even when pinned (mutation tooth:
+     * the old "file:// always allowed" posture let exactly this through).
+     */
+    public function test_install_local_source_outside_configured_roots_is_refused(): void
+    {
+        $other = sys_get_temp_dir() . '/phlix_loader_roots_' . uniqid('', true);
+        mkdir($other, 0700, true);
+
+        try {
+            HttpInstaller::setLocalSourcesRoots([$other]);
+
+            $this->installer->shouldNotReceive('install');
+            $this->composer->shouldNotReceive('install');
+
+            $this->expectException(PluginInstallException::class);
+            $this->expectExceptionMessage('outside the configured local plugin source roots');
+
+            $this->makeLoader()->install('file:///tmp/evil.tar.gz', str_repeat('a', 64));
+        } finally {
+            HttpInstaller::setLocalSourcesRoots(null);
+            @rmdir($other);
+        }
+    }
+
+    /**
+     * phlix-server-plugins-003: with roots configured, a local source inside a
+     * root keeps the legacy operator posture — un-pinned install proceeds and
+     * the loader threads the operator-sourced (non-catalog) flag down.
+     */
+    public function test_install_local_source_inside_configured_roots_still_installs(): void
+    {
+        $root = sys_get_temp_dir() . '/phlix_loader_inside_' . uniqid('', true);
+        mkdir($root, 0700, true);
+        $file = $root . '/plugin.tar.gz';
+        touch($file);
+
+        try {
+            HttpInstaller::setLocalSourcesRoots([$root]);
+
+            $manifest = $this->manifest();
+            $this->expect($this->installer, 'install')
+                ->once()
+                ->with('file://' . $file, null, null, false)
+                ->andReturn([$manifest, $this->stagedDir]);
+            $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
+            $this->expect($this->composer, 'install')->once();
+            $this->expect($this->repository, 'existsByName')->andReturn(false);
+            $this->expect($this->repository, 'insert')->once();
+
+            $returned = $this->makeLoader()->install('file://' . $file);
+            $this->assertSame($manifest, $returned);
+        } finally {
+            HttpInstaller::setLocalSourcesRoots(null);
+            @unlink($file);
+            @rmdir($root);
+        }
     }
 }

@@ -15,6 +15,7 @@ use Phlix\Common\Env\EnvConfig;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\Util\RecursiveDelete;
@@ -37,8 +38,21 @@ use Phlix\Plugins\Util\RecursiveDelete;
  *
  * Non-HTTPS URLs are refused unless the `PHLIX_PLUGINS_ALLOW_HTTP=1`
  * env var is set (default off — HTTPS-only). The `file://` scheme is
- * always allowed so unit and integration tests can stage local
- * fixtures.
+ * allowed so unit and integration tests can stage local fixtures, but
+ * when local source roots are configured (the `PHLIX_PLUGINS_LOCAL_SOURCES`
+ * env var, or the `local_sources_roots` key of `config/plugins.php`) every
+ * local source must resolve inside one of them, and a catalog-driven
+ * install never reaches the local schemes at all (plugins-036).
+ *
+ * Two bounds close the remaining fetch-chain holes (plugins-001, plugins-002,
+ * plugins-003). Every leg — the entry URL and each `*.json` stub target it
+ * recurses into — is re-run through {@see SsrfGuard::assertPublicUrl()}
+ * before a single byte is requested, so a catalog entry pointing at a
+ * link-local address (the cloud metadata endpoint) is refused with no socket
+ * opened; scheme policy alone is not the boundary. And the stub recursion is
+ * bounded: the chain carries a visited-source set plus a depth ceiling, so a
+ * self-referential or cyclically chained stub raises a typed
+ * {@see PluginInstallException} instead of recursing until the worker dies.
  *
  * @package Phlix\Plugins\Installer
  * @since 0.10.0
@@ -73,6 +87,168 @@ class HttpInstaller
     private const FETCH_TIMEOUT_SECONDS = 30;
 
     /**
+     * Upper bound on stub-indirection hops inside one fetch chain
+     * (phlix-server-plugins-001). A `.json` stub names another source and
+     * the chain recurses; unbounded, a self-referential or maliciously
+     * chained stub recursed until the worker died. Three hops covers the
+     * legitimate estate pattern (stub -> versioned stub -> artifact) with
+     * headroom; a deeper chain — or any source repeated along it — is
+     * refused with a typed chain-bound error BEFORE the next fetch.
+     * Cycle- and depth-check teeth are pinned by HttpInstallerTest.
+     */
+    public const MAX_STUB_FETCH_DEPTH = 3;
+
+    /**
+     * Explicit allowlist of filesystem roots for local (`file://` /
+     * bare-path) plugin sources (phlix-server-plugins-036). The seam
+     * value null means "not pinned by a caller" — resolution falls to
+     * env and config; an empty array pins the law OFF for this process
+     * (test determinism). See {@see self::localSourcesRoots()}.
+     */
+    private static ?array $localSourcesRoots = null;
+
+    /**
+     * Boot/test seam for the local-source root allowlist: pass the root
+     * list to confine local installs, an empty array to force the law
+     * off for this process, or null to restore env/config resolution.
+     *
+     * @param list<string>|null $roots
+     */
+    public static function setLocalSourcesRoots(?array $roots): void
+    {
+        self::$localSourcesRoots = $roots;
+    }
+
+    /**
+     * Effective local-source root allowlist, or null when the law is
+     * inactive (legacy dev/test mode — the historical "file:// is always
+     * allowed" posture). Resolution order: the explicit seam, then the
+     * `PHLIX_PLUGINS_LOCAL_SOURCES` env var (entries separated by commas
+     * or the platform path separator), then the `local_sources_roots`
+     * key of `config/plugins.php`.
+     *
+     * @return list<string>|null
+     */
+    public static function localSourcesRoots(): ?array
+    {
+        if (self::$localSourcesRoots !== null) {
+            return self::$localSourcesRoots === [] ? null : self::$localSourcesRoots;
+        }
+
+        $fromEnv = self::splitRootList((string) getenv('PHLIX_PLUGINS_LOCAL_SOURCES'));
+        if ($fromEnv !== []) {
+            return $fromEnv;
+        }
+
+        /** @var mixed $config */
+        $config = require dirname(__DIR__, 3) . '/config/plugins.php';
+        $declared = self::cleanRootList(
+            is_array($config) && isset($config['local_sources_roots'])
+            && is_array($config['local_sources_roots'])
+                ? $config['local_sources_roots']
+                : [],
+        );
+
+        return $declared === [] ? null : $declared;
+    }
+
+    /**
+     * True when `$sourceUrl` names a local path that resolves (realpath)
+     * inside one of the configured roots. An unresolvable path or a
+     * non-local URL is never inside a root — the check fails closed.
+     */
+    public static function pathWithinLocalSourceRoots(string $sourceUrl): bool
+    {
+        $path = self::localPathFromUrl($sourceUrl);
+        if ($path === null) {
+            return false;
+        }
+
+        $resolved = realpath($path);
+        if ($resolved === false) {
+            return false;
+        }
+
+        $roots = self::localSourcesRoots();
+        if ($roots === null) {
+            return false;
+        }
+
+        foreach ($roots as $root) {
+            $resolvedRoot = realpath($root);
+            if ($resolvedRoot === false) {
+                continue;
+            }
+
+            if ($resolved === $resolvedRoot || str_starts_with($resolved, $resolvedRoot . DIRECTORY_SEPARATOR)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Split an env-style separator-delimited root list into a non-empty
+     * entry list (order preserved).
+     *
+     * @return list<string>
+     */
+    private static function splitRootList(string $value): array
+    {
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return [];
+        }
+
+        $parts = preg_split('/[,' . preg_quote(PATH_SEPARATOR, '/') . ']+/', $trimmed);
+
+        return self::cleanRootList($parts ?: []);
+    }
+
+    /**
+     * Trimmed non-empty string entries of a raw root list, in order.
+     *
+     * @param array<array-key, mixed> $raw
+     *
+     * @return list<string>
+     */
+    private static function cleanRootList(array $raw): array
+    {
+        $roots = array_values(array_filter(
+            array_map(
+                static fn (mixed $root): string => is_string($root) ? trim($root) : '',
+                array_values($raw),
+            ),
+            static fn (string $root): bool => $root !== '',
+        ));
+
+        /** @var list<string> $roots */
+        return $roots;
+    }
+
+    /**
+     * The filesystem path a local scheme (`file://` or bare path) names,
+     * or null when the URL is not a local source.
+     */
+    private static function localPathFromUrl(string $sourceUrl): ?string
+    {
+        $trimmed = trim($sourceUrl);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $scheme = strtolower((string) parse_url($trimmed, PHP_URL_SCHEME));
+        if ($scheme === 'file') {
+            $path = parse_url($trimmed, PHP_URL_PATH);
+
+            return is_string($path) && $path !== '' ? $path : null;
+        }
+
+        return $scheme === '' ? $trimmed : null;
+    }
+
+    /**
      * @param string $pluginsBaseDir Absolute path to the directory under
      *        which `<plugin-name>/` install subdirs are created.
      * @param StructuredLogger|null $logger Plugins-channel logger.
@@ -97,23 +273,32 @@ class HttpInstaller
      * @param string|null $pinnedRef     When non-null, a GitHub repository URL is
      *        resolved to `/archive/<pinnedRef>.tar.gz` so the bytes hashed are
      *        the bytes pinned.
+     * @param bool $catalogSourced   When true, the source URL arrived from a
+     *        catalog entry. Local schemes (`file://` / bare path) are then
+     *        refused outright — catalog bytes must come over a validated
+     *        public network path (phlix-server-plugins-036).
      *
      * @return array{0: Manifest, 1: string} Parsed manifest plus the
      *         absolute install directory.
      *
      * @throws PluginInstallException On any failure (download, validation,
-     *         digest mismatch, signature mismatch, IO errors).
+     *         digest mismatch, signature mismatch, IO errors, SSRF refusal,
+     *         stub-chain bound).
      *
      * @since 0.10.0
      */
-    public function install(string $sourceUrl, ?string $expectedSha256 = null, ?string $pinnedRef = null): array
-    {
+    public function install(
+        string $sourceUrl,
+        ?string $expectedSha256 = null,
+        ?string $pinnedRef = null,
+        bool $catalogSourced = false,
+    ): array {
         $sourceUrl = SourceUrlResolver::normalize($sourceUrl, $pinnedRef);
         $this->guardScheme($sourceUrl);
 
         $tempDir = $this->createTempDir();
         try {
-            $this->fetchInto($sourceUrl, $tempDir, $expectedSha256);
+            $this->fetchInto($sourceUrl, $tempDir, $expectedSha256, 0, [], $catalogSourced);
 
             $manifestPath = $tempDir . DIRECTORY_SEPARATOR . 'plugin.json';
             if (!is_file($manifestPath)) {
@@ -312,6 +497,62 @@ class HttpInstaller
     }
 
     /**
+     * Validate one fetch leg before any socket or reader touches it
+     * (phlix-server-plugins-002/003/036). HTTP(S) legs face the SSRF guard
+     * — link-local, loopback, and private ranges are refused even when
+     * `PHLIX_PLUGINS_ALLOW_HTTP` has already admitted the scheme, and even
+     * when the URL arrives as a stub hop rather than the entry URL. Local
+     * legs (`file://` / bare path) are never admitted for a catalog-sourced
+     * chain; when a root allowlist is configured the path must resolve
+     * inside one of those roots. Roots unset = the legacy dev/test allow,
+     * which the estate's own test fixtures (and nothing in production
+     * catalog config) depend on.
+     *
+     * @throws PluginInstallException
+     */
+    private function assertFetchable(string $sourceUrl, bool $catalogSourced): void
+    {
+        $scheme = strtolower((string) parse_url($sourceUrl, PHP_URL_SCHEME));
+
+        if ($scheme === 'http' || $scheme === 'https') {
+            try {
+                SsrfGuard::assertPublicUrl($sourceUrl);
+            } catch (\InvalidArgumentException $e) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing to fetch plugin source %s: %s',
+                    $sourceUrl,
+                    $e->getMessage(),
+                ), [], 0, $e);
+            }
+
+            return;
+        }
+
+        if ($scheme === '' || $scheme === 'file') {
+            if ($catalogSourced) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing catalog-sourced plugin install from %s: local file sources are never allowed.',
+                    $sourceUrl,
+                ));
+            }
+            if (self::localSourcesRoots() !== null && !self::pathWithinLocalSourceRoots($sourceUrl)) {
+                throw new PluginInstallException(sprintf(
+                    'Refusing local plugin source %s: path is outside the configured local plugin source roots '
+                    . '(PHLIX_PLUGINS_LOCAL_SOURCES / config local_sources_roots).',
+                    $sourceUrl,
+                ));
+            }
+
+            return;
+        }
+
+        // Scheme policy (guardScheme) already refuses anything else at every
+        // call site; fail closed here too so assertFetchable is the complete
+        // per-leg boundary on its own.
+        throw new PluginInstallException(sprintf('Unsupported source URL scheme "%s".', $scheme));
+    }
+
+    /**
      * Refuse plugin names that contain path components or anything
      * outside the kebab-case alphabet the Manifest already validates
      * for. This is the second layer of defense for the filesystem
@@ -340,11 +581,43 @@ class HttpInstaller
      *
      * @param string|null $expectedSha256 Optional pinned artifact digest
      *        (SV-S1b); verified after download, before extraction.
+     * @param int $depth           Stub-indirection hops already taken to reach
+     *        this leg (phlix-server-plugins-001); bounds the recursion.
+     * @param list<string> $visited Sources already fetched in this chain; a
+     *        repeat is a cycle, refused before the re-fetch.
+     * @param bool $catalogSourced Threaded from install() — a catalog-driven
+     *        chain never lands on a local scheme (phlix-server-plugins-036).
      *
      * @throws PluginInstallException
      */
-    private function fetchInto(string $sourceUrl, string $tempDir, ?string $expectedSha256 = null): void
-    {
+    private function fetchInto(
+        string $sourceUrl,
+        string $tempDir,
+        ?string $expectedSha256 = null,
+        int $depth = 0,
+        array $visited = [],
+        bool $catalogSourced = false,
+    ): void {
+        // phlix-server-plugins-001: every stub hop re-enters here, and both
+        // chain bounds run BEFORE a single byte of this leg is requested.
+        // The visited set turns a self-referential stub into a typed refusal
+        // instead of unbounded recursion; the depth bound backstops chains
+        // that mutate their URL to dodge the repeat check.
+        if (in_array($sourceUrl, $visited, true)) {
+            throw new PluginInstallException(sprintf(
+                'Plugin stub fetch chain exceeded: source %s repeats an earlier fetch in the chain.',
+                $sourceUrl,
+            ));
+        }
+        if ($depth > self::MAX_STUB_FETCH_DEPTH) {
+            throw new PluginInstallException(sprintf(
+                'Plugin stub fetch chain exceeded: chain at source %s is deeper than the %d-hop bound.',
+                $sourceUrl,
+                self::MAX_STUB_FETCH_DEPTH,
+            ));
+        }
+        $this->assertFetchable($sourceUrl, $catalogSourced);
+
         // PharData inspects the file extension to choose a codec, so we
         // need to preserve the source URL's suffix when staging the
         // download locally. Pre-compute the extension before fetching.
@@ -390,7 +663,18 @@ class HttpInstaller
                 }
                 $stubSource = SourceUrlResolver::normalize($decoded['source']);
                 $this->guardScheme($stubSource);
-                $this->fetchInto($stubSource, $tempDir, $expectedSha256);
+                // phlix-server-plugins-003: the hop recurses through the top of
+                // this method, so the new target is cycle-, depth-, SSRF- and
+                // root-checked per leg. A trusted stub is never a free pass for
+                // wherever it points.
+                $this->fetchInto(
+                    $stubSource,
+                    $tempDir,
+                    $expectedSha256,
+                    $depth + 1,
+                    array_merge($visited, [$sourceUrl]),
+                    $catalogSourced,
+                );
                 return;
             }
 

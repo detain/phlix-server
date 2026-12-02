@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Plugins\Installer;
 
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\Installer\HttpInstaller;
 use Phlix\Plugins\Util\RecursiveDelete;
@@ -865,5 +866,163 @@ final class HttpInstallerTest extends TestCase
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
+    }
+
+    /**
+     * phlix-server-plugins-001: a stub whose "source" names the stub itself is
+     * a recursion bomb — the visited set turns it into a typed refusal before
+     * the second download, instead of unbounded recursion into stack death.
+     */
+    public function test_install_refuses_self_referential_stub_chain(): void
+    {
+        $stub = $this->work . '/selfref.json';
+        file_put_contents($stub, json_encode(['source' => 'file://' . $stub], JSON_THROW_ON_ERROR));
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('repeats an earlier fetch in the chain');
+
+        $this->installer()->install('file://' . $stub);
+    }
+
+    /**
+     * phlix-server-plugins-001: chains that mutate their URL every hop to dodge
+     * the repeat check are stopped by the depth bound — refused at entry to the
+     * hop BEYOND the bound, before that leg is ever requested.
+     */
+    public function test_install_refuses_stub_chain_beyond_depth_bound(): void
+    {
+        $hops = HttpInstaller::MAX_STUB_FETCH_DEPTH + 2;
+        for ($i = 0; $i < $hops; $i++) {
+            file_put_contents(
+                $this->work . "/chain$i.json",
+                json_encode(['source' => "file://{$this->work}/chain" . ($i + 1) . '.json'], JSON_THROW_ON_ERROR),
+            );
+        }
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('deeper than the ' . HttpInstaller::MAX_STUB_FETCH_DEPTH . '-hop bound');
+
+        $this->installer()->install('file://' . $this->work . '/chain0.json');
+    }
+
+    /**
+     * phlix-server-plugins-002: a source resolving to the link-local cloud
+     * metadata address is refused BEFORE any socket opens (the IP-literal leg
+     * of the guard needs no DNS).
+     */
+    public function test_install_refuses_link_local_https_source_before_socket(): void
+    {
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('Refusing to fetch plugin source https://169.254.169.254/plugin.zip');
+
+        try {
+            $this->installer()->install('https://169.254.169.254/plugin.zip');
+            $this->fail('expected refusal');
+        } catch (PluginInstallException $e) {
+            $this->assertStringContainsString('non-public address (169.254.169.254)', $e->getMessage());
+            throw $e;
+        }
+    }
+
+    /**
+     * phlix-server-plugins-002: the PHLIX_PLUGINS_ALLOW_HTTP transition door
+     * never doubles as an SSRF door — an http link-local source is refused by
+     * the guard, not by the scheme prose.
+     */
+    public function test_install_link_local_http_source_with_allow_http_env_still_refused(): void
+    {
+        putenv('PHLIX_PLUGINS_ALLOW_HTTP=1');
+        try {
+            $this->expectException(PluginInstallException::class);
+            $this->expectExceptionMessage('Refusing to fetch plugin source http://169.254.169.254/plugin.zip');
+
+            try {
+                $this->installer()->install('http://169.254.169.254/plugin.zip');
+                $this->fail('expected refusal');
+            } catch (PluginInstallException $e) {
+                $this->assertStringContainsString('non-public address (169.254.169.254)', $e->getMessage());
+                $this->assertStringNotContainsString('Plain HTTP', $e->getMessage());
+                throw $e;
+            }
+        } finally {
+            putenv('PHLIX_PLUGINS_ALLOW_HTTP');
+        }
+    }
+
+    /**
+     * phlix-server-plugins-001: a trusted local stub must not act as a free
+     * pass for wherever its hop points — the per-hop re-check convicts the
+     * private target (mutation tooth: drop the hop assertFetchable and this
+     * reds with a connection-prose failure instead of the typed refusal).
+     */
+    public function test_install_refuses_stub_hop_targeting_non_public_host(): void
+    {
+        $stub = $this->work . '/hop.json';
+        file_put_contents($stub, json_encode(['source' => 'https://evil.test/plugin.zip'], JSON_THROW_ON_ERROR));
+
+        SsrfGuard::setResolver(static fn (): array => ['169.254.169.254']);
+        try {
+            $this->expectException(PluginInstallException::class);
+            $this->expectExceptionMessage('Refusing to fetch plugin source https://evil.test/plugin.zip');
+
+            $this->installer()->install('file://' . $stub);
+        } finally {
+            SsrfGuard::reset();
+        }
+    }
+
+    /**
+     * phlix-server-plugins-003: with roots configured, a local source inside a
+     * root keeps working (dev/operator posture survives the law).
+     */
+    public function test_install_local_source_inside_configured_roots_succeeds(): void
+    {
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+
+        HttpInstaller::setLocalSourcesRoots([$this->work]);
+        try {
+            [$manifest, $destination] = $this->installer()->install('file://' . $zipPath);
+
+            $this->assertSame('phlix-plugin-fromdir', $manifest->name);
+            $this->assertFileExists($destination . '/plugin.json');
+        } finally {
+            HttpInstaller::setLocalSourcesRoots(null);
+        }
+    }
+
+    /**
+     * phlix-server-plugins-003: with roots configured, a local source outside
+     * every root is refused before a byte is read.
+     */
+    public function test_install_local_source_outside_configured_roots_refused(): void
+    {
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+        $allowed = $this->work . '/allowed';
+        mkdir($allowed, 0700, true);
+
+        HttpInstaller::setLocalSourcesRoots([$allowed]);
+        try {
+            $this->expectException(PluginInstallException::class);
+            $this->expectExceptionMessage('path is outside the configured local plugin source roots');
+
+            $this->installer()->install('file://' . $zipPath);
+        } finally {
+            HttpInstaller::setLocalSourcesRoots(null);
+        }
+    }
+
+    /**
+     * phlix-server-plugins-003/036: a catalog-sourced install NEVER accepts a
+     * local file source, whatever the roots posture — catalog content must not
+     * be able to steer the server's own filesystem.
+     */
+    public function test_install_catalog_sourced_file_source_refused(): void
+    {
+        $zipPath = $this->makeZipFromDir($this->validPluginSource());
+
+        $this->expectException(PluginInstallException::class);
+        $this->expectExceptionMessage('local file sources are never allowed');
+
+        $this->installer()->install('file://' . $zipPath, null, null, true);
     }
 }

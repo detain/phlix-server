@@ -41,4 +41,21 @@ return [
     // installed plugin that a configured catalog reports a newer version for.
     // Operator-toggleable in the admin Plugins section.
     'auto_update' => false,
+
+    /**
+     * Allowlist of filesystem roots permitted to host LOCAL plugin sources
+     * (`file://` URLs or bare paths) — phlix-server-plugins-003/036.
+     *
+     *  - `[]` (this default) leaves the law INACTIVE: local sources keep the
+     *    legacy operator-local/dev posture. A non-empty list CONFINES them —
+     *    the source path must resolve inside one of these roots (realpath
+     *    containment), or the install is refused.
+     *  - The `PHLIX_PLUGINS_LOCAL_SOURCES` env var (comma- or
+     *    path-separator-separated list) takes precedence over this key at
+     *    runtime; {@see \Phlix\Plugins\Installer\HttpInstaller::localSourcesRoots()}
+     *    is the single resolution point.
+     *  - Catalog-sourced installs (auto-update / "update from catalog") never
+     *    accept a local source, regardless of what is configured here.
+     */
+    'local_sources_roots' => [],
 ];

@@ -3808,10 +3808,12 @@ class ItemRepository
             }
         }
 
-        // Match status. `metadata_refreshed_at` (migration 031) is stamped when
-        // LibraryMetadataMatcher last enriched the item; NULL means it has never
-        // been matched. Lets the UI surface "unmatched" items that still need a
-        // metadata pass (or "matched" ones to review).
+        // Match status. `metadata_refreshed_at` (migration 031) is the single
+        // freshness ledger: stamped on the item's last metadata enrichment —
+        // either a LibraryMetadataMatcher persist or a MetadataManager provider
+        // refresh; NULL means it has never been matched/enriched. Lets the UI
+        // surface "unmatched" items that still need a metadata pass (or
+        // "matched" ones to review).
         if ($match === 'matched') {
             $wheres[] = 'metadata_refreshed_at IS NOT NULL';
         } elseif ($match === 'unmatched') {

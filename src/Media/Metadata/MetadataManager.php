@@ -27,7 +27,11 @@ use Phlix\Media\Metadata\RatingType;
  * It supports cascading provider fallback when one provider fails to return results.
  * Per-provider refreshes are skipped while "recent" — the LIVE effective
  * `metadata.cache_ttl_hours` window (shipped default 24h, via
- * {@see MetadataCachePolicy}) on `metadata_refreshed_at`.
+ * {@see MetadataCachePolicy}) measured on the item's `metadata_refreshed_at`
+ * DB COLUMN, the single freshness ledger shared with
+ * {@see LibraryMetadataMatcher}: both writers stamp the column, so an
+ * enrichment from either side suppresses redundant provider HTTP on the
+ * other. The `metadata_json` key of the same name is payload-only.
  *
  * **Memory safety:** The library-refresh methods page through items in fixed-size
  * batches so a huge library (10K+ items) never loads every row into memory at once.
@@ -458,7 +462,7 @@ class MetadataManager
         $metadata = $this->parseMetadataJson(MetadataValue::asNullableString($item['metadata_json'] ?? null));
 
         // Check if we already have recent metadata from this provider
-        if (!$force && $this->hasRecentMetadata($metadata, $providerName)) {
+        if (!$force && $this->hasRecentMetadata($metadata, $item, $providerName)) {
             $this->logger->debug('Skipping - recent metadata exists', [
                 'item_id' => $itemId,
                 'provider' => $providerName,
@@ -523,6 +527,14 @@ class MetadataManager
         $existingDetails = MetadataValue::asAssoc($metadata['details'] ?? null);
         $existingImages = MetadataValue::asAssoc($metadata['images'] ?? null);
 
+        // Update item with metadata. The `metadata_refreshed_at` DB column is
+        // THE single freshness ledger: both this path and LibraryMetadataMatcher's
+        // persist step stamp it, and freshness reads (here, and the matcher's
+        // skip predicates) consult it. The `metadata_json` key of the same name
+        // mirrors the stamp as payload for blob readers — it is never a
+        // freshness source.
+        $refreshedAt = date('Y-m-d H:i:s');
+
         $this->itemRepository->update($itemId, [
             'name' => MetadataValue::asString(
                 $details['name'] ?? ($item['name'] ?? null)
@@ -535,9 +547,10 @@ class MetadataManager
                 'images' => array_merge($existingImages, [
                     $providerName => $images,
                 ]),
-                'metadata_refreshed_at' => date('c'),
+                'metadata_refreshed_at' => $refreshedAt,
                 'metadata_provider' => $providerName,
             ])),
+            'metadata_refreshed_at' => $refreshedAt,
         ]);
 
         $this->logger->info('Metadata refreshed', [
@@ -619,13 +632,20 @@ class MetadataManager
      *
      * "Recently" is the LIVE effective `metadata.cache_ttl_hours` window owned
      * by {@see MetadataCachePolicy} (shipped default 24h — the exact constant
-     * this method hardcoded before the setting existed).
+     * this method hardcoded before the setting existed). The freshness stamp is
+     * read from the item row's `metadata_refreshed_at` DB COLUMN — the single
+     * ledger also stamped by {@see LibraryMetadataMatcher} — never from the
+     * `metadata_json` payload key (payload-only since the ledger was unified).
+     * The provider's own details must still be present in the payload: a fresh
+     * column set by a different writer only suppresses this provider's re-fetch
+     * once there is something from THIS provider to reuse.
      *
-     * @param array<string, mixed> $metadata The current metadata array
+     * @param array<string, mixed> $metadata The current metadata payload array
+     * @param array<string, mixed> $item The item row (carries the ledger column)
      * @param string $providerName The provider name to check
      * @return bool True if recent metadata exists from this provider
      */
-    private function hasRecentMetadata(array $metadata, string $providerName): bool
+    private function hasRecentMetadata(array $metadata, array $item, string $providerName): bool
     {
         // Check if we have details from this provider
         $details = MetadataValue::asAssoc($metadata['details'] ?? null);
@@ -633,9 +653,9 @@ class MetadataManager
             return false;
         }
 
-        // Check refresh timestamp (within the effective cache TTL)
+        // Check the ledger column (within the effective cache TTL)
         return $this->cachePolicy->isFresh(
-            MetadataValue::asNullableString($metadata['metadata_refreshed_at'] ?? null),
+            MetadataValue::asNullableString($item['metadata_refreshed_at'] ?? null),
             time(),
         );
     }

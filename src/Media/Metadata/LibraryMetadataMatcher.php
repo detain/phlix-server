@@ -35,7 +35,11 @@ use Phlix\Media\Metadata\SceneFilenameNormalizer;
  * to resolve fresh details from the item's stored name + year + any known
  * external ids. When the resolver returns a match, the result is MERGED into the
  * item's existing `metadata_json` (preserving unrelated keys) and persisted via
- * {@see ItemRepository::update()}, stamping `metadata_refreshed_at = NOW()`.
+ * {@see ItemRepository::update()}, stamping the shared `metadata_refreshed_at`
+ * DB COLUMN with `date('Y-m-d H:i:s')` — the same ledger, format and clock
+ * {@see MetadataManager} stamps on a provider refresh (there is no
+ * `NOW()`-style SQL stamp; freshness readers parse this column, and the
+ * `metadata_json` key of the same name is payload-only).
  *
  * This service is the unit the async {@see \Phlix\Media\Library\LibraryScanWorker}
  * runs for `metadata`-type jobs — reusing the existing `library_scan_jobs`

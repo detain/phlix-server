@@ -154,7 +154,13 @@ final class MetadataCachePolicy
     }
 
     /**
-     * Is a stored `metadata_refreshed_at` value still fresh at `$now`?
+     * Is the item's `metadata_refreshed_at` ledger value still fresh at `$now`?
+     *
+     * The value passed in is the `metadata_refreshed_at` DB COLUMN — the single
+     * freshness ledger both {@see MetadataManager} (provider refresh) and
+     * {@see LibraryMetadataMatcher} (persist step) stamp as
+     * `date('Y-m-d H:i:s')`; legacy `metadata_json` values written in
+     * ISO-8601 (`date('c')`) before the ledger was unified still parse here.
      *
      * The single comparison this policy owns. Absent/unparseable timestamps
      * are NOT fresh (a refresh is attempted), exactly as
@@ -170,7 +176,7 @@ final class MetadataCachePolicy
      * here: `metadata_refreshed_at` is a wall-clock timestamp, so the
      * monotonic-clock rule for measured intervals does not apply.
      *
-     * @param string|null $refreshedAtRaw The stored timestamp string, if any.
+     * @param string|null $refreshedAtRaw The ledger column value, if stamped.
      * @param int         $now            Current unix time, injected by caller.
      *
      * @return bool True when the stored refresh is younger than the TTL.

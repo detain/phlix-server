@@ -3,8 +3,10 @@
 namespace Phlix\Tests\Unit\Media\Transcoding\Hwaccel;
 
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Phlix\Media\Transcoding\Hwaccel\HwaccelCapability;
 use Phlix\Media\Transcoding\Hwaccel\HwaccelProbe;
+use Phlix\Media\Transcoding\Hwaccel\VendorProbeInterface;
 use Phlix\Media\Transcoding\Hwaccel\VendorProbe\NvencProbe;
 use Phlix\Media\Transcoding\Hwaccel\VendorProbe\VaapiProbe;
 use Phlix\Media\Transcoding\Hwaccel\VendorProbe\SoftwareProbe;
@@ -121,5 +123,158 @@ class HwaccelProbeTest extends TestCase
         $result2 = $probe->probe();
 
         $this->assertSame($result1, $result2);
+    }
+
+    /** @var list<string> Temp clips created by acceptance tests, removed in tearDown. */
+    private array $clips = [];
+
+    protected function tearDown(): void
+    {
+        foreach ($this->clips as $clip) {
+            if (is_string($clip) && file_exists($clip)) {
+                unlink($clip);
+            }
+        }
+        $this->clips = [];
+
+        putenv(HwaccelProbe::ACCEPTANCE_ENV);
+        putenv(HwaccelProbe::ACCEPTANCE_CLIP_ENV);
+    }
+
+    /**
+     * A real (empty) file on disk so the gate's `file_exists` check passes;
+     * the fake probe never reads it.
+     */
+    private function make_clip(): string
+    {
+        $clip = tempnam(sys_get_temp_dir(), 'hwaccel_test_clip_');
+        $this->assertIsString($clip);
+        $this->clips[] = $clip;
+
+        return $clip;
+    }
+
+    /**
+     * A controllable fake vendor probe: advertises a capability and reports
+     * whatever the acceptance outcome under test demands, counting invocations
+     * so the gate's wiring (never called when off, once when on) is pinned.
+     *
+     * S128/S306 law: a named class, not an anonymous double surfaced through
+     * an `object{...}` PHPStan intersection — psalm rejects shapes in return
+     * position, and the concrete native type carries ->acceptance_calls for
+     * both analyzers.
+     */
+    private function fake_probe(bool $acceptance_passes): HwaccelFakeVendorProbe
+    {
+        return new HwaccelFakeVendorProbe($acceptance_passes);
+    }
+
+    public function test_acceptance_is_off_by_default_never_encoding(): void
+    {
+        putenv(HwaccelProbe::ACCEPTANCE_ENV);
+        $fake = $this->fake_probe(false);
+
+        $capabilities = (new HwaccelProbe('/usr/bin/ffmpeg', null, ['fake' => $fake]))->probe();
+
+        // The CI-safety law: with no opt-in env an advertised capability is
+        // recorded WITHOUT any acceptance encode (a GPU-less box must not
+        // shell out to ffmpeg on every probe path).
+        $this->assertArrayHasKey('fake', $capabilities);
+        $this->assertSame(0, $fake->acceptance_calls);
+    }
+
+    public function test_acceptance_failure_downgrades_advertised_capability(): void
+    {
+        $clip = $this->make_clip();
+        putenv(HwaccelProbe::ACCEPTANCE_ENV . '=1');
+        putenv(HwaccelProbe::ACCEPTANCE_CLIP_ENV . '=' . $clip);
+
+        $fake = $this->fake_probe(false);
+
+        $capabilities = (new HwaccelProbe('/usr/bin/ffmpeg', null, ['fake' => $fake]))->probe();
+
+        // The core fix: a vendor that advertises but fails the real encode is
+        // NOT recorded, so selection falls through to software.
+        $this->assertSame([], $capabilities);
+        $this->assertSame(1, $fake->acceptance_calls);
+    }
+
+    public function test_acceptance_success_records_capability(): void
+    {
+        $clip = $this->make_clip();
+        putenv(HwaccelProbe::ACCEPTANCE_ENV . '=1');
+        putenv(HwaccelProbe::ACCEPTANCE_CLIP_ENV . '=' . $clip);
+
+        $fake = $this->fake_probe(true);
+
+        $capabilities = (new HwaccelProbe('/usr/bin/ffmpeg', null, ['fake' => $fake]))->probe();
+
+        $this->assertArrayHasKey('fake', $capabilities);
+        $this->assertSame(1, $fake->acceptance_calls);
+    }
+
+    public function test_acceptance_disabled_when_configured_clip_missing(): void
+    {
+        putenv(HwaccelProbe::ACCEPTANCE_ENV . '=1');
+        putenv(HwaccelProbe::ACCEPTANCE_CLIP_ENV . '=' . sys_get_temp_dir() . '/no_such_hwaccel_clip.mp4');
+
+        $fake = $this->fake_probe(false);
+
+        $capabilities = (new HwaccelProbe('/usr/bin/ffmpeg', null, ['fake' => $fake]))->probe();
+
+        // A missing clip disables the gate (advertise-only fallback) rather
+        // than downgrading every vendor for the operator's typo.
+        $this->assertArrayHasKey('fake', $capabilities);
+        $this->assertSame(0, $fake->acceptance_calls);
+    }
+}
+
+/**
+ * Recording {@see VendorProbeInterface} double for the acceptance-gate tests:
+ * always advertises a 'fake' capability, reports the fixed acceptance outcome
+ * it was built with, and counts runAcceptanceTest() calls
+ * (built by {@see HwaccelProbeTest::fake_probe()}).
+ */
+final class HwaccelFakeVendorProbe implements VendorProbeInterface
+{
+    public int $acceptance_calls = 0;
+
+    public function __construct(private bool $acceptance_passes)
+    {
+    }
+
+    public function getVendorName(): string
+    {
+        return 'fake';
+    }
+
+    public function isAvailable(): bool
+    {
+        return true;
+    }
+
+    public function probe(string $ffmpeg_path, ?LoggerInterface $logger = null): HwaccelCapability
+    {
+        return new HwaccelCapability(
+            vendor: 'fake',
+            encoder: 'fake_encoder',
+            decoder: 'fake_decoder',
+            supports_hdr_tone_mapping: false,
+            supported_codecs: ['h264'],
+            supported_profiles: ['main'],
+            max_resolution_w: 1920,
+            max_resolution_h: 1080,
+            max_bitrate: 10000000,
+        );
+    }
+
+    public function runAcceptanceTest(
+        string $ffmpeg_path,
+        string $test_clip_path,
+        ?LoggerInterface $logger = null
+    ): bool {
+        $this->acceptance_calls++;
+
+        return $this->acceptance_passes;
     }
 }

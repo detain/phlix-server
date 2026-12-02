@@ -35,6 +35,16 @@ class VaapiProbe implements VendorProbeInterface
     /** The codec whose encoder names the capability's default line. */
     private const PRIMARY_CODEC = 'h264';
 
+    /**
+     * Stdout marker the bounded acceptance command echoes iff ffmpeg exits 0.
+     *
+     * {@see ShellTimeout::exec()} reports stdout only (the exit code is lost
+     * behind `timeout`), so success self-attests through this sentinel: the
+     * `&&` chain short-circuits on a failed or time-killed encode and the
+     * marker never prints.
+     */
+    private const ACCEPTANCE_SENTINEL = 'vaapi_acceptance_ok';
+
     public function getVendorName(): string
     {
         return self::VENDOR_NAME;
@@ -109,7 +119,7 @@ class VaapiProbe implements VendorProbeInterface
         try {
             $cmd = sprintf(
                 '%s -y -vaapi_device /dev/dri/renderD128 -i %s -vf "format=nv12,hwupload"'
-                . ' -c:v hevc_vaapi -t 1 -frames 1 %s 2>&1',
+                . ' -c:v hevc_vaapi -t 1 -frames 1 %s 2>/dev/null',
                 escapeshellarg($ffmpeg_path),
                 escapeshellarg($test_clip_path),
                 escapeshellarg($output_file)
@@ -117,8 +127,15 @@ class VaapiProbe implements VendorProbeInterface
 
             $logger?->debug('Running VAAPI acceptance test', ['command' => $cmd]);
 
-            exec($cmd, $output, $exit_code);
-            $success = $exit_code === 0 && file_exists($output_file);
+            // Bounded exactly like the sibling getEncoders() below: a hung GPU
+            // acceptance run cannot pin a worker forever, because `timeout`
+            // terms (then SIGKILLs) it. The encode's own exit status is lost
+            // behind ShellTimeout's stdout-only interface, so success reads
+            // the sentinel (echoed only on exit 0) plus the produced file.
+            $output = ShellTimeout::ffmpegProbe($cmd . ' && echo ' . self::ACCEPTANCE_SENTINEL);
+            $success = is_string($output)
+                && trim($output) === self::ACCEPTANCE_SENTINEL
+                && file_exists($output_file);
 
             if (file_exists($output_file)) {
                 unlink($output_file);

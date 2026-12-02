@@ -28,6 +28,12 @@ use Throwable;
  * codecs as a table. The backing {@see HwaccelProbe} is resolved lazily
  * through the injected factory so constructing this command never builds the
  * DI container.
+ *
+ * The probe is advertise-only by default; setting the opt-in
+ * `PHLIX_HWACCEL_ACCEPTANCE` knob (with `PHLIX_HWACCEL_TEST_CLIP` naming a
+ * readable clip) additionally runs each advertised vendor's bounded
+ * acceptance encode here, so the table reports proven capability — vendors
+ * that advertise but fail the test are absent, exactly as at runtime.
  */
 #[AsCommand(name: 'hwaccel:probe', description: 'Probe for available hardware-acceleration encoders')]
 final class HwaccelProbeCommand extends Command

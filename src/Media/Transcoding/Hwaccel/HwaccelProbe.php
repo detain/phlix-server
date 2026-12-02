@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Transcoding\Hwaccel;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Media\Transcoding\Hwaccel\VendorProbe\AmfProbe;
 use Phlix\Media\Transcoding\Hwaccel\VendorProbe\NvencProbe;
 use Phlix\Media\Transcoding\Hwaccel\VendorProbe\QsvProbe;
@@ -32,6 +33,21 @@ use Psr\Log\NullLogger;
  */
 class HwaccelProbe
 {
+    /**
+     * Opt-in knob that exercises every advertised capability with a real
+     * acceptance encode (see {@see acceptanceClip()}).
+     */
+    public const ACCEPTANCE_ENV = 'PHLIX_HWACCEL_ACCEPTANCE';
+
+    /**
+     * Test clip used by the opt-in acceptance runs; defaults to the path
+     * config/hwaccel_base.php documents as `test_clip_path`.
+     */
+    public const ACCEPTANCE_CLIP_ENV = 'PHLIX_HWACCEL_TEST_CLIP';
+
+    /** Default acceptance clip (kept in lockstep with config/hwaccel_base.php). */
+    private const DEFAULT_TEST_CLIP = '/tmp/hwaccel_probe_test.mp4';
+
     /** @var array<string, VendorProbeInterface> */
     private array $vendor_probes;
 
@@ -47,13 +63,20 @@ class HwaccelProbe
      *
      * @param string $ffmpeg_path Path to the FFmpeg binary
      * @param LoggerInterface|null $logger Optional PSR logger for debug output
+     * @param array<string, VendorProbeInterface>|null $vendor_probes
+     *        Optional replacement for the seven built-in vendor probes (test
+     *        seam: fakes prove the acceptance downgrade without a GPU). Every
+     *        production caller leaves it null and gets the real suite.
      */
-    public function __construct(string $ffmpeg_path, ?LoggerInterface $logger = null)
-    {
+    public function __construct(
+        string $ffmpeg_path,
+        ?LoggerInterface $logger = null,
+        ?array $vendor_probes = null
+    ) {
         $this->ffmpeg_path = $ffmpeg_path;
         $this->logger = $logger ?? new NullLogger();
 
-        $this->vendor_probes = [
+        $this->vendor_probes = $vendor_probes ?? [
             'nvenc' => new NvencProbe(),
             'vaapi' => new VaapiProbe(),
             'qsv' => new QsvProbe(),
@@ -78,6 +101,7 @@ class HwaccelProbe
         }
 
         $capabilities = [];
+        $acceptance_clip = $this->acceptanceClip();
 
         foreach ($this->vendor_probes as $vendor => $probe) {
             $this->logger->debug('Probing vendor', ['vendor' => $vendor]);
@@ -86,6 +110,20 @@ class HwaccelProbe
                 $capability = $probe->probe($this->ffmpeg_path, $this->logger);
 
                 if ($capability !== null) {
+                    if (
+                        $acceptance_clip !== null
+                        && !$probe->runAcceptanceTest($this->ffmpeg_path, $acceptance_clip, $this->logger)
+                    ) {
+                        // Advertised but not proven: the vendor is recorded
+                        // NOT available, so selection falls to software via
+                        // the registry's fallback rules (opt-in acceptance,
+                        // finding phlix-server-stream-009).
+                        $this->logger->warning('Vendor acceptance test failed; capability downgraded', [
+                            'vendor' => $vendor,
+                        ]);
+                        continue;
+                    }
+
                     $capabilities[$vendor] = $capability;
                     $this->logger->info('Vendor available', [
                         'vendor' => $vendor,
@@ -182,6 +220,38 @@ class HwaccelProbe
     public function getVendorProbe(string $vendor): ?VendorProbeInterface
     {
         return $this->vendor_probes[$vendor] ?? null;
+    }
+
+    /**
+     * Resolve the opt-in acceptance clip from the environment.
+     *
+     * Default OFF: CI hosts without a GPU (or with a flaky one) must never
+     * stall or fail on a real encode, so the plain advertise-only probe path
+     * stays the production default. An operator turns it on per host with
+     * `PHLIX_HWACCEL_ACCEPTANCE=1`, optionally pointing
+     * `PHLIX_HWACCEL_TEST_CLIP` at a clip (default: the path the bundled
+     * hwaccel config already documents). A configured-but-missing clip
+     * disables the gate rather than failing the whole probe.
+     *
+     * @return string|null Usable clip path, or null when acceptance is off.
+     */
+    private function acceptanceClip(): ?string
+    {
+        if (!EnvConfig::bool(self::ACCEPTANCE_ENV, false)) {
+            return null;
+        }
+
+        $clip = EnvConfig::text(self::ACCEPTANCE_CLIP_ENV, self::DEFAULT_TEST_CLIP);
+
+        if ($clip === '' || !file_exists($clip)) {
+            $this->logger->warning('Hwaccel acceptance enabled but test clip missing', [
+                'clip' => $clip,
+            ]);
+
+            return null;
+        }
+
+        return $clip;
     }
 
     /**

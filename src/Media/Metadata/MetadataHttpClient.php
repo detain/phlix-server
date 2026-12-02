@@ -157,6 +157,20 @@ class MetadataHttpClient
     private ?Client $asyncClient = null;
 
     /**
+     * Diagnostics from the most recent failed transport call, or null.
+     *
+     * Written by {@see requestCurl()} / {@see requestAsync()} on every null
+     * (no-response) exit — and cleared at the top of each call so a stale
+     * reason can never ride into the next request — and read by the single
+     * null branch in {@see getResult()}, which runs synchronously right after
+     * the transport call returns, so the value read there is always that
+     * call's own.
+     *
+     * @var array{errno: int|null, error: string|null}|null
+     */
+    private ?array $lastTransportDiagnostic = null;
+
+    /**
      * Constructor for MetadataHttpClient.
      *
      * @param string $baseUrl Base URL for the API (e.g., 'https://api.themoviedb.org/3')
@@ -355,7 +369,10 @@ class MetadataHttpClient
 
             if ($response === null) {
                 return $this->finishFailure(
-                    MetadataHttpResult::failure(MetadataFailureKind::Transport),
+                    MetadataHttpResult::fromTransportError(
+                        $this->lastTransportDiagnostic['errno'] ?? null,
+                        $this->lastTransportDiagnostic['error'] ?? null,
+                    ),
                     $endpoint,
                     $url
                 );
@@ -421,8 +438,9 @@ class MetadataHttpClient
                 );
             }
 
-            // Metadata APIs return JSON objects (string-keyed). Normalize numeric
-            // keys to strings so the documented array<string, mixed> contract holds.
+            // Top-level key normalization only — see normalizeKeys() for the
+            // honest contract: nested arrays keep their decoded (possibly
+            // int) keys, and canonical numeric keys stay int at every level.
             $normalized = self::normalizeKeys($data);
 
             $result = MetadataHttpResult::classify($statusCode, $normalized);
@@ -492,11 +510,32 @@ class MetadataHttpClient
     }
 
     /**
-     * Normalize decoded JSON keys to strings.
+     * Assign the top-level JSON object's keys through a string cast.
+     *
+     * The contract is deliberately SHALLOW and is stated honestly here rather
+     * than asserted as more than it is:
+     *
+     * - Only the top level is walked. Nested arrays keep whatever keys
+     *   `json_decode()` gave them; consumers (the MetadataValue accessors)
+     *   tolerate integer keys at depth and must keep doing so.
+     * - Even at the top level the cast cannot FORCE a string key: PHP
+     *   re-coerces canonical decimal-integer keys (the string '7' lands as
+     *   int 7 on assignment). Provider payloads are JSON objects whose
+     *   top-level keys are non-numeric in practice, so the cast is a
+     *   static-analysis affordance for the array<string, mixed> shape, not
+     *   a runtime transformation of numeric keys.
+     *
+     * Recursing was considered and rejected: it would walk every decoded byte
+     * of payloads that run to hundreds of KB per request while producing no
+     * observable key change (same coercion floor at depth), so the honest
+     * resolution is this docblock scoping the contract to what it really
+     * guarantees.
      *
      * @param array<array-key, mixed> $data Decoded JSON array.
      *
-     * @return array<string, mixed> Same values under string keys.
+     * @return array<string, mixed> Same values under top-level string-cast keys
+     *                              (canonical numeric keys remain int — PHP's
+     *                              key-coercion floor, documented above).
      */
     private static function normalizeKeys(array $data): array
     {
@@ -654,6 +693,8 @@ class MetadataHttpClient
      */
     private function requestAsync(string $url, array $headers): ?ResponseInterface
     {
+        $this->lastTransportDiagnostic = null;
+
         $client = $this->getAsyncClient();
 
         $options = [
@@ -687,11 +728,32 @@ class MetadataHttpClient
         // Yield to event loop via Channel pop with timeout
         $channel->pop((float) $this->timeout);
 
-        if ($state['error'] !== null) {
+        $error = $state['error'];
+
+        if ($error !== null) {
+            // Keep the async path's failure reason as informative as the cURL
+            // path's — the error callback contract already receives a
+            // Throwable; until now it was dropped on the floor.
+            $this->lastTransportDiagnostic = [
+                'errno' => is_int($error->getCode()) ? $error->getCode() : null,
+                'error' => self::redactUrl($error->getMessage()),
+            ];
             return null;
         }
 
-        return $state['response'];
+        $response = $state['response'];
+
+        if ($response instanceof ResponseInterface) {
+            return $response;
+        }
+
+        // Neither callback ran before the pop timed out (or the pop returned
+        // false outside a coroutine — see the SV-0.4 guard at the call site).
+        $this->lastTransportDiagnostic = [
+            'errno' => null,
+            'error' => sprintf('no async response within %ds', $this->timeout),
+        ];
+        return null;
     }
 
     /**
@@ -708,12 +770,16 @@ class MetadataHttpClient
      */
     protected function requestCurl(string $url, array $headers): ?ResponseInterface
     {
+        $this->lastTransportDiagnostic = null;
+
         if ($url === '') {
+            $this->lastTransportDiagnostic = ['errno' => null, 'error' => 'empty request URL'];
             return null;
         }
 
         $ch = curl_init();
         if ($ch === false) {
+            $this->lastTransportDiagnostic = ['errno' => null, 'error' => 'curl_init() failed'];
             return null;
         }
 
@@ -731,6 +797,14 @@ class MetadataHttpClient
         $statusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
         if (!is_string($body)) {
+            // The failed transfer's reason (NXDOMAIN vs TLS rejection vs
+            // timeout vs refused connect are all operationally different)
+            // must survive into the result — a bare null discarded them and
+            // made every transport failure log identically.
+            $this->lastTransportDiagnostic = [
+                'errno' => curl_errno($ch),
+                'error' => self::redactUrl(curl_error($ch)),
+            ];
             return null;
         }
 

@@ -5,19 +5,32 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Media\Metadata;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Metadata\MetadataFailureKind;
+use Phlix\Media\Metadata\MetadataHttpClient;
 use Phlix\Media\Metadata\MetadataHttpResult;
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionMethod;
 
 /**
- * Covers the classification that separates "no results" from "bad API key".
+ * Covers the classification that separates "no results" from "bad API key",
+ * the transport diagnostics that say WHY a request never completed, and the
+ * honest (shallow) contract of the client's key normalization.
  *
  * The regression these guard: an HTTP 401 carrying TMDB `status_code` 7 used to
  * be handed back to providers as an ordinary response body, so it was logged as
  * a routine DEBUG "search miss" alongside genuine zero-result searches.
+ * Transport nulls likewise used to discard their curl reason, making a DNS
+ * failure indistinguishable from a timeout in every log line.
  */
 class MetadataHttpResultTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        // The end-to-end transport test drives the real client, which logs
+        // through LoggerFactory — same init the status suite uses.
+        LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
+    }
     public function testTwoHundredWithZeroResultsIsSuccess(): void
     {
         $result = MetadataHttpResult::classify(200, ['page' => 1, 'results' => [], 'total_results' => 0]);
@@ -206,5 +219,101 @@ class MetadataHttpResultTest extends TestCase
         // Benign outcomes stay at DEBUG so a library scan cannot flood the log.
         $this->assertSame('debug', MetadataFailureKind::None->logLevel());
         $this->assertSame('debug', MetadataFailureKind::NotFound->logLevel());
+    }
+
+    public function testFromTransportErrorCarriesCurlDiagnostics(): void
+    {
+        $result = MetadataHttpResult::fromTransportError(6, 'Could not resolve host: api.themoviedb.org');
+
+        $this->assertSame(MetadataFailureKind::Transport, $result->kind);
+        $this->assertTrue($result->isFailure());
+        $this->assertTrue($result->countsAgainstHealth());
+        $this->assertNull($result->httpStatus);
+        $this->assertNull($result->body());
+        $this->assertNull($result->providerStatusCode);
+        $this->assertNull($result->providerMessage);
+        // The whole point of the fix: DNS vs timeout vs refused-connect are
+        // distinguishable on the result instead of all logging identical.
+        $this->assertSame(6, $result->curlErrno);
+        $this->assertSame('Could not resolve host: api.themoviedb.org', $result->curlError);
+    }
+
+    public function testFromTransportErrorLogContextCarriesErrnoAndReason(): void
+    {
+        $context = MetadataHttpResult::fromTransportError(28, 'Operation timed out')->logContext();
+
+        $this->assertSame('transport', $context['outcome']);
+        $this->assertSame(28, $context['curl_errno']);
+        $this->assertSame('Operation timed out', $context['curl_error']);
+    }
+
+    public function testFromTransportErrorWithoutDiagnosticsMatchesBareTransport(): void
+    {
+        // Call sites that know nothing about a diagnostic (and the compact
+        // bare-transport pin above) must keep the exact same log shape.
+        $this->assertSame(
+            MetadataHttpResult::failure(MetadataFailureKind::Transport)->logContext(),
+            MetadataHttpResult::fromTransportError()->logContext(),
+        );
+    }
+
+    public function testCurlErrorMessageIsTruncated(): void
+    {
+        $result = MetadataHttpResult::fromTransportError(7, str_repeat('x', 500));
+
+        $this->assertSame(200, mb_strlen((string) $result->curlError));
+    }
+
+    /**
+     * Pins the honest normalizeKeys() contract (finding 038 resolution):
+     * top-level string-cast with PHP's canonical-integer key-coercion floor,
+     * nested arrays deliberately NOT walked — exactly what the re-scoped
+     * docblock states.
+     */
+    public function testNormalizeKeysContractIsHonestlyTopLevelOnly(): void
+    {
+        $normalize = new ReflectionMethod(MetadataHttpClient::class, 'normalizeKeys');
+
+        $out = $normalize->invoke(null, [
+            'page' => 1,
+            '7' => 'top-level numeric key',
+            'results' => ['0' => ['id' => 1]],
+        ]);
+
+        // Top level: string keys survive; the canonical numeric key lands as
+        // int regardless of the (string) cast — the coercion floor the
+        // docblock now states instead of hiding.
+        $this->assertSame(['page', 7, 'results'], array_keys($out));
+
+        // Depth: untouched. The nested list keeps its decoded int key;
+        // consumers (the MetadataValue accessors) tolerate that today.
+        $this->assertSame([0], array_keys($out['results']));
+        $this->assertSame(['id'], array_keys($out['results'][0]));
+    }
+
+    public function testTransportFailureCarriesTheRealCurlReasonEndToEnd(): void
+    {
+        // Nothing can listen on port 1 without privileges, so a loopback
+        // connect is refused synchronously: no DNS, no external network, no
+        // event loop. Exercises the whole capture path — requestCurl's null
+        // exit, fromTransportError, and the log context finishFailure feeds
+        // the warning line with.
+        $client = new MetadataHttpClient('http://127.0.0.1:1', 'k', 2);
+
+        $result = $client->getResult('/search/movie', ['query' => 'transport']);
+
+        $this->assertSame(MetadataFailureKind::Transport, $result->kind);
+
+        $context = $result->logContext();
+        $this->assertSame(7, $context['curl_errno'] ?? null, 'the refused connect must survive as its errno');
+        $this->assertIsString($context['curl_error'] ?? null);
+        $this->assertNotSame('', (string) ($context['curl_error'] ?? ''));
+        $this->assertStringNotContainsString(
+            'api_key=',
+            (string) ($context['curl_error'] ?? ''),
+            'transport diagnostics must not smuggle the credential'
+        );
+
+        $this->assertSame(1, $client->health()->snapshot()['127.0.0.1']['failures']);
     }
 }

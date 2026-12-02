@@ -22,7 +22,9 @@ namespace Phlix\Media\Metadata;
  * came to be logged as a routine "search miss" for days.
  *
  * Instances are immutable; construct via {@see self::success()} or
- * {@see self::failure()}, or let {@see self::classify()} work out the kind.
+ * {@see self::failure()}, let {@see self::classify()} work out the kind, or
+ * use {@see self::fromTransportError()} for a no-response failure that carries
+ * its cURL reason.
  *
  * @author Phlix Development Team
  * @version 1.0.0
@@ -53,6 +55,10 @@ final class MetadataHttpResult
      *                                                       failures (diagnostics only).
      * @param int|null                   $providerStatusCode Provider-level status code (e.g. TMDB `status_code`).
      * @param string|null                $providerMessage    Provider-supplied error message, when present.
+     * @param int|null                   $curlErrno          Transport failures only: curl_errno() of the
+     *                                                       failed handle, null when no handle got that far.
+     * @param string|null                $curlError          Transport failures only: curl_error() (or
+     *                                                       async-client error) reason, redacted and truncated.
      */
     private function __construct(
         public readonly MetadataFailureKind $kind,
@@ -60,6 +66,8 @@ final class MetadataHttpResult
         private readonly ?array $rawBody,
         public readonly ?int $providerStatusCode,
         public readonly ?string $providerMessage,
+        public readonly ?int $curlErrno = null,
+        public readonly ?string $curlError = null,
     ) {
     }
 
@@ -98,6 +106,37 @@ final class MetadataHttpResult
             $body,
             self::extractProviderStatusCode($body),
             self::extractProviderMessage($body),
+        );
+    }
+
+    /**
+     * Build a transport-failure result carrying the transport-level reason.
+     *
+     * A transport failure has no HTTP status and no provider body, so the only
+     * signal available is WHY the request never completed: the cURL error
+     * number and message (DNS failure, TLS rejection, timeout, refused
+     * connection). Before this existed every such failure landed as the same
+     * indistinguishable `Transport` null with a generic log line, which made
+     * NXDOMAIN and "TLS cert rejected" operationally identical. Both fields
+     * are optional: a null-diagnostic result keeps the exact bare-transport
+     * shape the pre-existing call sites produce.
+     *
+     * @param int|null    $curlErrno curl_errno() of the failed handle, or null when no handle got that far.
+     * @param string|null $curlError Transport error message (already URL-redacted by the caller),
+     *                               truncated so a verbose reason cannot bloat a log line.
+     *
+     * @return self Transport failure carrying the diagnostics.
+     */
+    public static function fromTransportError(?int $curlErrno = null, ?string $curlError = null): self
+    {
+        return new self(
+            MetadataFailureKind::Transport,
+            null,
+            null,
+            null,
+            null,
+            $curlErrno,
+            $curlError === null ? null : mb_substr($curlError, 0, 200),
         );
     }
 
@@ -248,6 +287,12 @@ final class MetadataHttpResult
         }
         if ($this->providerMessage !== null) {
             $context['provider_message'] = $this->providerMessage;
+        }
+        if ($this->curlErrno !== null) {
+            $context['curl_errno'] = $this->curlErrno;
+        }
+        if ($this->curlError !== null) {
+            $context['curl_error'] = $this->curlError;
         }
 
         return $context;

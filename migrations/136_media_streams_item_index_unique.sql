@@ -25,7 +25,8 @@
 -- schema step behind an INFORMATION_SCHEMA.STATISTICS guard with PREPARE/EXECUTE, replaying
 -- to no-op at any halfway point. ONE deliberate ordering deviation: 125 dropped its redundant
 -- non-unique index before adding the replacement, which is safe only because neither column
--- is FK-backed. Here `media_item_id` IS the FK column of `fk_media_streams_item`, and MySQL
+-- is FK-backed. Here `media_item_id` IS the FK column of the media_items foreign key (001
+-- declared it inline, so InnoDB auto-named it `media_streams_ibfk_1`), and MySQL
 -- refuses (error 1553) to drop the last index that supports a foreign key — so the ADD UNIQUE
 -- must land FIRST, its leftmost prefix becomes the FK's supporting index, and only then is
 -- `idx_media_item` retired as a strict left-prefix duplicate of

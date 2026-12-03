@@ -359,6 +359,49 @@ final class ItemRepositorySearchCountTest extends TestCase
         $this->assertSame(5, $repo->searchCount('dune'), 'half-open probe goes fulltext again');
     }
 
+    public function test_a_failed_half_open_probe_reopens_the_breaker_at_once(): void
+    {
+        $state = ['seen' => [], 'failFulltext' => true];
+        $repo = $this->breakerRepository($state);
+
+        for ($i = 0; $i < 5; $i++) {
+            $repo->searchCount('dune');
+        }
+
+        // Simulate cooldown expiry WITHOUT disarming: a past non-zero
+        // openUntilMs is the armed half-open state (setting 0 would mean
+        // "never opened" and route through the full streak instead).
+        $property = (new \ReflectionClass(ItemRepository::class))->getProperty('fulltextBreakerOpenUntilMs');
+        $property->setAccessible(true);
+        $property->setValue($repo, 1);
+
+        $state['seen'] = [];
+        $this->assertSame(4, $repo->searchCount('dune'), 'the one allowed probe still answers via LIKE');
+        /** @var list<string> $seen */
+        $seen = $state['seen'];
+        $attempted = false;
+        foreach ($seen as $sql) {
+            $attempted = $attempted || str_contains($sql, 'AGAINST');
+        }
+        $this->assertTrue($attempted, 'an expired breaker must issue exactly its probe');
+
+        // The probe FAILED — the outage is demonstrably ongoing. One strike is
+        // enough: the breaker re-arms immediately, it does not make five more
+        // paying requests rediscover the same dead index.
+        $this->assertGreaterThan(1, (int) $property->getValue($repo), 'probe failure re-armed the cooldown');
+        $state['seen'] = [];
+        $this->assertSame(4, $repo->searchCount('dune'));
+        /** @var list<string> $seen */
+        $seen = $state['seen'];
+        foreach ($seen as $sql) {
+            $this->assertStringNotContainsString(
+                'AGAINST',
+                $sql,
+                'the re-opened breaker suppresses fulltext again without waiting for a fresh streak'
+            );
+        }
+    }
+
     public function test_the_breaker_also_gates_the_page_search_fulltext_leg(): void
     {
         $state = ['seen' => [], 'failFulltext' => true];

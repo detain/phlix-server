@@ -193,13 +193,14 @@ class ItemRepository
     private const LIBRARY_CLEAR_BATCH_SIZE = 500;
 
     /**
-     * How many times {@see addExternalSubtitleStream()} re-derives
-     * `MAX(stream_index) + 1` after losing the race to a concurrent insert
-     * (finding library-025). Migration 136's `UNIQUE (media_item_id,
+     * TOTAL INSERT attempts {@see addExternalSubtitleStream()} makes before
+     * giving up (finding library-025): the first derive-and-insert plus two
+     * re-derivations of `MAX(stream_index) + 1` after losing the race to a
+     * concurrent insert. Migration 136's `UNIQUE (media_item_id,
      * stream_index)` is what makes the collision detectable; this bound keeps a
      * pathologically contended item from spinning forever.
      */
-    private const EXTERNAL_SUBTITLE_INDEX_RETRIES = 3;
+    private const EXTERNAL_SUBTITLE_INDEX_ATTEMPTS = 3;
 
     /**
      * The writable-column allowlist for {@see update()} (finding library-024).
@@ -667,6 +668,21 @@ class ItemRepository
         // Vendor re-wrap: errorInfo dropped, code is SQLSTATE 23000.
         return (string) $e->getCode() === MysqlError::SQLSTATE_INTEGRITY
             && str_contains($e->getMessage(), MysqlError::DUPLICATE_ENTRY_PHRASE);
+    }
+
+    /**
+     * Whether a Throwable is the connections' nested-BEGIN refusal — an outer
+     * transaction is already open on this connection and the scope we asked for
+     * is not ours to open. Both connection classes surface the vendor PDOException
+     * carrying this message (PhlixMySQLConnection delegates bare on the
+     * same-coroutine holder branch); message-matching is the only signal, as
+     * PDO throws it client-side with no SQLSTATE/driver code of its own.
+     * {@see syncGenreRows()} only meets it in the racy arm between its
+     * pre-probe and its BEGIN — the healthy join path never asks.
+     */
+    private static function isNestedTransactionError(Throwable $e): bool
+    {
+        return str_contains($e->getMessage(), 'already an active transaction');
     }
 
     /**
@@ -1957,10 +1973,22 @@ class ItemRepository
      * transaction precedent went stale the day those landed. Unlike
      * replaceStreams()' strict MUST-NOT-nest contract, this scope JOINS an
      * already-open caller transaction instead of demanding its own (SeriesMerger
-     * runs update() inside its merge transaction): transactions do not nest on
-     * either connection class, and a nested beginTrans() returns FALSE without
-     * touching the outer scope, so we simply participate — commit/rollback then
-     * belong to the owner.
+     * runs update() inside its merge transaction). Transactions do not nest on
+     * either connection class, so joining is decided BEFORE the BEGIN: with a
+     * scope already open on the handle, a nested beginTrans() would THROW the
+     * vendor PDOException "There is already an active transaction" (that
+     * fail-fast is estate-pinned in PhlixMySQLConnectionTest) — but provoking
+     * it is not merely dramatic: on the plain vendor connection the refusal is
+     * raised through an unchecked reconnect probe that dereferences a null
+     * `PDOException::$errorInfo` and logs a PHP warning first, which this
+     * repo's PHPUnit failOnWarning posture escalates in CI. We therefore read
+     * the handle's own transaction state via
+     * {@see connectionHasActiveTransaction()} and join without ever asking
+     * BEGIN; the commit/rollback stay with the scope owner (committing here
+     * would end the caller's transaction mid-loop). A FALSE beginTrans return
+     * — the pool mutex's cancelled-wait posture, where no scope of ours was
+     * opened — proceeds not-owning exactly as create()/replaceStreams() do
+     * after a refused BEGIN, with INSERT IGNORE still the cross-path belt.
      * Same-item concurrent syncs are serialised by the DELETE's primary-key
      * range locks inside the transaction, so the cross-INSERT interleaving the
      * INSERT IGNORE below still belts against is limited to create()-vs-
@@ -1978,16 +2006,34 @@ class ItemRepository
      */
     private function syncGenreRows(string $itemId, array $genres): void
     {
-        // Transactions do NOT nest on either connection class:
-        // PhlixMySQLConnection::beginTrans() refuses when one is already open
-        // by returning FALSE (it never throws), and the vendor Workerman
-        // Connection::beginTrans() documents the same non-reentrant boolean
-        // contract. Some callers legitimately run update() inside their own
-        // transaction (SeriesMerger's metadata backfill leg), so a false BEGIN
-        // is read as "the caller already owns the scope": we join the outer
-        // transaction and leave commit/rollback to its owner — committing here
-        // would end theirs mid-loop. A true BEGIN means the scope is ours.
-        $ownsTransaction = $this->db->beginTrans();
+        // Joining is decided BEFORE the BEGIN (docblock): asking a connection
+        // that already sits in a transaction to BEGIN again would throw — and
+        // on the plain vendor connection that throw is routed through an
+        // unchecked `$e->errorInfo[1]` probe on a NULL errorInfo, logging a
+        // PHP warning CI's failOnWarning posture escalates. Read the handle's
+        // state instead; a scope already open means we JOIN, writing under
+        // the caller's umbrella while its owner keeps commit/rollback
+        // authority (ending their transaction here would truncate the merge
+        // loop mid-flight). Anything else the BEGIN can raise (a real connect
+        // failure) rethrows untouched: no genre write may proceed un-txned
+        // because BEGIN misbehaved. A FALSE return — the pool mutex's
+        // cancelled-wait posture, where no scope of ours was opened — is
+        // treated as not-owning, exactly as create()/replaceStreams() proceed
+        // after a refused BEGIN, with INSERT IGNORE still the cross-path
+        // belt. A TRUE begin means the scope is ours.
+        $ownsTransaction = false;
+        if (!$this->connectionHasActiveTransaction()) {
+            try {
+                $ownsTransaction = (bool) $this->db->beginTrans();
+            } catch (Throwable $e) {
+                // Only reachable if another coroutine opened a scope between
+                // the probe and the BEGIN: join that scope instead of
+                // crashing the caller. A different refusal rethrows.
+                if (!self::isNestedTransactionError($e)) {
+                    throw $e;
+                }
+            }
+        }
 
         try {
             $this->db->query('DELETE FROM media_item_genres WHERE media_item_id = ?', [$itemId]);
@@ -2004,6 +2050,31 @@ class ItemRepository
 
             throw $e;
         }
+    }
+
+    /**
+     * Whether this connection's PDO handle already sits inside a transaction.
+     *
+     * The vendor Connection keeps `$pdo` protected and exposes no state
+     * accessor, while its beginTrans() refusal path dereferences a null
+     * `PDOException::$errorInfo` (workerman/mysql Connection.php:2000) on the
+     * way to re-throwing — so JOINING must be decided by reading the handle's
+     * own `PDO::inTransaction()` through this documented reflection seam
+     * rather than by provoking the throw. Tests that fake a vendor Connection
+     * with a mock/stub object without a `pdo` property answer "no open scope"
+     * here and control ownership through the beginTrans stub itself.
+     */
+    private function connectionHasActiveTransaction(): bool
+    {
+        try {
+            $property = new \ReflectionProperty($this->db, 'pdo');
+            $property->setAccessible(true);
+            $pdo = $property->getValue($this->db);
+        } catch (\ReflectionException) {
+            return false;
+        }
+
+        return $pdo instanceof \PDO && $pdo->inTransaction();
     }
 
     /**
@@ -2675,12 +2746,13 @@ class ItemRepository
      * race — two concurrent attaches on one item used to compute the same index
      * and BOTH insert (the table had no unique key). Migration 136 adds
      * UNIQUE(media_item_id, stream_index), which converts the silent twin into a
-     * duplicate-key error — and this method retries that error a bounded number
-     * of times, recomputing MAX+1 each round, so concurrent attaches converge on
-     * distinct indexes instead of 500-ing. A non-duplicate failure propagates
-     * immediately; exhaustion rethrows the last 1062 (the index space is only
-     * contended by genuinely concurrent writers, so three rounds bound the worst
-     * realistic burst and a persistent loser is worth surfacing).
+     * duplicate-key error — and this method re-derives and re-issues the INSERT
+     * on that error, up to EXTERNAL_SUBTITLE_INDEX_ATTEMPTS attempts in total.
+     * Concurrent attaches converge on distinct indexes instead of 500-ing. A
+     * non-duplicate failure propagates immediately; exhaustion rethrows the last
+     * 1062 (the index space is only contended by genuinely concurrent writers,
+     * so three bounded attempts cover the worst realistic burst and a persistent
+     * loser is worth surfacing).
      *
      * @param string $itemId The media item's unique identifier.
      * @param array{
@@ -2732,7 +2804,7 @@ class ItemRepository
                 return $id;
             } catch (Throwable $e) {
                 $attempt++;
-                if (!self::isDuplicateKeyError($e) || $attempt >= self::EXTERNAL_SUBTITLE_INDEX_RETRIES) {
+                if (!self::isDuplicateKeyError($e) || $attempt >= self::EXTERNAL_SUBTITLE_INDEX_ATTEMPTS) {
                     throw $e;
                 }
             }
@@ -4363,31 +4435,54 @@ class ItemRepository
             return;
         }
 
+        if ($this->fulltextBreakerOpenUntilMs !== 0) {
+            // Half-open probe: the cooldown had expired and this request was the
+            // single allowed probe. Its failure re-opens the breaker IMMEDIATELY
+            // for another cooldown (matching the property contract above) rather
+            // than making five more paying requests rediscover the outage.
+            $this->armFulltextBreaker($error, 're-opened after failed half-open probe');
+            return;
+        }
+
         $this->fulltextFailureStreak++;
 
         if ($this->fulltextFailureStreak >= self::FULLTEXT_BREAKER_THRESHOLD) {
-            $this->fulltextBreakerOpenUntilMs = $this->monotonicMs() + self::FULLTEXT_BREAKER_COOLDOWN_MS;
-            $this->fulltextFailureStreak = 0;
-
-            // House no-logger idiom (error_log), fired only on the OPEN
-            // transition — a per-request warning would flood the log exactly
-            // while the database is least able to take the extra write.
-            error_log(sprintf(
-                'fulltext search breaker open for %d ms after %d consecutive failures: %s',
-                self::FULLTEXT_BREAKER_COOLDOWN_MS,
-                self::FULLTEXT_BREAKER_THRESHOLD,
-                $error->getMessage()
-            ));
+            $this->armFulltextBreaker(
+                $error,
+                sprintf('opened after %d consecutive failures', self::FULLTEXT_BREAKER_THRESHOLD)
+            );
         }
     }
 
     /**
-     * A successful MATCH leg proves the surface is alive: clear the streak so
-     * isolated old failures can never accumulate into an open breaker.
+     * Arm the breaker for a fresh cooldown window and clear the streak. Logs
+     * only here — i.e. only on an OPEN transition, via the house no-logger
+     * idiom (error_log); a per-request warning would flood the log exactly
+     * while the database is least able to take the extra write.
+     */
+    private function armFulltextBreaker(Throwable $error, string $reason): void
+    {
+        $this->fulltextBreakerOpenUntilMs = $this->monotonicMs() + self::FULLTEXT_BREAKER_COOLDOWN_MS;
+        $this->fulltextFailureStreak = 0;
+
+        error_log(sprintf(
+            'fulltext search breaker %s for %d ms: %s',
+            $reason,
+            self::FULLTEXT_BREAKER_COOLDOWN_MS,
+            $error->getMessage()
+        ));
+    }
+
+    /**
+     * A successful MATCH leg proves the surface is alive: clear the streak and
+     * disarm the breaker completely (openUntilMs back to 0), so isolated old
+     * failures can never accumulate into an open breaker AND a later fresh
+     * outage is measured by the full streak, not the half-open single strike.
      */
     private function noteFulltextSuccess(): void
     {
         $this->fulltextFailureStreak = 0;
+        $this->fulltextBreakerOpenUntilMs = 0;
     }
 
     /**

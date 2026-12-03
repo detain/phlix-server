@@ -40,7 +40,10 @@ use Workerman\MySQL\Connection;
  * distinct indexes across calls; (4) a replay is a no-op both via the ledger
  * and — ledger deleted — via the INFORMATION_SCHEMA guards (never 1060/1061);
  * (5) 121's index is the plan's chosen access path for a year-range filter
- * (the year_sort filter leg of finding phlix-server-library-022).
+ * (the year_sort filter leg of finding phlix-server-library-022); (6) the
+ * r1-review CRITICAL pin — update()'s genre sync JOINs a real connection's
+ * outer transaction (commit AND rollback belong to the caller), the shape
+ * SeriesMerger's merge loop actually runs.
  */
 final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCase
 {
@@ -48,13 +51,21 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
 
     private const MIGRATION = '136_media_streams_item_index_unique.sql';
 
-    /** Minimal media_items: the columns migration 121's guarded ALTER references. */
+    /**
+     * Minimal media_items: the columns migration 121's guarded ALTER
+     * references, plus the three the update() metadata/name legs derive into
+     * (canonical_key, content_rating, sort_title) for the genre-sync join
+     * proofs below.
+     */
     private const MEDIA_ITEMS_DDL = <<<'SQL'
         CREATE TABLE media_items (
             id CHAR(36) NOT NULL,
             library_id CHAR(36) NOT NULL,
             name VARCHAR(255) NOT NULL,
             metadata_json JSON DEFAULT NULL,
+            canonical_key VARCHAR(191) DEFAULT NULL,
+            content_rating VARCHAR(32) DEFAULT NULL,
+            sort_title VARCHAR(255) DEFAULT NULL,
             PRIMARY KEY (id),
             INDEX idx_library (library_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -119,10 +130,11 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
         $itemId = $this->seedItem($db, 'Twin Item', ['year' => 2001]);
 
         // Legacy twins AND a triple on one (item, index): the dedup pre-pass
-        // must leave exactly one row per key, the lexicographic-min id.
-        $dupA = $this->uuid();
-        $dupB = $this->uuid();
-        $dupC = $this->uuid();
+        // must leave exactly one row per key, the lexicographic-min id — so
+        // the trio is seeded with deterministic a/b/c ids, min first.
+        $dupA = str_repeat('a', 36);
+        $dupB = str_repeat('b', 36);
+        $dupC = str_repeat('c', 36);
         $keepOther = $this->uuid();
         $db->query(
             'INSERT INTO media_streams (id, media_item_id, stream_index, stream_type, codec) VALUES (?, ?, 2, \'subtitle\', \'subrip\'), (?, ?, 2, \'subtitle\', \'ass\'), (?, ?, 2, \'subtitle\', \'dvb_teletext\'), (?, ?, 3, \'subtitle\', \'webvtt\')',
@@ -311,6 +323,83 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
             (string) (is_array($forced) ? ($forced['key'] ?? '') : ''),
             'the composite materialized-year index must serve the range when chosen'
         );
+    }
+
+    /**
+     * CRITICAL-fix proof (finding phlix-server-library-049 re-review): a
+     * caller that already holds a transaction — SeriesMerger's merge loop,
+     * whose :322 metadata backfill update() feeds syncGenreRows — must be
+     * JOINED, not crashed into. The nested beginTrans() throws on a real
+     * connection (the vendor contract PhlixMySQLConnection delegates to);
+     * syncGenreRows catches exactly that refusal and lets the CALLER's
+     * commit own the result. On the pre-fix code this test fails with the
+     * raw PDOException propagating out of update().
+     */
+    public function test_genre_sync_joins_the_callers_transaction_and_lands_on_its_commit(): void
+    {
+        $db = $this->requireDb();
+        $itemId = $this->seedItem($db, 'Merged Item', ['year' => 2005, 'genres' => ['rock']]);
+        $db->query('INSERT INTO media_item_genres (media_item_id, genre) VALUES (?, ?)', [$itemId, 'rock']);
+
+        $this->assertTrue($db->beginTrans(), 'the caller must be able to open its scope');
+
+        // Pin the CI posture too: joining must not provoke the vendor
+        // beginTrans() refusal path (whose null-errorInfo probe logs a PHP
+        // warning that failOnWarning escalates). Capture warnings locally.
+        $warnings = [];
+        set_error_handler(
+            static function (int $errno, string $message) use (&$warnings): bool {
+                if ($errno === E_WARNING) {
+                    $warnings[] = $message;
+                }
+                return true;
+            },
+            E_WARNING
+        );
+
+        try {
+            $repository = new ItemRepository($db);
+            $repository->update($itemId, ['metadata_json' => ['year' => 2005, 'genres' => ['jazz']]]);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $warnings, 'joining the outer transaction must never provoke a vendor warning');
+
+        // Inside the outer scope the joined sync has already replaced the rows.
+        $inside = $db->query('SELECT genre FROM media_item_genres WHERE media_item_id = ?', [$itemId]);
+        $insideGenres = array_map(static fn (array $r): string => (string) $r['genre'], is_array($inside) ? $inside : []);
+        $this->assertSame(['jazz'], $insideGenres, 'the joined sync writes through the caller transaction');
+
+        $this->assertTrue($db->commitTrans(), 'the caller keeps commit authority');
+
+        $after = $db->query('SELECT genre FROM media_item_genres WHERE media_item_id = ?', [$itemId]);
+        $afterGenres = array_map(static fn (array $r): string => (string) $r['genre'], is_array($after) ? $after : []);
+        $this->assertSame(['jazz'], $afterGenres, 'the genre swap lands through the caller commit');
+    }
+
+    /**
+     * The other half of the join: a sync that joined an outer scope must NOT
+     * have committed anything of its own, so the caller's rollback discards
+     * it whole (pre-fix, a self-owning begin/commit here would have left the
+     * caller unable to roll the swap back at all).
+     */
+    public function test_rolled_back_caller_transaction_discards_the_joined_genre_sync(): void
+    {
+        $db = $this->requireDb();
+        $itemId = $this->seedItem($db, 'Reverted Item', ['year' => 2006, 'genres' => ['rock']]);
+        $db->query('INSERT INTO media_item_genres (media_item_id, genre) VALUES (?, ?)', [$itemId, 'rock']);
+
+        $this->assertTrue($db->beginTrans());
+
+        $repository = new ItemRepository($db);
+        $repository->update($itemId, ['metadata_json' => ['year' => 2006, 'genres' => ['punk']]]);
+
+        $this->assertTrue($db->rollBackTrans(), 'the rollback belongs to the caller and must succeed');
+
+        $rows = $db->query('SELECT genre FROM media_item_genres WHERE media_item_id = ?', [$itemId]);
+        $genres = array_map(static fn (array $r): string => (string) $r['genre'], is_array($rows) ? $rows : []);
+        $this->assertSame(['rock'], $genres, 'joined (not self-committing) writes vanish with the owner rollback');
     }
 
     // ------------------------------------------------------------------

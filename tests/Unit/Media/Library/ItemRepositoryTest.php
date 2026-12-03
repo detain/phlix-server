@@ -5191,20 +5191,32 @@ class ItemRepositoryTest extends TestCase
     }
 
     /**
-     * Transactions do not nest (PhlixMySQLConnection::beginTrans law, mirrored
-     * by the vendor Connection::beginTrans docblock): a nested BEGIN is REFUSED
-     * by returning FALSE, never by throwing. When an outer writer (SeriesMerger)
-     * already holds the transaction, the sync must JOIN it — participate without
-     * begin, never commit or roll back someone else's transaction.
+     * The healthy join path: an outer writer (SeriesMerger) already holds a
+     * transaction open on this connection. syncGenreRows must DETECT that on
+     * the handle itself — a nested BEGIN would throw, and on a plain vendor
+     * connection that throw is routed through a null-errorInfo probe that
+     * logs a PHP warning CI escalates — and join WITHOUT ever asking BEGIN:
+     * no begin/commit/rollback calls, writes only, the owner keeps authority.
      */
-    public function testGenreSyncJoinsAnOuterTransactionWithoutCommittingIt(): void
+    public function testGenreSyncDetectsAnOpenOuterTransactionAndNeverAsksBegin(): void
     {
         $calls = [];
         $db = $this->createMock(Connection::class);
+
+        // A real PDO handle in an open transaction injected on the inherited
+        // (protected) vendor property — the same reflection seam the helper
+        // reads. SQLite in-memory stands in for the connection handle; only
+        // its inTransaction() state matters here.
+        $pdo = new \PDO('sqlite::memory:');
+        $this->assertTrue($pdo->beginTransaction(), 'fixture: handle must sit in a transaction');
+        $property = new \ReflectionProperty(Connection::class, 'pdo');
+        $property->setAccessible(true);
+        $property->setValue($db, $pdo);
+
         $db->method('beginTrans')->willReturnCallback(
             static function () use (&$calls): bool {
-                $calls[] = 'begin-refused';
-                return false;
+                $calls[] = 'begin-must-never-be-asked';
+                throw new \LogicException('joined sync must not ask BEGIN while a scope is open');
             }
         );
         $db->method('commitTrans')->willReturnCallback(
@@ -5234,9 +5246,65 @@ class ItemRepositoryTest extends TestCase
         $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
 
         $this->assertSame(
-            ['begin-refused', 'genre-delete', 'genre-insert'],
+            ['genre-delete', 'genre-insert'],
             $calls,
-            'joined sync writes but never ends the outer transaction'
+            'the join writes through the caller scope without begin, commit, or rollback'
+        );
+        $this->assertTrue($pdo->inTransaction(), 'the outer handle must still be mid-transaction');
+
+        $pdo->rollBack();
+    }
+
+    /**
+     * The racy arm: the pre-probe saw no open scope (plain faked connection,
+     * null handle), but by BEGIN time another writer had one — the nested
+     * refusal THROWS `PDOException: There is already an active transaction`
+     * (PhlixMySQLConnection delegates bare to the vendor PDO on the
+     * same-coroutine holder branch; that fail-fast throw is pinned
+     * estate-wide in PhlixMySQLConnectionTest). syncGenreRows must catch
+     * exactly that refusal and join — participate without ending someone
+     * else's transaction — while any other BEGIN failure still rethrows.
+     */
+    public function testGenreSyncJoinsAnOuterTransactionWithoutCommittingIt(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('beginTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'begin-throws';
+                throw new \PDOException('There is already an active transaction');
+            }
+        );
+        $db->method('commitTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'commit';
+                return true;
+            }
+        );
+        $db->method('rollBackTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'rollback';
+                return true;
+            }
+        );
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$calls): array {
+                if (str_starts_with($sql, 'DELETE FROM media_item_genres')) {
+                    $calls[] = 'genre-delete';
+                } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_genres')) {
+                    $calls[] = 'genre-insert';
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
+
+        $this->assertSame(
+            ['begin-throws', 'genre-delete', 'genre-insert'],
+            $calls,
+            'a lost BEGIN race joins the outer scope but never ends the outer transaction'
         );
     }
 
@@ -5318,6 +5386,6 @@ class ItemRepositoryTest extends TestCase
             $this->assertStringContainsString('1062', $e->getMessage());
         }
 
-        $this->assertSame(3, $attempts, 'bounded by EXTERNAL_SUBTITLE_INDEX_RETRIES');
+        $this->assertSame(3, $attempts, 'bounded by EXTERNAL_SUBTITLE_INDEX_ATTEMPTS');
     }
 }

@@ -13,6 +13,7 @@ namespace Phlix\Plugins\Repository;
 
 use DateTimeImmutable;
 use Phlix\Shared\Database\UpsertSyntax;
+use Phlix\Shared\Database\WriteResult;
 use Workerman\MySQL\Connection;
 
 /**
@@ -68,6 +69,18 @@ use Workerman\MySQL\Connection;
  * order and look exactly like data loss. Compare per key, or use
  * `PluginSettingsRealDbIntegrationTest`'s recursive key-sorted-but-type-STRICT
  * helper (pinned by `testMysqlJsonNormalisesObjectKeyOrder`).
+ *
+ * ## The CAS door: {@see self::saveIfCurrent()} closes the stale-writer loss
+ *
+ * A wholesale replace made by a writer whose read went stale still drops the
+ * keys whoever won in between held (finding phlix-server-plugins-010). The
+ * store's `updated_at` DATETIME is the revision token: readers pair
+ * {@see self::get()} with {@see self::revision()}, writers hand the observed
+ * stamp to `saveIfCurrent()` and get a typed
+ * {@see PluginSettingsSaveVerdict} instead of silent loss. `save()` itself is
+ * left byte-identical — every existing caller (the bundled providers via
+ * `PluginDbSettings`, the legacy import, the real-DB preservation test) keeps
+ * its unconditional semantics; the CAS door is the one new callers opt into.
  *
  * @package Phlix\Plugins\Repository
  * @since 0.102.0
@@ -131,6 +144,12 @@ class PluginSettingsRepository implements PluginSettingsStore
      * dropping absent keys is the shape that wiped live Trakt OAuth tokens on
      * production, and a lost `redirect_uri` now 503s every GitHub/OIDC login.
      *
+     * This door is UNCONDITIONAL: last writer wins outright. When the caller
+     * read the map earlier and a concurrent save could have landed in between,
+     * use the compare-and-swap door {@see self::saveIfCurrent()} instead, which
+     * answers with a typed {@see PluginSettingsSaveVerdict} rather than losing
+     * the loser's keys in silence.
+     *
      * @param string               $pluginName Bundled-plugin key.
      * @param array<string, mixed> $settings   Full settings map to store — the
      *                                         COMPLETE document, not a patch.
@@ -147,6 +166,119 @@ class PluginSettingsRepository implements PluginSettingsStore
             . 'ON DUPLICATE KEY UPDATE settings_json = new_row.settings_json, updated_at = new_row.updated_at'),
             [$pluginName, (string) json_encode($settings), $now],
         );
+    }
+
+    /**
+     * The current revision stamp of a plugin's settings row, or null.
+     *
+     * Pairs with {@see self::get()}: read the map and this stamp together, hand
+     * the map to the merge of your choice, then pass the stamp as the expected
+     * revision of {@see self::saveIfCurrent()}. A null return means no row
+     * exists yet — a write anchored on null is create-only.
+     *
+     * Granularity is the DATETIME's one second: two writes inside the same
+     * second share a stamp, so an anchor that went stale within a single second
+     * is not detectable. Accepted in-lane with the no-migration decision — a
+     * second-resolution lost-update window on an admin-settings door is orders
+     * of magnitude narrower than the unbounded last-writer-wins window this
+     * replaces, and closing it fully would need a version column (migration).
+     *
+     * @param string $pluginName Bundled-plugin key.
+     *
+     * @return string|null The `updated_at` stamp in `Y-m-d H:i:s` form, or null
+     *                     when there is no row (or the column shape is
+     *                     unrecognisable — never guessed at).
+     */
+    public function revision(string $pluginName): ?string
+    {
+        $rows = $this->db->query(
+            'SELECT updated_at FROM plugin_settings WHERE plugin_name = ? LIMIT 1',
+            [$pluginName],
+        );
+
+        if (!is_array($rows) || !isset($rows[0]) || !is_array($rows[0])) {
+            return null;
+        }
+
+        $stamp = $rows[0]['updated_at'] ?? null;
+
+        return is_string($stamp) && $stamp !== '' ? $stamp : null;
+    }
+
+    /**
+     * Compare-and-swap save: write the document only while the row still holds
+     * the revision the caller observed (finding phlix-server-plugins-010).
+     *
+     * Protocol: (1) read with {@see self::get()} and {@see self::revision()};
+     * (2) re-emit every key the caller wants kept — THE WRITE CONTRACT above
+     * still governs the document, CAS only anchors the write; (3) call this
+     * with the observed stamp. Same-second coalescing of identical re-saves
+     * makes step (2) safe to repeat: a re-save of the bytes already stored
+     * verdicts Saved, not Conflict.
+     *
+     * Arms, per the measured {@see WriteResult} contract:
+     *  - non-null anchor: anchored conditional UPDATE. rowCount >= 1 landed.
+     *    rowCount 0 is ambiguous under MySQL (a matched-but-unchanged row
+     *    reports 0 — the same-second identical re-save; a non-matching anchor
+     *    ALSO reports 0 — the lost race), so the arm re-reads the stamp: still
+     *    equal to the anchor means the stored document is already what the
+     *    caller sent (benign, Saved); anything else — moved or gone — is a
+     *    lost race (Conflict). A result this client cannot measure at all
+     *    (`wroteNothing` on an UPDATE is unreachable today) is conservatively
+     *    Conflict: a false conflict costs one re-read, a false save loses keys.
+     *  - null anchor: create-only `INSERT IGNORE`, which turns the losing
+     *    concurrent create into the driver's zero-row insert shape instead of
+     *    a duplicate-key throw; wrote-nothing is then Conflict, and success is
+     *    the string `'0'` lastInsertId this table always answers with —
+     *    identity-tested, NEVER truthiness-tested (WriteResult trap 2: `'0'`
+     *    is falsy but IS a successful insert; the unit pins convict exactly
+     *    that simplification).
+     *
+     * All parameters stay bound; nothing is interpolated into the SQL.
+     *
+     * @param string               $pluginName       Bundled-plugin key.
+     * @param array<string, mixed> $settings         Full settings map to store —
+     *                                               the COMPLETE document, not a patch.
+     * @param string|null          $expectedRevision The stamp observed at read
+     *                                               time; null means "no row existed
+     *                                               when I read", making this a
+     *                                               create-only.
+     */
+    public function saveIfCurrent(
+        string $pluginName,
+        array $settings,
+        ?string $expectedRevision
+    ): PluginSettingsSaveVerdict {
+        $now = (new DateTimeImmutable('now'))->format('Y-m-d H:i:s');
+        $json = (string) json_encode($settings);
+
+        if ($expectedRevision === null) {
+            $result = $this->db->query(
+                'INSERT IGNORE INTO plugin_settings (plugin_name, settings_json, updated_at) VALUES (?, ?, ?)',
+                [$pluginName, $json, $now],
+            );
+
+            return WriteResult::wroteNothing($result)
+                ? PluginSettingsSaveVerdict::Conflict
+                : PluginSettingsSaveVerdict::Saved;
+        }
+
+        $result = $this->db->query(
+            'UPDATE plugin_settings SET settings_json = ?, updated_at = ? WHERE plugin_name = ? AND updated_at = ?',
+            [$json, $now, $pluginName, $expectedRevision],
+        );
+
+        if (WriteResult::wroteNothing($result)) {
+            return PluginSettingsSaveVerdict::Conflict;
+        }
+
+        if (WriteResult::affectedRows($result) > 0) {
+            return PluginSettingsSaveVerdict::Saved;
+        }
+
+        return $this->revision($pluginName) === $expectedRevision
+            ? PluginSettingsSaveVerdict::Saved
+            : PluginSettingsSaveVerdict::Conflict;
     }
 
     /**

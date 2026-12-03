@@ -1618,7 +1618,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // CastPushTargetValidationTest). Rotation rides the step's own commit stack
     // (this carrier) because the adding commit was already local when the red
     // was measured on the rebased tree.
-    private const EXPECTED_PHP_FILES = 2266;
+    // S-server-plugins-18 (2026-12-03) +2 2266->2268: measured-from-red, split
+    // attribution as the S431 silence-law demands. +1 is THIS step:
+    // src/Plugins/Repository/PluginSettingsSaveVerdict.php. +1 is PRE-EXISTING
+    // foreign drift ALREADY red at clean base c588cd33 (pristine-worktree probe
+    // measured 2267 vs the 2266 pin before any of this step's files existed);
+    // its adding commit is not in this step's tree and owes its own ledger row.
+    private const EXPECTED_PHP_FILES = 2268;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

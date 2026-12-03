@@ -220,8 +220,15 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * through the wrapper (see unwrapUpsertAdaptCall), restoring tip
      * enumeration to 103 with a zero set-difference against the 1091433b
      * baseline, consumed side unchanged at 21.
+     *
+     * S-server-plugins-18 (2026-12-03) +1 105->106: measured-from-red — the
+     * plugin_settings CAS door adds one INSERT/REPLACE ->query() site
+     * (`PluginSettingsRepository::saveIfCurrent()`'s create-only
+     * `INSERT IGNORE`); its result IS consumed through
+     * `WriteResult::wroteNothing()`, so the offenders/exception side is
+     * unchanged and the consumed enumeration never moved.
      */
-    private const EXPECTED_TOTAL_INSERT_CALLS = 105;
+    private const EXPECTED_TOTAL_INSERT_CALLS = 106;
 
     /**
      * The denominator, part 2: how many of those 105 consume their result.
@@ -261,8 +268,14 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * token (src/Common/RateLimit/DbRateLimiter.php:183) — and this lane's
      * PluginInstallJobRepository::enqueue adds one NON-consumed INSERT token,
      * moving the total 103→105. Measured from the phpunit red (23 of 105).
+     *
+     * S-server-plugins-18 (2026-12-03) +1 23->24: measured-from-red — the
+     * plugin_settings CAS door's create-only `INSERT IGNORE` in
+     * `PluginSettingsRepository::saveIfCurrent()` consumes its result through
+     * `WriteResult::wroteNothing()` (the honest side of the pair with the
+     * total 105->106 rotation in this same commit).
      */
-    private const EXPECTED_CONSUMED_INSERT_RESULTS = 23;
+    private const EXPECTED_CONSUMED_INSERT_RESULTS = 24;
 
     /**
      * Helper call names whose first argument is the consumed result, plus the

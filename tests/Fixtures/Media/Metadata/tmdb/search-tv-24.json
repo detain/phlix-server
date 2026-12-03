@@ -1,0 +1,39 @@
+{
+    "page": 1,
+    "results": [
+        {
+            "adult": false,
+            "backdrop_path": "/q7m4K0e0GzQ2z8XZ8QvXp3F1oY2.jpg",
+            "genre_ids": [10759, 18, 9648],
+            "id": 1668,
+            "origin_country": ["US"],
+            "original_language": "en",
+            "original_name": "24",
+            "overview": "Counter-terrorism agent Jack Bauer races the clock to stop terrorist attacks and protect national secrets across twenty-four-hour days.",
+            "popularity": 187.392,
+            "poster_path": "/rjrmN7B8bC4pK7CALqkLZz7N1d.jpg",
+            "first_air_date": "2001-11-06",
+            "name": "24",
+            "vote_average": 8.341,
+            "vote_count": 4053
+        },
+        {
+            "adult": false,
+            "backdrop_path": null,
+            "genre_ids": [10759, 18, 9648],
+            "id": 1413,
+            "origin_country": ["US"],
+            "original_language": "en",
+            "original_name": "Alias",
+            "overview": "Sydney Bristow is recruited into a secret division of the CIA and must face the dangers of the intelligence world.",
+            "popularity": 31.245,
+            "poster_path": "/tCe5kXq0G7mN9.jpg",
+            "first_air_date": "2001-09-30",
+            "name": "Alias",
+            "vote_average": 7.412,
+            "vote_count": 583
+        }
+    ],
+    "total_pages": 1,
+    "total_results": 2
+}

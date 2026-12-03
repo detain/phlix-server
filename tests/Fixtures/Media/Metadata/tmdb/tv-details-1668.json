@@ -1,0 +1,250 @@
+{
+    "adult": false,
+    "backdrop_path": "/q7m4K0e0GzQ2z8XZ8QvXp3F1oY2.jpg",
+    "created_by": [
+        {
+            "id": 57538,
+            "credit_id": "525422a3760ee313b71aabcd",
+            "name": "Joel Surnow",
+            "original_name": "Joel Surnow",
+            "gender": 2,
+            "profile_path": "/3s4PZjH8nD5tKq2bXzV3xkP8cL6.jpg"
+        },
+        {
+            "id": 57558,
+            "credit_id": "525422a3760ee313b71aabce",
+            "name": "Robert Cochran",
+            "original_name": "Robert Cochran",
+            "gender": 2,
+            "profile_path": null
+        }
+    ],
+    "episode_run_time": [43, 44],
+    "first_air_date": "2001-11-06",
+    "genres": [
+        {"id": 10759, "name": "Action & Adventure"},
+        {"id": 18, "name": "Drama"},
+        {"id": 9648, "name": "Mystery"}
+    ],
+    "homepage": "https://www.fox.com/24/",
+    "id": 1668,
+    "in_production": false,
+    "languages": ["en"],
+    "last_air_date": "2014-07-14",
+    "last_episode_to_air": {
+        "id": 638422,
+        "name": "24: Day Zero",
+        "overview": "President Bauer confronts a deadly virus threat in the series finale.",
+        "vote_average": 8.1,
+        "vote_count": 33,
+        "air_date": "2014-07-14",
+        "episode_number": 12,
+        "production_code": "",
+        "runtime": 88,
+        "season_number": 9,
+        "still_path": null
+    },
+    "name": "24",
+    "next_episode_to_air": null,
+    "networks": [
+        {
+            "id": 190,
+            "logo_path": "/16Ii7vNCai3JsDzomDr6ggJjGyJ.png",
+            "name": "FOX",
+            "origin_country": "US"
+        }
+    ],
+    "number_of_episodes": 204,
+    "number_of_seasons": 9,
+    "origin_country": ["US"],
+    "original_language": "en",
+    "original_name": "24",
+    "overview": "Counter-terrorism agent Jack Bauer races the clock to stop terrorist attacks and protect national secrets across twenty-four-hour days.",
+    "popularity": 187.392,
+    "poster_path": "/rjrmN7B8bC4pK7CALqkLZz7N1d.jpg",
+    "program_type": null,
+    "production_companies": [
+        {
+            "id": 3983,
+            "logo_path": "/o9crBfvLnG1g8wVhFw61GqHnOqf.png",
+            "name": "Revolution Studios",
+            "origin_country": "US"
+        },
+        {
+            "id": 11511,
+            "logo_path": null,
+            "name": "Surnow Productions",
+            "origin_country": "US"
+        }
+    ],
+    "seasons": [
+        {"air_date": "2001-11-06", "episode_count": 24, "id": 62083, "name": "Season 1", "overview": "", "poster_path": null, "season_number": 1}
+    ],
+    "spoken_languages": [
+        {"english_name": "English", "iso_639_1": "en", "name": "English"}
+    ],
+    "status": "Ended",
+    "tagline": "Every second counts.",
+    "type": "Scripted",
+    "vote_average": 8.341,
+    "vote_count": 4053,
+    "external_ids": {
+        "imdb_id": "tt0285331",
+        "freebase_mid": "/m/012x8d",
+        "freebase_id": null,
+        "tvdb_id": 78337,
+        "tvrd_id": null,
+        "wikidata_id": "Q83027"
+    },
+    "content_ratings": {
+        "results": [
+            {"iso_3166_1": "AU", "rating": "M"},
+            {"iso_3166_1": "GB", "rating": "15"},
+            {"iso_3166_1": "US", "rating": "TV-14"}
+        ]
+    },
+    "aggregate_credits": {
+        "cast": [
+            {
+                "id": 24394,
+                "adult": false,
+                "gender": 2,
+                "known_for_department": "Acting",
+                "name": "Kiefer Sutherland",
+                "original_name": "Kiefer Sutherland",
+                "popularity": 35.142,
+                "profile_path": "/dW5Bv3iHz3WpDv1j0T0G4x8ZkNk.jpg",
+                "roles": [
+                    {"credit_id": "52fe426fc3a36847f801e8b5", "character": "Jack Bauer", "episode_count": 180}
+                ]
+            },
+            {
+                "id": 106209,
+                "adult": false,
+                "gender": 1,
+                "known_for_department": "Acting",
+                "name": "Mary Lynn Rajskub",
+                "original_name": "Mary Lynn Rajskub",
+                "popularity": 8.412,
+                "profile_path": null,
+                "roles": [
+                    {"credit_id": "52fe426fc3a36847f801e8c1", "character": "Chloe O'Brian", "episode_count": 114}
+                ]
+            },
+            {
+                "id": 46987,
+                "adult": false,
+                "gender": 2,
+                "known_for_department": "Acting",
+                "name": "Carlos Bernard",
+                "original_name": "Carlos Bernard",
+                "popularity": 5.902,
+                "profile_path": null,
+                "roles": [
+                    {"credit_id": "52fe426fc3a36847f801e8cd", "character": "George Mason", "episode_count": 104}
+                ]
+            }
+        ],
+        "crew": [
+            {
+                "id": 57538,
+                "adult": false,
+                "gender": 2,
+                "known_for_department": "Writing",
+                "name": "Joel Surnow",
+                "original_name": "Joel Surnow",
+                "popularity": 3.301,
+                "profile_path": "/3s4PZjH8nD5tKq2bXzV3xkP8cL6.jpg",
+                "jobs": [{"credit_id": "56c4f9c6c3a3685b00000001", "job": "Creator"}]
+            },
+            {
+                "id": 57558,
+                "adult": false,
+                "gender": 2,
+                "known_for_department": "Production",
+                "name": "Robert Cochran",
+                "original_name": "Robert Cochran",
+                "popularity": 2.112,
+                "profile_path": null,
+                "jobs": [{"credit_id": "56c4f9c6c3a3685b00000002", "job": "Executive Producer"}]
+            },
+            {
+                "id": 929914,
+                "adult": false,
+                "gender": 2,
+                "known_for_department": "Production",
+                "name": "Brian Grazer",
+                "original_name": "Brian Grazer",
+                "popularity": 4.552,
+                "profile_path": null,
+                "jobs": [{"credit_id": "56c4f9c6c3a3685b00000003", "job": "Executive Producer"}]
+            }
+        ]
+    },
+    "keywords": {
+        "results": [
+            {"id": 588761, "name": "counter terrorism"},
+            {"id": 996, "name": "terrorist"},
+            {"id": 1542, "name": "day"}
+        ]
+    },
+    "videos": {
+        "results": [
+            {
+                "iso_639_1": "en",
+                "iso_3166_1": "US",
+                "id": "5c9292120e0a267cdb000001",
+                "key": "x7X2v4nQ8kM",
+                "name": "Official Trailer",
+                "site": "YouTube",
+                "size": 1080,
+                "type": "Trailer",
+                "official": true,
+                "published_at": "2014-05-01T18:00:05.000Z"
+            },
+            {
+                "iso_639_1": "en",
+                "iso_3166_1": "US",
+                "id": "5c9292120e0a267cdb000002",
+                "key": "9kL2mNpQwEr",
+                "name": "Season 1 Teaser",
+                "site": "YouTube",
+                "size": 720,
+                "type": "Teaser",
+                "official": true,
+                "published_at": "2014-05-01T18:02:01.000Z"
+            },
+            {
+                "iso_639_1": "en",
+                "iso_3166_1": "US",
+                "id": "5c9292120e0a267cdb000003",
+                "key": "Zq1W2e3R4tY",
+                "name": "Behind the Scenes",
+                "site": "YouTube",
+                "size": 1080,
+                "type": "Featurette",
+                "official": true,
+                "published_at": "2014-05-01T18:04:11.000Z"
+            }
+        ]
+    },
+    "images": {
+        "backdrops": [
+            {"file_path": "/q7m4K0e0GzQ2z8XZ8QvXp3F1oY2.jpg", "height": 2160, "iso_3166_1": null, "iso_639_1": null, "vote_average": 5.312, "vote_count": 4, "width": 3840}
+        ],
+        "logos": [
+            {"file_path": "/twA7X4.png", "height": 499, "iso_3166_1": null, "iso_639_1": "en", "vote_average": 10.0, "vote_count": 1, "type": "fansub", "width": 1513},
+            {"file_path": "/twA7X4.svg", "height": 560, "iso_3166_1": null, "iso_639_1": null, "vote_average": 8.0, "vote_count": 0, "type": "fansub", "width": 1658}
+        ],
+        "posters": [
+            {"file_path": "/rjrmN7B8bC4pK7CALqkLZz7N1d.jpg", "height": 1500, "iso_3166_1": null, "iso_639_1": "en", "vote_average": 6.3, "vote_count": 5, "type": "", "width": 1000}
+        ]
+    },
+    "alternative_titles": {
+        "results": [
+            {"iso_3166_1": "DE", "title": "24", "type": ""},
+            {"iso_3166_1": "FR", "title": "24 heures chrono", "type": ""},
+            {"iso_3166_1": "US", "title": "Twenty Four", "type": "Alternative"}
+        ]
+    }
+}

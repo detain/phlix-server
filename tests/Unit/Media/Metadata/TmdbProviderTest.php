@@ -47,6 +47,32 @@ class TmdbProviderTest extends TestCase
         return $http;
     }
 
+    /**
+     * Load a vendored TMDB wire fixture (finding 029).
+     *
+     * Canonical search/detail paths must be exercised against FULL recorded
+     * response payloads — real TMDB responses carry many fields beyond the ones
+     * the parser consumes, and hand-authored "shape-only" stubs allowed tests to
+     * pin names that never appear on the wire. The fixtures under
+     * tests/Fixtures/Media/Metadata/tmdb/ are transcribed from the live API
+     * response shapes for the named entities (24/tv/1668, Inception/movie/27205,
+     * The Matrix/movie/603/videos); the entity facts (ids, titles, dates,
+     * certifications) are real and the field-name sets follow the documented
+     * response schemas including the extras the parser must ignore. Image and
+     * person paths are placeholder hashes of the same shape the API returns.
+     *
+     * @return array<string, mixed>
+     */
+    private static function tmdbFixture(string $name): array
+    {
+        $path = __DIR__ . '/../../../Fixtures/Media/Metadata/tmdb/' . $name;
+        self::assertFileExists($path);
+        $decoded = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+
+        return $decoded;
+    }
+
     public function testCanCreateTmdbProvider(): void
     {
         // Use a mock or test API key
@@ -78,68 +104,135 @@ class TmdbProviderTest extends TestCase
         $http->expects($this->once())
             ->method('get')
             ->with('/search/tv', $this->callback(static fn(array $p): bool => ($p['first_air_date_year'] ?? null) === '2001'))
-            ->willReturn(['results' => [
-                ['id' => 1668, 'name' => '24', 'overview' => 'Jack Bauer', 'poster_path' => '/p.jpg', 'first_air_date' => '2001-11-06'],
-            ]]);
+            ->willReturn(self::tmdbFixture('search-tv-24.json'));
 
         $results = (new TmdbProvider('k', $http))->searchTv('24', ['first_air_date_year' => 2001]);
 
-        $this->assertCount(1, $results);
+        $this->assertCount(2, $results);
         $this->assertSame('1668', $results[0]['id']);
         $this->assertSame('24', $results[0]['name']);
-        $this->assertSame('/p.jpg', $results[0]['poster_path']);
+        $this->assertSame('/rjrmN7B8bC4pK7CALqkLZz7N1d.jpg', $results[0]['poster_path']);
+        $this->assertSame(8.341, $results[0]['vote_average']);
+        $this->assertSame('2001-11-06', $results[0]['first_air_date']);
+        $this->assertSame('1413', $results[1]['id']);
+        $this->assertSame('Alias', $results[1]['name']);
+        $this->assertNull($results[1]['backdrop_path']);
     }
 
     public function testGetTvDetailsFormatsSeriesWithGenresYearAndRating(): void
     {
         $http = $this->httpMock();
-        $http->method('get')->willReturn([
-            'id' => 1668,
-            'name' => '24',
-            'overview' => 'Real-time thriller.',
-            'first_air_date' => '2001-11-06',
-            'poster_path' => '/poster.jpg',
-            'backdrop_path' => '/back.jpg',
-            'number_of_seasons' => 9,
-            'genres' => [['name' => 'Drama'], ['name' => 'Action & Adventure']],
-            'external_ids' => ['imdb_id' => 'tt0285331'],
-            'content_ratings' => ['results' => [
-                ['iso_3166_1' => 'GB', 'rating' => '15'],
-                ['iso_3166_1' => 'US', 'rating' => 'TV-14'],
-            ]],
-        ]);
+        $http->method('get')->willReturn(self::tmdbFixture('tv-details-1668.json'));
 
         $details = (new TmdbProvider('k', $http))->getTvDetails('1668');
 
         $this->assertSame('24', $details['name']);
         $this->assertSame(2001, $details['year']);
-        $this->assertSame(['Drama', 'Action & Adventure'], $details['genres']);
-        $this->assertSame('/poster.jpg', $details['poster_path']);
+        $this->assertSame(['Action & Adventure', 'Drama', 'Mystery'], $details['genres']);
+        $this->assertSame('/rjrmN7B8bC4pK7CALqkLZz7N1d.jpg', $details['poster_path']);
         $this->assertSame('tt0285331', $details['imdb_id']);
         $this->assertSame('TV-14', $details['official_rating']);
         $this->assertSame('1668', $details['tmdb_id']);
+        $this->assertSame('78337', $details['tvdb_id']);
+        $this->assertSame(8.341, $details['vote_average']);
+        $this->assertSame(9, $details['number_of_seasons']);
+        $this->assertSame('en', $details['original_language']);
+        $this->assertSame(['US'], $details['origin_country']);
+        $this->assertSame(['24', '24 heures chrono', 'Twenty Four'], $details['alternative_titles']);
+        $this->assertSame(['counter terrorism', 'terrorist', 'day'], $details['tags']);
+        $this->assertSame(['Kiefer Sutherland', "Mary Lynn Rajskub", 'Carlos Bernard'], $details['actors']);
+
+        /** @var list<array<string, mixed>> $cast */
+        $cast = $details['cast'];
+        $this->assertCount(3, $cast);
+        $this->assertSame('Kiefer Sutherland', $cast[0]['name']);
+        $this->assertSame('Jack Bauer', $cast[0]['role']);
+        $this->assertSame('24394', $cast[0]['id']);
+        $this->assertSame('https://image.tmdb.org/t/p/w185/dW5Bv3iHz3WpDv1j0T0G4x8ZkNk.jpg', $cast[0]['profile_url']);
+        $this->assertNull($cast[1]['profile_url']);
+
+        // created_by rows ride first as Creator; aggregate crew appends after, deduped.
+        /** @var list<array{name: string, job: string}> $crew */
+        $crew = $details['crew'];
+        $this->assertSame(
+            [
+                'Joel Surnow/Creator',
+                'Robert Cochran/Creator',
+                'Robert Cochran/Executive Producer',
+                'Brian Grazer/Executive Producer',
+            ],
+            array_map(static fn(array $c): string => $c['name'] . '/' . $c['job'], $crew),
+        );
+
+        /** @var list<array{name: string, logo_url: string|null, origin_country: string}> $companies */
+        $companies = $details['production_companies'];
+        $this->assertSame(
+            ['Revolution Studios', 'Surnow Productions', 'FOX'],
+            array_map(static fn(array $c): string => $c['name'], $companies),
+        );
+        $this->assertSame('Revolution Studios', $details['studio']);
+
+        $this->assertSame('x7X2v4nQ8kM', $details['trailer_key']);
+        $this->assertSame('YouTube', $details['trailer_site']);
+        $this->assertSame('https://www.youtube.com/watch?v=x7X2v4nQ8kM', $details['trailer_url']);
+        $this->assertSame('/twA7X4.png', $details['logo_path']);
+        $this->assertStringContainsString('/t/p/original/twA7X4.png', $details['logo_url']);
     }
 
     public function testGetDetailsParsesUsMovieCertificationFromReleaseDates(): void
     {
         $http = $this->httpMock();
-        $http->method('get')->willReturn([
-            'id' => 27205,
-            'title' => 'Inception',
-            'overview' => 'Dreams.',
-            'release_date' => '2010-07-16',
-            'release_dates' => ['results' => [
-                ['iso_3166_1' => 'GB', 'release_dates' => [['certification' => '12A', 'type' => 3]]],
-                ['iso_3166_1' => 'US', 'release_dates' => [
-                    ['certification' => '', 'type' => 1],        // premiere, no cert
-                    ['certification' => 'PG-13', 'type' => 3],   // theatrical
-                ]],
-            ]],
-        ]);
+        $http->method('get')->willReturn(self::tmdbFixture('movie-details-27205.json'));
 
         $details = (new TmdbProvider('k', $http))->getDetails('27205');
 
         $this->assertSame('PG-13', $details['official_rating']);
+        $this->assertSame('Inception', $details['name']);
+        $this->assertSame('2010', $details['year']);
+        $this->assertSame('tt1375666', $details['imdb_id']);
+        $this->assertSame('27205', $details['tmdb_id']);
+        $this->assertSame(8.369, $details['vote_average']);
+        $this->assertSame(36573, $details['vote_count']);
+        $this->assertSame(['Action', 'Science Fiction', 'Thriller'], $details['genres']);
+        $this->assertSame(['dream', 'subconscious', 'mind'], $details['tags']);
+        $this->assertSame('Your mind is the scene of the crime.', $details['tagline']);
+        $this->assertSame(160000000, $details['budget']);
+        $this->assertSame(826100000, $details['revenue']);
+        $this->assertSame(148 * 600000000, $details['runtime_ticks']);
+        $this->assertSame('Christopher Nolan', $details['director']);
+        $this->assertSame('Legendary Entertainment', $details['studio']);
+
+        /** @var list<array{name: string, logo_url: string|null, origin_country: string}> $companies */
+        $companies = $details['production_companies'];
+        $this->assertSame(
+            ['Legendary Entertainment', 'Syncopy'],
+            array_map(static fn(array $c): string => $c['name'], $companies),
+        );
+
+        /** @var list<array<string, mixed>> $cast */
+        $cast = $details['cast'];
+        $this->assertSame('Leonardo DiCaprio', $cast[0]['name']);
+        $this->assertSame('Cobb', $cast[0]['role']);
+        $this->assertSame('6193', $cast[0]['id']);
+        $this->assertStringStartsWith('https://', (string) $cast[0]['profile_url']);
+
+        // Key crew kept (Director/Writer/Producers), SoundComposer dropped.
+        /** @var list<array{name: string, job: string}> $crew */
+        $crew = $details['crew'];
+        $this->assertSame(
+            [
+                'Christopher Nolan/Director',
+                'Christopher Nolan/Writer',
+                'Emma Thomas/Producer',
+                'Charles Roven/Producer',
+            ],
+            array_map(static fn(array $c): string => $c['name'] . '/' . $c['job'], $crew),
+        );
+
+        // Official YouTube trailer outranks the unofficial teaser.
+        $this->assertSame('YoHD9XEInc0', $details['trailer_key']);
+        $this->assertSame('YouTube', $details['trailer_site']);
+        $this->assertSame('/tYobNn07c8X1D9XtL4pQ1sV6cMz.png', $details['logo_path']);
     }
 
     public function testGetDetailsPrefersTheatricalCertificationOverOtherReleaseTypes(): void
@@ -809,20 +902,16 @@ class TmdbProviderTest extends TestCase
     public function testGetTrailersStillParsesYouTubeTrailersAndTeasers(): void
     {
         $http = $this->httpMock();
-        $http->method('get')->willReturn(['results' => [
-            ['site' => 'YouTube', 'type' => 'Trailer', 'key' => 'ABC', 'name' => 'Main Trailer'],
-            ['site' => 'YouTube', 'type' => 'Teaser', 'key' => 'DEF', 'name' => 'Teaser'],
-            ['site' => 'Vimeo', 'type' => 'Trailer', 'key' => 'ZZZ', 'name' => 'Skip'],
-            ['site' => 'YouTube', 'type' => 'Featurette', 'key' => 'GHI', 'name' => 'Skip'],
-        ]]);
+        $http->method('get')->willReturn(self::tmdbFixture('movie-videos-603.json'));
 
         $trailers = (new TmdbProvider('k', $http))->getTrailers('603');
 
+        // Only the two YouTube Trailer/Teaser entries survive: Vimeo + Featurette + Clip drop out.
         $this->assertCount(2, $trailers);
-        $this->assertSame('Trailer (Main Trailer)', $trailers[0]['title']);
-        $this->assertSame('https://www.youtube.com/watch?v=ABC', $trailers[0]['url']);
-        $this->assertSame('Teaser (Teaser)', $trailers[1]['title']);
-        $this->assertSame('https://www.youtube.com/watch?v=DEF', $trailers[1]['url']);
+        $this->assertSame('Trailer (The Matrix - Official Trailer)', $trailers[0]['title']);
+        $this->assertSame('https://www.youtube.com/watch?v=vSQKI5Kn0Xc', $trailers[0]['url']);
+        $this->assertSame('Teaser (The Matrix - Teaser)', $trailers[1]['title']);
+        $this->assertSame('https://www.youtube.com/watch?v=qap8bLxJ3XU', $trailers[1]['url']);
     }
 
     public function testGetDetailsRejectsTrailerWithMalformedKey(): void
@@ -1075,5 +1164,70 @@ class TmdbProviderTest extends TestCase
             method_exists(TmdbProvider::class, 'applyLocalizedFieldFallback'),
             'The legacy fallback twin stays retired — the shared walker serves both option shapes (finding 019).'
         );
+    }
+
+    /**
+     * Drift tooth (finding 029): the parser must depend on the EXACT wire key
+     * names the vendored fixture records. Renaming a consumed field in memory
+     * has to blind the parser — if a future refactor stops keying off these
+     * names, or a fixture drifts off the real schema unnoticed, these pins
+     * redden alongside the mapped parser tests above.
+     */
+    public function testRenamingSearchResultsKeyDriftsTheSearchTvParser(): void
+    {
+        $payload = self::tmdbFixture('search-tv-24.json');
+        $payload['resutls'] = $payload['results'];
+        unset($payload['results']);
+
+        $http = $this->httpMock();
+        $http->method('get')->willReturn($payload);
+
+        $this->assertSame([], (new TmdbProvider('k', $http))->searchTv('24', []));
+    }
+
+    /** Renaming the appended `content_ratings` block must drop the US rating to null. */
+    public function testRenamingContentRatingsKeyDriftsTheTvDetailsParser(): void
+    {
+        $payload = self::tmdbFixture('tv-details-1668.json');
+        $payload['contentRatings'] = $payload['content_ratings'];
+        unset($payload['content_ratings']);
+
+        $http = $this->httpMock();
+        $http->method('get')->willReturn($payload);
+
+        $details = (new TmdbProvider('k', $http))->getTvDetails('1668');
+
+        $this->assertNull($details['official_rating']);
+    }
+
+    /** Renaming the appended `release_dates` block must drop the US certification to null. */
+    public function testRenamingReleaseDatesKeyDriftsTheMovieCertificationParser(): void
+    {
+        $payload = self::tmdbFixture('movie-details-27205.json');
+        $payload['releaseDates'] = $payload['release_dates'];
+        unset($payload['release_dates']);
+
+        $http = $this->httpMock();
+        $http->method('get')->willReturn($payload);
+
+        $details = (new TmdbProvider('k', $http))->getDetails('27205');
+
+        $this->assertNull($details['official_rating']);
+    }
+
+    /** Renaming the video `key` field must empty the trailer list (keyless entries are rejected). */
+    public function testRenamingVideoKeyFieldDriftsTheTrailersParser(): void
+    {
+        $payload = self::tmdbFixture('movie-videos-603.json');
+        foreach ($payload['results'] as &$entry) {
+            $entry['videoKey'] = $entry['key'];
+            unset($entry['key']);
+        }
+        unset($entry);
+
+        $http = $this->httpMock();
+        $http->method('get')->willReturn($payload);
+
+        $this->assertCount(0, (new TmdbProvider('k', $http))->getTrailers('603'));
     }
 }

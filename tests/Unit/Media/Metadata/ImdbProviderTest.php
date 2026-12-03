@@ -29,6 +29,25 @@ class ImdbProviderTest extends TestCase
         return new ImdbLookup($db);
     }
 
+    /**
+     * Vendored recorded payload (finding 029). The IMDB "wire" for this provider
+     * is the `imdb_titles` projection row as the driver returns it — every column
+     * arrives as a string from MySQL. Recorded from the row the importer derives
+     * for tt0133093 (The Matrix, 1999) out of the IMDb non-commercial datasets;
+     * ratings/vote figures are dataset-scaled fixtures, not live values.
+     *
+     * @return array<string, string>
+     */
+    private static function recordedTitleRow(): array
+    {
+        $path = __DIR__ . '/../../../Fixtures/Media/Metadata/imdb/title-basics-tt0133093.json';
+        self::assertFileExists($path);
+        $decoded = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+
+        return $decoded;
+    }
+
     public function testGetProvidersAndSourceName(): void
     {
         $provider = new ImdbProvider($this->lookupReturning([]));
@@ -38,15 +57,7 @@ class ImdbProviderTest extends TestCase
 
     public function testSearchReturnsSingleResult(): void
     {
-        $lookup = $this->lookupReturning([[
-            'tconst' => 'tt0133093',
-            'primary_title' => 'The Matrix',
-            'start_year' => 1999,
-            'genres' => 'Action,Sci-Fi',
-            'average_rating' => '8.7',
-            'num_votes' => '1900000',
-            'runtime_minutes' => 136,
-        ]]);
+        $lookup = $this->lookupReturning([self::recordedTitleRow()]);
 
         $provider = new ImdbProvider($lookup);
         $results = $provider->search('The Matrix', ['year' => 1999]);
@@ -60,6 +71,27 @@ class ImdbProviderTest extends TestCase
         $this->assertSame(1900000, $results[0]['vote_count']);
     }
 
+    /**
+     * Drift tooth (finding 029): the mapping keys off the exact column names the
+     * driver returns. Renaming `primary_title`/`start_year` in a recorded row
+     * must degrade title/year — proving the tests ride the real shape, not a
+     * hand-authored one the SQL could never emit.
+     */
+    public function testRenamingRowColumnsDriftsTheMapping(): void
+    {
+        $row = self::recordedTitleRow();
+        $row['primaryTitle'] = $row['primary_title'];
+        unset($row['primary_title']);
+        $row['startYear'] = $row['start_year'];
+        unset($row['start_year']);
+
+        $provider = new ImdbProvider($this->lookupReturning([$row]));
+        $results = $provider->search('The Matrix', ['year' => 1999]);
+
+        $this->assertSame('', $results[0]['title']);
+        $this->assertNull($results[0]['year']);
+    }
+
     public function testSearchReturnsEmptyWhenNoMatch(): void
     {
         $provider = new ImdbProvider($this->lookupReturning([]));
@@ -68,15 +100,7 @@ class ImdbProviderTest extends TestCase
 
     public function testGetDetailsMapsToDetailsShape(): void
     {
-        $lookup = $this->lookupReturning([[
-            'tconst' => 'tt0133093',
-            'primary_title' => 'The Matrix',
-            'start_year' => 1999,
-            'genres' => 'Action,Sci-Fi',
-            'average_rating' => '8.7',
-            'num_votes' => '1900000',
-            'runtime_minutes' => 136,
-        ]]);
+        $lookup = $this->lookupReturning([self::recordedTitleRow()]);
 
         $provider = new ImdbProvider($lookup);
         $details = $provider->getDetails('tt0133093');

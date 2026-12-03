@@ -35,6 +35,9 @@ namespace Phlix\Server\Http\Controllers;
  * names fields by human label first (pairing the wire key only where an
  * integrator needs it verbatim).
  *
+ * Localization posture for every string in this class (why the server speaks
+ * English and what clients key on instead): docs/dev/SERVER_COPY_I18N_POSTURE.md.
+ *
  * @package Phlix\Server\Http\Controllers
  */
 final class ControllerCopy

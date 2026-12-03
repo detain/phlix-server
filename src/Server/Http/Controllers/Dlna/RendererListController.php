@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Controllers\Dlna;
 
+use Phlix\Common\Net\CastStreamTargetGuard;
 use Phlix\Dlna\PlayToManager;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -110,6 +111,20 @@ class RendererListController
         if ($mediaItemId === '' || $uri === '') {
             return (new Response())->status(400)->json([
                 'error' => 'Missing media_item_id or uri in request body',
+            ]);
+        }
+
+        // devices-008: only server-minted stream endpoints may reach a renderer,
+        // and the DIDL document rides strict-shaped (see the guard's law text).
+        if (!CastStreamTargetGuard::isPushableStreamUrl($uri, (string) $request->getHeader('Host'))) {
+            return (new Response())->status(400)->json([
+                'error' => CastStreamTargetGuard::REFUSAL_MEDIA,
+            ]);
+        }
+
+        if (!CastStreamTargetGuard::isAcceptableMetadata($metadata)) {
+            return (new Response())->status(400)->json([
+                'error' => CastStreamTargetGuard::REFUSAL_METADATA,
             ]);
         }
 

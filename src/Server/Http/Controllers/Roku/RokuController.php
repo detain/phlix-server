@@ -14,6 +14,7 @@ namespace Phlix\Server\Http\Controllers\Roku;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\CastStreamTargetGuard;
 use Phlix\Roku\RokuManager;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -126,6 +127,22 @@ class RokuController
 
         if ($mediaUrl === '') {
             return (new Response())->status(400)->json(['error' => 'Media URL is required']);
+        }
+
+        // devices-008: push targets must be server-minted stream URLs (the
+        // guard's law text carries the full rationale); thumbnails ride the
+        // same rail so the device never fetches an attacker-chosen image host.
+        if (!CastStreamTargetGuard::isPushableStreamUrl($mediaUrl, (string) $request->getHeader('Host'))) {
+            return (new Response())->status(400)->json(['error' => CastStreamTargetGuard::REFUSAL_MEDIA]);
+        }
+
+        $thumbnailPushable = CastStreamTargetGuard::isPushableStreamUrl(
+            $thumbnail,
+            (string) $request->getHeader('Host')
+        );
+
+        if ($thumbnail !== '' && !$thumbnailPushable) {
+            return (new Response())->status(400)->json(['error' => CastStreamTargetGuard::REFUSAL_THUMBNAIL]);
         }
 
         $session = $this->rokuManager->startSession(

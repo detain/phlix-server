@@ -17,6 +17,7 @@ use Phlix\Casting\CastingSessionStoreInterface;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\CastStreamTargetGuard;
 use Phlix\Common\Uuid;
 use Phlix\Session\PlaybackController;
 use Throwable;
@@ -498,6 +499,11 @@ class PlayToManager
         if (!is_string($mediaItemId) || !is_string($uri)) {
             throw new InvalidArgumentException('stored session has no media context');
         }
+
+        // devices-008: re-attach must not replay a stale mint — an authentic
+        // signed-family URL whose exp passed is re-minted for the restored
+        // session; foreign/un-minted stored URIs replay unchanged.
+        $uri = CastStreamTargetGuard::refreshStoredUrl($uri);
 
         $client = new RendererControlClient($avTransportUrl, $this->logger);
 

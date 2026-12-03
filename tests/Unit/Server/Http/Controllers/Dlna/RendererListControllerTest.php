@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Http\Controllers\Dlna;
 
+use Phlix\Auth\SignedUrl;
 use Phlix\Config\EffectiveConfig;
 use Phlix\Dlna\PlayToManager;
 use Phlix\Dlna\PlayToSession;
@@ -290,14 +291,18 @@ final class RendererListControllerTest extends TestCase
      */
     public function test_play_starts_a_session_and_answers_the_documented_shape(): void
     {
+        // [S-devices-04] the PLAY rail now admits only server-minted targets;
+        // this fixture mints a genuine HLS URL (signature = host-agnostic).
+        $uri = 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint('/hls/job-9/master.m3u8');
+
         $this->manager->expects(self::once())
             ->method('startSession')
-            ->with(self::LIVE_UDN, 'item-9', 'http://192.0.2.5:8096/m/9.m3u8', '', self::USER)
+            ->with(self::LIVE_UDN, 'item-9', $uri, '', self::USER)
             ->willReturn($this->sessionStub('sess-play', 'playing', 0, 'Living Room TV'));
 
         $response = $this->dispatch('POST', '/api/v1/dlna/renderers/' . self::LIVE_UDN . '/play', [
             'media_item_id' => 'item-9',
-            'uri' => 'http://192.0.2.5:8096/m/9.m3u8',
+            'uri' => $uri,
         ]);
 
         self::assertSame(200, $response->statusCode);
@@ -328,14 +333,16 @@ final class RendererListControllerTest extends TestCase
 
     public function test_play_accepts_the_item_id_alias(): void
     {
+        $uri = 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint('/hls/job-7/master.m3u8');
+
         $this->manager->expects(self::once())
             ->method('startSession')
-            ->with(self::LIVE_UDN, 'item-7', 'http://192.0.2.5:8096/m/7.m3u8', '', self::USER)
+            ->with(self::LIVE_UDN, 'item-7', $uri, '', self::USER)
             ->willReturn($this->sessionStub());
 
         $response = $this->dispatch('POST', '/api/v1/dlna/renderers/' . self::LIVE_UDN . '/play', [
             'item_id' => 'item-7',
-            'uri' => 'http://192.0.2.5:8096/m/7.m3u8',
+            'uri' => $uri,
         ]);
 
         self::assertSame(200, $response->statusCode);
@@ -347,7 +354,7 @@ final class RendererListControllerTest extends TestCase
 
         $response = $this->dispatch('POST', '/api/v1/dlna/renderers/' . self::LIVE_UDN . '/play', [
             'media_item_id' => 'item-9',
-            'uri' => 'http://192.0.2.5:8096/m/9.m3u8',
+            'uri' => 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint('/hls/job-9/master.m3u8'),
         ]);
 
         self::assertSame(500, $response->statusCode);

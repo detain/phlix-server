@@ -14,6 +14,7 @@ namespace Phlix\AirPlay;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\CastStreamTargetGuard;
 
 /**
  * Active AirPlay session for streaming audio to a device.
@@ -374,7 +375,11 @@ class AirPlaySession
      */
     public function restoreStreamContext(string $mediaUrl, string $contentType): void
     {
-        $this->mediaUrl = $mediaUrl;
+        // devices-008: a stored mint may have aged past its TTL across the
+        // worker hop — an authentic one is re-minted (same path/query/pid,
+        // fresh exp/sig); every other shape (external RAOP streams included)
+        // is replayed byte-for-byte unchanged.
+        $this->mediaUrl = CastStreamTargetGuard::refreshStoredUrl($mediaUrl);
         $this->contentType = $contentType;
         // State deliberately NOT promoted: re-attach without re-verification
         // must never claim streaming (Device-002 acceptance pin).

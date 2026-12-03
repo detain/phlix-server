@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Controllers\Chromecast;
 
 use Phlix\Chromecast\CastManager;
+use Phlix\Common\Net\CastStreamTargetGuard;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Request;
@@ -107,6 +108,11 @@ class ChromecastController
 
         if ($mediaUrl === '') {
             return (new Response())->status(400)->json(['error' => 'Media URL is required']);
+        }
+
+        // devices-008: only server-minted stream endpoints may be cast.
+        if (!CastStreamTargetGuard::isPushableStreamUrl($mediaUrl, (string) $request->getHeader('Host'))) {
+            return (new Response())->status(400)->json(['error' => CastStreamTargetGuard::REFUSAL_MEDIA]);
         }
 
         $session = $this->castManager->startSession(

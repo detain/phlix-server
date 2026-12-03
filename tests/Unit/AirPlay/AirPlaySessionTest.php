@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Phlix\AirPlay\AirPlayDevice;
 use Phlix\AirPlay\AirPlaySession;
 use Phlix\AirPlay\RaopClient;
+use Phlix\Auth\SignedUrl;
 
 /**
  * Device-002 law: STATE_STREAMING is claimed ONLY on device acks.
@@ -252,6 +253,36 @@ class AirPlaySessionTest extends TestCase
 
         $this->assertSame('streaming', $result['status']);
         $this->assertSame(AirPlaySession::STATE_STREAMING, $session->getState());
+    }
+
+    /**
+     * [S-devices-04] A restore replays the ORIGINAL minted URL today: a session
+     * re-attached after the TTL dies on an expired signature. The restore seam
+     * re-mints server-signed stream URLs (same path, same key, fresh expiry)
+     * while foreign URLs pass through verbatim — the example.com pin above
+     * stays exact, and control-plane states are untouched either way.
+     */
+    public function test_restore_stream_context_re_mints_an_expired_server_url(): void
+    {
+        $signer = SignedUrl::fromEnv();
+        $expired = $signer->mint('/hls/job-9/master.m3u8', 1, time() - 60);
+        $stale = 'http://192.0.2.5:8096' . $expired;
+
+        $session = new AirPlaySession('session-456', $this->device(), $this->createMock(RaopClient::class));
+
+        $session->restoreStreamContext($stale, 'audio/mp4');
+
+        $fresh = $session->getMediaUrl();
+        $this->assertIsString($fresh);
+        $this->assertStringStartsWith('http://192.0.2.5:8096/hls/job-9/master.m3u8?', $fresh);
+        $this->assertNotSame($stale, $fresh);
+
+        \preg_match('/[?&]exp=(\d+)/', $fresh, $expMatch);
+        \preg_match('/[?&]sig=([A-Za-z0-9_-]+)/', $fresh, $sigMatch);
+        $this->assertNotEmpty($expMatch);
+        $this->assertNotEmpty($sigMatch);
+        $this->assertGreaterThan(\time(), (int) $expMatch[1]);
+        $this->assertTrue($signer->verify('/hls/job-9/master.m3u8', $expMatch[1], $sigMatch[1]));
     }
 
     public function test_get_device_returns_device(): void

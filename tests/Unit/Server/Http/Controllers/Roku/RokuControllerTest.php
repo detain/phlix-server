@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Server\Http\Controllers\Roku;
 
 use Phlix\Admin\SettingsRepository;
+use Phlix\Auth\SignedUrl;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Config\EffectiveConfig;
 use Phlix\Roku\RokuDevice;
@@ -289,11 +290,14 @@ final class RokuControllerTest extends TestCase
      */
     public function test_send_starts_a_session_with_the_defaulted_mime_and_answers_the_shape(): void
     {
+        // [S-devices-04] the SEND rail now admits only server-minted targets.
+        $mediaUrl = 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint('/hls/job-9/master.m3u8');
+
         $this->manager->expects(self::once())
             ->method('startSession')
             ->with(
                 self::DEVICE,
-                'http://192.0.2.5:8096/m/9.m3u8',
+                $mediaUrl,
                 'application/x-mpegurl',
                 '',
                 '',
@@ -302,7 +306,7 @@ final class RokuControllerTest extends TestCase
             ->willReturn($this->sessionStub('rsess-9', 'buffering'));
 
         $response = $this->dispatch('POST', '/api/v1/roku/devices/' . self::DEVICE . '/send', [
-            'media_url' => 'http://192.0.2.5:8096/m/9.m3u8',
+            'media_url' => $mediaUrl,
         ]);
 
         self::assertSame(200, $response->statusCode);
@@ -335,7 +339,7 @@ final class RokuControllerTest extends TestCase
         $this->manager->method('startSession')->willReturn(null);
 
         $response = $this->dispatch('POST', '/api/v1/roku/devices/' . self::DEVICE . '/send', [
-            'media_url' => 'http://192.0.2.5:8096/m/9.m3u8',
+            'media_url' => 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint('/hls/job-9/master.m3u8'),
         ]);
 
         self::assertSame(500, $response->statusCode);

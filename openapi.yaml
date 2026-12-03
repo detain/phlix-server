@@ -2302,8 +2302,8 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       responses:
-        "201":
-          description: "Created."
+        "202":
+          description: "Accepted."
           content:
             application/json:
               schema:
@@ -2315,6 +2315,41 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/admin/plugins/jobs/{id}":
+    get:
+      operationId: "get_api_v1_admin_plugins_jobs_id"
+      tags: ["Administration"]
+      summary: "Plugin job status"
+      description: "Poll a queued plugin install/update job (get /api/v1/admin/plugins/jobs/{id})."
+      x-phlix-middleware: [AdminMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Job id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/admin/plugins/updates":
@@ -2352,8 +2387,8 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       responses:
-        "200":
-          description: "Success."
+        "202":
+          description: "Accepted."
           content:
             application/json:
               schema:
@@ -2592,8 +2627,8 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       responses:
-        "200":
-          description: "Success."
+        "202":
+          description: "Accepted."
           content:
             application/json:
               schema:

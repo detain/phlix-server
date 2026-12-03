@@ -56,7 +56,8 @@ use Psr\Container\ContainerInterface;
  * Routes registered:
  *
  *  - `GET    /api/v1/admin/plugins`                  → list installed
- *  - `POST   /api/v1/admin/plugins/install`          → install from URL
+ *  - `POST   /api/v1/admin/plugins/install`          → queue install from URL (202 + job id)
+ *  - `GET    /api/v1/admin/plugins/jobs/{id}`         → poll a queued install/update job
  *  - `GET    /api/v1/admin/plugins/catalog`          → aggregated catalog + install state
  *  - `POST   /api/v1/admin/plugins/catalog/sources`  → add a catalog source
  *  - `DELETE /api/v1/admin/plugins/catalog/sources`  → remove a catalog source
@@ -147,6 +148,9 @@ final class AdminRoutes
                 $r->post('/plugins/updates/apply', [$catalogController, 'applyUpdates']);
                 $r->get('/plugins/auto-update', [$catalogController, 'autoUpdate']);
                 $r->put('/plugins/auto-update', [$catalogController, 'autoUpdate']);
+                // Job-status route sits with the other literals, before
+                // `/plugins/{name}`, for the same shadowing reason (S-plugins-06).
+                $r->get('/plugins/jobs/{id}', [$pluginController, 'jobStatus']);
 
                 $r->get('/plugins/{name}', [$pluginController, 'show']);
                 $r->put('/plugins/{name}/settings', [$pluginController, 'updateSettings']);

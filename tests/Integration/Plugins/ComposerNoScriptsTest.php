@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Integration\Plugins;
 
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Plugins\Installer\ComposerRunner;
 use PHPUnit\Framework\TestCase;
@@ -63,7 +64,7 @@ final class ComposerNoScriptsTest extends TestCase
 
         $logger = $this->createMock(StructuredLogger::class);
         $runner = new ComposerRunner(60, 'composer', $logger);
-        $runner->install($this->pluginDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->pluginDir));
 
         // The RCE sentinel must NOT exist — composer scripts were suppressed.
         $this->assertFileDoesNotExist(

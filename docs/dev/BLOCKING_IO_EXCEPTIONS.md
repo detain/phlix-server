@@ -642,6 +642,25 @@ The silent peer reproduces the 10 s read-gap bound (measured value = bound plus 
 
 ---
 
+## Exception 18 — plugin install/update legs: removed from the request path (`HttpInstaller::install()` + `ComposerRunner::install()`, registered 2026-12-02, S-server-plugins-06)
+
+This entry is a **cure record, not an accepted request-path exception**: the legs
+finding `phlix-server-plugins-017` measured running inline on the 14 resident HTTP
+workers no longer run there at all. They survive only on a marked seat, and the
+seat is enforced by mechanism (`InstallExecutionSeat`, default-deny), not by
+discipline.
+
+| | |
+|---|---|
+| Site | `src/Plugins/Installer/HttpInstaller::install()` — download-to-temp (streamed, capped by `MAX_PACKAGE_BYTES`) plus archive extraction (guarded against traversal, capped at 200 MiB expanded) — and `src/Plugins/Installer/ComposerRunner::install()` — one blocking Symfony `Process` composer leg with a 120 s timeout, plus a second 120 s `dump-autoload` fallback if the first fails. Both entries begin with `InstallExecutionSeat::assertBlockingSeat()`, which throws `PluginInstallException` in an unmarked process before any byte is fetched. |
+| Reached from | **Before this entry (the defect):** `PluginAdminController::install()`, `PluginCatalogController::updatePlugin()` and `applyUpdates()` ran the whole chain inline on the calling HTTP worker — one admin click could hold a serving worker for up to two 120 s composer legs after an unbounded-by-time download. **Now:** the HTTP handlers only validate, resolve the catalog pin, INSERT one `plugin_install_jobs` row and answer `202 { job: {id, kind, state} }` (plus `GET /api/v1/admin/plugins/jobs/{id}` for status). The legs run exclusively on the count=1 `plugin-auto-update` managed-worker fork — `PluginAutoUpdateWorker::drainQueue()` (5 s timer, batch cap 16) and its daily sweep both wrap every call in `InstallExecutionSeat::runBlocking()` — and from the `plugin:install` CLI command, an operator seat in a one-shot process with no event loop to starve. |
+| Why it is sync | Composer and archive extraction have no event-loop form; there is no coroutine API for spawning `Process`. The cure is therefore placement + a hard seat guard, not non-blocking IO. |
+| Bound | Unchanged per-leg numbers, now only ever paid on the dedicated fork: download ≤ `MAX_PACKAGE_BYTES`; extraction ≤ 200 MiB expanded; composer ≤ 120 s + fallback ≤ 120 s. The request path is bounded by one INSERT + one audit row. Drain batch ≤ 16 jobs per tick; a wedged `running` row is reaped at worker boot (`reapRunning`). |
+| Cost and blast radius | HTTP workers: **zero** blocking plugin work — an attempted inline install would now throw at the seat guard before touching the network. Worker fork: full install/update/composer cost, serialized (count=1), starving nothing that serves requests. CLI: operator chose to wait. |
+| Measurement | Not taken — no request path remains to measure; the enforcement probe is the seat guard throwing in the unit suite (`InstallExecutionSeatTest`) and `AdminRoutesTest` pinning `installCalls === 0` at the dispatching fake router. |
+| Regression guards | `tests/Unit/Plugins/Installer/InstallExecutionSeatTest.php` (deny-by-default, nesting/throw restore, both entry probes); `tests/Unit/Server/Http/Controllers/PluginAdminControllerTest.php` + `PluginCatalogControllerTest.php` (202 job envelopes; `loader->install` never during the request; `jobStatus` exact byte shapes); `tests/Unit/Plugins/Catalog/PluginAutoUpdateWorkerTest.php` (drain runs jobs with the seat OPEN — probes assert `isBlockingSeat()` inside the legs); `tests/Integration/Plugins/AdminRoutesTest.php` (end-to-end router: `installCalls === 0`). |
+
+
 ## Pending owner decision — direct-play and playlist file reads on the event loop (registered 2026-11-17, UNMEASURED)
 
 > **Status: DECISION NEEDED. This is not an accepted exception.** It is recorded

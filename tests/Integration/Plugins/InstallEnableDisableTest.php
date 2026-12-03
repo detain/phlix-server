@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Integration\Plugins;
 
 use Phlix\Common\Container\ContainerFactory;
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Shared\Events\Playback\PlaybackStarted;
 use Phlix\Common\Logger\LoggerFactory;
@@ -118,7 +119,7 @@ final class InstallEnableDisableTest extends TestCase
         $dispatcher = $container->get(EventDispatcherInterface::class);
 
         // 1. Install
-        $manifest = $loader->installFromDirectory($fixtureSource);
+        $manifest = InstallExecutionSeat::runBlocking(static fn () => $loader->installFromDirectory($fixtureSource));
         $this->assertSame('phlix-plugin-fixture', $manifest->name);
 
         $installedDir = $this->pluginsBaseDir . '/phlix-plugin-fixture';

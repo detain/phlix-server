@@ -75,6 +75,13 @@ class ComposerRunner
      */
     public function install(string $pluginDir): void
     {
+        // S-server-plugins-06: a 120-second blocking Symfony Process leg. It
+        // belongs to a marked install seat only (worker drain / CLI / wrapped
+        // test); on an HTTP worker it starves every other request. The same
+        // guard sits at HttpInstaller::install() for the download leg.
+        // {@see InstallExecutionSeat}.
+        InstallExecutionSeat::assertBlockingSeat('ComposerRunner::install');
+
         $composerJson = $pluginDir . DIRECTORY_SEPARATOR . 'composer.json';
         if (!is_file($composerJson)) {
             throw new PluginInstallException(sprintf(

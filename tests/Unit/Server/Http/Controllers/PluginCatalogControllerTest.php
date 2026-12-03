@@ -13,6 +13,7 @@ use Phlix\Admin\SettingsRepository;
 use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Catalog\PluginUpdateService;
 use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Manifest;
@@ -42,6 +43,8 @@ final class PluginCatalogControllerTest extends TestCase
     private PluginLoader&MockInterface $loader;
     /** @var AuditLogger&MockInterface */
     private AuditLogger&MockInterface $audit;
+    /** @var PluginInstallJobRepository&MockInterface */
+    private PluginInstallJobRepository&MockInterface $jobs;
     /** @var array<string, mixed> */
     private array $store;
 
@@ -54,6 +57,9 @@ final class PluginCatalogControllerTest extends TestCase
         /** @var AuditLogger&MockInterface $audit */
         $audit = Mockery::mock(AuditLogger::class)->shouldIgnoreMissing();
         $this->audit  = $audit;
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->jobs = $jobs;
         $this->store  = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
         // Catalog fetch/add now SSRF-guards URLs. Inject a deterministic public
         // resolver so the suite never performs a real DNS lookup.
@@ -289,15 +295,24 @@ final class PluginCatalogControllerTest extends TestCase
     }
 
     /**
-     * The update-refusal 404 envelope, byte-identical: code
-     * `plugin.update.no_source` + update()'s OWN curated copy. Honest scoping
-     * (srvtail-R1 Info fold): this leg never fetches a manifest, so the cured
-     * rethrow's prose is NOT part of this message's provenance — arming the
-     * fetcher with a planted-prose thrower and asserting its absence pins
-     * exactly that truth (the refusal path was entirely unpinned before).
+     * Queue law (S-server-plugins-06): the update endpoint now ONLY enqueues —
+     * 202 + job id for ANY name, even one with no catalog source. The old
+     * inline 404 `plugin.update.no_source` envelope is gone from the HTTP
+     * edge; the refusal now lands on the job row when the worker drain calls
+     * update() (byte-identity of that curated copy is pinned in
+     * PluginAutoUpdateWorkerTest, keeping the INFO-SERVER-62 lineage). The
+     * request must never fetch a manifest either: the planted-prose thrower
+     * proves no transport leg runs (its marker stays absent from every byte).
      */
-    public function test_update_refusal_answers_the_no_source_envelope_with_curated_copy(): void
+    public function test_update_plugin_enqueues_a_job_and_answers_202(): void
     {
+        $this->expect($this->jobs, 'enqueue')
+            ->once()
+            ->with(PluginInstallJobRepository::KIND_UPDATE, ['name' => 'phlix-plugin-orphan'], 'admin-1')
+            ->andReturn('job-upd');
+        $this->expect($this->audit, 'logPluginAction')
+            ->once()
+            ->with('admin-1', 'update', 'phlix-plugin-orphan', ['source' => 'ui', 'job_id' => 'job-upd']);
         $this->expect($this->loader, 'install')->never();
 
         $controller = $this->controller(
@@ -309,14 +324,43 @@ final class PluginCatalogControllerTest extends TestCase
 
         $response = $controller->updatePlugin($this->makeRequest('admin-1'), ['name' => 'phlix-plugin-orphan']);
 
-        $this->assertSame(404, $response->statusCode);
+        $this->assertSame(202, $response->statusCode);
         $this->assertSame([
-            'error' => 'Plugin "phlix-plugin-orphan" is not in any configured catalog, '
-                . 'so it has no source to update from.',
-            'code' => 'plugin.update.no_source',
+            'job' => ['id' => 'job-upd', 'kind' => 'update', 'state' => 'queued'],
         ], $this->decode($response->body));
         $this->assertStringNotContainsString('S62-LAUNDER-MARKER-9f3c', $response->body);
         $this->assertStringNotContainsString('could not be fetched', $response->body);
+    }
+
+    /**
+     * Whole-fleet apply is O(1) request work: one enqueue, no updateAll walk
+     * (phlix-server-plugins-017's other inline leg).
+     */
+    public function test_apply_updates_enqueues_an_update_all_job(): void
+    {
+        $this->expect($this->jobs, 'enqueue')
+            ->once()
+            ->with(PluginInstallJobRepository::KIND_UPDATE_ALL, [], 'admin-1')
+            ->andReturn('job-all');
+        $this->expect($this->audit, 'logPluginAction')
+            ->once()
+            ->with('admin-1', 'update_all', '*', ['source' => 'ui', 'job_id' => 'job-all']);
+        $this->expect($this->loader, 'install')->never();
+
+        $controller = $this->controller(
+            [],
+            static function (string $url, int $timeout): string {
+                throw new \RuntimeException('updateAll must not run inline [S62-LAUNDER-MARKER-9f3c]');
+            },
+        );
+
+        $response = $controller->applyUpdates($this->makeRequest('admin-1'), []);
+
+        $this->assertSame(202, $response->statusCode);
+        $this->assertSame([
+            'job' => ['id' => 'job-all', 'kind' => 'update_all', 'state' => 'queued'],
+        ], $this->decode($response->body));
+        $this->assertStringNotContainsString('S62-LAUNDER-MARKER-9f3c', $response->body);
     }
 
     /**
@@ -325,8 +369,14 @@ final class PluginCatalogControllerTest extends TestCase
      *        update-check manifest fetcher (INFO-SERVER-62 pins pass a planted-
      *        prose thrower); defaults to one that fails every fetch.
      */
-    private function controller(array $catalogBodies, ?callable $manifestFetcher = null): PluginCatalogController
-    {
+    private function controller(
+        array $catalogBodies,
+        ?callable $manifestFetcher = null,
+        PluginInstallJobRepository|MockInterface|null $jobs = null,
+    ): PluginCatalogController {
+        if ($jobs !== null) {
+            $this->jobs = $jobs;
+        }
         $settings = $this->createMock(SettingsRepository::class);
         $settings->method('getEffective')->willReturnCallback(
             fn (string $key): mixed => $this->store[$key] ?? null,
@@ -353,7 +403,7 @@ final class PluginCatalogControllerTest extends TestCase
 
         $updates = new PluginUpdateService($this->loader, $service, $updateFetcher);
 
-        return new PluginCatalogController($service, $this->loader, $this->audit, $updates);
+        return new PluginCatalogController($service, $this->loader, $this->audit, $updates, $this->jobs);
     }
 
     private function fixturePlugin(string $name, bool $enabled): InstalledPlugin

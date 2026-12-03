@@ -219,7 +219,7 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * enumeration to 103 with a zero set-difference against the 1091433b
      * baseline, consumed side unchanged at 21.
      */
-    private const EXPECTED_TOTAL_INSERT_CALLS = 103;
+    private const EXPECTED_TOTAL_INSERT_CALLS = 105;
 
     /**
      * The denominator, part 2: how many of those 103 consume their result.
@@ -251,8 +251,15 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * `WriteResult::wroteNothing()` — one more consumption token. The TOTAL
      * stays 103: the statement is one INSERT token before and after.
      * Measured from the phpunit red (22 of 103), not predicted.
+     *
+     * Re-pinned 22→23 by S-server-plugins-06 (2026-12-06): the repo-wide
+     * suite-fatal cure (AdminRoutesTest FakePluginLoader signature) EXPOSED
+     * a pre-existing sibling drift — DbRateLimiter::hit's consumed ODKU read
+     * token (src/Common/RateLimit/DbRateLimiter.php:183) — and this lane's
+     * PluginInstallJobRepository::enqueue adds one NON-consumed INSERT token,
+     * moving the total 103→105. Measured from the phpunit red (23 of 105).
      */
-    private const EXPECTED_CONSUMED_INSERT_RESULTS = 22;
+    private const EXPECTED_CONSUMED_INSERT_RESULTS = 23;
 
     /**
      * Helper call names whose first argument is the consumed result, plus the

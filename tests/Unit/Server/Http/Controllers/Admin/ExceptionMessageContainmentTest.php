@@ -268,10 +268,17 @@ final class ExceptionMessageContainmentTest extends TestCase
             $this->assertSame($copy, $reflection->getConstant('GENERIC_FAILURE_MESSAGE'), $class);
         }
 
+        // S-server-plugins-06: install failures now terminate on the worker
+        // seat's job row - the fixed copy moved with them. The HTTP edge keeps
+        // only its registered-generic strings.
         $pluginSource = (string) file_get_contents(
+            dirname(__DIR__, 6) . '/src/Plugins/Catalog/PluginAutoUpdateWorker.php',
+        );
+        $this->assertStringContainsString("'Plugin installation failed'", $pluginSource);
+        $jobEdgeSource = (string) file_get_contents(
             dirname(__DIR__, 6) . '/src/Server/Http/Controllers/PluginAdminController.php',
         );
-        $this->assertStringContainsString("'error' => 'Plugin installation failed'", $pluginSource);
+        $this->assertStringContainsString("'No plugin job with that id.'", $jobEdgeSource);
     }
 
     /**

@@ -62,6 +62,7 @@ use Phlix\Server\Http\Controllers\StreamLimitController;
 use Phlix\Server\Updates\CoreUpdateCheckService;
 use Phlix\Server\Updates\VersionMarkerFetcherInterface;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Catalog\PluginUpdateService;
 use Phlix\Server\Http\Controllers\PluginAdminController;
 use Phlix\Server\Http\Controllers\PluginCatalogController;
@@ -210,6 +211,13 @@ final class AdminRoutesTest extends TestCase
                 throw new \RuntimeException('catalog fetch disabled in tests');
             },
         );
+        // S-server-plugins-06: install/update/apply now ENQUEUE and answer
+        // 202 + job id; this suite asserts the HTTP contract, so the queue
+        // store is a canned double. Drain execution is pinned in the worker
+        // tests (PluginAutoUpdateWorkerTest), never here.
+        $pluginJobs = $this->createMock(PluginInstallJobRepository::class);
+        $pluginJobs->method('enqueue')->willReturn('job-route-1');
+        $pluginJobs->method('findById')->willReturn(null);
         $pluginCatalogController = new PluginCatalogController(
             $catalogService,
             $this->loader,
@@ -221,6 +229,7 @@ final class AdminRoutesTest extends TestCase
                     throw new \RuntimeException('update fetch disabled in tests');
                 },
             ),
+            $pluginJobs,
         );
 
         // Metrics controller (Step S2). AdminRoutes::register() eagerly resolves
@@ -318,6 +327,7 @@ final class AdminRoutesTest extends TestCase
             $watchHistoryController,
             $pluginCatalogController,
             $catalogService,
+            $pluginJobs,
             $metricsController,
             $adminTranscodingController,
             $adminWebhooksController,
@@ -350,6 +360,7 @@ final class AdminRoutesTest extends TestCase
                 private readonly WatchHistoryController $watchHistoryController,
                 private readonly PluginCatalogController $pluginCatalogController,
                 private readonly PluginCatalogService $pluginCatalogService,
+                private readonly PluginInstallJobRepository $pluginJobs,
                 private readonly MetricsController $metricsController,
                 private readonly AdminTranscodingController $adminTranscodingController,
                 private readonly AdminWebhooksController $adminWebhooksController,
@@ -386,6 +397,7 @@ final class AdminRoutesTest extends TestCase
                         $this->loader,
                         $this->audit,
                         $this->pluginCatalogService,
+                        $this->pluginJobs,
                     ),
                     PluginCatalogController::class => $this->pluginCatalogController,
                     AdminMiddleware::class => new AdminMiddleware(
@@ -745,24 +757,28 @@ final class AdminRoutesTest extends TestCase
         file_put_contents($fixtureDir . '/plugin.json', json_encode($manifest));
         $fileUrl = 'file://' . $fixtureDir . '/plugin.json';
 
-        // Pre-program the fake loader so the install() call returns a
-        // canned Manifest matching the fixture, and the subsequent
-        // listInstalled() reflects the new plugin.
-        $this->loader->installResult = Manifest::fromArray($manifest);
-        $this->loader->onInstall = function () use ($manifest): void {
-            $this->loader->installed[] = $this->fixturePlugin($manifest['name'], enabled: false);
-        };
-
-        // 1. Install
+        // 1. Install — S-server-plugins-06: the request only ENQUEUES a job
+        // and answers 202; the blocking install legs run on the worker seat,
+        // so the loader fake must show ZERO inline installs during the HTTP
+        // request (the drain itself is pinned in PluginAutoUpdateWorkerTest).
         $response = $this->router->dispatch($this->request(
             'POST',
             '/api/v1/admin/plugins/install',
             'admin-1',
             ['url' => $fileUrl],
         ));
-        $this->assertSame(201, $response->statusCode);
-        $this->assertSame(1, $this->loader->installCalls);
+        $this->assertSame(202, $response->statusCode);
+        /** @var array{job: array{id: string, kind: string, state: string}} $queued */
+        $queued = json_decode((string) $response->body, true);
+        $this->assertSame('job-route-1', $queued['job']['id']);
+        $this->assertSame('install', $queued['job']['kind']);
+        $this->assertSame('queued', $queued['job']['state']);
+        $this->assertSame(0, $this->loader->installCalls);
         $this->assertSame(1, $this->audit->pluginActions['install.ui'] ?? 0);
+
+        // The worker would now run the queued job; simulate its outcome so the
+        // enable/disable/uninstall legs below exercise an installed plugin.
+        $this->loader->installed[] = $this->fixturePlugin('phlix-plugin-demo', enabled: false);
 
         // 2. Enable
         $response = $this->router->dispatch($this->request(
@@ -1249,7 +1265,7 @@ final class FakePluginLoader extends PluginLoader
         // Skip parent constructor — collaborators not needed in tests.
     }
 
-    public function install(string $sourceUrl, ?string $expectedSha256 = null, ?string $pinnedRef = null): Manifest
+    public function install(string $sourceUrl, ?string $expectedSha256 = null, ?string $pinnedRef = null, bool $catalogSourced = false): Manifest
     {
         $this->installCalls++;
         if ($this->onInstall !== null) {

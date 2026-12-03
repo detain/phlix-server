@@ -1604,7 +1604,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (origin/master was red at 2a758be0 before this commit). The adding commit is
     // pushed and rewrite-forbidden, so the rotation rides the first lawful carrier.
     // This r2 commit itself adds and removes no PHP file.
-    private const EXPECTED_PHP_FILES = 2255;
+    // S-server-plugins-06 (2026-12-06) +4 2255->2259: measured-from-red rotation —
+    // this commit adds src/Plugins/Catalog/PluginInstallJobRepository.php,
+    // src/Plugins/Installer/InstallExecutionSeat.php and their two unit tests
+    // (PluginInstallJobRepositoryTest, InstallExecutionSeatTest).
+    private const EXPECTED_PHP_FILES = 2259;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

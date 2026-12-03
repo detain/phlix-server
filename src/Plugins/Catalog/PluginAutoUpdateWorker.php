@@ -14,25 +14,40 @@ namespace Phlix\Plugins\Catalog;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Plugins\Exception\PluginInstallException;
+use Phlix\Plugins\Installer\InstallExecutionSeat;
+use Phlix\Plugins\PluginLoader;
 use Throwable;
 use Workerman\Timer;
 
 /**
- * Periodically auto-updates installed plugins when the operator has opted in.
+ * Periodically auto-updates installed plugins when the operator has opted in,
+ * AND drains the `plugin_install_jobs` queue (S-server-plugins-06).
  *
- * On each tick, if {@see PluginCatalogService::autoUpdateEnabled()} is true, it
- * runs {@see PluginUpdateService::updateAll()} — re-installing any plugin a
- * configured catalog reports a newer version for. When the toggle is off the
- * tick is a cheap no-op (one settings read), so the worker can poll on a slow
- * cadence and respond to the toggle without a restart.
+ * On each auto-update tick, if {@see PluginCatalogService::autoUpdateEnabled()}
+ * is true, it runs {@see PluginUpdateService::updateAll()} — re-installing any
+ * plugin a configured catalog reports a newer version for. When the toggle is
+ * off the sweep tick is a cheap no-op (one settings read), so the worker can
+ * poll on a slow cadence and respond to the toggle without a restart.
+ *
+ * Independently of the toggle, a fast 5-second queue timer claims admin-
+ * requested install/update jobs and executes them HERE. This fork (config:
+ * `plugin-auto-update`, count=1) is the ONLY seat that may run the blocking
+ * install legs — download, extraction, Composer — which is the whole point of
+ * the queue: a serving HTTP worker must never shell out to composer
+ * (finding phlix-server-plugins-017). The legs self-enforce that posture via
+ * {@see InstallExecutionSeat}; every execution path in this class marks the
+ * seat before running work.
  *
  * **Resident-memory (Workerman) safety.** The loop uses {@see Timer::add()},
- * never a blocking `sleep()`, and holds no unbounded state — only its injected
- * dependencies. A failure in one cycle is logged and swallowed so the timer
- * keeps ticking.
+ * never a blocking `sleep()` — blocking is allowed INSIDE a drain leg because
+ * this fork serves nothing but the drain. Holds no unbounded state — only its
+ * injected dependencies. A failure in one job is logged, marked failed, and
+ * the queue keeps draining; a failure in one sweep cycle is logged and
+ * swallowed so the timer keeps ticking.
  *
  * @package Phlix\Plugins\Catalog
- * @since 0.39.0
+ * @since 0.39.0 (queue drain added 1.10)
  */
 final class PluginAutoUpdateWorker
 {
@@ -45,10 +60,30 @@ final class PluginAutoUpdateWorker
      */
     private const BOOT_CATCHUP_DELAY = 300;
 
+    /**
+     * Queue drain cadence (seconds) — independent of the 24 h sweep poll.
+     *
+     * An admin pressed "Install" and is watching a spinner; five seconds to
+     * first-claim is the same user-facing latency the maintenance queue uses
+     * ({@see \Phlix\Admin\Maintenance\MaintenanceQueueWorker::POLL_SECONDS}).
+     * The drain runs whether or not auto-update is enabled: a queued job is
+     * an explicit operator request, not subject to the periodic toggle.
+     */
+    private const QUEUE_DRAIN_SECONDS = 5;
+
+    /**
+     * Upper bound on jobs claimed per drain tick, so a pathological backlog
+     * cannot starve the sweep timers in one callback — the tick yields and the
+     * next tick continues (queue rows survive; nothing is dropped).
+     */
+    private const MAX_JOBS_PER_DRAIN = 16;
+
     public function __construct(
         private readonly PluginCatalogService $catalog,
         private readonly PluginUpdateService $updates,
         private ?StructuredLogger $logger = null,
+        private readonly ?PluginInstallJobRepository $jobs = null,
+        private readonly ?PluginLoader $loader = null,
     ) {
     }
 
@@ -70,7 +105,9 @@ final class PluginAutoUpdateWorker
         $startTime = hrtime(true);
 
         try {
-            $result = $this->updates->updateAll();
+            // The sweep is a blocking-seat execution path: updateAll() reaches
+            // the installer legs, which refuse to run unmarked (S-plugins-06).
+            $result = InstallExecutionSeat::runBlocking(fn(): array => $this->updates->updateAll());
             $durationMs = (hrtime(true) - $startTime) / 1_000_000.0;
             $this->logger()->info('PluginAutoUpdateWorker::runOnce Update cycle completed [duration='
                 . round($durationMs, 2) . 'ms] [updated=' . count($result['updated']) . '] [failed='
@@ -94,6 +131,47 @@ final class PluginAutoUpdateWorker
     }
 
     /**
+     * Claim and execute queued install/update jobs, at most
+     * {@see self::MAX_JOBS_PER_DRAIN} per call.
+     *
+     * Runs on its own fast timer, independent of `autoUpdateEnabled` — a job
+     * row IS the operator's opt-in. Never throws: each job's failure is
+     * recorded on its row (the status endpoint surfaces it) and the next tick
+     * continues.
+     *
+     * @return int Jobs processed this call.
+     *
+     * @since 1.10
+     */
+    public function drainQueue(): int
+    {
+        if ($this->jobs === null) {
+            return 0;
+        }
+
+        $processed = 0;
+        for ($i = 0; $i < self::MAX_JOBS_PER_DRAIN; $i++) {
+            try {
+                $job = $this->jobs->claimNext();
+            } catch (Throwable $e) {
+                $this->logger()->error('PluginAutoUpdateWorker: job claim failed', [
+                    'error' => $e->getMessage(),
+                ]);
+                break;
+            }
+
+            if ($job === null) {
+                break;
+            }
+
+            $this->executeJob($job);
+            $processed++;
+        }
+
+        return $processed;
+    }
+
+    /**
      * Start the polling loop on the Workerman event loop. Must be called from a
      * worker's `onWorkerStart` (Timer requires a running event loop).
      *
@@ -105,6 +183,32 @@ final class PluginAutoUpdateWorker
     {
         $this->logger()->info('PluginAutoUpdateWorker::start [poll_interval=' .
             $pollSeconds . ']');
+
+        // Boot catch-up for the queue: a `running` row whose worker died is
+        // never re-claimed, so it would poll `running` forever from the
+        // admin's side. Same law as the maintenance worker's startup reap
+        // ({@see \Phlix\Admin\Maintenance\MaintenanceQueueWorker::start()});
+        // safe because this fork is the only drainer and the drain timers
+        // arm below, after the reap.
+        if ($this->jobs !== null) {
+            try {
+                $reaped = $this->jobs->reapRunning('Interrupted by a server restart');
+                if ($reaped > 0) {
+                    $this->logger()->info('PluginAutoUpdateWorker: reaped interrupted plugin jobs at startup', [
+                        'reaped' => $reaped,
+                    ]);
+                }
+            } catch (Throwable $e) {
+                $this->logger()->error('PluginAutoUpdateWorker: startup job reap failed', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        // Queue drain — fast cadence, toggle-independent (see constant docblock).
+        if ($this->jobs !== null) {
+            Timer::add(self::QUEUE_DRAIN_SECONDS, fn(): int => $this->drainQueue());
+        }
 
         // Steady-state poll.
         Timer::add($pollSeconds, fn(): bool => $this->runOnce());
@@ -132,6 +236,101 @@ final class PluginAutoUpdateWorker
         //
         // One-shot: Workerman's Timer::add repeats unless passed [], false.
         Timer::add(self::BOOT_CATCHUP_DELAY, fn(): bool => $this->runOnce(), [], false);
+    }
+
+    /**
+     * Execute one already-claimed job and record its terminal state.
+     *
+     * @param array<string, mixed> $job A row from {@see PluginInstallJobRepository::claimNext()}.
+     */
+    private function executeJob(array $job): void
+    {
+        $jobId = is_string($job['id'] ?? null) ? $job['id'] : '';
+        $kind = is_string($job['kind'] ?? null) ? $job['kind'] : '';
+        /** @var array<string, mixed> $payload */
+        $payload = is_array($job['payload'] ?? null) ? $job['payload'] : [];
+
+        if ($jobId === '') {
+            return;
+        }
+
+        try {
+            $result = $this->runJob($kind, $payload);
+            $this->jobs?->markDone($jobId, $result);
+            $this->logger()->info('PluginAutoUpdateWorker: plugin job done', [
+                'job_id' => $jobId,
+                'kind'   => $kind,
+            ]);
+        } catch (Throwable $e) {
+            $this->logger()->error('PluginAutoUpdateWorker: plugin job failed', [
+                'job_id'  => $jobId,
+                'kind'    => $kind,
+                'error'   => $e->getMessage(),
+            ]);
+            try {
+                $this->jobs?->markFailed(
+                    $jobId,
+                    // SH-003 containment at the seat (moved here from the
+                    // controller with S-server-plugins-06): installer prose
+                    // (staging paths, upstream text) is logged above, never
+                    // surfaced on the job row.
+                    $kind === PluginInstallJobRepository::KIND_INSTALL
+                        ? 'Plugin installation failed'
+                        : $e->getMessage(),
+                );
+            } catch (Throwable $markError) {
+                $this->logger()->error('PluginAutoUpdateWorker: could not mark job failed', [
+                    'job_id' => $jobId,
+                    'error'  => $markError->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Dispatch one job kind, under a marked blocking seat.
+     *
+     * @param array<string, mixed> $payload
+     *
+     * @return array<string, mixed> The job's result payload (surfaced verbatim
+     *                              by the status endpoint).
+     *
+     * @throws PluginInstallException On an unknown kind or an unwired seat dep.
+     */
+    private function runJob(string $kind, array $payload): array
+    {
+        return InstallExecutionSeat::runBlocking(function () use ($kind, $payload): array {
+            switch ($kind) {
+                case PluginInstallJobRepository::KIND_INSTALL:
+                    if ($this->loader === null) {
+                        throw new PluginInstallException(
+                            'Plugin job queue is wired without a PluginLoader; install jobs cannot run.',
+                        );
+                    }
+                    $url = $payload['url'] ?? null;
+                    if (!is_string($url) || $url === '') {
+                        throw new PluginInstallException('Install job payload is missing its "url".');
+                    }
+                    $sha = is_string($payload['sha'] ?? null) ? $payload['sha'] : null;
+                    $ref = is_string($payload['ref'] ?? null) ? $payload['ref'] : null;
+                    $manifest = $this->loader->install($url, $sha, $ref);
+                    return ['plugin' => ['name' => $manifest->name, 'version' => $manifest->version]];
+
+                case PluginInstallJobRepository::KIND_UPDATE:
+                    $name = $payload['name'] ?? null;
+                    if (!is_string($name) || $name === '') {
+                        throw new PluginInstallException('Update job payload is missing its "name".');
+                    }
+                    $manifest = $this->updates->update($name);
+                    return ['plugin' => ['name' => $manifest->name, 'version' => $manifest->version]];
+
+                case PluginInstallJobRepository::KIND_UPDATE_ALL:
+                    return $this->updates->updateAll();
+
+                default:
+                    throw new PluginInstallException(sprintf('Unknown plugin job kind "%s".', $kind));
+            }
+        });
     }
 
     /**

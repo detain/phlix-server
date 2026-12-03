@@ -71,6 +71,12 @@ class HttpInstaller
      * undeclared (chunked) streams are gated by the pump budget. Either way
      * the oversized artifact never becomes a PHP string and the temp file is
      * released. Byte-pinned by HttpInstallerBoundedDownloadTest.
+     *
+     * Currency (S-server-plugins-06): the sentence above about `install()`
+     * running "synchronously in the PluginAdminController request path" was
+     * the DEFECT, not the design — the request path now enqueues a
+     * plugin_install_jobs row (202 + job id) and these legs run only on the
+     * marked seat enforced at {@see self::install()}.
      */
     private const MAX_PACKAGE_BYTES = 67108864; // 64 MiB
 
@@ -335,6 +341,12 @@ class HttpInstaller
         ?string $pinnedRef = null,
         bool $catalogSourced = false,
     ): array {
+        // S-server-plugins-06: this is the blocking leg the finding measured —
+        // it may only run on a marked install seat (the plugin-auto-update
+        // worker's queue drain, the CLI, or an explicitly wrapped test), never
+        // inline on a serving HTTP worker. {@see InstallExecutionSeat}.
+        InstallExecutionSeat::assertBlockingSeat('HttpInstaller::install');
+
         $sourceUrl = SourceUrlResolver::normalize($sourceUrl, $pinnedRef);
         $this->guardScheme($sourceUrl);
 

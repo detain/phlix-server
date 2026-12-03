@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Integration\Theming;
 
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Common\Container\ContainerFactory;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Logger\LoggerFactory;
@@ -154,7 +155,7 @@ final class CrossWorkerThemeRegistryFleetFlushTest extends TestCase
 
         // -- 1. INSTALL (worker A). Durable-only: enabled=false registers nothing.
         $loaderA = $workerA->get(PluginLoader::class);
-        $loaderA->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(static fn () => $loaderA->installFromDirectory($source));
         $this->converged([$workerA, $workerB], ['nocturne', 'daylight', 'midnight'], 'install');
 
         // -- 2. ENABLE (worker A). The W99 case: only A's process mutates in memory.

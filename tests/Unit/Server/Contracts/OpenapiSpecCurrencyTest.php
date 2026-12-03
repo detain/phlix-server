@@ -539,8 +539,10 @@ final class OpenapiSpecCurrencyTest extends TestCase
         // ui has been posting into a 404) — re-measured from this phpunit red; 354
         // after CP-029 (D-1a) registered the session-family pair — GET
         // /api/v1/auth/sessions + DELETE /api/v1/auth/sessions/{id} (two new
-        // templates) — re-measured from this phpunit red.
-        $this->assertCount(354, $doc['paths'], 'the served surface is 354 distinct path templates');
+        // templates) — re-measured from this phpunit red; 355 after S-server-plugins-06
+        // registered GET /api/v1/admin/plugins/jobs/{id} (queued-job poll) — re-measured
+        // from this phpunit red.
+        $this->assertCount(355, $doc['paths'], 'the served surface is 355 distinct path templates');
 
         // The contract version is pinned to the app release version on purpose: the
         // whole thesis of this file is that drift must fail LOUD, so `info.version`
@@ -682,8 +684,13 @@ final class OpenapiSpecCurrencyTest extends TestCase
                 'src/Server/Http/Controllers/Admin/AdminProfileController.php'],
             ['post', '/api/v1/admin/webhooks', '201', $webhooks],
             ['post', '/api/v1/admin/webhooks/subscriptions', '201', $adminWebhooks],
-            ['post', '/api/v1/admin/plugins/install', '201', 'src/Server/Http/Controllers/PluginAdminController.php'],
             // 202 Accepted — asynchronous job enqueue; body carries {job_id, status}.
+            // (S-server-plugins-06: the plugin install/update trio enqueues a
+            // plugin_install_jobs row and answers 202 + {job:{id,kind,state}};
+            // the blocking legs run on the worker seat, never inline.)
+            ['post', '/api/v1/admin/plugins/install', '202', 'src/Server/Http/Controllers/PluginAdminController.php'],
+            ['post', '/api/v1/admin/plugins/updates/apply', '202', 'src/Server/Http/Controllers/PluginCatalogController.php'],
+            ['post', '/api/v1/admin/plugins/{name}/update', '202', 'src/Server/Http/Controllers/PluginCatalogController.php'],
             ['post', '/api/v1/libraries/{id}/scan', '202', $library],
             ['post', '/api/v1/libraries/{id}/rescan', '202', $library],
             ['post', '/api/v1/libraries/{id}/match-metadata', '202', $library],
@@ -780,7 +787,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * Anti-vacuity leg (same discipline as {@see self::testAPlantedSuccessCodeReversionTurnsTheLegRed()}):
      * deleting the scheme or stripping the alternatives out of the parsed
      * document must be caught and NAMED by the same report helper — and the
-     * strip must demonstrably touch 318 operations, so the carrier law can never
+     * strip must demonstrably touch 319 operations, so the carrier law can never
      * be green-by-emptiness.
      */
     public function testPlantedCarrierReversionTurnsTheLegRed(): void
@@ -802,15 +809,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
         [$stripped, $strippedCount] = $this->stripCookieAlternatives($committed);
         $report = $this->cookieCarrierReport($stripped);
         $this->assertSame(
-            318,
+            319,
             $strippedCount,
-            'the mutation must find exactly the bearer operation set (318) — other numbers mean vacuity'
+            'the mutation must find exactly the bearer operation set (319) — other numbers mean vacuity'
         );
         $named = array_values(array_filter(
             $report,
             static fn (string $line): bool => str_contains($line, 'lacks the sessionCookie alternative')
         ));
-        $this->assertCount(318, $named, 'every bearer-only operation must be named by the report');
+        $this->assertCount(319, $named, 'every bearer-only operation must be named by the report');
     }
 
     /**
@@ -888,9 +895,9 @@ final class OpenapiSpecCurrencyTest extends TestCase
             }
         }
 
-        if ($bearerOps !== 318) {
+        if ($bearerOps !== 319) {
             $problems[] = sprintf(
-                'expected 318 bearer-authenticated operations, saw %d — re-measure on a red and rotate (CP-002).',
+                'expected 319 bearer-authenticated operations, saw %d — re-measure on a red and rotate (CP-002).',
                 $bearerOps
             );
         }

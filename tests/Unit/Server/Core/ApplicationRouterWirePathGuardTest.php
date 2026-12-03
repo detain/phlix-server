@@ -275,6 +275,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/admin/plugins/auto-update -> PluginCatalogController::autoUpdate [AdminMiddleware]',
         'GET /api/v1/admin/plugins/catalog -> PluginCatalogController::index [AdminMiddleware]',
         'GET /api/v1/admin/plugins/catalog/channel -> PluginCatalogController::channel [AdminMiddleware]',
+        'GET /api/v1/admin/plugins/jobs/{id} -> PluginAdminController::jobStatus [AdminMiddleware]',
         'GET /api/v1/admin/plugins/updates -> PluginCatalogController::updates [AdminMiddleware]',
         'GET /api/v1/admin/plugins/{name} -> PluginAdminController::show [AdminMiddleware]',
         'GET /api/v1/admin/profiles/{id} -> AdminProfileController::get [AdminMiddleware]',

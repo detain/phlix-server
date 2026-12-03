@@ -16,12 +16,11 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Exception\PluginEnableException;
-use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\Exception\PluginNotFoundException;
 use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Installer\SourceUrlResolver;
-use Phlix\Plugins\Manifest;
 use Phlix\Plugins\OAuth2\CallbackUrl;
 use Phlix\Plugins\PluginFieldHelp;
 use Phlix\Plugins\PluginLoader;
@@ -38,7 +37,8 @@ use Phlix\Server\Http\Response;
  * {@see \Phlix\Server\Http\Middleware\AdminMiddleware} in front):
  *
  *  - `GET    /api/v1/admin/plugins`                    → list installed
- *  - `POST   /api/v1/admin/plugins/install`            → install from URL
+ *  - `POST   /api/v1/admin/plugins/install`            → queue install (202 + job id)
+ *  - `GET    /api/v1/admin/plugins/jobs/{id}`          → poll a queued job
  *  - `GET    /api/v1/admin/plugins/{name}`             → detail + settings schema
  *  - `PUT    /api/v1/admin/plugins/{name}/settings`    → save settings
  *  - `POST   /api/v1/admin/plugins/{name}/enable`      → enable
@@ -52,9 +52,17 @@ use Phlix\Server\Http\Response;
  *  | ------------------------------- | ---- | --------------------------- |
  *  | Missing input (`url`)           | 400  | `plugin.url.required`       |
  *  | Non-HTTPS scheme on install URL | 400  | `plugin.url.invalid_scheme` |
- *  | {@see PluginInstallException}   | 422  | `plugin.install.failed`     |
+ *  | SSRF-blocked install URL        | 400  | `plugin.url.blocked`        |
+ *  | Missing job id on status poll   | 400  | `invalid_request`       |
+ *  | Unknown job id                  | 404  | `not_found`      |
  *  | {@see PluginNotFoundException}  | 404  | `plugin.not_found`          |
  *  | {@see PluginEnableException}    | 422  | `plugin.enable.failed`      |
+ *
+ * Install failures are NOT in this table by design (S-server-plugins-06):
+ * a {@see \Phlix\Plugins\Exception\PluginInstallException} from the actual
+ * install legs can no longer occur inside a request — the request only
+ * queues, and the failure lands on the job row (`state=failed`, `error`)
+ * where the status endpoint surfaces it.
  *
  * Every successful state-changing call emits one
  * {@see AuditLogger::logPluginAction()} audit entry so the operator can
@@ -85,16 +93,20 @@ final class PluginAdminController
     private const REDACT_MIN_LENGTH = 8;
 
     /**
-     * @param PluginLoader         $loader  The lifecycle facade from Step A.4.
-     * @param AuditLogger          $audit   Records every admin-initiated lifecycle action.
-     * @param PluginCatalogService $catalog Resolves a catalog entry's pinned
+     * @param PluginLoader              $loader  The lifecycle facade from Step A.4.
+     * @param AuditLogger               $audit   Records every admin-initiated lifecycle action.
+     * @param PluginCatalogService      $catalog Resolves a catalog entry's pinned
      *        trust metadata (`artifactSha256` + `ref`) so an official, pinned
      *        plugin install clears the SV-S2b default-deny gate (SV-B2).
+     * @param PluginInstallJobRepository $jobs   Queue store: install requests
+     *        are ENQUEUED here and executed by the plugin-auto-update worker
+     *        seat, never inline on an HTTP worker (S-server-plugins-06).
      */
     public function __construct(
         private readonly PluginLoader $loader,
         private readonly AuditLogger $audit,
         private readonly PluginCatalogService $catalog,
+        private readonly PluginInstallJobRepository $jobs,
     ) {
     }
 
@@ -260,10 +272,21 @@ final class PluginAdminController
     }
 
     /**
-     * Install a plugin from a URL.
+     * Queue a plugin install from a URL.
      *
      * `POST /api/v1/admin/plugins/install` body `{"url": "..."}` →
-     * `201 { "plugin": ManifestJson }`.
+     * `202 { "job": { "id": ..., "kind": "install", "state": "queued" } }`.
+     *
+     * S-server-plugins-06 (finding phlix-server-plugins-017): an install is
+     * minutes of blocking work — download, extraction, up to two 120 s
+     * Composer legs — and it used to run INLINE on a resident HTTP worker,
+     * freezing ~1/14 of fleet capacity for its duration. The request now does
+     * only the CHEAP validation it must answer with (scheme + SSRF + catalog
+     * pin), stores the intent as a `plugin_install_jobs` row, and returns 202
+     * with the id. The count=1 plugin-auto-update worker fork drains the
+     * queue; {@see self::jobStatus()} reports progress and the terminal
+     * result. {@see \Phlix\Plugins\Installer\InstallExecutionSeat} makes the
+     * inline path mechanically impossible.
      *
      * The URL scheme is restricted to `https://` and `file://` for
      * defence-in-depth — the underlying `HttpInstaller` also enforces
@@ -274,9 +297,9 @@ final class PluginAdminController
      * @param Request              $request The HTTP request (`body.url`).
      * @param array<string,string> $params  Path parameters (unused).
      *
-     * @return Response 201 + manifest on success, 4xx on failure.
+     * @return Response 202 + job id on acceptance, 4xx on validation failure.
      *
-     * @since 0.10.0 (Step A.5)
+     * @since 0.10.0 (Step A.5); queue semantics 1.10 (S-server-plugins-06)
      */
     public function install(Request $request, array $params): Response
     {
@@ -316,58 +339,82 @@ final class PluginAdminController
         $actor = $this->actor($request);
 
         // SV-B2: resolve the catalog pin for this source (matched by `repo` URL
-        // or manifest `name`) and thread it into the installer. A pinned
-        // official entry passes `[artifactSha256, ref]` so it clears the SV-S2b
-        // default-deny; an operator-added URL not in any catalog yields
-        // `[null, null]`, preserving the existing default-deny behaviour
-        // (install refused unless PHLIX_PLUGINS_ALLOW_UNVERIFIED=1). The
-        // unresolved operator-pasted URL is the lookup key so it matches the
-        // catalog entry's verbatim `repo`.
+        // or manifest `name`) and store it on the job. A pinned official entry
+        // passes `[artifactSha256, ref]` so it clears the SV-S2b default-deny;
+        // an operator-added URL not in any catalog yields `[null, null]`,
+        // preserving the existing default-deny behaviour (install refused
+        // unless PHLIX_PLUGINS_ALLOW_UNVERIFIED=1). The unresolved
+        // operator-pasted URL is the lookup key so it matches the catalog
+        // entry's verbatim `repo`. This read is cheap; the BLOCKING legs it
+        // feeds run later on the worker seat (S-plugins-06).
         [$sha, $ref] = $this->catalog->pinFor($url);
 
-        try {
-            $manifest = $this->loader->install($url, $sha, $ref);
-        } catch (PluginInstallException $e) {
-            // SH-003 (M-SERVER-05 idiom): PluginInstallException text is system
-            // copy — HttpInstaller throws embed absolute staging paths and
-            // upstream source URLs. The class, message and origin go to the
-            // HTTP log; the wire keeps the byte-identical envelope shape with
-            // fixed copy (`code` and structured `fields` are unchanged — no
-            // wire error codes added, contract law).
-            LoggerFactory::get(LogChannels::HTTP)->error('Plugin installation failed', [
-                'exception' => $e::class,
-                'message' => $e->getMessage(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-            ]);
-            $body = [
-                'error' => 'Plugin installation failed',
-                'code'  => 'plugin.install.failed',
-            ];
-            $validation = $e->validationErrors();
-            if ($validation !== []) {
-                $body['fields'] = array_map(
-                    static fn ($err) => [
-                        'field'   => $err->field,
-                        'code'    => $err->code,
-                        'message' => $err->message,
-                    ],
-                    $validation,
-                );
-            }
-            return (new Response())->status(422)->json($body);
-        }
-
-        $this->audit->logPluginAction(
-            $actor,
-            'install',
-            $manifest->name,
-            ['source' => 'ui', 'url' => $url],
+        $jobId = $this->jobs->enqueue(
+            PluginInstallJobRepository::KIND_INSTALL,
+            ['url' => $url, 'sha' => $sha, 'ref' => $ref],
+            $actor === 'system' ? null : $actor,
         );
 
-        return (new Response())->status(201)->json([
-            'plugin' => $this->serializeManifest($manifest),
+        // The plugin name is not known until the worker parses the manifest,
+        // so the enqueue-time audit row carries the URL as the subject with
+        // the job id as the join key; the worker logs completion per-job.
+        $this->audit->logPluginAction($actor, 'install', '*', [
+            'source' => 'ui',
+            'url'    => $url,
+            'job_id' => $jobId,
         ]);
+
+        return (new Response())->status(202)->json([
+            'job' => [
+                'id'    => $jobId,
+                'kind'  => PluginInstallJobRepository::KIND_INSTALL,
+                'state' => 'queued',
+            ],
+        ]);
+    }
+
+    /**
+     * Poll the status of a queued plugin job.
+     *
+     * `GET /api/v1/admin/plugins/jobs/{id}` →
+     * `200 { "job": { "id", "kind", "state", "result", "error", ... } }` or
+     * `404 not_found (registered generic)`.
+     *
+     * `state` walks `queued → running → done|failed`. On `done` the `result`
+     * object carries what the job did — for an install, the plugin's
+     * `name`/`version`; for an update-all, the per-plugin updated/failed
+     * lists — the information the pre-queue endpoints returned inline.
+     *
+     * @param Request              $request The HTTP request.
+     * @param array<string,string> $params  Path parameters (`id`).
+     *
+     * @return Response 200 + job on known id, 404 otherwise.
+     *
+     * @since 1.10 (S-server-plugins-06)
+     */
+    public function jobStatus(Request $request, array $params): Response
+    {
+        $jobId = trim($params['id'] ?? '');
+        if ($jobId === '') {
+            return $this->jsonError(400, 'invalid_request', 'A job id is required.', ['id']);
+        }
+
+        $job = $this->jobs->findById($jobId);
+        if ($job === null) {
+            return $this->jsonError(404, 'not_found', 'No plugin job with that id.');
+        }
+
+        return (new Response())->json(['job' => [
+            'id'            => $job['id'],
+            'kind'          => $job['kind'],
+            'state'         => $job['state'],
+            'result'        => $job['result'],
+            'error'         => $job['error'],
+            'requested_by'  => $job['requested_by'],
+            'queued_at'     => $job['queued_at'],
+            'started_at'    => $job['started_at'],
+            'completed_at'  => $job['completed_at'],
+        ]]);
     }
 
     /**
@@ -821,26 +868,6 @@ final class PluginAdminController
             'number', 'float' => (float) (is_numeric($value) ? $value : 0),
             default => $value,
         };
-    }
-
-    /**
-     * Render a {@see Manifest} as the install-endpoint response body.
-     * Distinct from {@see self::serializeInstalled()} because we don't
-     * have an installed-row id yet at install time.
-     *
-     * @return array<string, mixed>
-     */
-    private function serializeManifest(Manifest $manifest): array
-    {
-        return [
-            'name'                     => $manifest->name,
-            'version'                  => $manifest->version,
-            'type'                     => $manifest->type,
-            'entry'                    => $manifest->entry,
-            'phlix_min_server_version' => $manifest->phlixMinServerVersion,
-            'signed'                   => $manifest->signature !== null,
-            'events'                   => $manifest->events,
-        ];
     }
 
     /**

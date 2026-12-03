@@ -13,8 +13,8 @@ namespace Phlix\Server\Http\Controllers;
 
 use Phlix\Common\Logger\AuditLogger;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Catalog\PluginUpdateService;
-use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\PluginLoader;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -43,17 +43,24 @@ use Phlix\Server\Http\Response;
 final class PluginCatalogController
 {
     /**
-     * @param PluginCatalogService $catalog Catalog fetch/aggregate + sources.
-     * @param PluginLoader         $loader  Installed-plugin lookup for the
-     *                                      install-state cross-reference.
-     * @param AuditLogger          $audit   Records source add/remove actions.
-     * @param PluginUpdateService  $updates Update check/apply against catalogs.
+     * @param PluginCatalogService       $catalog Catalog fetch/aggregate + sources.
+     * @param PluginLoader               $loader  Installed-plugin lookup for the
+     *                                            install-state cross-reference.
+     * @param AuditLogger                $audit   Records source add/remove actions.
+     * @param PluginUpdateService        $updates Update check against catalogs; the
+     *                                            APPLY side now only enqueues.
+     * @param PluginInstallJobRepository $jobs    Queue store: update/update-all
+     *                                            requests are ENQUEUED here and
+     *                                            executed on the plugin-auto-update
+     *                                            worker seat, never inline on an
+     *                                            HTTP worker (S-server-plugins-06).
      */
     public function __construct(
         private readonly PluginCatalogService $catalog,
         private readonly PluginLoader $loader,
         private readonly AuditLogger $audit,
         private readonly PluginUpdateService $updates,
+        private readonly PluginInstallJobRepository $jobs,
     ) {
     }
 
@@ -125,16 +132,20 @@ final class PluginCatalogController
     }
 
     /**
-     * Update one installed plugin to its catalog's latest version.
+     * Update one installed plugin to its catalog's latest version — ENQUEUED.
      *
-     * `POST /api/v1/admin/plugins/{name}/update` → `200 { plugin: {...} }`,
-     * `404 plugin.update.no_source` (not in a catalog), or `422
-     * plugin.update.failed`.
+     * `POST /api/v1/admin/plugins/{name}/update` → `202 { job: {...} }`.
+     * The update itself (download + extraction + Composer legs) runs on the
+     * plugin-auto-update worker seat; poll
+     * `GET /api/v1/admin/plugins/jobs/{id}` for the outcome. A plugin that is
+     * in no configured catalog, or whose install fails, now surfaces as the
+     * job's terminal `failed` state with the message on its row, instead of
+     * the old inline 404/422 envelopes (S-server-plugins-06).
      *
      * @param Request              $request The HTTP request.
      * @param array<string,string> $params  `name` is the manifest name.
      *
-     * @since 0.39.0
+     * @since 0.39.0 (queue semantics 1.10)
      */
     public function updatePlugin(Request $request, array $params): Response
     {
@@ -143,42 +154,50 @@ final class PluginCatalogController
             return $this->jsonError(400, 'plugin.name.required', 'A "name" path parameter is required.');
         }
 
-        try {
-            $manifest = $this->updates->update($name);
-        } catch (PluginInstallException $e) {
-            return $this->jsonError(422, 'plugin.update.failed', $e->getMessage());
-        } catch (\RuntimeException $e) {
-            return $this->jsonError(404, 'plugin.update.no_source', $e->getMessage());
-        }
+        $actor = $this->actor($request);
+        $jobId = $this->jobs->enqueue(
+            PluginInstallJobRepository::KIND_UPDATE,
+            ['name' => $name],
+            $actor === 'system' ? null : $actor,
+        );
 
-        $this->audit->logPluginAction($this->actor($request), 'update', $name, ['source' => 'ui']);
+        $this->audit->logPluginAction($actor, 'update', $name, ['source' => 'ui', 'job_id' => $jobId]);
 
-        return (new Response())->json([
-            'plugin' => ['name' => $manifest->name, 'version' => $manifest->version],
+        return (new Response())->status(202)->json([
+            'job' => ['id' => $jobId, 'kind' => PluginInstallJobRepository::KIND_UPDATE, 'state' => 'queued'],
         ]);
     }
 
     /**
-     * Update every installed plugin that has a newer version available.
+     * Update every installed plugin that has a newer version available —
+     * ENQUEUED as ONE job.
      *
-     * `POST /api/v1/admin/plugins/updates/apply` →
-     * `200 { updated: [{name, from, to}], failed: [{name, error}] }`.
+     * `POST /api/v1/admin/plugins/updates/apply` → `202 { job: {...} }`.
+     * The whole-fleet update used to run `updateAll()` inline on the HTTP
+     * worker — the finding's worst case, minutes of Composer on a serving
+     * fork. One INSERT is all the request work now; the job's result (the
+     * `{updated, failed}` summary) surfaces via
+     * `GET /api/v1/admin/plugins/jobs/{id}`.
      *
      * @param Request              $request The HTTP request.
      * @param array<string,string> $params  Path parameters (unused).
      *
-     * @since 0.39.0
+     * @since 0.39.0 (queue semantics 1.10)
      */
     public function applyUpdates(Request $request, array $params): Response
     {
-        $result = $this->updates->updateAll();
-        $this->audit->logPluginAction(
-            $this->actor($request),
-            'update_all',
-            '*',
-            ['source' => 'ui', 'updated' => count($result['updated']), 'failed' => count($result['failed'])],
+        $actor = $this->actor($request);
+        $jobId = $this->jobs->enqueue(
+            PluginInstallJobRepository::KIND_UPDATE_ALL,
+            [],
+            $actor === 'system' ? null : $actor,
         );
-        return (new Response())->json($result);
+
+        $this->audit->logPluginAction($actor, 'update_all', '*', ['source' => 'ui', 'job_id' => $jobId]);
+
+        return (new Response())->status(202)->json([
+            'job' => ['id' => $jobId, 'kind' => PluginInstallJobRepository::KIND_UPDATE_ALL, 'state' => 'queued'],
+        ]);
     }
 
     /**

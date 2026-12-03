@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Integration\Plugins;
 
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Common\Container\ContainerFactory;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Logger\LoggerFactory;
@@ -132,7 +133,7 @@ final class SampleThemeLifecycleTest extends TestCase
         $registry = $container->get(ThemeSourceRegistry::class);
 
         // 1. Install the shipped directory.
-        $manifest = $loader->installFromDirectory($source);
+        $manifest = InstallExecutionSeat::runBlocking(static fn () => $loader->installFromDirectory($source));
         $this->assertSame('phlix-plugin-sample-theme', $manifest->name);
         $this->assertSame('ui-theme', $manifest->type);
         $this->assertDirectoryExists($this->pluginsBaseDir . '/phlix-plugin-sample-theme');
@@ -205,7 +206,7 @@ final class SampleThemeLifecycleTest extends TestCase
 
         $baseline = $this->autoloadChainState();
 
-        $loader->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(static fn () => $loader->installFromDirectory($source));
         $this->assertSame(
             $baseline,
             $this->autoloadChainState(),
@@ -255,7 +256,7 @@ final class SampleThemeLifecycleTest extends TestCase
 
         $baseline = $this->autoloadChainState();
 
-        $loader->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(static fn () => $loader->installFromDirectory($source));
         $instance = $loader->getEntryInstance('phlix-plugin-sample-theme');
         $this->assertNotNull(
             $instance,
@@ -300,7 +301,7 @@ final class SampleThemeLifecycleTest extends TestCase
 
         $baseline = $this->autoloadChainState();
 
-        $loader->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(static fn () => $loader->installFromDirectory($source));
         $loader->enable('phlix-plugin-sample-theme');
         $firstEnable = $this->autoloadChainState();
         $this->assertGreaterThan(

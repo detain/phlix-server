@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Plugins\Installer;
 
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Exception\PluginInstallException;
@@ -54,7 +55,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/plugin.json', json_encode($this->validManifest()));
         file_put_contents($source . '/src/Plugin.php', "<?php echo 'hi';");
 
-        [$manifest, $destination] = $this->installer()->installFromDirectory($source);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertSame($this->base . '/phlix-plugin-fromdir', $destination);
@@ -73,7 +74,7 @@ final class HttpInstallerTest extends TestCase
         mkdir($source, 0775, true);
         file_put_contents($source . '/plugin.json', json_encode($this->validManifest()));
 
-        $this->installer()->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
 
         $this->assertFileDoesNotExist($existing . '/old-marker.txt');
         $this->assertFileExists($existing . '/plugin.json');
@@ -86,7 +87,7 @@ final class HttpInstallerTest extends TestCase
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('does not contain a plugin.json');
-        $this->installer()->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
     }
 
     public function test_installFromDirectory_rejects_invalid_manifest(): void
@@ -98,7 +99,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/plugin.json', json_encode($invalid));
 
         try {
-            $this->installer()->installFromDirectory($source);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('manifest is invalid', $e->getMessage());
@@ -110,21 +111,21 @@ final class HttpInstallerTest extends TestCase
     {
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('Plain HTTP plugin sources');
-        $this->installer()->install('http://example.test/plugin.zip');
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('http://example.test/plugin.zip'));
     }
 
     public function test_install_rejects_unknown_scheme(): void
     {
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('Unsupported source URL scheme');
-        $this->installer()->install('ftp://example.test/plugin.zip');
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('ftp://example.test/plugin.zip'));
     }
 
     public function test_install_from_file_url_zip_archive(): void
     {
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
-        [$manifest, $destination] = $this->installer()->install('file://' . $zipPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
     }
@@ -132,7 +133,7 @@ final class HttpInstallerTest extends TestCase
     public function test_install_from_file_url_targz_archive(): void
     {
         $tarPath = $this->makeTarGzFromDir($this->validPluginSource());
-        [$manifest, $destination] = $this->installer()->install('file://' . $tarPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $tarPath));
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
@@ -146,7 +147,7 @@ final class HttpInstallerTest extends TestCase
         $stubPath = $this->work . '/stub.json';
         file_put_contents($stubPath, (string) json_encode($stub));
 
-        [$manifest, $destination] = $this->installer()->install('file://' . $stubPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $stubPath));
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
     }
@@ -158,7 +159,7 @@ final class HttpInstallerTest extends TestCase
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('Stub plugin.json must contain a "source"');
-        $this->installer()->install('file://' . $stubPath);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $stubPath));
     }
 
     public function test_install_rejects_unsupported_extension(): void
@@ -168,14 +169,14 @@ final class HttpInstallerTest extends TestCase
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('Unsupported plugin source extension');
-        $this->installer()->install('file://' . $unknown);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $unknown));
     }
 
     public function test_install_fails_when_file_does_not_exist(): void
     {
         $this->expectException(PluginInstallException::class);
         // Either "Failed to fetch" (from downloadToTemp) or wrapped.
-        $this->installer()->install('file:///definitely/not/a/real/path.zip');
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file:///definitely/not/a/real/path.zip'));
     }
 
     public function test_install_allows_http_when_env_set(): void
@@ -184,7 +185,7 @@ final class HttpInstallerTest extends TestCase
         try {
             // We expect failure at the fetch step, NOT at the scheme guard.
             try {
-                $this->installer()->install('http://127.0.0.1:1/does-not-exist.zip');
+                InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('http://127.0.0.1:1/does-not-exist.zip'));
                 $this->fail('Expected PluginInstallException');
             } catch (PluginInstallException $e) {
                 $this->assertStringNotContainsString('Plain HTTP', $e->getMessage());
@@ -206,7 +207,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/plugin.json', json_encode($bad));
 
         $this->expectException(PluginInstallException::class);
-        $this->installer()->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
     }
 
     public function test_install_extracts_targz_with_single_root_folder(): void
@@ -218,7 +219,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($wrapper . '/plugin.json', (string) json_encode($this->validManifest()));
 
         $tarPath = $this->makeTarGzFromDir($wrapperParent);
-        [$manifest, $destination] = $this->installer()->install('file://' . $tarPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $tarPath));
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
@@ -239,7 +240,7 @@ final class HttpInstallerTest extends TestCase
         $tgzPath = preg_replace('/\.tar\.gz$/', '.tgz', $gzPath) ?? $gzPath;
         rename($gzPath, $tgzPath);
 
-        [$manifest, $destination] = $this->installer()->install('file://' . $tgzPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $tgzPath));
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
     }
@@ -255,7 +256,7 @@ final class HttpInstallerTest extends TestCase
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('does not contain a plugin.json');
-        $this->installer()->install('file://' . $zipPath);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
     }
 
     public function test_install_throws_when_extracted_manifest_invalid(): void
@@ -270,7 +271,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($invalidSrc);
 
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('manifest is invalid', $e->getMessage());
@@ -288,7 +289,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
         try {
-            $installer->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertNotEmpty($e->getMessage());
@@ -304,7 +305,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($existing . '/stale-marker.txt', 'old');
 
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
-        [, $destination] = $this->installer()->install('file://' . $zipPath);
+        [, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
 
         $this->assertSame($existing, $destination);
         $this->assertFileExists($destination . '/plugin.json');
@@ -325,7 +326,7 @@ final class HttpInstallerTest extends TestCase
             );
 
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
-        $this->installer()->install('file://' . $zipPath);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
     }
 
     #[Group('integration')]
@@ -347,7 +348,7 @@ final class HttpInstallerTest extends TestCase
             $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
             try {
-                $installer->install('file://' . $zipPath);
+                InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
                 $this->fail('Expected PluginInstallException due to rename failure');
             } catch (PluginInstallException $e) {
                 $this->assertStringContainsString('plugin', strtolower($e->getMessage()));
@@ -371,7 +372,7 @@ final class HttpInstallerTest extends TestCase
         };
 
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
-        [$manifest, $destination] = $installer->install('file://' . $zipPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertSame($this->base . '/phlix-plugin-fromdir', $destination);
@@ -402,7 +403,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
         try {
-            $installer->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
             $this->fail('expected PluginInstallException when placement fails');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Cannot move staged plugin', $e->getMessage());
@@ -423,7 +424,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($existing . '/old-marker.txt', 'old');
 
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
-        [, $destination] = $this->installer()->install('file://' . $zipPath);
+        [, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
 
         $this->assertSame($existing, $destination);
         $this->assertFileExists($destination . '/plugin.json');
@@ -442,7 +443,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
             $this->fail('expected PluginInstallException refusing the stale backup path');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString($stale, $e->getMessage());
@@ -467,7 +468,7 @@ final class HttpInstallerTest extends TestCase
         };
 
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
-        [, $destination] = $installer->install('file://' . $zipPath);
+        [, $destination] = InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
 
         $this->assertFileExists($destination . '/plugin.json');
         $this->assertFileDoesNotExist($destination . '/old-marker.txt');
@@ -489,7 +490,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
             $this->fail('expected PluginInstallException when a post-placement step throws');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Failed to install plugin from', $e->getMessage());
@@ -536,7 +537,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
         try {
-            $installer->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
             $this->fail('expected PluginInstallException when placement fails');
         } catch (PluginInstallException $e) {
             // A throwing cleanup must not escape the catch as a raw
@@ -573,7 +574,7 @@ final class HttpInstallerTest extends TestCase
         $zipPath = $this->makeZipFromDir($broken);
 
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Failed to install plugin from', $e->getMessage());
@@ -588,7 +589,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($junkTar, 'not a real tarball at all');
 
         try {
-            $this->installer()->install('file://' . $junkTar);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $junkTar));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Failed to extract', $e->getMessage());
@@ -603,7 +604,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($junkZip, 'this is definitely not a real zip file');
 
         try {
-            $this->installer()->install('file://' . $junkZip);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $junkZip));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Cannot open zip archive', $e->getMessage());
@@ -626,7 +627,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/plugin.json', (string) json_encode($this->validManifest()));
 
         try {
-            $installer->installFromDirectory($source);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->installFromDirectory($source));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertNotEmpty($e->getMessage());
@@ -686,7 +687,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/plugin.json', (string) json_encode($this->validManifest()));
 
         try {
-            $installer->installFromDirectory($source);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->installFromDirectory($source));
             $this->fail('Expected PluginInstallException');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Cannot create plugin directory', $e->getMessage());
@@ -715,7 +716,7 @@ final class HttpInstallerTest extends TestCase
             file_put_contents($source . '/plugin.json', (string) json_encode($this->validManifest()));
 
             try {
-                $installer->installFromDirectory($source);
+                InstallExecutionSeat::runBlocking(static fn () => $installer->installFromDirectory($source));
                 $this->fail('Expected PluginInstallException');
             } catch (PluginInstallException $e) {
                 $this->assertStringContainsString('not writable', $e->getMessage());
@@ -738,7 +739,7 @@ final class HttpInstallerTest extends TestCase
         $source = $this->work . '/myplugin-info';
         mkdir($source, 0775, true);
         file_put_contents($source . '/plugin.json', (string) json_encode($this->validManifest()));
-        $this->installer()->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
     }
 
     public function test_installFromDirectory_rejects_blatant_path_traversal_name(): void
@@ -756,7 +757,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/plugin.json', (string) json_encode($bad));
 
         $this->expectException(PluginInstallException::class);
-        $this->installer()->installFromDirectory($source);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
     }
 
     public function test_install_succeeds_when_artifact_sha256_matches_pin(): void
@@ -767,7 +768,7 @@ final class HttpInstallerTest extends TestCase
         $sha = hash_file('sha256', $tarPath);
         $this->assertIsString($sha);
 
-        [$manifest, $destination] = $this->installer()->install('file://' . $tarPath, $sha);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $tarPath, $sha));
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
@@ -781,7 +782,7 @@ final class HttpInstallerTest extends TestCase
         $wrongSha = str_repeat('0', 64);
 
         try {
-            $this->installer()->install('file://' . $tarPath, $wrongSha);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $tarPath, $wrongSha));
             $this->fail('Expected PluginInstallException on digest mismatch');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('digest mismatch', $e->getMessage());
@@ -799,7 +800,7 @@ final class HttpInstallerTest extends TestCase
         $sha = hash_file('sha256', $zipPath);
         $this->assertIsString($sha);
 
-        [$manifest] = $this->installer()->install('file://' . $zipPath, $sha);
+        [$manifest] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath, $sha));
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
     }
 
@@ -819,7 +820,7 @@ final class HttpInstallerTest extends TestCase
         @unlink($sentinel);
 
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
             $this->fail('Expected PluginInstallException on zip-slip entry');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
@@ -847,7 +848,7 @@ final class HttpInstallerTest extends TestCase
         $zip->close();
 
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
             $this->fail('Expected PluginInstallException on absolute-path entry');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('absolute path', $e->getMessage());
@@ -873,7 +874,7 @@ final class HttpInstallerTest extends TestCase
 
         $this->expectException(PluginInstallException::class);
         try {
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
         } finally {
             $this->assertFileDoesNotExist($sentinel);
         }
@@ -1046,7 +1047,7 @@ final class HttpInstallerTest extends TestCase
     {
         $zipPath = $this->makeZipFromDir($this->validPluginSource());
 
-        [$manifest, $destination] = $this->installer()->install('file://' . $zipPath);
+        [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
 
         $this->assertSame('phlix-plugin-fromdir', $manifest->name);
         $this->assertFileExists($destination . '/plugin.json');
@@ -1065,7 +1066,7 @@ final class HttpInstallerTest extends TestCase
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('repeats an earlier fetch in the chain');
 
-        $this->installer()->install('file://' . $stub);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $stub));
     }
 
     /**
@@ -1086,7 +1087,7 @@ final class HttpInstallerTest extends TestCase
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('deeper than the ' . HttpInstaller::MAX_STUB_FETCH_DEPTH . '-hop bound');
 
-        $this->installer()->install('file://' . $this->work . '/chain0.json');
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $this->work . '/chain0.json'));
     }
 
     /**
@@ -1100,7 +1101,7 @@ final class HttpInstallerTest extends TestCase
         $this->expectExceptionMessage('Refusing to fetch plugin source https://169.254.169.254/plugin.zip');
 
         try {
-            $this->installer()->install('https://169.254.169.254/plugin.zip');
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('https://169.254.169.254/plugin.zip'));
             $this->fail('expected refusal');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('non-public address (169.254.169.254)', $e->getMessage());
@@ -1121,7 +1122,7 @@ final class HttpInstallerTest extends TestCase
             $this->expectExceptionMessage('Refusing to fetch plugin source http://169.254.169.254/plugin.zip');
 
             try {
-                $this->installer()->install('http://169.254.169.254/plugin.zip');
+                InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('http://169.254.169.254/plugin.zip'));
                 $this->fail('expected refusal');
             } catch (PluginInstallException $e) {
                 $this->assertStringContainsString('non-public address (169.254.169.254)', $e->getMessage());
@@ -1149,7 +1150,7 @@ final class HttpInstallerTest extends TestCase
             $this->expectException(PluginInstallException::class);
             $this->expectExceptionMessage('Refusing to fetch plugin source https://evil.test/plugin.zip');
 
-            $this->installer()->install('file://' . $stub);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $stub));
         } finally {
             SsrfGuard::reset();
         }
@@ -1165,7 +1166,7 @@ final class HttpInstallerTest extends TestCase
 
         HttpInstaller::setLocalSourcesRoots([$this->work]);
         try {
-            [$manifest, $destination] = $this->installer()->install('file://' . $zipPath);
+            [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
 
             $this->assertSame('phlix-plugin-fromdir', $manifest->name);
             $this->assertFileExists($destination . '/plugin.json');
@@ -1189,7 +1190,7 @@ final class HttpInstallerTest extends TestCase
             $this->expectException(PluginInstallException::class);
             $this->expectExceptionMessage('path is outside the configured local plugin source roots');
 
-            $this->installer()->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath));
         } finally {
             HttpInstaller::setLocalSourcesRoots(null);
         }
@@ -1207,7 +1208,7 @@ final class HttpInstallerTest extends TestCase
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('local file sources are never allowed');
 
-        $this->installer()->install('file://' . $zipPath, null, null, true);
+        InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $zipPath, null, null, true));
     }
 
     /**
@@ -1262,7 +1263,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('tar member with parent-traversal name must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
@@ -1279,7 +1280,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('tar member with an absolute name must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('uses an absolute path', $e->getMessage());
@@ -1296,7 +1297,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('tar member with percent-encoded traversal must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
@@ -1313,7 +1314,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('tar symlink member must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('non-regular file', $e->getMessage());
@@ -1330,7 +1331,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('tar hard-link member must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('non-regular file', $e->getMessage());
@@ -1357,7 +1358,7 @@ final class HttpInstallerTest extends TestCase
         };
 
         try {
-            $installer->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
             $this->fail('archive whose members out-declare the extraction budget must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('exceeding the 1024-byte extraction limit', $e->getMessage());
@@ -1384,7 +1385,7 @@ final class HttpInstallerTest extends TestCase
         };
 
         try {
-            $installer->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
             $this->fail('archive exceeding the entry-count budget must be refused.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('extraction limit', $e->getMessage());
@@ -1412,7 +1413,7 @@ final class HttpInstallerTest extends TestCase
         $this->expectExceptionMessage('extraction needs');
 
         try {
-            $installer->install('file://' . $zipPath);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
         } finally {
             // The refusal happens after downloadToTemp consumed the temp file
             // for the fetch; installer cleans its own staging dir.
@@ -1437,7 +1438,7 @@ final class HttpInstallerTest extends TestCase
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('cannot determine free disk space');
 
-        $installer->install('file://' . $zipPath);
+        InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $zipPath));
     }
 
     public function test_post_extract_sweep_refuses_planted_symlink(): void
@@ -1485,7 +1486,7 @@ final class HttpInstallerTest extends TestCase
         $this->assertTrue(symlink('/etc/passwd', $source . '/sneak'));
 
         try {
-            $this->installer()->installFromDirectory($source);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->installFromDirectory($source));
             $this->fail('symlinked plugin source entries must be refused, not copied.');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('Refusing symlinked plugin source path', $e->getMessage());
@@ -1529,7 +1530,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $installer->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(static fn () => $installer->install('file://' . $path));
             $this->fail('expected the streaming header scan to refuse the declared-size bomb');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('exceeding the 1048576-byte extraction limit', $e->getMessage());
@@ -1553,7 +1554,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('expected the long-name carrier traversal to be refused');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
@@ -1578,7 +1579,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            $this->installer()->install('file://' . $path);
+            InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->fail('expected the pax path= traversal to be refused');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('escapes the extraction directory', $e->getMessage());
@@ -1602,7 +1603,7 @@ final class HttpInstallerTest extends TestCase
         ]);
 
         try {
-            [$manifest, $destination] = $this->installer()->install('file://' . $path);
+            [$manifest, $destination] = InstallExecutionSeat::runBlocking(fn () => $this->installer()->install('file://' . $path));
             $this->assertSame('phlix-plugin-fromdir', $manifest->name);
             $this->assertFileExists($destination . '/plugin.json');
         } catch (PluginInstallException $e) {

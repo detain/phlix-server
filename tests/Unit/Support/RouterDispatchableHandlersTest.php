@@ -487,10 +487,12 @@ final class RouterDispatchableHandlersTest extends TestCase
         );
 
         // (2) DENOMINATOR — a walk matching nothing would make the loop vacuous.
+        // (The 8th pin, WebhookAdminController, arrived with the auth wave -
+        // absorbed here per this guard's own review-moment rule.)
         self::assertCount(
-            7,
+            8,
             $files,
-            'expected 7 admin-gate structural pins under ' . $root . '; found ' . count($files)
+            'expected 8 admin-gate structural pins under ' . $root . '; found ' . count($files)
             . ': [' . implode(', ', array_keys($files)) . ']. A NEW pin is welcome — add it to '
             . 'this count in the same change, which is the review moment.'
         );

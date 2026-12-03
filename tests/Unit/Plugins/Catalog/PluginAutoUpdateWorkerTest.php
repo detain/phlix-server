@@ -13,8 +13,10 @@ use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Catalog\PluginAutoUpdateWorker;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Catalog\PluginUpdateService;
 use Phlix\Plugins\InstalledPlugin;
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\PluginLoader;
 use Phlix\Tests\Unit\Plugins\MockeryExpectationTrait;
@@ -129,7 +131,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
             'entry' => 'Demo\\Plugin',
         ]);
         // SV-B2: un-pinned catalog entry → update threads a null pin.
-        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null)->andReturn($manifest);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null, true)->andReturn($manifest);
 
         $updates = new PluginUpdateService(
             $loader,
@@ -165,5 +167,308 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $worker = new PluginAutoUpdateWorker($catalog, $updates, $this->createMock(StructuredLogger::class));
 
         $this->assertFalse($worker->runOnce());
+    }
+
+    // ------------------------------------------------------------------
+    // S-server-plugins-06: queue drain. These jobs are the ONLY path an
+    // admin install/update takes now (HTTP answers 202 + job id); the drain
+    // is where every blocking leg executes — on this count=1 fork, inside
+    // the marked InstallExecutionSeat, never on a serving worker.
+    // ------------------------------------------------------------------
+
+    /**
+     * @param PluginInstallJobRepository&MockInterface $jobs
+     * @param PluginLoader&MockInterface               $loader
+     * @param PluginUpdateService                      $updates
+     */
+    private function drainWorker($jobs, $loader, PluginUpdateService $updates): PluginAutoUpdateWorker
+    {
+        return new PluginAutoUpdateWorker(
+            $this->catalog(false, []),
+            $updates,
+            $this->createMock(StructuredLogger::class),
+            $jobs,
+            $loader,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function queuedJob(string $id, string $kind, array $payload): array
+    {
+        return ['id' => $id, 'kind' => $kind, 'payload' => $payload];
+    }
+
+    private function demoManifest(): Manifest
+    {
+        return Manifest::fromArray([
+            'name' => 'phlix-plugin-demo',
+            'version' => '1.0.0',
+            'phlix_min_server_version' => '0.10.0',
+            'type' => 'metadata-provider',
+            'entry' => 'Demo\\Plugin',
+        ]);
+    }
+
+    /**
+     * A claimed install job runs the loader AND proves the seat: the assert
+     * inside the leg is exactly what a serving HTTP worker would hit — the
+     * drain must be open there or this test goes red.
+     */
+    public function test_drain_runs_an_install_job_on_the_marked_seat_and_marks_it_done(): void
+    {
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')
+            ->andReturn(
+                $this->queuedJob('j1', PluginInstallJobRepository::KIND_INSTALL, [
+                    'url' => 'https://example.invalid/phlix-plugin-demo.tar.gz',
+                    'sha' => 'sha-1',
+                    'ref' => 'main',
+                ]),
+                null,
+            );
+        $this->expect($jobs, 'markDone')
+            ->once()
+            ->with('j1', ['plugin' => ['name' => 'phlix-plugin-demo', 'version' => '1.0.0']]);
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'install')
+            ->once()
+            ->with('https://example.invalid/phlix-plugin-demo.tar.gz', 'sha-1', 'main')
+            ->andReturnUsing(function (): Manifest {
+                $this->assertTrue(
+                    InstallExecutionSeat::isBlockingSeat(),
+                    'The drain must open a marked install seat before running a leg.',
+                );
+                return $this->demoManifest();
+            });
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        self::assertSame(1, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
+    }
+
+    public function test_drain_answers_a_missing_install_payload_without_touching_the_loader(): void
+    {
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')
+            ->andReturn($this->queuedJob('j-no-url', PluginInstallJobRepository::KIND_INSTALL, []), null);
+        $this->expect($jobs, 'markFailed')
+            ->once()
+            ->with('j-no-url', 'Plugin installation failed');
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $loader->shouldNotReceive('install');
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        self::assertSame(1, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
+    }
+
+    public function test_drain_without_a_loader_answers_the_wiring_error(): void
+    {
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')->andReturn(
+            $this->queuedJob('j4', PluginInstallJobRepository::KIND_INSTALL, ['url' => 'https://example.invalid/p.tar.gz']),
+            null,
+        );
+        $this->expect($jobs, 'markFailed')
+            ->once()
+            ->with('j4', 'Plugin installation failed');
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $loader->shouldNotReceive('install');
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        $worker = new PluginAutoUpdateWorker(
+            $this->catalog(false, []),
+            $updates,
+            $this->createMock(StructuredLogger::class),
+            $jobs,
+            null,
+        );
+
+        self::assertSame(1, $worker->drainQueue());
+    }
+
+    /**
+     * INFO-SERVER-62 lineage: the byte-identical no-source curated copy proof
+     * moved here from the controller suite with the inline 404 path — the job
+     * row error must carry update()'s OWN copy, char for char.
+     */
+    public function test_drain_records_the_curated_no_source_copy_as_the_job_error(): void
+    {
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')
+            ->andReturn(
+                $this->queuedJob('j2', PluginInstallJobRepository::KIND_UPDATE, ['name' => 'phlix-plugin-orphan']),
+                null,
+            );
+        $this->expect($jobs, 'markFailed')->once()->with(
+            'j2',
+            'Plugin "phlix-plugin-orphan" is not in any configured catalog, '
+                . 'so it has no source to update from.',
+        );
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $loader->shouldNotReceive('install');
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        self::assertSame(1, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
+    }
+
+    public function test_drain_answers_unknown_kinds_and_completes_update_all_rows(): void
+    {
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')->andReturn(
+            $this->queuedJob('j3', 'bogus-kind', []),
+            $this->queuedJob('j5', PluginInstallJobRepository::KIND_UPDATE_ALL, []),
+            null,
+        );
+        $this->expect($jobs, 'markFailed')->once()->with('j3', 'Unknown plugin job kind "bogus-kind".');
+        $this->expect($jobs, 'markDone')->once()->with('j5', ['updated' => [], 'failed' => []]);
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([]);
+        $loader->shouldNotReceive('install');
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        self::assertSame(2, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
+    }
+
+    public function test_a_broken_claim_ends_the_tick_without_processing_anything(): void
+    {
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')
+            ->andThrow(new \RuntimeException('plugin queue store unreachable'));
+        $jobs->shouldNotReceive('markDone');
+        $jobs->shouldNotReceive('markFailed');
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        self::assertSame(0, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
+    }
+
+    public function test_drain_is_a_no_op_when_no_queue_is_wired(): void
+    {
+        $catalog = $this->catalog(false, []);
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $updates = new PluginUpdateService(
+            $loader,
+            $catalog,
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+        $worker = new PluginAutoUpdateWorker($catalog, $updates, $this->createMock(StructuredLogger::class));
+
+        self::assertSame(0, $worker->drainQueue());
+    }
+
+    /**
+     * The tick bound (MAX_JOBS_PER_DRAIN) is the worker's starvation defense:
+     * a permanently back-fed queue must never pin one drain iteration beyond
+     * the declared batch.
+     */
+    public function test_drain_stops_at_the_per_tick_batch_cap(): void
+    {
+        $claims = 0;
+
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')->andReturnUsing(
+            function () use (&$claims): array {
+                $claims++;
+
+                return $this->queuedJob('cap-' . $claims, PluginInstallJobRepository::KIND_UPDATE, ['name' => 'x']);
+            },
+        );
+        $this->expect($jobs, 'markFailed')->andReturnNull();
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $updates = new PluginUpdateService(
+            $loader,
+            $this->catalog(false, []),
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        self::assertSame(16, $this->drainWorker($jobs, $loader, $updates)->drainQueue()); // mirror of private MAX_JOBS_PER_DRAIN
+        self::assertSame(16, $claims);
+    }
+
+    /**
+     * The whole-fleet sweep keeps its seat too: every leg updateAll() starts
+     * inherits the marked seat from runOnce()'s runBlocking wrapper — proven
+     * by asserting from INSIDE a leg, the exact place a serving worker would
+     * have starved before S-server-plugins-06.
+     */
+    public function test_the_sweep_runs_update_all_on_the_marked_seat(): void
+    {
+        $catalog = $this->catalog(true, []);
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturnUsing(
+            function (): array {
+                self::assertTrue(
+                    InstallExecutionSeat::isBlockingSeat(),
+                    'runOnce() must open a marked install seat before the sweep legs run.',
+                );
+
+                return [];
+            },
+        );
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $catalog,
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        $worker = new PluginAutoUpdateWorker($catalog, $updates, $this->createMock(StructuredLogger::class));
+
+        // Zero installed rows -> nothing to update -> false, but only AFTER
+        // the in-leg seat assertion above has been exercised.
+        self::assertFalse($worker->runOnce());
     }
 }

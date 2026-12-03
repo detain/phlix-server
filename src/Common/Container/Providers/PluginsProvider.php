@@ -24,6 +24,7 @@ use Phlix\Media\Metadata\Resolution\SourceRegistry;
 use Phlix\Media\Subtitles\SubtitleSourceRegistry;
 use Phlix\Plugins\Catalog\PluginAutoUpdateWorker;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Catalog\PluginUpdateService;
 use Phlix\Plugins\Installer\ComposerRunner;
 use Phlix\Plugins\Installer\HttpInstaller;
@@ -37,6 +38,7 @@ use Psr\Container\ContainerInterface;
 use Throwable;
 use Workerman\MySQL\Connection;
 
+use function DI\autowire;
 use function DI\factory;
 
 /**
@@ -277,13 +279,27 @@ final class PluginsProvider implements ServiceProviderInterface
                     $catalog = $c->get(PluginCatalogService::class);
                     /** @var PluginUpdateService $updates */
                     $updates = $c->get(PluginUpdateService::class);
+                    /** @var PluginInstallJobRepository $jobs */
+                    $jobs = $c->get(PluginInstallJobRepository::class);
+                    /** @var PluginLoader $jobLoader */
+                    $jobLoader = $c->get(PluginLoader::class);
                     return new PluginAutoUpdateWorker(
                         $catalog,
                         $updates,
                         LoggerFactory::get(LogChannels::PLUGINS),
+                        // S-server-plugins-06: this fork is THE install seat.
+                        // It drains the job queue the admin controllers enqueue
+                        // and needs the loader to execute install jobs.
+                        $jobs,
+                        $jobLoader,
                     );
                 }
             ),
+
+            // The queue store behind the 202 plugin endpoints; autowired so
+            // both the HTTP controllers and this worker resolve the SAME
+            // class over the container's Connection binding.
+            PluginInstallJobRepository::class => autowire(),
         ]);
     }
 

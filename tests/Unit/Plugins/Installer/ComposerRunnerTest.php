@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Plugins\Installer;
 
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\Installer\ComposerRunner;
@@ -36,7 +37,7 @@ final class ComposerRunnerTest extends TestCase
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('missing composer.json');
 
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
     }
 
     public function test_install_throws_when_composer_binary_unavailable(): void
@@ -53,7 +54,7 @@ final class ComposerRunnerTest extends TestCase
         );
 
         $this->expectException(PluginInstallException::class);
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
     }
 
     #[Group('integration')]
@@ -70,7 +71,7 @@ final class ComposerRunnerTest extends TestCase
 
         $logger = $this->createMock(StructuredLogger::class);
         $runner = new ComposerRunner(60, 'composer', $logger);
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
         $this->assertFileExists($this->tmpDir . '/vendor/autoload.php');
     }
@@ -111,7 +112,7 @@ final class ComposerRunnerTest extends TestCase
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessageMatches('/composer install failed.*exit 7/');
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
     }
 
     public function test_install_falls_back_to_dump_autoload_when_install_fails(): void
@@ -137,7 +138,7 @@ final class ComposerRunnerTest extends TestCase
 
         $runner = new ComposerRunner(30, $fake, $logger);
         // No exception: the dump-autoload fallback installed the plugin.
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
         $this->assertFileExists($this->tmpDir . '/composer.json');
     }
 
@@ -168,7 +169,7 @@ final class ComposerRunnerTest extends TestCase
         $runner = new ComposerRunner(1, $fake, $logger);
 
         try {
-            $runner->install($this->tmpDir);
+            InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
             $this->fail('Expected PluginInstallException due to timeout');
         } catch (PluginInstallException $e) {
             $this->assertStringContainsString('timed out', $e->getMessage());
@@ -196,7 +197,7 @@ final class ComposerRunnerTest extends TestCase
 
         $logger = $this->createMock(StructuredLogger::class);
         $runner = new ComposerRunner(30, $fake, $logger);
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
         $args = (string) file_get_contents($argLog);
         $this->assertStringContainsString('install', $args);
@@ -225,7 +226,7 @@ final class ComposerRunnerTest extends TestCase
 
         $logger = $this->createMock(StructuredLogger::class);
         $runner = new ComposerRunner(30, $fake, $logger);
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
         $args = (string) file_get_contents($argLog);
         $this->assertStringContainsString('dump-autoload', $args);
@@ -251,7 +252,7 @@ final class ComposerRunnerTest extends TestCase
             ->with('composer install completed', $this->isType('array'));
 
         $runner = new ComposerRunner(30, $fake, $logger);
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
         $this->assertFileExists($this->tmpDir . '/composer.json');
     }
 
@@ -279,7 +280,7 @@ final class ComposerRunnerTest extends TestCase
         );
 
         $runner = new ComposerRunner(30, $this->okComposer(), $this->createMock(StructuredLogger::class));
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
         /** @var array{repositories: array<int, array<string, mixed>>} $data */
         $data = json_decode((string) file_get_contents($this->tmpDir . '/composer.json'), true);
@@ -300,7 +301,7 @@ final class ComposerRunnerTest extends TestCase
         );
 
         $runner = new ComposerRunner(30, $this->okComposer(), $this->createMock(StructuredLogger::class));
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
         /** @var array{repositories: array<int, array<string, mixed>>} $data */
         $data = json_decode((string) file_get_contents($this->tmpDir . '/composer.json'), true);
@@ -313,7 +314,7 @@ final class ComposerRunnerTest extends TestCase
         file_put_contents($this->tmpDir . '/composer.json', '{}');
 
         $runner = new ComposerRunner(30, $this->okComposer(), $this->createMock(StructuredLogger::class));
-        $runner->install($this->tmpDir);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
         $cfgFile = $this->tmpDir . '/.composer/config.json';
         $this->assertFileExists($cfgFile);
@@ -329,7 +330,7 @@ final class ComposerRunnerTest extends TestCase
         putenv('PHLIX_GITHUB_TOKEN=ghp_testtoken123');
         try {
             $runner = new ComposerRunner(30, $this->okComposer(), $this->createMock(StructuredLogger::class));
-            $runner->install($this->tmpDir);
+            InstallExecutionSeat::runBlocking(fn () => $runner->install($this->tmpDir));
 
             $authFile = $this->tmpDir . '/.composer/auth.json';
             $this->assertFileExists($authFile);

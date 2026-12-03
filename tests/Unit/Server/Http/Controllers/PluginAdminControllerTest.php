@@ -14,13 +14,12 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Net\SsrfGuard;
 use Phlix\Plugins\Catalog\CatalogSourceResolver;
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Catalog\PluginInstallJobRepository;
 use Phlix\Plugins\Exception\PluginEnableException;
-use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\Exception\PluginNotFoundException;
 use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\PluginFieldHelp;
-use Phlix\Shared\Plugin\ManifestValidationError;
 use Phlix\Plugins\PluginLoader;
 use Phlix\Server\Http\Controllers\PluginAdminController;
 use Phlix\Server\Http\Request;
@@ -44,6 +43,8 @@ final class PluginAdminControllerTest extends TestCase
     private PluginLoader&MockInterface $loader;
     /** @var AuditLogger&MockInterface */
     private AuditLogger&MockInterface $audit;
+    /** @var PluginInstallJobRepository&MockInterface */
+    private PluginInstallJobRepository&MockInterface $jobs;
     private PluginAdminController $controller;
 
     /** @var list<string> E2W captured-logger dirs (INFO-SERVER-51 pins). */
@@ -58,6 +59,9 @@ final class PluginAdminControllerTest extends TestCase
         /** @var AuditLogger&MockInterface $audit */
         $audit = Mockery::mock(AuditLogger::class)->shouldIgnoreMissing();
         $this->audit = $audit;
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->jobs = $jobs;
         // Default catalog has no plugins, so pinFor() always returns [null, null]
         // (un-pinned). Tests that assert a pin rebuild the controller with a
         // populated catalog via controllerWithCatalog().
@@ -65,6 +69,7 @@ final class PluginAdminControllerTest extends TestCase
             $this->loader,
             $this->audit,
             $this->catalogService([]),
+            $this->jobs,
         );
 
         // install() runs SourceUrlResolver::normalize(), which now applies the
@@ -113,6 +118,7 @@ final class PluginAdminControllerTest extends TestCase
             $this->loader,
             $this->audit,
             $this->catalogService($plugins),
+            $this->jobs,
         );
     }
 
@@ -149,31 +155,32 @@ final class PluginAdminControllerTest extends TestCase
         $this->assertArrayHasKey('settings', $body['plugins'][0]);
     }
 
-    public function test_install_returns_201_with_manifest_on_success(): void
+    public function test_install_enqueues_a_job_and_answers_202(): void
     {
-        $manifest = Manifest::fromArray([
-            'name' => 'phlix-plugin-demo',
-            'version' => '1.0.0',
-            'phlix_min_server_version' => '0.10.0',
-            'type' => 'metadata-provider',
-            'entry' => 'Demo\\Plugin',
-        ]);
-
-        $this->expectCall($this->loader, 'install')
+        // S-server-plugins-06: install is a queue hand-off. The request path
+        // performs validations + pinFor + one INSERT; the blocking legs run on
+        // the worker seat. The loader must NEVER be touched in-request.
+        $this->loader->shouldNotReceive('install');
+        $this->expectCall($this->jobs, 'enqueue')
             ->once()
-            ->with('https://example.com/plugin.json', null, null)
-            ->andReturn($manifest);
+            ->with(PluginInstallJobRepository::KIND_INSTALL, [
+                'url' => 'https://example.com/plugin.json',
+                'sha' => null,
+                'ref' => null,
+            ], 'admin-1')
+            ->andReturn('job-abc');
 
         $this->expectCall($this->audit, 'logPluginAction')
             ->once()
             ->with(
                 'admin-1',
                 'install',
-                'phlix-plugin-demo',
+                '*',
                 Mockery::on(static function ($ctx): bool {
                     return is_array($ctx)
                         && ($ctx['source'] ?? null) === 'ui'
-                        && ($ctx['url'] ?? null) === 'https://example.com/plugin.json';
+                        && ($ctx['url'] ?? null) === 'https://example.com/plugin.json'
+                        && ($ctx['job_id'] ?? null) === 'job-abc';
                 })
             );
 
@@ -182,31 +189,29 @@ final class PluginAdminControllerTest extends TestCase
             [],
         );
 
-        $this->assertSame(201, $response->statusCode);
-        /** @var array{plugin: array<string, mixed>} $body */
+        $this->assertSame(202, $response->statusCode);
+        /** @var array{job: array<string, mixed>} $body */
         $body = $this->decode($response->body);
-        $this->assertSame('phlix-plugin-demo', $body['plugin']['name']);
-        $this->assertSame('1.0.0', $body['plugin']['version']);
+        $this->assertSame([
+            'job' => ['id' => 'job-abc', 'kind' => 'install', 'state' => 'queued'],
+        ], $body);
     }
 
     public function test_install_accepts_a_scheme_less_github_repository_url(): void
     {
         // Regression: a pasted repo URL like `github.com/owner/repo` used to be
         // 400-rejected by the scheme guard. It must now pass through to the
-        // loader (which rewrites it to a tarball) verbatim.
-        $manifest = Manifest::fromArray([
-            'name' => 'phlix-plugin-anidb',
-            'version' => '0.1.0',
-            'phlix_min_server_version' => '0.10.0',
-            'type' => 'metadata-provider',
-            'entry' => 'Phlix\\Anidb\\AnidbMetadataProvider',
-        ]);
-
-        $this->expectCall($this->loader, 'install')
+        // JOB PAYLOAD verbatim (the worker hands it to the loader, which
+        // rewrites it to a tarball) instead of being 400-rejected or mutated.
+        $this->loader->shouldNotReceive('install');
+        $this->expectCall($this->jobs, 'enqueue')
             ->once()
-            ->with('github.com/detain/phlix-plugin-anidb', null, null)
-            ->andReturn($manifest);
-
+            ->with(PluginInstallJobRepository::KIND_INSTALL, [
+                'url' => 'github.com/detain/phlix-plugin-anidb',
+                'sha' => null,
+                'ref' => null,
+            ], 'admin-1')
+            ->andReturn('job-gh');
         $this->expectCall($this->audit, 'logPluginAction')->once();
 
         $response = $this->controller->install(
@@ -214,17 +219,17 @@ final class PluginAdminControllerTest extends TestCase
             [],
         );
 
-        $this->assertSame(201, $response->statusCode);
-        /** @var array{plugin: array<string, mixed>} $body */
+        $this->assertSame(202, $response->statusCode);
+        /** @var array{job: array<string, mixed>} $body */
         $body = $this->decode($response->body);
-        $this->assertSame('phlix-plugin-anidb', $body['plugin']['name']);
+        $this->assertSame('job-gh', $body['job']['id']);
     }
 
-    public function test_install_threads_catalog_pin_for_a_pinned_official_plugin(): void
+    public function test_install_threads_catalog_pin_into_the_job_payload(): void
     {
-        // SV-B2: a pinned official catalog entry must forward its
-        // artifactSha256 + ref into PluginLoader::install so the SV-S2b
-        // default-deny is cleared (no PHLIX_PLUGINS_ALLOW_UNVERIFIED needed).
+        // SV-B2 + S-plugins-06: a pinned official catalog entry must forward its
+        // artifactSha256 + ref into the JOB PAYLOAD so the worker seat clears the
+        // SV-S2b default-deny (no PHLIX_PLUGINS_ALLOW_UNVERIFIED needed).
         $repo = 'https://github.com/detain/phlix-plugin-anidb';
         $sha  = str_repeat('a', 64);
         $ref  = str_repeat('b', 40);
@@ -236,18 +241,11 @@ final class PluginAdminControllerTest extends TestCase
             'artifactSha256' => $sha,
         ]]);
 
-        $manifest = Manifest::fromArray([
-            'name' => 'phlix-plugin-anidb',
-            'version' => '2.0.0',
-            'phlix_min_server_version' => '0.10.0',
-            'type' => 'metadata-provider',
-            'entry' => 'Phlix\\Anidb\\AnidbMetadataProvider',
-        ]);
-
-        $this->expectCall($this->loader, 'install')
+        $this->loader->shouldNotReceive('install');
+        $this->expectCall($this->jobs, 'enqueue')
             ->once()
-            ->with($repo, $sha, $ref)
-            ->andReturn($manifest);
+            ->with(PluginInstallJobRepository::KIND_INSTALL, ['url' => $repo, 'sha' => $sha, 'ref' => $ref], 'admin-1')
+            ->andReturn('job-pin');
 
         $this->expectCall($this->audit, 'logPluginAction')->once();
 
@@ -256,32 +254,23 @@ final class PluginAdminControllerTest extends TestCase
             [],
         );
 
-        $this->assertSame(201, $response->statusCode);
-        /** @var array{plugin: array<string, mixed>} $body */
-        $body = $this->decode($response->body);
-        $this->assertSame('phlix-plugin-anidb', $body['plugin']['name']);
+        $this->assertSame(202, $response->statusCode);
+        $this->assertSame('job-pin', $this->decode($response->body)['job']['id']);
     }
 
-    public function test_install_passes_null_pin_for_an_unpinned_operator_url(): void
+    public function test_install_stores_null_pin_for_an_unpinned_operator_url(): void
     {
         // SV-B2: a URL not present in any catalog yields [null, null] from
-        // pinFor(), so install is called un-pinned — preserving the SV-S2b
-        // default-deny behaviour for operator-added sources. (The default
-        // empty catalog from setUp() never matches this URL.)
+        // pinFor(), so the job carries a null pin — preserving the SV-S2b
+        // default-deny behaviour for operator-added sources at execution time.
+        // (The default empty catalog from setUp() never matches this URL.)
         $url = 'https://example.com/operator-plugin.tar.gz';
 
-        $manifest = Manifest::fromArray([
-            'name' => 'phlix-plugin-operator',
-            'version' => '1.0.0',
-            'phlix_min_server_version' => '0.10.0',
-            'type' => 'metadata-provider',
-            'entry' => 'Op\\Plugin',
-        ]);
-
-        $this->expectCall($this->loader, 'install')
+        $this->loader->shouldNotReceive('install');
+        $this->expectCall($this->jobs, 'enqueue')
             ->once()
-            ->with($url, null, null)
-            ->andReturn($manifest);
+            ->with(PluginInstallJobRepository::KIND_INSTALL, ['url' => $url, 'sha' => null, 'ref' => null], 'admin-1')
+            ->andReturn('job-op');
 
         $this->expectCall($this->audit, 'logPluginAction')->once();
 
@@ -290,15 +279,14 @@ final class PluginAdminControllerTest extends TestCase
             [],
         );
 
-        $this->assertSame(201, $response->statusCode);
-        /** @var array{plugin: array<string, mixed>} $body */
-        $body = $this->decode($response->body);
-        $this->assertSame('phlix-plugin-operator', $body['plugin']['name']);
+        $this->assertSame(202, $response->statusCode);
+        $this->assertSame('job-op', $this->decode($response->body)['job']['id']);
     }
 
     public function test_install_returns_400_on_missing_url(): void
     {
         $this->loader->shouldNotReceive('install');
+        $this->jobs->shouldNotReceive('enqueue');
         $this->audit->shouldNotReceive('logPluginAction');
 
         $response = $this->controller->install($this->makeRequest('admin-1', []), []);
@@ -311,6 +299,7 @@ final class PluginAdminControllerTest extends TestCase
     public function test_install_returns_400_on_non_https_scheme(): void
     {
         $this->loader->shouldNotReceive('install');
+        $this->jobs->shouldNotReceive('enqueue');
 
         $response = $this->controller->install(
             $this->makeRequest('admin-1', ['url' => 'http://example.com/plugin.json']),
@@ -326,6 +315,7 @@ final class PluginAdminControllerTest extends TestCase
     {
         SsrfGuard::setResolver(static fn (string $host): array => ['10.0.0.5']);
         $this->loader->shouldNotReceive('install');
+        $this->jobs->shouldNotReceive('enqueue');
 
         $response = $this->controller->install(
             $this->makeRequest('admin-1', ['url' => 'https://internal.example/plugin.tar.gz']),
@@ -337,31 +327,65 @@ final class PluginAdminControllerTest extends TestCase
         $this->assertSame('plugin.url.blocked', $body['code']);
     }
 
-    public function test_install_returns_422_on_invalid_manifest_with_field_errors(): void
+    public function test_job_status_answers_the_full_job_object(): void
     {
-        $this->expectCall($this->loader, 'install')->andThrow(new PluginInstallException(
-            'Manifest is missing required fields.',
-            [
-                new ManifestValidationError(field: 'name', code: 'required', message: 'name is required'),
-                new ManifestValidationError(field: 'version', code: 'required', message: 'version is required'),
-            ],
-        ));
+        $row = [
+            'id'           => 'job-1',
+            'kind'         => PluginInstallJobRepository::KIND_INSTALL,
+            'state'        => 'done',
+            'payload'      => ['url' => 'https://example.com/p.tar.gz', 'sha' => null, 'ref' => null],
+            'result'       => ['plugin' => ['name' => 'phlix-plugin-demo', 'version' => '1.0.0']],
+            'error'        => null,
+            'requested_by' => 'admin-1',
+            'queued_at'    => '2026-12-01 10:00:00',
+            'started_at'   => '2026-12-01 10:00:04',
+            'completed_at' => '2026-12-01 10:01:09',
+        ];
+        $this->expectCall($this->jobs, 'findById')->once()->with('job-1')->andReturn($row);
 
-        $response = $this->controller->install(
-            $this->makeRequest('admin-1', ['url' => 'https://example.com/plugin.json']),
-            [],
-        );
+        $response = $this->controller->jobStatus($this->makeRequest('admin-1'), ['id' => 'job-1']);
 
-        $this->assertSame(422, $response->statusCode);
-        /** @var array{error: mixed, code: mixed, fields: array<int, array<string, mixed>>} $body */
+        $this->assertSame(200, $response->statusCode);
         $body = $this->decode($response->body);
-        // SH-003 (M-SERVER-05 idiom): the installer's exception text (which for
-        // network/path failures embeds absolute staging paths and upstream
-        // URLs) is logged, never echoed. Fixed copy; code + fields unchanged.
-        $this->assertSame('Plugin installation failed', $body['error']);
-        $this->assertSame('plugin.install.failed', $body['code']);
-        $this->assertCount(2, $body['fields']);
-        $this->assertSame('name', $body['fields'][0]['field']);
+        // The payload is execution detail and stays off the wire; everything
+        // else is surfaced EXACTLY as stored (byte-shape pin).
+        $this->assertSame([
+            'job' => [
+                'id'           => 'job-1',
+                'kind'         => 'install',
+                'state'        => 'done',
+                'result'       => ['plugin' => ['name' => 'phlix-plugin-demo', 'version' => '1.0.0']],
+                'error'        => null,
+                'requested_by' => 'admin-1',
+                'queued_at'    => '2026-12-01 10:00:00',
+                'started_at'   => '2026-12-01 10:00:04',
+                'completed_at' => '2026-12-01 10:01:09',
+            ],
+        ], $body);
+        $this->assertStringNotContainsString('p.tar.gz', $response->body);
+    }
+
+    public function test_job_status_returns_404_for_unknown_id(): void
+    {
+        $this->expectCall($this->jobs, 'findById')->once()->with('nope')->andReturnNull();
+
+        $response = $this->controller->jobStatus($this->makeRequest('admin-1'), ['id' => 'nope']);
+
+        $this->assertSame(404, $response->statusCode);
+        $body = $this->decode($response->body);
+        $this->assertSame('not_found', $body['code']);
+    }
+
+    public function test_job_status_returns_400_for_empty_id(): void
+    {
+        $this->jobs->shouldNotReceive('findById');
+
+        $response = $this->controller->jobStatus($this->makeRequest('admin-1'), ['id' => '  ']);
+
+        $this->assertSame(400, $response->statusCode);
+        $body = $this->decode($response->body);
+        $this->assertSame('invalid_request', $body['code']);
+        $this->assertSame(['id'], $body['fields']);
     }
 
     public function test_enable_returns_200_and_calls_loader(): void
@@ -475,13 +499,7 @@ final class PluginAdminControllerTest extends TestCase
 
     public function test_every_action_logs_to_audit_logger(): void
     {
-        $this->expectCall($this->loader, 'install')->andReturn(Manifest::fromArray([
-            'name' => 'phlix-plugin-demo',
-            'version' => '1.0.0',
-            'phlix_min_server_version' => '0.10.0',
-            'type' => 'metadata-provider',
-            'entry' => 'Demo\\Plugin',
-        ]));
+        $this->expectCall($this->jobs, 'enqueue')->andReturn('job-x');
         $this->expectCall($this->loader, 'enable')->andReturnNull();
         $this->expectCall($this->loader, 'disable')->andReturnNull();
         $this->expectCall($this->loader, 'uninstall')->andReturnNull();

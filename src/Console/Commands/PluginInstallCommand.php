@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Console\Commands;
 
 use Phlix\Plugins\Catalog\PluginCatalogService;
+use Phlix\Plugins\Installer\InstallExecutionSeat;
 use Phlix\Plugins\PluginLoader;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -92,7 +93,12 @@ final class PluginInstallCommand extends Command
             [$sha, $ref] = $this->catalogFactory !== null
                 ? ($this->catalogFactory)()->pinFor($source)
                 : [null, null];
-            $manifest = $loader->install($source, $sha, $ref);
+            // Operator seat: the CLI is a one-shot process with no event loop
+            // to starve, so the blocking download/Composer legs are legitimate
+            // HERE (unlike on a resident HTTP worker — S-server-plugins-06).
+            $manifest = InstallExecutionSeat::runBlocking(
+                static fn () => $loader->install($source, $sha, $ref),
+            );
         } catch (Throwable $e) {
             $output->writeln('<error>Plugin install failed: ' . $e->getMessage() . '</error>');
 

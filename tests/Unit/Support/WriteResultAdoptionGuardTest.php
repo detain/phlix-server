@@ -350,8 +350,11 @@ final class WriteResultAdoptionGuardTest extends TestCase
 
     /**
      * The denominator is pinned so a scan that examined nothing cannot pass
-     * silently: 103 `INSERT`/`REPLACE` `->query()` call tokens, 22 of which
-     * consume the result.
+     * silently: 105 `INSERT`/`REPLACE` `->query()` call tokens, 23 of which
+     * consume the result — 23 tokens = 19 logical sites (the two
+     * ScanJobRepository sites, CastingSessionStore's register and
+     * MusicLibraryScanner's upsertTrack each contribute a try arm and a retry
+     * arm sharing one call; the 19th logical site is DbRateLimiter::hit).
      */
     public function testTheInsertConsumerInventoryDenominatorIsPinned(): void
     {

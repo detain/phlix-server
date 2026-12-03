@@ -15,6 +15,10 @@ use Phlix\Common\Process\Detached;
  * ({@see SpawnSiteCorpusTest} vs the pristine capture). What lives here is
  * the grammar's own contract: sentinel opt-in separation, the trailing-list
  * filter, the timeout arms, pid parsing, and the liveness probe.
+ *
+ * Since S-server-stream-01 the grammar arms pin `setsid` + the
+ * `timeout -k <grace> -s TERM` wrapper (kill-after grace), and the stat
+ * parser carries the pgrp field behind {@see Detached::isGroupLeader()}.
  */
 final class DetachedTest extends TestCase
 {
@@ -51,7 +55,7 @@ final class DetachedTest extends TestCase
         $line = Detached::buildLaunch('ffmpeg -i in.ts rec.mp4', '/logs/rec.log', 0, null);
 
         self::assertSame(
-            "nohup sh -c 'ffmpeg -i in.ts rec.mp4' > '/logs/rec.log' 2>&1 & echo $!",
+            "nohup setsid sh -c 'ffmpeg -i in.ts rec.mp4' > '/logs/rec.log' 2>&1 & echo $!",
             $line
         );
         self::assertStringNotContainsString('.complete', $line);
@@ -64,7 +68,7 @@ final class DetachedTest extends TestCase
         $line = Detached::buildLaunch('ffmpeg -y out.ts', '/jobs/o/ffmpeg.log', 0, '/jobs/o');
 
         self::assertSame(
-            'nohup sh -c '
+            'nohup setsid sh -c '
             . "'if ffmpeg -y out.ts; then touch '\\''/jobs/o/.complete'\\''; "
             . "else touch '\\''/jobs/o/.failed'\\''; fi' "
             . "> '/jobs/o/ffmpeg.log' 2>&1 & echo $!",
@@ -77,9 +81,11 @@ final class DetachedTest extends TestCase
         $withTimeout = Detached::buildLaunch('cmd', '/log', 7200, null);
         $without = Detached::buildLaunch('cmd', '/log', 0, null);
 
-        self::assertStringContainsString('timeout 7200 sh -c ', $withTimeout);
+        // S-server-stream-01: kill-after grace + explicit expiry signal, then
+        // setsid so the wrapper's own -k escalation reaches the whole group.
+        self::assertStringContainsString('timeout -k 10 -s TERM 7200 sh -c ', $withTimeout);
         self::assertStringNotContainsString('timeout ', $without);
-        self::assertStringStartsWith('nohup timeout 7200 sh -c ', $withTimeout);
+        self::assertStringStartsWith('nohup setsid timeout -k 10 -s TERM 7200 sh -c ', $withTimeout);
     }
 
     public function testNegativeTimeoutEmitsNoWrapper(): void
@@ -168,6 +174,16 @@ final class DetachedTest extends TestCase
         self::assertNotNull($parsed);
         self::assertSame('S', $parsed['state']);
         self::assertSame(9876543, $parsed['starttime']);
+        // field 5 placeholder: the pgrp arm the stream-01 identity gate reads.
+        self::assertSame(5, $parsed['pgrp']);
+    }
+
+    public function testParseProcStatReadsAnExplicitPgrp(): void
+    {
+        $parsed = Detached::parseProcStat(self::statLine(1234, 'ffmpeg', 'S', 9876543, 1234));
+
+        self::assertNotNull($parsed);
+        self::assertSame(1234, $parsed['pgrp'], 'a setsid leader reports pgrp == pid');
     }
 
     public function testParseProcStatSplitsAfterTheLastParenthesisInComm(): void
@@ -203,6 +219,7 @@ final class DetachedTest extends TestCase
             ],
             'non-alpha state' => [self::statLine(1234, 'p', '?', 5), 'state char untrusted'],
             'non-numeric starttime' => [self::statLine(1234, 'p', 'S', 'x'), 'starttime unparseable'],
+            'non-numeric pgrp' => [self::statLine(1234, 'p', 'S', 5, 'x'), 'pgrp unparseable'],
         ];
     }
 
@@ -285,6 +302,72 @@ final class DetachedTest extends TestCase
         self::assertNull(Detached::startTimeTicks(-1, $base));
     }
 
+    // -----------------------------------------------------------------------
+    // S-server-stream-01: the group-leadership identity gate behind
+    // Recorder's group-signal termination (pgrp == pid).
+    // -----------------------------------------------------------------------
+
+    public function testIsGroupLeaderAcceptsALeaderDouble(): void
+    {
+        $base = $this->makeProcBase();
+        $this->writeStatDouble($base, 999999, 'S', 123, 999999);
+
+        self::assertTrue(Detached::isGroupLeader(999999, $base), 'pgrp == pid is the setsid leader shape');
+    }
+
+    public function testIsGroupLeaderRejectsANonLeaderDouble(): void
+    {
+        $base = $this->makeProcBase();
+        // Default placeholder pgrp ('5') — a member of someone else's group.
+        $this->writeStatDouble($base, 999999, 'S', 123);
+
+        self::assertFalse(Detached::isGroupLeader(999999, $base), 'a non-leader must never be group-signalled');
+    }
+
+    public function testIsGroupLeaderRefusesBlindSpotsAndNonPositivePids(): void
+    {
+        $base = $this->makeProcBase();
+        // No stat entry: the blind-spot law answers false (direct-signal fallback).
+        self::assertFalse(Detached::isGroupLeader(999999, $base));
+        self::assertFalse(Detached::isGroupLeader(0, $base));
+        self::assertFalse(Detached::isGroupLeader(-7, $base));
+    }
+
+    public function testIsGroupLeaderReadsTheRealProcForOurOwnPid(): void
+    {
+        if (!is_dir('/proc/1')) {
+            $this->markTestSkipped('the harness reads real /proc entries.');
+        }
+
+        // PHP's CLI process is a group leader in the test runner (its own
+        // session/group under phpunit's proc spawn) is NOT guaranteed — so
+        // only demand self-consistency: whatever the answer, it must equal
+        // the raw pgrp-vs-pid comparison from the kernel's own line.
+        $contents = @file_get_contents('/proc/' . getmypid() . '/stat');
+        if ($contents === false) {
+            $this->markTestSkipped('own stat entry is unreadable (hidepid?).');
+        }
+        $parsed = Detached::parseProcStat($contents);
+        self::assertNotNull($parsed);
+
+        self::assertSame($parsed['pgrp'] === getmypid(), Detached::isGroupLeader(getmypid()));
+    }
+
+    /**
+     * S-server-stream-01 ACCEPTANCE PIN: the emitted launch line carries
+     * `setsid timeout -k <grace>` — the group-ownership grammar with the
+     * kill-after escalation welded to it (phlix-server-stream-001).
+     */
+    public function testEmittedLaunchLineCarriesTheSetsidKillAfterGrammar(): void
+    {
+        $launch = Detached::buildLaunch('ffmpeg -i in.ts rec.mp4', '/logs/rec.log', 7200);
+
+        self::assertStringStartsWith(
+            'nohup setsid timeout -k ' . Detached::TIMEOUT_KILL_GRACE_SECONDS . ' -s TERM 7200 sh -c ',
+            $launch
+        );
+    }
+
     public function testOwnPidPassesTheRealStarttimeCompare(): void
     {
         $start = Detached::startTimeTicks(getmypid());
@@ -351,14 +434,24 @@ final class DetachedTest extends TestCase
     }
 
     /**
-     * A field-correct /proc/<pid>/stat line: state at field 3, starttime at
-     * field 22, with fields 4-21 filled by their positional placeholders.
+     * A field-correct /proc/<pid>/stat line: state at field 3, pgrp at field 5,
+     * starttime at field 22, with fields 4-21 filled by their positional
+     * placeholders (so the default pgrp is the literal '5', a NON-leader).
      */
-    private static function statLine(int $pid, string $comm, string $state, int|string $starttime): string
-    {
+    private static function statLine(
+        int $pid,
+        string $comm,
+        string $state,
+        int|string $starttime,
+        int|string|null $pgrp = null
+    ): string {
         $afterComm = [$state];
         for ($field = 4; $field <= 21; $field++) {
             $afterComm[] = (string) $field;
+        }
+        if ($pgrp !== null) {
+            // field 5 sits at index 2 of the post-comm remainder (index 0 = field 3).
+            $afterComm[2] = (string) $pgrp;
         }
         $afterComm[] = (string) $starttime;
 
@@ -380,11 +473,11 @@ final class DetachedTest extends TestCase
     /**
      * Write a stat-file double under the seam base for one pid.
      */
-    private function writeStatDouble(string $base, int $pid, string $state, int $starttime): void
+    private function writeStatDouble(string $base, int $pid, string $state, int $starttime, ?int $pgrp = null): void
     {
         $dir = $base . '/' . $pid;
         self::assertTrue(is_dir($dir) || mkdir($dir, 0700, true));
 
-        self::assertNotFalse(file_put_contents($dir . '/stat', self::statLine($pid, 'detached test (double)', $state, $starttime)));
+        self::assertNotFalse(file_put_contents($dir . '/stat', self::statLine($pid, 'detached test (double)', $state, $starttime, $pgrp)));
     }
 }

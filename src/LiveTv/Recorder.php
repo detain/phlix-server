@@ -825,7 +825,7 @@ class Recorder
     /**
      * Stop a recording in progress.
      *
-     * Sends SIGTERM to the ffmpeg process (via {@see terminateRecording()}),
+     * Sends SIGTERM to the ffmpeg process group (via {@see terminateRecording()}),
      * waits up to 5 seconds for graceful exit, then SIGKILLs if needed.
      * Updates recording status to COMPLETED and records the actual
      * duration and file size. Fires post-complete callbacks (comskip,
@@ -1198,9 +1198,11 @@ class Recorder
      * Launch a shell command DETACHED and return the child PID.
      *
      * Shared by {@see spawnRecording()} and {@see spawnTimeShiftBuffer()}: wraps
-     * the command in `timeout <transcode_timeout>` (when configured) so a leaked
-     * capture cannot hold a tuner forever, then `nohup … & echo $!` so SIGHUP on
-     * PHP-shell exit does not kill the child and the real PID is returned. The
+     * the command in `timeout -k <grace> -s TERM <transcode_timeout>` (when
+     * configured) so a leaked capture cannot hold a tuner forever, then
+     * `nohup setsid … & echo $!` so SIGHUP on PHP-shell exit does not kill the
+     * child, the real PID is returned, and the spawn owns a process group that
+     * {@see terminateRecording()} can signal whole. The
      * spawn is fire-and-return (the single Workerman worker is never blocked; the
      * PROC hook is excluded by design per §0.3).
      *
@@ -1227,7 +1229,10 @@ class Recorder
         // This site deliberately stays SENTINELESS: $sentinelOutDir is not passed,
         // so no .complete/.failed files ever appear in the recording subtree
         // (adding them would change the on-disk footprint of a capture).
-        // nohup so SIGHUP doesn't kill ffmpeg when the PHP shell returns.
+        // nohup so SIGHUP doesn't kill ffmpeg when the PHP shell returns;
+        // since S-server-stream-01 the grammar adds setsid (so the capture is a
+        // process-group leader terminateRecording() can signal whole) and
+        // `timeout -k <grace>` (so the wrapper's own escalation reaches the group).
         // Redirect both stdout+stderr to the log file.
         $full = Detached::buildLaunch($ffmpegCmd, $logFile, $timeoutSecs);
 
@@ -1361,11 +1366,23 @@ class Recorder
      * This matches the graceful-then-forced pattern used by
      * FfmpegRunner's transcode jobs.
      *
+     * Since S-server-stream-01 the signals target the recording's
+     * PROCESS GROUP (negative pid) whenever the recorded launch pid is
+     * verifiably still the group leader: the spawn grammar runs under
+     * setsid, so pgid == pid, and killing the leader alone used to leave
+     * ffmpeg itself recording into a dead wrapper's slot. The identity
+     * gate (Detached::isGroupLeader()) falls back to signalling the bare
+     * pid when it fails — pre-stream-01 rows and any blind spot keep the
+     * historical behavior — the same law SegmentProcessRegistry applies
+     * to segment cancels.
+     *
      * @param int $pid The OS PID of the recording process to kill
      *
      * @return void
      *
      * @since SV-3.1
+     *
+     * @since S-server-stream-01 Group signalling under the leader-identity gate.
      */
     private function terminateRecording(int $pid): void
     {
@@ -1375,12 +1392,8 @@ class Recorder
 
         $this->logger->debug('Terminating recording process', ['pid' => $pid]);
 
-        // Step 1: graceful SIGTERM
-        if (function_exists('posix_kill')) {
-            @posix_kill($pid, SIGTERM);
-        } else {
-            shell_exec(sprintf('kill -TERM %d 2>/dev/null', $pid));
-        }
+        // Step 1: graceful SIGTERM (group-wide when the pid leads its group)
+        $this->signalRecording($pid, SIGTERM, 'kill -TERM');
 
         // Wait up to 5 seconds for graceful exit
         $deadline = time() + 5;
@@ -1399,18 +1412,56 @@ class Recorder
 
         // Step 2: forced SIGKILL
         $this->logger->warning('Recording process did not exit gracefully, sending SIGKILL', ['pid' => $pid]);
-        if (function_exists('posix_kill')) {
-            @posix_kill($pid, SIGKILL);
-        } else {
-            shell_exec(sprintf('kill -KILL %d 2>/dev/null', $pid));
-        }
+        $this->signalRecording($pid, SIGKILL, 'kill -KILL');
 
-        // Brief wait to confirm death
+        // Brief wait to confirm death (coroutine-aware, S-server-stream-027 nit folded here)
         $waited = 0;
         while ($waited < 2 && $this->isPidAlive($pid)) {
-            usleep(100000);
+            if (class_exists(\Swoole\Coroutine::class) && \Swoole\Coroutine::getCid() > 0) {
+                \Swoole\Coroutine::sleep(0.1);
+            } else {
+                usleep(100000);
+            }
             $waited++;
         }
+    }
+
+    /**
+     * Signal a detached recording, choosing group vs direct by identity.
+     *
+     * Detached::isGroupLeader() re-reads /proc at the moment of signalling:
+     * a pid that still equals its own process group is the leader of the
+     * setsid tree the spawn grammar created, so a negative target reaches
+     * every member (timeout wrapper, sh, ffmpeg). When the gate fails —
+     * pre-setsid rows, recycled pids, /proc blind spots — the bare pid is
+     * signalled instead, which is the historical behavior and never
+     * risks an unrelated group.
+     *
+     * Unlike SegmentProcessRegistry (which never sends a group SIGKILL
+     * because it cannot assume leadership of its keyed pids), a verified
+     * group leader's tree is bounded: every member was forked by our own
+     * spawn, so escalating KILL to the group is the point of the fix.
+     *
+     * @param int $pid The recorded launch pid (group leader for stream-01 spawns)
+     * @param int $signal The signal constant to send
+     * @param string $shellKill The kill(1) prefix for the posix-less fallback
+     *
+     * @return void
+     *
+     * @since S-server-stream-01
+     */
+    private function signalRecording(int $pid, int $signal, string $shellKill): void
+    {
+        $target = Detached::isGroupLeader($pid) ? -$pid : $pid;
+
+        if (function_exists('posix_kill')) {
+            @posix_kill($target, $signal);
+
+            return;
+        }
+
+        // A negative target is valid kill(1) group syntax (e.g. `kill -TERM -4242`).
+        shell_exec(sprintf('%s %d 2>/dev/null', $shellKill, $target));
     }
 
     /**

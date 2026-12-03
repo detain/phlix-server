@@ -1339,19 +1339,24 @@ class FfmpegRunner
      * so neither a `|| true` extract wrapper nor a failing extract can ever bridge
      * a FAILED primary command to `.complete`, nor flip a success to `.failed`.
      *
-     * The entire command chain is wrapped in `timeout <seconds>` so the
-     * transcode is killed if it exceeds the configured timeout
-     * (SV-4.2: detached-ffmpeg cancellation + apply transcode_timeout).
+     * The entire command chain is wrapped in `timeout -k <grace> -s TERM
+     * <seconds>` so the transcode is killed if it exceeds the configured
+     * timeout and, since S-server-stream-01, escalates to SIGKILL of its
+     * own process group after the grace window (SV-4.2: detached-ffmpeg
+     * cancellation + apply transcode_timeout). Cancelling a whole-file
+     * transcode IS that expiry escalation: the spawn runs under setsid,
+     * so wrapper, shell and ffmpeg die together as one group.
      *
      * @param string             $command      The primary command.
      * @param string             $outDir       Marker / log directory.
      * @param array<int, string> $trailingCmds Post-success commands (each internally `|| true`).
      * @param int                $timeoutSecs Timeout in seconds (0 = no timeout).
      *
-     * @return string The full `nohup sh -c ... & echo $!` launch string.
+     * @return string The full `nohup setsid timeout -k <grace> -s TERM <secs> sh -c ... & echo $!` launch string.
      *
      * @since 0.25.0
      * @since SV-4.2 Applies transcode_timeout wrapper.
+     * @since S-server-stream-01 Applies setsid + kill-after grace (grammar in Detached).
      *
      * @see \Phlix\Common\Process\Detached::buildLaunch() E-12 canonical grammar.
      */
@@ -1363,7 +1368,8 @@ class FfmpegRunner
     ): string {
         // E-12: the sentinel if/then/else + trailing-chain + timeout/nohup grammar
         // is the shared spawn SSOT; this site opts INTO sentinels by passing
-        // $outDir. Pinned byte-for-byte against the pre-migration capture by
+        // $outDir. Pinned byte-for-byte against the pre-migration capture, then
+        // re-pinned for the S-server-stream-01 setsid/-k grammar by
         // tests/Unit/Common/Process/SpawnSiteCorpusTest.php.
         return Detached::buildLaunch(
             $command,

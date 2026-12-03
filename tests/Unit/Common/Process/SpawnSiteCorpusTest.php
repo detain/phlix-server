@@ -51,11 +51,20 @@ namespace Phlix\Tests\Unit\Common\Process {
      * drift, or any attempt to silently add sentinels to Recorder's spawn,
      * reddens this file at the migration commit.
      *
+     * S-server-stream-01 DISCLOSED RE-PIN: the goldens were re-derived from
+     * the new substrate for the deliberate launch-byte move (`setsid` +
+     * `timeout -k <grace> -s TERM`, the orphaned-capture cure — see
+     * exec/changelog-bank/phlix-server/S-server-stream-01.md). This is the
+     * behavior-disclosure law working: the grammar change lands HERE, in the
+     * same commit as the goldens, never smuggled through silently. Every
+     * other byte of every line (quoting, sentinel structure, log paths) is
+     * the pristine capture unchanged.
+     *
      * The Recorder no-timeout branch could not be captured from pristine
      * (EffectiveConfig resolves config/ffmpeg.php from the autoloader's own
      * repo, pinning the value at the 7200 file default in every capture
      * environment). It is pinned STRUCTURALLY instead: the golden build[0]
-     * proves the pristine code's timeout-off arm emits `nohup sh -c '<inner>'`
+     * proves the timeout-off arm emits `nohup setsid sh -c '<inner>'`
      * for the sentinel shape, DetachedTest pins the same arm for the
      * sentinel-less shape, and the grammar is one sprintf in both cases.
      */
@@ -64,14 +73,14 @@ namespace Phlix\Tests\Unit\Common\Process {
         private const GOLDEN_JSON = <<<'JSON'
         {
             "build": [
-                "nohup sh -c 'if ffmpeg -i in.mp4 out.ts; then touch '\\''/var/jobs/abc/.complete'\\''; else touch '\\''/var/jobs/abc/.failed'\\''; fi' > '/var/jobs/abc/ffmpeg.log' 2>&1 & echo $!",
-                "nohup timeout 7200 sh -c 'if ffmpeg -i in.mp4 out.ts; then touch '\\''/var/jobs/abc/.complete'\\''; else touch '\\''/var/jobs/abc/.failed'\\''; fi' > '/var/jobs/abc/ffmpeg.log' 2>&1 & echo $!",
-                "nohup timeout 95000 sh -c 'if ffmpeg -y -hide_banner; then touch '\\''/tmp/ö dir \"quoted\" $dollar/.complete'\\''; rm -f /tmp/x; touch /tmp/y; else touch '\\''/tmp/ö dir \"quoted\" $dollar/.failed'\\''; fi' > '/tmp/ö dir \"quoted\" $dollar/ffmpeg.log' 2>&1 & echo $!",
-                "nohup timeout 1 sh -c 'if cmd; then touch '\\''/out/dir/.complete'\\''; a; b; else touch '\\''/out/dir/.failed'\\''; fi' > '/out/dir/ffmpeg.log' 2>&1 & echo $!",
-                "nohup timeout 3661 sh -c 'if if-echoing cmd \"with quotes\" and '\\''single'\\''; then touch '\\''/out/.complete'\\''; x; else touch '\\''/out/.failed'\\''; fi' > '/out/ffmpeg.log' 2>&1 & echo $!",
-                "nohup timeout 100000 sh -c 'if ffmpeg -progress '\\''x'\\'' -i $HOME/f.mp4; then touch '\\''/tmp/semi;colon dir/.complete'\\''; echo done; else touch '\\''/tmp/semi;colon dir/.failed'\\''; fi' > '/tmp/semi;colon dir/ffmpeg.log' 2>&1 & echo $!"
+                "nohup setsid sh -c 'if ffmpeg -i in.mp4 out.ts; then touch '\\''/var/jobs/abc/.complete'\\''; else touch '\\''/var/jobs/abc/.failed'\\''; fi' > '/var/jobs/abc/ffmpeg.log' 2>&1 & echo $!",
+                "nohup setsid timeout -k 10 -s TERM 7200 sh -c 'if ffmpeg -i in.mp4 out.ts; then touch '\\''/var/jobs/abc/.complete'\\''; else touch '\\''/var/jobs/abc/.failed'\\''; fi' > '/var/jobs/abc/ffmpeg.log' 2>&1 & echo $!",
+                "nohup setsid timeout -k 10 -s TERM 95000 sh -c 'if ffmpeg -y -hide_banner; then touch '\\''/tmp/ö dir \"quoted\" $dollar/.complete'\\''; rm -f /tmp/x; touch /tmp/y; else touch '\\''/tmp/ö dir \"quoted\" $dollar/.failed'\\''; fi' > '/tmp/ö dir \"quoted\" $dollar/ffmpeg.log' 2>&1 & echo $!",
+                "nohup setsid timeout -k 10 -s TERM 1 sh -c 'if cmd; then touch '\\''/out/dir/.complete'\\''; a; b; else touch '\\''/out/dir/.failed'\\''; fi' > '/out/dir/ffmpeg.log' 2>&1 & echo $!",
+                "nohup setsid timeout -k 10 -s TERM 3661 sh -c 'if if-echoing cmd \"with quotes\" and '\\''single'\\''; then touch '\\''/out/.complete'\\''; x; else touch '\\''/out/.failed'\\''; fi' > '/out/ffmpeg.log' 2>&1 & echo $!",
+                "nohup setsid timeout -k 10 -s TERM 100000 sh -c 'if ffmpeg -progress '\\''x'\\'' -i $HOME/f.mp4; then touch '\\''/tmp/semi;colon dir/.complete'\\''; echo done; else touch '\\''/tmp/semi;colon dir/.failed'\\''; fi' > '/tmp/semi;colon dir/ffmpeg.log' 2>&1 & echo $!"
             ],
-            "recorder_launch_line": "nohup timeout 7200 sh -c 'ffmpeg -i tcp://tuner record.ts' > '/var/log/phlix/rec-1.log' 2>&1 & echo $!",
+            "recorder_launch_line": "nohup setsid timeout -k 10 -s TERM 7200 sh -c 'ffmpeg -i tcp://tuner record.ts' > '/var/log/phlix/rec-1.log' 2>&1 & echo $!",
             "probe": { "self": true, "zero": false, "negative": false, "huge": false }
         }
         JSON;

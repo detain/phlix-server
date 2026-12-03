@@ -14,13 +14,21 @@ namespace Phlix\Common\Process;
 /**
  * The estate's canonical DETACHED-spawn grammar (E-12).
  *
- * A detached spawn must survive three things a bare `cmd &` does not:
+ * A detached spawn must survive five things a bare `cmd &` does not:
  *  - SIGHUP when the spawning PHP shell returns        -> `nohup`;
  *  - the caller needing the child's real PID           -> `& echo $!`
  *    (both child streams are redirected to the log so the line's ONLY
  *    stdout content is the pid);
  *  - a stuck capture/encode holding a tuner forever    -> the SV-4.2
- *    `timeout <transcode_timeout>` wrapper (0 disables the wrapper).
+ *    `timeout <transcode_timeout>` wrapper (0 disables the wrapper);
+ *  - the wrapper ignoring its SIGTERM and swallowing
+ *    the kill silently                        -> `timeout -k <grace> -s TERM`
+ *    (TERM at expiry, KILL of the child group one grace window later);
+ *  - a "successful" stop that only ever reached the wrapper while ffmpeg
+ *    kept recording underneath it (phlix-server-stream-001: orphaned
+ *    captures holding tuners after terminate)  -> `setsid`, so the
+ *    recorded pid LEADS a process group and {@see isGroupLeader()}-gated
+ *    group signals reach the whole tree.
  *
  * Two spawn sites built this grammar independently (E-12): FfmpegRunner's
  * detached HLS transcodes and Recorder's live capture, each carrying the
@@ -34,13 +42,28 @@ namespace Phlix\Common\Process;
  * explicit that the on-disk footprint of a capture is only the log file.
  * Passing `$sentinelOutDir = null` yields the Recorder shape verbatim;
  * passing a directory yields the FfmpegRunner if/then/else shape verbatim.
- * Adopting this class changes neither consumer's argv (behavior-disclosure
- * law: a refactor may not silently grow the on-disk footprint).
+ * The E-12 adoption itself changed neither consumer's argv (behavior-
+ * disclosure law: a refactor may not silently grow the on-disk footprint).
+ * S-server-stream-01 THEN deliberately moved the emitted bytes: every
+ * detached spawn now launches under `setsid` with a kill-after-grace
+ * `timeout -k` wrapper — an intended behavior change (the orphaned-capture
+ * cure), pinned in the same commit by SpawnSiteCorpusTest's re-derived
+ * goldens rather than smuggled through silently.
  */
 final class Detached
 {
     /**
-     * Build the `nohup … > log 2>&1 & echo $!` launch line.
+     * Grace (seconds) the `timeout` wrapper waits after its expiry SIGTERM
+     * before escalating to SIGKILL of its child — the S-server-stream-01
+     * kill-after window for every detached spawn. Mirrors the posture
+     * FfmpegRunner's segment launcher already ships (its
+     * TIMEOUT_KILL_GRACE_SECONDS, SV-4.2 finding #4) so whole-file and
+     * recording spawns escalate identically.
+     */
+    public const TIMEOUT_KILL_GRACE_SECONDS = 10;
+
+    /**
+     * Build the `nohup setsid … > log 2>&1 & echo $!` launch line.
      *
      * @param string       $command        The fully-built command to run detached.
      * @param string       $logPath        Combined stdout/stderr log file path.
@@ -62,6 +85,7 @@ final class Detached
      *                                   it would be an invisible behavior loss.
      *
      * @since E-12 (SV-4.2 grammar consolidated)
+     * @since S-server-stream-01 (setsid group ownership + kill-after grace)
      */
     public static function buildLaunch(
         string $command,
@@ -89,14 +113,23 @@ final class Detached
         }
 
         // SV-4.2: wrap in timeout to enforce transcode_timeout.
+        // S-server-stream-01: `-k <grace> -s TERM` makes timeout escalate to
+        // SIGKILL of its child after the grace window when the capture/encode
+        // ignores the expiry TERM (finding #4 backstop, now estate-wide).
         if ($timeoutSecs > 0) {
-            $inner = 'timeout ' . (int) $timeoutSecs . ' sh -c ' . escapeshellarg($inner);
+            $inner = 'timeout -k ' . self::TIMEOUT_KILL_GRACE_SECONDS . ' -s TERM '
+                . (int) $timeoutSecs . ' sh -c ' . escapeshellarg($inner);
         } else {
             $inner = 'sh -c ' . escapeshellarg($inner);
         }
 
+        // S-server-stream-01 (phlix-server-stream-001): `setsid` puts the spawn
+        // in its own process group led by the recorded pid, so a caller that
+        // later signals `-<pid>` reaches the wrapper AND every process it left
+        // behind. A plain pid-kill could stop only the wrapper and let ffmpeg
+        // keep recording, orphaned (the "wrapper-only kill" defect).
         return sprintf(
-            'nohup %s > %s 2>&1 & echo $!',
+            'nohup setsid %s > %s 2>&1 & echo $!',
             $inner,
             escapeshellarg($logPath)
         );
@@ -225,17 +258,18 @@ final class Detached
     }
 
     /**
-     * Parse the two fields of a /proc/<pid>/stat line this class depends on.
+     * Parse the fields of a /proc/<pid>/stat line this class depends on.
      *
      * Field 2 (comm) may contain spaces and parentheses, so the split point
-     * is the LAST ')' on the line; state is field 3 and starttime field 22,
-     * i.e. indexes 0 and 19 of the remainder.
+     * is the LAST ')' on the line; state is field 3, pgrp field 5 and
+     * starttime field 22, i.e. indexes 0, 2 and 19 of the remainder.
      *
-     * @return array{state: string, starttime: int}|null null for ANY
-     *         untrusted content — callers must fall back, never infer death
-     *         from a line they could not parse (blind-spot law).
+     * @return array{state: string, pgrp: int, starttime: int}|null null for
+     *         ANY untrusted content — callers must fall back, never infer
+     *         death from a line they could not parse (blind-spot law).
      *
      * @since S-server-platform-17
+     * @since S-server-stream-01 (pgrp field for the group-signal gate)
      */
     public static function parseProcStat(string $contents): ?array
     {
@@ -250,18 +284,58 @@ final class Detached
         }
 
         $state = $fields[0];
+        $pgrp = $fields[2];
         $starttime = $fields[19];
-        if (strlen($state) !== 1 || !ctype_alpha($state) || !ctype_digit($starttime)) {
+        if (
+            strlen($state) !== 1
+            || !ctype_alpha($state)
+            || !ctype_digit($pgrp)
+            || !ctype_digit($starttime)
+        ) {
             return null;
         }
 
-        return ['state' => $state, 'starttime' => (int) $starttime];
+        return ['state' => $state, 'pgrp' => (int) $pgrp, 'starttime' => (int) $starttime];
+    }
+
+    /**
+     * Whether the pid LEADS its own process group (pgrp == pid).
+     *
+     * The identity gate for group signalling (S-server-stream-01): spawns
+     * through {@see buildLaunch()} run under `setsid`, so the pid echoed by
+     * `echo $!` leads a group containing exactly the wrapper and every
+     * process it left behind — signalling `-<pid>` is then bounded to the
+     * tracked job. A pid that is NOT a group leader (a legacy row spawned
+     * before setsid, or a reused number held by an unrelated group member)
+     * must never be group-signalled: the blast would hit processes the
+     * tracker does not own (the same identity law SegmentProcessRegistry
+     * carries for segment cancels).
+     *
+     * Blind-spot law: an unreadable or unparseable stat entry answers
+     * false — the caller falls back to the direct-pid signal, the
+     * pre-stream-01 posture. A missing reading is never evidence the group
+     * is safe to kill.
+     *
+     * @param int    $pid      Process id to probe.
+     * @param string $procBase /proc root; a seam for stat-file doubles in tests.
+     *
+     * @since S-server-stream-01
+     */
+    public static function isGroupLeader(int $pid, string $procBase = '/proc'): bool
+    {
+        if ($pid <= 0) {
+            return false;
+        }
+
+        $stat = self::readStat($pid, $procBase);
+
+        return $stat !== null && $stat['pgrp'] === $pid;
     }
 
     /**
      * Read and parse the stat entry for a pid under a /proc root.
      *
-     * @return array{state: string, starttime: int}|null
+     * @return array{state: string, pgrp: int, starttime: int}|null
      */
     private static function readStat(int $pid, string $procBase): ?array
     {

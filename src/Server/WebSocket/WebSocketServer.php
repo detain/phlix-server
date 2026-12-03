@@ -22,6 +22,7 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\RateLimit\RateLimiterInterface;
 use Phlix\Server\Http\Controllers\AuthController;
+use Phlix\Server\WebSocket\SyncPlay\JoinPasswordThrottle;
 use Phlix\Session\SyncPlay\SyncPlayManager;
 use Phlix\Stats\Metrics\MetricsCollector;
 
@@ -693,6 +694,16 @@ class WebSocketServer
             self::upgradeHeader($request, 'x-forwarded-for'),
             self::upgradeHeader($request, 'x-real-ip'),
         );
+
+        // S-server-auth-28: hand the resolved client IP down to the SyncPlay
+        // join-password throttle. The manager only ever sees the connection
+        // wrapper, so the stamp rides the wrapper's session data under
+        // JoinPasswordThrottle::CLIENT_IP_SESSION_KEY — that is what lets the
+        // throttle keep a cross-connection (client IP, group) failed-join
+        // tally (phlix-server-auth-048 cure: cycling sockets no longer refreshes
+        // the guess budget). Peers that never complete the handshake never
+        // join anything, so an un-stamped wrapper only occurs off the WS path.
+        $wsConnection->set(JoinPasswordThrottle::CLIENT_IP_SESSION_KEY, $clientIp);
 
         // S2 metrics: open the connection record with the RESOLVED client IP
         // (item5+). Deferred from onConnect (TCP-accept) to here so the row carries

@@ -1048,10 +1048,14 @@ class SyncPlayManager
      */
     public function onConnectionClose(string $connectionId): void
     {
-        // R17-04: drop the join-failure window for this socket. Runs BEFORE
-        // the mapping guard on purpose — a brute-forcer that never joined a
-        // group still has a throttle entry to expire, and clearing it here is
-        // what keeps the map bounded across connection churn.
+        // R17-04: drop the socket-side join-failure windows for this socket.
+        // Runs BEFORE the mapping guard on purpose — a brute-forcer that never
+        // joined a group still has throttle entries to expire, and clearing
+        // them here is what keeps the socket map bounded across connection
+        // churn. The cross-connection per-IP tally (S-server-auth-28) is
+        // intentionally NOT cleared by socket churn — reconnecting is exactly
+        // what it must survive — and is reclaimed by the throttle's own
+        // window slide instead.
         $this->joinPasswordThrottle->reset($connectionId);
 
         $memberId = $this->connectionToMember[$connectionId] ?? null;
@@ -1988,32 +1992,48 @@ class SyncPlayManager
 
         if ($result['success'] === true) {
             // R17-04: an admitted join clears the connection's failed-attempt
-            // window — honest re-joins (re-click, reconnect) stay free.
+            // windows — honest re-joins (re-click, reconnect) stay free. The
+            // per-IP guess tally (S-server-auth-28) deliberately survives:
+            // a correct digest is never recorded as a failure, so an honest
+            // member never needs it cleared.
             $this->joinPasswordThrottle->reset($connection->getId());
             $connection->send(Messages::frame(Messages::TYPE_GROUP_STATE, [
                 'group' => $result['group'],
                 'your_id' => $memberId,
             ]));
         } else {
-            // R17-04: a wrong password on this socket counts against the
-            // per-connection sliding window (~10/min). On a trip the peer is
-            // told why, then reject-closed — the same inline-close discipline
-            // the WS_CONNECT handshake limiter uses; brute-forcing digests
-            // over a held socket is not a supported interaction. onClose (via
-            // close) vacates membership as usual; the throttle entry is
-            // dropped in onConnectionClose().
+            // R17-04 (budget widened by S-server-auth-28): a wrong password
+            // counts against the per-(connection, group) sliding window
+            // (~10/min) AND a cross-connection (client IP, group) failed-join
+            // tally — cycling sockets no longer refresh the guess budget
+            // against one room password (phlix-server-auth-048). The IP is
+            // resolved at handshake and stamped on the wrapper by
+            // WebSocketServer; without a stamp the socket window alone
+            // applies. On a trip the peer is told why, then reject-closed —
+            // the same inline-close discipline the WS_CONNECT handshake
+            // limiter uses; brute-forcing digests is not a supported
+            // interaction. onClose (via close) vacates membership as usual;
+            // the socket-side throttle entry is dropped in
+            // onConnectionClose(), while the per-IP tally survives and ages
+            // out of its sliding window inside the throttle.
             $errorCode = $result['error_code'] ?? 'syncplay.join_failed';
-            if (
-                $errorCode === 'syncplay.invalid_password'
-                && $this->joinPasswordThrottle->recordFailure($connection->getId(), time())
-            ) {
-                $this->sendError(
-                    $connection,
-                    'syncplay.join_failed',
-                    'Too many incorrect password attempts; closing connection'
+            if ($errorCode === 'syncplay.invalid_password') {
+                $clientIp = $connection->get(JoinPasswordThrottle::CLIENT_IP_SESSION_KEY);
+                $tripped = $this->joinPasswordThrottle->recordFailure(
+                    $connection->getId(),
+                    time(),
+                    $groupId,
+                    is_string($clientIp) ? $clientIp : null
                 );
-                $connection->close();
-                return;
+                if ($tripped) {
+                    $this->sendError(
+                        $connection,
+                        'syncplay.join_failed',
+                        'Too many incorrect password attempts; closing connection'
+                    );
+                    $connection->close();
+                    return;
+                }
             }
             // W2 (error-code doctrine): promote the specific registered twin when the
             // failure carries one; the coarse syncplay.join_failed wrap stays the

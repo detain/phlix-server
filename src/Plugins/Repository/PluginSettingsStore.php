@@ -33,12 +33,21 @@ interface PluginSettingsStore
      * @return array<string, mixed>|null The decoded settings map, an empty array
      *         when the row exists but holds no/blank JSON, or NULL when there is
      *         no row at all (the caller uses NULL to trigger a one-time legacy
-     *         settings.json import).
+     *         settings.json import). The real-store implementation additionally
+     *         strips the ever-secret region key
+     *         ({@see \Phlix\Plugins\SettingsMasker::EVER_SECRET_KEY}, finding
+     *         phlix-server-plugins-037) — it is masking bookkeeping preserved
+     *         across saves, never a setting value a consumer should see.
      */
     public function get(string $pluginName): ?array;
 
     /**
      * Upsert a plugin's settings map (wholesale replace).
+     *
+     * The real-store implementation re-stamps the stored ever-secret region
+     * under the given document before writing (markers can never be forgotten
+     * through this door); implementations here store exactly what they are
+     * given — the region never reaches them, {@see self::get()} strips it.
      *
      * @param string               $pluginName Bundled-plugin key.
      * @param array<string, mixed> $settings   Full settings map to store.

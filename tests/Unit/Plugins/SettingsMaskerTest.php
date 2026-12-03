@@ -85,7 +85,9 @@ final class SettingsMaskerTest extends TestCase
 
         $this->assertArrayHasKey('token', $status);
         $this->assertTrue($status['token']['set']);
-        $this->assertSame(6, $status['token']['length']);
+        // Finding phlix-server-plugins-037: the exact length is pure disclosure
+        // — it only buckets a secret toward brute force. 'set' is the whole answer.
+        $this->assertArrayNotHasKey('length', $status['token']);
     }
 
     public function test_view_returns_rows_for_every_manifest_setting(): void
@@ -182,7 +184,7 @@ final class SettingsMaskerTest extends TestCase
         $this->assertSame('', $schema['bare']['label']);
     }
 
-    public function test_secret_status_reports_set_and_length_without_leaking_value(): void
+    public function test_secret_status_reports_set_without_leaking_value_or_length(): void
     {
         $plugin = $this->plugin(
             ['api_key' => 'topsecret', 'empty_secret' => '', 'username' => 'joe'],
@@ -197,12 +199,12 @@ final class SettingsMaskerTest extends TestCase
 
         // Only secret keys appear.
         $this->assertSame(['api_key', 'empty_secret'], array_keys($status));
-        // A set secret reports its length (never the value).
+        // A set secret reports SET and nothing else (finding phlix-server-plugins-037).
         $this->assertTrue($status['api_key']['set']);
-        $this->assertSame(9, $status['api_key']['length']);
-        // An empty-string secret is "not set".
+        $this->assertSame(['set'], array_keys($status['api_key']));
+        // An empty-string secret is "not set" — also length-free.
         $this->assertFalse($status['empty_secret']['set']);
-        $this->assertSame(0, $status['empty_secret']['length']);
+        $this->assertSame(['set'], array_keys($status['empty_secret']));
     }
 
     public function test_secret_status_treats_missing_value_as_unset(): void
@@ -215,7 +217,7 @@ final class SettingsMaskerTest extends TestCase
         $status = SettingsMasker::secretStatus($plugin);
 
         $this->assertFalse($status['api_key']['set']);
-        $this->assertSame(0, $status['api_key']['length']);
+        $this->assertArrayNotHasKey('length', $status['api_key']);
     }
 
     public function test_schema_passes_through_link_and_link_text(): void
@@ -349,6 +351,184 @@ final class SettingsMaskerTest extends TestCase
             $this->assertArrayHasKey('tier', $schema[$key]);
             $this->assertContains($schema[$key]['tier'], SettingsMasker::TIERS);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Monotonic secret verdict (finding phlix-server-plugins-037):
+    // current manifest flag ∪ ever-secret region ∪ name heuristic.
+    // ------------------------------------------------------------------
+
+    /**
+     * ACCEPTANCE of the finding: the secret is stored under a key the manifest
+     * renamed to something innocuous and no longer flags. Without the region
+     * marker the first plain read hands the credential to the browser; with it
+     * the key stays masked for as long as it holds a value.
+     *
+     * Mutation-verified: removing the `isset($markers[$key])` leg from
+     * isSecretSetting() fails the mask() and secretStatus() asserts here.
+     */
+    public function test_renamed_secret_stays_masked_through_the_region_marker(): void
+    {
+        $plugin = $this->plugin(
+            [
+                'api_key'      => 'topsecret',   // the credential, stored under its OLD key
+                'report_label' => 'quarterly',   // the rename: new key, no secret flag
+                SettingsMasker::EVER_SECRET_KEY => ['api_key' => true],
+            ],
+            [
+                // Current manifest only knows the renamed key and does NOT flag it.
+                'report_label' => ['type' => 'string'],
+            ],
+        );
+
+        $masked = SettingsMasker::mask($plugin);
+
+        $this->assertSame(
+            SettingsMasker::MASK,
+            $masked['api_key'],
+            'A marked key must stay masked after the manifest stopped flagging it.'
+        );
+        $this->assertSame('quarterly', $masked['report_label']);
+        $this->assertArrayNotHasKey(
+            SettingsMasker::EVER_SECRET_KEY,
+            $masked,
+            'The region is bookkeeping; it must never surface as a setting value.'
+        );
+
+        $status = SettingsMasker::secretStatus($plugin);
+        $this->assertArrayHasKey('api_key', $status, 'secretStatus must still report the renamed-away credential.');
+        $this->assertTrue($status['api_key']['set']);
+        $this->assertArrayNotHasKey('length', $status['api_key']);
+        $this->assertArrayNotHasKey(SettingsMasker::EVER_SECRET_KEY, $status);
+
+        $rows = SettingsMasker::view($plugin);
+        foreach ($rows as $row) {
+            $this->assertNotSame(SettingsMasker::EVER_SECRET_KEY, $row['key']);
+        }
+    }
+
+    /**
+     * The name-heuristic safety net: an undeclared, unmarked key whose NAME
+     * looks like a credential is masked anyway — it covers documents whose
+     * markers predate (or never passed through) the stamp door.
+     *
+     * Mutation-verified: removing the looksSecretName() leg from
+     * isSecretSetting() fails the mask() assert here.
+     */
+    public function test_name_heuristic_masks_undeclared_unmarked_secret_keys(): void
+    {
+        $plugin = $this->plugin(
+            ['session_token' => 'abc123', 'client_secret' => 'zzz', 'url' => 'https://example.test'],
+            [], // nothing declared at all
+        );
+
+        $masked = SettingsMasker::mask($plugin);
+
+        $this->assertSame(SettingsMasker::MASK, $masked['session_token']);
+        $this->assertSame(SettingsMasker::MASK, $masked['client_secret']);
+        $this->assertSame('https://example.test', $masked['url']);
+
+        $status = SettingsMasker::secretStatus($plugin);
+        $this->assertSame(['session_token', 'client_secret'], array_keys($status));
+    }
+
+    /**
+     * The heuristic must not be a broadbrush: ordinary config names that the
+     * fleet actually uses must survive unmasked.
+     */
+    public function test_name_heuristic_leaves_ordinary_config_names_alone(): void
+    {
+        $ordinaryNames = [
+            'client_id', 'redirect_uri', 'url', 'username', 'verbose',
+            'public_flag', 'use_dump', 'report_label', 'domain',
+        ];
+        foreach ($ordinaryNames as $key) {
+            $this->assertFalse(SettingsMasker::looksSecretName($key), $key . ' must not trip the heuristic');
+
+            $plugin = $this->plugin([$key => 'plain-value'], []);
+            $masked = SettingsMasker::mask($plugin);
+            $this->assertSame('plain-value', $masked[$key]);
+        }
+
+        $this->assertFalse(
+            SettingsMasker::looksSecretName(SettingsMasker::EVER_SECRET_KEY),
+            'The reserved region key is bookkeeping, never a heuristic hit.',
+        );
+    }
+
+    /**
+     * The verdict is monotonic: re-flagging a descriptor to secret:false does
+     * NOT unmask a key the region remembers (only key-by-key forgetting when
+     * the value itself is overwritten/removed, which the region never does).
+     */
+    public function test_declared_flag_flipped_off_stays_masked_via_marker(): void
+    {
+        $plugin = $this->plugin(
+            ['api_key' => 'topsecret', SettingsMasker::EVER_SECRET_KEY => ['api_key' => true]],
+            ['api_key' => ['type' => 'string', 'secret' => false]],
+        );
+
+        $this->assertSame(SettingsMasker::MASK, SettingsMasker::mask($plugin)['api_key']);
+    }
+
+    /**
+     * record() is the stamp door: it adds the region ONLY when something is
+     * secret-with-a-storable-value, unions the legs, and is byte-identical
+     * (idempotent) for non-secret documents — so provider documents that carry
+     * no secrets never change shape at all.
+     */
+    public function test_record_stamps_only_secret_bearing_documents_and_is_idempotent(): void
+    {
+        // Non-secret document: no region key added.
+        $manifest = $this->plugin([], ['url' => ['type' => 'string']])->manifest;
+        $plain = ['url' => 'https://example.test'];
+        $this->assertSame($plain, SettingsMasker::record($plain, $manifest));
+
+        // Declared secret WITH a storable value: stamped.
+        $secretManifest = $this->plugin([], ['api_key' => ['type' => 'string', 'secret' => true]])->manifest;
+        $stamped = SettingsMasker::record(['api_key' => 'topsecret'], $secretManifest);
+        $this->assertSame(
+            ['api_key' => 'topsecret', SettingsMasker::EVER_SECRET_KEY => ['api_key' => true]],
+            $stamped,
+        );
+
+        // Declared secret WITHOUT a storable value (null/''): nothing to remember.
+        $this->assertSame(['api_key' => null], SettingsMasker::record(['api_key' => null], $secretManifest));
+        $this->assertSame(['api_key' => ''], SettingsMasker::record(['api_key' => ''], $secretManifest));
+
+        // Name leg: undeclared but secret-looking key with a value gets stamped.
+        $emptyManifest = $this->plugin([], [])->manifest;
+        $nameStamped = SettingsMasker::record(['session_token' => 'abc123'], $emptyManifest);
+        $this->assertSame(
+            ['session_token' => 'abc123', SettingsMasker::EVER_SECRET_KEY => ['session_token' => true]],
+            $nameStamped,
+        );
+
+        // Union preserves existing markers; re-recording is idempotent.
+        $again = SettingsMasker::record($nameStamped, $emptyManifest);
+        $this->assertSame($nameStamped, $again);
+        $union = SettingsMasker::record(
+            ['report_label' => 'v', SettingsMasker::EVER_SECRET_KEY => ['old_key' => true]],
+            $emptyManifest,
+        );
+        $this->assertSame(['old_key' => true], $union[SettingsMasker::EVER_SECRET_KEY]);
+    }
+
+    /**
+     * Defensive region parse: junk shapes yield what survives filtering, never
+     * an error (bookkeeping must never take a read path down).
+     */
+    public function test_ever_secret_markers_is_defensive(): void
+    {
+        $this->assertSame([], SettingsMasker::everSecretMarkers([]));
+        $region = SettingsMasker::EVER_SECRET_KEY;
+        $this->assertSame([], SettingsMasker::everSecretMarkers([$region => 'junk']));
+        $this->assertSame([], SettingsMasker::everSecretMarkers([$region => [1 => 'no', 'k' => false]]));
+        $this->assertSame(
+            ['ok' => true],
+            SettingsMasker::everSecretMarkers([$region => [1 => 'no', 'k' => false, 'ok' => true]])
+        );
+        $this->assertSame(['ok' => true], SettingsMasker::everSecretMarkers([$region => ['ok' => true]]));
     }
 
     private function plugin(array $values, array $manifestSettings): InstalledPlugin

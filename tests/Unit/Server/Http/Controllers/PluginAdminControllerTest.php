@@ -596,12 +596,13 @@ final class PluginAdminControllerTest extends TestCase
         $this->assertSame('joe', $plugin['settings']['username']);
         $this->assertSame('***', $plugin['settings']['api_key']);
         $this->assertTrue($plugin['settings']['use_title_dump']);
-        // secret_status distinguishes a set secret from an unset one, carrying
-        // the length (not the value) so the UI can render length-appropriate dots.
-        /** @var array{secret_status: array<string, array{set: bool, length: int}>} $plugin2 */
+        // secret_status distinguishes a set secret from an unset one. It
+        // carries SET and nothing else: the exact length was pure disclosure
+        // (finding phlix-server-plugins-037 retired it).
+        /** @var array{secret_status: array<string, array{set: bool}>} $plugin2 */
         $plugin2 = $this->decode($response->body)['plugin'];
         $this->assertTrue($plugin2['secret_status']['api_key']['set']);
-        $this->assertSame(mb_strlen('topsecret'), $plugin2['secret_status']['api_key']['length']);
+        $this->assertSame(['set'], array_keys($plugin2['secret_status']['api_key']));
         $this->assertArrayNotHasKey('username', $plugin2['secret_status'], 'only secret keys appear');
     }
 
@@ -620,10 +621,10 @@ final class PluginAdminControllerTest extends TestCase
 
         $response = $this->controller->show($this->makeRequest('admin-1'), ['name' => 'phlix-plugin-anidb']);
 
-        /** @var array{secret_status: array<string, array{set: bool, length: int}>} $plugin */
+        /** @var array{secret_status: array<string, array{set: bool}>} $plugin */
         $plugin = $this->decode($response->body)['plugin'];
         $this->assertFalse($plugin['secret_status']['api_key']['set']);
-        $this->assertSame(0, $plugin['secret_status']['api_key']['length']);
+        $this->assertArrayNotHasKey('length', $plugin['secret_status']['api_key']);
     }
 
     public function test_show_applies_field_help_overlay(): void
@@ -790,6 +791,50 @@ final class PluginAdminControllerTest extends TestCase
         // refreshed detail returned (still the fixture, secret masked)
         /** @var array{plugin: array{settings: array<string, mixed>}} $body */
         $body = $this->decode($response->body);
+        $this->assertSame('***', $body['plugin']['settings']['api_key']);
+    }
+
+    public function test_update_settings_stamps_the_ever_secret_region_on_the_persisted_document(): void
+    {
+        // WIRING PROOF for finding phlix-server-plugins-037: the stamp door
+        // (SettingsMasker::record()) runs on the production persistence path,
+        // so the credential's key is remembered in the stored document even
+        // though the admin never sees the region in the response.
+        $existing = ['username' => 'joe', 'api_key' => 'realsecret'];
+        $this->expectCall($this->loader, 'getInstalled')->twice()->andReturn(
+            $this->fixturePlugin(
+                'phlix-plugin-anidb',
+                enabled: true,
+                settings: $existing,
+                manifestSettings: [
+                    'username' => ['type' => 'string'],
+                    'api_key'  => ['type' => 'string', 'secret' => true],
+                ],
+            ),
+        );
+
+        $this->expectCall($this->loader, 'updateSettings')
+            ->once()
+            ->with('phlix-plugin-anidb', Mockery::on(static function ($settings): bool {
+                return is_array($settings)
+                    && $settings['username'] === 'jane'
+                    && $settings['api_key'] === 'realsecret'
+                    && ($settings['_phlix_ever_secret'] ?? null) === ['api_key' => true];
+            }));
+
+        $this->expectCall($this->audit, 'logPluginAction')->once();
+
+        $response = $this->controller->updateSettings(
+            $this->makeRequest('admin-1', ['settings' => ['username' => 'jane', 'api_key' => '***']]),
+            ['name' => 'phlix-plugin-anidb'],
+        );
+
+        $this->assertSame(200, $response->statusCode);
+
+        /** @var array{plugin: array{settings: array<string, mixed>}} $body */
+        $body = $this->decode($response->body);
+        // The response's masked settings never surface the bookkeeping key.
+        $this->assertArrayNotHasKey('_phlix_ever_secret', $body['plugin']['settings']);
         $this->assertSame('***', $body['plugin']['settings']['api_key']);
     }
 

@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Plugins\Repository;
 
 use DateTimeImmutable;
+use Phlix\Plugins\SettingsMasker;
 use Phlix\Shared\Database\UpsertSyntax;
 use Phlix\Shared\Database\WriteResult;
 use Workerman\MySQL\Connection;
@@ -82,6 +83,17 @@ use Workerman\MySQL\Connection;
  * `PluginDbSettings`, the legacy import, the real-DB preservation test) keeps
  * its unconditional semantics; the CAS door is the one new callers opt into.
  *
+ * ## The one key that survives a wholesale replace ANYWAY: the ever-secret region
+ *
+ * {@see SettingsMasker::EVER_SECRET_KEY} is masking bookkeeping, not a setting
+ * (finding phlix-server-plugins-037): every write door — `save()` and
+ * `saveIfCurrent()` — re-stamps the stored region under the caller's document,
+ * and {@see self::get()} strips it from the returned map. Markers can therefore
+ * never be forgotten through this store, and a caller that knows nothing about
+ * the scheme still round-trips byte-identical documents while the region is
+ * empty (which is every document today: providers carry no markers until the
+ * stamp door {@see SettingsMasker::record()} is wired onto their path).
+ *
  * @package Phlix\Plugins\Repository
  * @since 0.102.0
  */
@@ -102,6 +114,10 @@ class PluginSettingsRepository implements PluginSettingsStore
      *
      * Object key order is NOT preserved across a round-trip (MySQL re-serialises
      * `json` documents in its own order — see the class docblock); read by key.
+     *
+     * The ever-secret region key is stripped from the returned map: it is
+     * masking bookkeeping preserved by the write doors, never a setting value
+     * a consumer should see.
      *
      * @param string $pluginName Bundled-plugin key (e.g. `oidc`, `ldap`, `github`).
      *
@@ -129,8 +145,11 @@ class PluginSettingsRepository implements PluginSettingsStore
         /** @var mixed $decoded */
         $decoded = json_decode($json, true);
 
+        $map = is_array($decoded) ? $decoded : [];
+        unset($map[SettingsMasker::EVER_SECRET_KEY]);
+
         /** @var array<string, mixed> */
-        return is_array($decoded) ? $decoded : [];
+        return $map;
     }
 
     /**
@@ -164,7 +183,7 @@ class PluginSettingsRepository implements PluginSettingsStore
             UpsertSyntax::adapt('INSERT INTO plugin_settings (plugin_name, settings_json, updated_at) '
             . 'VALUES (?, ?, ?) AS new_row '
             . 'ON DUPLICATE KEY UPDATE settings_json = new_row.settings_json, updated_at = new_row.updated_at'),
-            [$pluginName, (string) json_encode($settings), $now],
+            [$pluginName, (string) json_encode($this->preservedDocument($pluginName, $settings)), $now],
         );
     }
 
@@ -250,7 +269,7 @@ class PluginSettingsRepository implements PluginSettingsStore
         ?string $expectedRevision
     ): PluginSettingsSaveVerdict {
         $now = (new DateTimeImmutable('now'))->format('Y-m-d H:i:s');
-        $json = (string) json_encode($settings);
+        $json = (string) json_encode($this->preservedDocument($pluginName, $settings));
 
         if ($expectedRevision === null) {
             $result = $this->db->query(
@@ -291,5 +310,64 @@ class PluginSettingsRepository implements PluginSettingsStore
         $rows = $this->db->query('SELECT 1 FROM plugin_settings WHERE plugin_name = ? LIMIT 1', [$pluginName]);
 
         return is_array($rows) && count($rows) > 0;
+    }
+
+    /**
+     * Re-stamp the stored ever-secret region under a document about to be
+     * written, so a wholesale replace can never forget markers
+     * (finding phlix-server-plugins-037; see the class docblock).
+     *
+     * Union semantics, monotonic by construction: stored region ∪ any region
+     * key the caller's own document carries (caller wins per-key), each key
+     * flagged exactly `true`. When the effective union is EMPTY the region key
+     * is not added — documents without secrets stay byte-identical to the
+     * pre-region shape, which is every provider document today.
+     *
+     * @param string               $pluginName Bundled-plugin key (for the stored read).
+     * @param array<string, mixed> $settings   Caller's complete document.
+     *
+     * @return array<string, mixed> Document with the preserved (or absent) region.
+     */
+    private function preservedDocument(string $pluginName, array $settings): array
+    {
+        $ownRegion = SettingsMasker::everSecretMarkers($settings);
+        $document = $settings;
+        unset($document[SettingsMasker::EVER_SECRET_KEY]);
+
+        $markers = array_merge($this->storedMarkers($pluginName), $ownRegion);
+        if ($markers !== []) {
+            ksort($markers);
+            $document[SettingsMasker::EVER_SECRET_KEY] = $markers;
+        }
+
+        return $document;
+    }
+
+    /**
+     * Read the stored document's region markers, defensively (no row / blank /
+     * junk JSON all yield an empty set — bookkeeping must never break a save).
+     *
+     * @return array<string, true>
+     */
+    private function storedMarkers(string $pluginName): array
+    {
+        $rows = $this->db->query(
+            'SELECT settings_json FROM plugin_settings WHERE plugin_name = ? LIMIT 1',
+            [$pluginName],
+        );
+
+        if (!is_array($rows) || !isset($rows[0]) || !is_array($rows[0])) {
+            return [];
+        }
+
+        $json = is_string($rows[0]['settings_json'] ?? null) ? (string) $rows[0]['settings_json'] : '';
+        if ($json === '') {
+            return [];
+        }
+
+        /** @var mixed $decoded */
+        $decoded = json_decode($json, true);
+
+        return is_array($decoded) ? SettingsMasker::everSecretMarkers($decoded) : [];
     }
 }

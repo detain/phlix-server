@@ -257,7 +257,12 @@ final class PluginAdminController
 
         // Merge accepted values over the existing settings so keys the UI
         // did not send (including untouched secrets) are preserved.
-        $merged = array_merge($plugin->settings, $accepted);
+        // Stamp the ever-secret region on the document before persisting
+        // (finding phlix-server-plugins-037): keys that have ever been secret
+        // with a storable value are remembered so the read-path masker keeps
+        // masking them even if the manifest later renames them or drops the
+        // flag. No-ops (byte-identical document) while no secret holds a value.
+        $merged = SettingsMasker::record(array_merge($plugin->settings, $accepted), $plugin->manifest);
         $this->loader->updateSettings($name, $merged);
 
         $this->audit->logPluginAction(
@@ -696,6 +701,7 @@ final class PluginAdminController
         }
 
         $declared = SettingsMasker::declaredSettings($plugin->manifest);
+        $markers = SettingsMasker::everSecretMarkers($plugin->settings);
 
         foreach ($submitted as $key => $value) {
             if (!is_scalar($value)) {
@@ -706,15 +712,17 @@ final class PluginAdminController
                 continue;
             }
 
-            $declaredSecret = false;
+            $isSecret = false;
             if (is_string($key)) {
-                $schema = $declared[$key] ?? null;
-                $declaredSecret = is_array($schema)
-                    && isset($schema['secret'])
-                    && $schema['secret'] === true;
+                // The same monotonic verdict the read path uses
+                // (finding phlix-server-plugins-037): a key flagged secret in
+                // any leg — current manifest, stored region, or name — scrubs
+                // with NO length floor; only a key no leg claims still needs
+                // the ≥REDACT_MIN_LENGTH guess.
+                $isSecret = SettingsMasker::isSecretSetting($key, $declared[$key] ?? null, $markers);
             }
 
-            if (!$declaredSecret && mb_strlen($raw) < self::REDACT_MIN_LENGTH) {
+            if (!$isSecret && mb_strlen($raw) < self::REDACT_MIN_LENGTH) {
                 continue;
             }
 

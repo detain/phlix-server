@@ -14,8 +14,8 @@ namespace Phlix\Plugins;
 use Phlix\Shared\Plugin\Manifest as SharedManifest;
 
 /**
- * Shared helper that hides values for manifest-declared secret settings
- * before they are returned to the admin UI (JSON or SSR).
+ * Shared helper that hides values for secret settings before they are
+ * returned to the admin UI (JSON or SSR).
  *
  * {@see \Phlix\Server\Http\Controllers\PluginAdminController} used to carry a
  * private copy of this logic (as did the now-retired Smarty page controller);
@@ -28,6 +28,31 @@ use Phlix\Shared\Plugin\Manifest as SharedManifest;
  *    expected by the JSON response (`{ "settings": {...} }`).
  *  - {@see self::view()} returns the row form expected by Smarty
  *    (`[ {key, type, value, secret}, ... ]`).
+ *
+ * ## The secret verdict is a MONOTONIC union — finding phlix-server-plugins-037
+ *
+ * A key is treated as secret when ANY leg says yes:
+ *
+ *  1. the CURRENT manifest descriptor flags `secret: true`;
+ *  2. the key is listed in the document's ever-secret region
+ *     ({@see self::EVER_SECRET_KEY}, stamped by {@see self::record()}) — the
+ *     persisted memory that this key WAS a secret at some point;
+ *  3. the key name matches the secret-name heuristic
+ *     ({@see self::looksSecretName()}) — the safety net for documents whose
+ *     markers predate this scheme or never passed through the stamp door.
+ *
+ * A negative on any leg can never overturn a positive. Renaming a secret
+ * setting to an innocuous key, or re-flagging its descriptor to
+ * `secret: false`, must NEVER surface a stored credential — the leak shape
+ * this finding exists to close: the masked admin view and verbatim stored
+ * value make the rename cycle observable, and the first plain read of the
+ * new key hands the credential to the browser. One-way by design: forgetting
+ * is only ever allowed key-by-key when the value itself has been overwritten
+ * or removed, which the region never triggers on its own.
+ *
+ * The exact stored length is ALSO no longer disclosed ({@see self::secretStatus()}
+ * answers `set` only): a length buckets low-entropy secrets toward brute-force
+ * territory and is pure disclosure otherwise.
  *
  * @package Phlix\Plugins
  * @since 0.10.1
@@ -51,6 +76,40 @@ final class SettingsMasker
      * Default tier for a field whose manifest omits `tier` (most of them).
      */
     public const DEFAULT_TIER = 'standard';
+
+    /**
+     * Reserved key INSIDE a persisted settings document holding the ever-secret
+     * region: a map of setting-key => `true` for every key that has ever been
+     * judged secret with a storable value present ({@see self::record()}).
+     *
+     * It rides the document itself (no migration, no new column): the catalog
+     * save path re-emits the whole map through
+     * {@see \Phlix\Plugins\Repository\PluginRepository::updateSettings()}, and
+     * {@see \Phlix\Plugins\Repository\PluginSettingsRepository} preserves it
+     * across wholesale replaces. Read surfaces strip it, so it never reaches a
+     * client as a setting value.
+     */
+    public const EVER_SECRET_KEY = '_phlix_ever_secret';
+
+    /**
+     * Lowercase name fragments the heuristic leg treats as secret-signal.
+     *
+     * Deliberately narrow on the false-POSITIVE side's cost (a field the admin
+     * sees masked once is recoverable; a leaked credential is not) but the
+     * list must not ordinary config names trip: `url`, `username`, `client_id`,
+     * `redirect_uri`, `verbose`, `public_flag` all stay clean.
+     */
+    private const SECRET_NAME_FRAGMENTS = [
+        'secret',
+        'password',
+        'passwd',
+        'token',
+        'api_key',
+        'apikey',
+        'credential',
+        'private_key',
+        'access_key',
+    ];
 
     /**
      * The complete set of settings a manifest DECLARES.
@@ -131,9 +190,159 @@ final class SettingsMasker
     }
 
     /**
-     * Mask any setting flagged `secret: true` in the manifest. Returns
-     * a copy of the persisted settings array with the secret values
-     * replaced by {@see self::MASK}.
+     * The name-heuristic leg of the secret verdict: does this setting KEY
+     * look like it holds a credential?
+     *
+     * Case-insensitive substring match over
+     * {@see self::SECRET_NAME_FRAGMENTS}. The reserved region key itself never
+     * matches (it is bookkeeping, not a setting).
+     *
+     * @param string $key Setting key.
+     *
+     * @since 1.4.0
+     */
+    public static function looksSecretName(string $key): bool
+    {
+        if ($key === self::EVER_SECRET_KEY) {
+            return false;
+        }
+
+        $lower = strtolower($key);
+        foreach (self::SECRET_NAME_FRAGMENTS as $fragment) {
+            if (str_contains($lower, $fragment)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Parse the ever-secret region out of a persisted settings document,
+     * defensively: only string keys flagged exactly `true` count; anything
+     * else (missing, non-array, junk entries) yields what survives the filter,
+     * never an error.
+     *
+     * @param array<array-key, mixed> $settings Raw persisted settings document.
+     *
+     * @return array<string, true> Region keys.
+     *
+     * @since 1.4.0
+     */
+    public static function everSecretMarkers(array $settings): array
+    {
+        $raw = $settings[self::EVER_SECRET_KEY] ?? null;
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $markers = [];
+        foreach ($raw as $key => $flag) {
+            if (is_string($key) && $flag === true) {
+                $markers[$key] = true;
+            }
+        }
+
+        return $markers;
+    }
+
+    /**
+     * THE verdict call used by every projection: current manifest flag ∪
+     * ever-secret region ∪ name heuristic. Monotonic — see the class docblock.
+     *
+     * @param string                  $key       Setting key.
+     * @param array<array-key, mixed>|null $descriptor The manifest descriptor, or
+     *                                               null when the key is undeclared.
+     * @param array<string, true>     $markers   Region markers from the stored document.
+     *
+     * @since 1.4.0
+     */
+    public static function isSecretSetting(string $key, mixed $descriptor, array $markers): bool
+    {
+        if ($key === self::EVER_SECRET_KEY) {
+            return false;
+        }
+
+        if (is_array($descriptor) && isset($descriptor['secret']) && $descriptor['secret'] === true) {
+            return true;
+        }
+
+        return isset($markers[$key]) || self::looksSecretName($key);
+    }
+
+    /**
+     * Stamp door for the PERSISTENCE side: returns the document to store,
+     * with the ever-secret region recomputed as
+     * `stored region ∪ declared-secret keys ∪ name-heuristic keys`, each leg
+     * only for keys that actually hold a storable value in this document
+     * (nothing stored = nothing to remember; a later value lands through the
+     * next save's stamp).
+     *
+     * Callers on every write path that persists a settings document hand the
+     * merged document here before storing it. The region key is never added
+     * when the union is empty, so documents that hold no secrets stay
+     * byte-identical to the pre-region shape.
+     *
+     * @param array<string, mixed> $settings  Document about to be persisted.
+     * @param SharedManifest       $manifest  Current manifest for the declared leg.
+     *
+     * @return array<string, mixed> Document with the (possibly absent) region stamped.
+     *
+     * @since 1.4.0
+     */
+    public static function record(array $settings, SharedManifest $manifest): array
+    {
+        $document = $settings;
+        unset($document[self::EVER_SECRET_KEY]);
+
+        $markers = self::everSecretMarkers($settings);
+
+        foreach (self::declaredSettings($manifest) as $key => $descriptor) {
+            if (
+                isset($descriptor['secret']) && $descriptor['secret'] === true
+                && array_key_exists($key, $document)
+                && self::hasStorableValue($document[$key])
+            ) {
+                $markers[$key] = true;
+            }
+        }
+
+        foreach ($document as $key => $value) {
+            if (is_string($key) && self::looksSecretName($key) && self::hasStorableValue($value)) {
+                $markers[$key] = true;
+            }
+        }
+
+        if ($markers !== []) {
+            ksort($markers);
+            $document[self::EVER_SECRET_KEY] = $markers;
+        }
+
+        return $document;
+    }
+
+    /**
+     * Does this value count as "something was stored here" for stamping?
+     * Null, the empty string, and empty arrays hold nothing to remember;
+     * non-empty arrays can carry nested credentials, so they do.
+     */
+    private static function hasStorableValue(mixed $value): bool
+    {
+        if ($value === null || $value === '') {
+            return false;
+        }
+        if (is_array($value)) {
+            return $value !== [];
+        }
+
+        return is_scalar($value);
+    }
+
+    /**
+     * Mask every setting the secret verdict marks. Returns a copy of the
+     * persisted settings array with secret values replaced by
+     * {@see self::MASK}; the ever-secret region key is stripped (it is
+     * bookkeeping and must never surface as a setting value).
      *
      * @param InstalledPlugin $plugin Installed plugin whose values to mask.
      *
@@ -144,14 +353,16 @@ final class SettingsMasker
     public static function mask(InstalledPlugin $plugin): array
     {
         $masked = $plugin->settings;
-        foreach (self::declaredSettings($plugin->manifest) as $key => $schema) {
-            if (
-                array_key_exists($key, $masked)
-                && isset($schema['secret']) && $schema['secret'] === true
-            ) {
+        $markers = self::everSecretMarkers($masked);
+        unset($masked[self::EVER_SECRET_KEY]);
+
+        $declared = self::declaredSettings($plugin->manifest);
+        foreach ($masked as $key => $value) {
+            if (is_string($key) && self::isSecretSetting($key, $declared[$key] ?? null, $markers)) {
                 $masked[$key] = self::MASK;
             }
         }
+
         return $masked;
     }
 
@@ -168,6 +379,10 @@ final class SettingsMasker
      * `tier` is ALWAYS emitted, even when the manifest omits it, so the UI
      * never has to re-derive the default and the `required` invariant in
      * {@see self::normaliseTier()} is visible in the payload itself.
+     *
+     * `secret` carries the monotonic verdict (manifest flag ∪ stored region
+     * ∪ name heuristic), so a field that is secret in practice renders as a
+     * secret field in the form even after the manifest stopped saying so.
      *
      * @param InstalledPlugin $plugin Installed plugin whose manifest to project.
      *
@@ -191,12 +406,13 @@ final class SettingsMasker
          *     link?:string, link_text?:string}> $settings
          */
         $settings = self::declaredSettings($plugin->manifest);
+        $markers = self::everSecretMarkers($plugin->settings);
         foreach ($settings as $key => $schema) {
             $required = isset($schema['required']) && $schema['required'] === true;
             $entry = [
                 'type'        => is_string($schema['type'] ?? null) ? (string) $schema['type'] : 'mixed',
                 'required'    => $required,
-                'secret'      => isset($schema['secret']) && $schema['secret'] === true,
+                'secret'      => self::isSecretSetting($key, $schema, $markers),
                 'label'       => is_string($schema['label'] ?? null) ? (string) $schema['label'] : '',
                 'description' => is_string($schema['description'] ?? null) ? (string) $schema['description'] : '',
                 'tier'        => self::normaliseTier($schema['tier'] ?? null, $required),
@@ -222,30 +438,44 @@ final class SettingsMasker
      * Per-secret "is it set?" status for the configure form, so the admin can
      * tell a set secret from an unset one (both mask to {@see self::MASK} in
      * {@see self::mask()}, which is exactly why they are indistinguishable in
-     * the value map). The raw secret is NEVER included — only whether a
-     * non-empty value is stored and its character length (so the UI can render
-     * a length-appropriate row of dots as a "yes, it's really set" cue).
+     * the value map). The raw secret is NEVER included, and neither is its
+     * length: finding phlix-server-plugins-037 retired the exact-length
+     * disclosure — it merely buckets a secret toward brute-force territory
+     * without the admin ever needing the count. `set` is the whole answer.
+     *
+     * Keys covered are the declared settings the verdict marks secret PLUS
+     * stored keys the region or the name heuristic marks (the renamed-away
+     * case: there is no form row left, but the status map still tells the
+     * UI a credential lives under this key).
      *
      * @param InstalledPlugin $plugin Installed plugin whose secrets to summarise.
      *
-     * @return array<string, array{set: bool, length: int}> Keyed by secret setting key.
+     * @return array<string, array{set: bool}> Keyed by secret setting key.
      *
-     * @since 1.2.0
+     * @since 1.2.0 (shape trimmed in 1.4.0)
      */
     public static function secretStatus(InstalledPlugin $plugin): array
     {
+        $markers = self::everSecretMarkers($plugin->settings);
         $out = [];
-        foreach (self::declaredSettings($plugin->manifest) as $key => $schema) {
-            if (!(isset($schema['secret']) && $schema['secret'] === true)) {
+
+        foreach (self::declaredSettings($plugin->manifest) as $key => $descriptor) {
+            if (!self::isSecretSetting($key, $descriptor, $markers)) {
                 continue;
             }
             $value = $plugin->settings[$key] ?? null;
-            $set = is_scalar($value) && (string) $value !== '';
-            $out[$key] = [
-                'set'    => $set,
-                'length' => $set ? mb_strlen((string) $value) : 0,
-            ];
+            $out[$key] = ['set' => is_scalar($value) && (string) $value !== ''];
         }
+
+        foreach ($plugin->settings as $key => $value) {
+            if (!is_string($key) || array_key_exists($key, $out)) {
+                continue;
+            }
+            if (isset($markers[$key]) || self::looksSecretName($key)) {
+                $out[$key] = ['set' => is_scalar($value) && (string) $value !== ''];
+            }
+        }
+
         return $out;
     }
 
@@ -263,8 +493,9 @@ final class SettingsMasker
     public static function view(InstalledPlugin $plugin): array
     {
         $rows = [];
+        $markers = self::everSecretMarkers($plugin->settings);
         foreach (self::declaredSettings($plugin->manifest) as $key => $schema) {
-            $isSecret = isset($schema['secret']) && $schema['secret'] === true;
+            $isSecret = self::isSecretSetting($key, $schema, $markers);
             $value = $plugin->settings[$key] ?? null;
             if ($isSecret && $value !== null) {
                 $value = self::MASK;

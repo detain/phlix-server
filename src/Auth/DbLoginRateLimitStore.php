@@ -60,8 +60,8 @@ final class DbLoginRateLimitStore
      * exactly when the server was busiest. With a 15-minute window TTL,
      * sweeping more often than once a minute per worker prunes nothing the
      * next tick would not; the stamp keeps the janitor on the failure path
-     * but throttles it to the same >=60 s cadence the sibling token-session
-     * prune adopted (auth-020 pattern). Correctness never depended on the
+     * but throttles it to the >=60 s cadence suggested by the pattern in
+     * finding phlix-server-auth-021. Correctness never depended on the
      * sweep: the lazy single-row delete in checkWindow() still releases any
      * expired window the moment it is read.
      */

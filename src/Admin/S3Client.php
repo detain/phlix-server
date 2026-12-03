@@ -51,10 +51,62 @@ use Workerman\Http\Client;
  * every MinIO path-style URL with a port, and list prefixes whose wire query
  * (`http_build_query`) disagreed with the signed one.
  *
+ * ## Transport resilience (phlix-server-platform-013/-018/-019/-045/-046)
+ *
+ * Bodies move as streams, not strings: uploads feed cURL a read callback and
+ * downloads stream into a sibling `.part` file that is renamed onto the
+ * destination only after a 200 transfer completed (never a partial write over
+ * good bytes). cURL handles close in `finally`, every leg has a connect
+ * timeout separate from the transfer timeout, and response headers are
+ * captured onto the returned PSR-7 response (ETag included — downloads can
+ * now be verified). Transient failures run a BOUNDED retry ladder mirroring
+ * the {@see \Phlix\Webhooks\WebhookDispatcher} posture — throttles, 5xx and
+ * transport errors/timeout retried with exponential backoff + jitter capped at
+ * one second per sleep; permanent 4xx answers are returned to the caller
+ * unwasted. List pagination follows `IsTruncated`/`NextContinuationToken` so a
+ * bucket past 1000 keys is no longer silently truncated. The async leg
+ * distinguishes vendor transport errors from its own wait-deadline timeout;
+ * workerman/http-client offers no per-request abort handle, so a deadlined
+ * request's late callbacks simply find their waiter gone (documented at
+ * {@see requestAsync()}), and its string-only body option means the async leg
+ * cannot stream an upload — large transfers take the streaming cURL leg.
+ *
  * @package Phlix\Admin
  */
 class S3Client
 {
+    /**
+     * SHA-256 of the empty payload — S3 requires the hash header on GET and
+     * DELETE requests too, where there is no body to hash.
+     */
+    private const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+    /** Dial budget for one connection attempt (platform-045: a black-holed host must not hold the caller for the full transfer budget). */
+    private const CONNECT_TIMEOUT_SECONDS = 10;
+
+    /** Whole-transfer budget for one attempt. */
+    private const TRANSFER_TIMEOUT_SECONDS = 60;
+
+    /**
+     * Async wait ceiling — one transfer budget plus a grace margin, so the
+     * vendor's own pool timeouts surface as ERROR callbacks inside the window
+     * and a missed pop is genuinely a TIMEOUT outcome (platform-018).
+     */
+    private const ASYNC_WAIT_TIMEOUT_SECONDS = 65;
+
+    /**
+     * Bounded retry ladder over the dispatcher family (platform-045/-046):
+     * transport failures and these statuses are retried, every other status
+     * (auth/config 4xx) is a permanent answer the caller must see immediately.
+     */
+    private const RETRY_MAX_ATTEMPTS = 3;
+    private const RETRY_BASE_DELAY_MS = 250;
+    private const RETRY_MAX_DELAY_MS = 500;
+    private const RETRY_CEILING_MS = 1000;
+
+    /** @var list<int> Statuses worth another attempt — a named subset, deliberately not "all non-2xx". */
+    private const RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504];
+
     private string $region;
     private string $accessKey;
     private string $secretKey;
@@ -79,9 +131,10 @@ class S3Client
      * can capture exactly what would go on the wire. Injected through the
      * constructor's optional argument by tests/Unit/Admin/S3ClientTest.php;
      * always null in production, where the cURL/async fork below is the whole
-     * story.
+     * story. The body is a stream resource for uploads on the cURL leg (the
+     * seam receives exactly what would be sent, resource included).
      *
-     * @var (callable(string, string, ?string, array<string, string>): ?ResponseInterface)|null
+     * @var (callable(string, string, string|resource|null, array<string, string>): ?ResponseInterface)|null
      */
     private $transport = null;
 
@@ -93,7 +146,7 @@ class S3Client
      * @param bool $allowInsecure Explicit opt-in to cleartext http transport.
      *        Without it, a bare host gets https and an http:// endpoint is
      *        upgraded to https:// (see the class docblock's endpoint scheme law).
-     * @param (callable(string, string, ?string, array<string, string>): ?ResponseInterface)|null $transport
+     * @param (callable(string, string, string|resource|null, array<string,string>): ?ResponseInterface)|null $transport
      *        Determinism test seam (see the $transport property); production
      *        callers never pass it.
      */
@@ -155,12 +208,18 @@ class S3Client
 
     /**
      * Gets the async HTTP client, lazy initialized.
+     *
+     * Both timeouts are pool/client-level — the vendor Client honours no
+     * per-request dial budget — so the connect timeout lives here next to the
+     * transfer timeout (platform-045: a black-holed endpoint used to burn the
+     * full 60s before the failure surfaced).
      */
     private function getAsyncClient(): Client
     {
         if ($this->asyncClient === null) {
             $this->asyncClient = new Client([
-                'timeout' => 60,
+                'timeout' => self::TRANSFER_TIMEOUT_SECONDS,
+                'connect_timeout' => self::CONNECT_TIMEOUT_SECONDS,
                 'context' => TlsStreamContext::verified(),
             ]);
         }
@@ -170,20 +229,22 @@ class S3Client
     /**
      * Upload a file to S3 using PUT Object.
      *
+     * The checksum is verified BEFORE anything leaves the process (platform-013
+     * also retired the whole-file slurp): the payload travels to the transport
+     * as an open stream — the cURL leg reads it through a read callback, so a
+     * multi-gigabyte cluster backup never sits in worker memory as a string.
+     * doRequest() rewinds the stream between retry attempts, keeping retries
+     * byte-identical to the signed body.
+     *
      * @param string $bucket S3 bucket name
      * @param string $key Object key (path within bucket)
      * @param string $filePath Local file path to upload
-     * @param string $checksum Expected SHA-256 checksum (checked after upload)
+     * @param string $checksum Expected SHA-256 checksum (verified before sending)
      * @return bool True on success
      */
     public function upload(string $bucket, string $key, string $filePath, string $checksum): bool
     {
         if (!file_exists($filePath)) {
-            return false;
-        }
-
-        $content = file_get_contents($filePath);
-        if ($content === false) {
             return false;
         }
 
@@ -195,18 +256,36 @@ class S3Client
             return false;
         }
 
+        $size = filesize($filePath);
+        $stream = $size === false ? false : fopen($filePath, 'rb');
+        if ($stream === false) {
+            return false;
+        }
+
         $url = $this->buildUrl($bucket, $key);
         $headers = $this->buildAuthHeaders('PUT', $bucket, $key, $actualChecksum);
-        $headers['Content-Length'] = (string) strlen($content);
+        $headers['Content-Length'] = (string) $size;
         $headers['Content-Type'] = 'application/octet-stream';
 
-        $response = $this->doRequest('PUT', $url, $content, $headers);
+        try {
+            $response = $this->doRequest('PUT', $url, $stream, $headers);
+        } finally {
+            fclose($stream);
+        }
 
         return $response !== null && $response->getStatusCode() >= 200 && $response->getStatusCode() < 300;
     }
 
     /**
      * Download an object from S3.
+     *
+     * The response body streams into a sibling `.part` file in the destination
+     * DIRECTORY (rename is only atomic within one filesystem) and is promoted
+     * onto the destination only after the transfer completed with a 200 — a
+     * failed pull can never leave a partial file over good bytes, and the temp
+     * file is unlinked on every non-success path (platform-013). Note the
+     * visible side effect this adds: a failed download may leave the
+     * destination directory created (it used to be created only on success).
      *
      * @param string $bucket S3 bucket name
      * @param string $key Object key
@@ -216,27 +295,45 @@ class S3Client
     public function download(string $bucket, string $key, string $destination): bool
     {
         $url = $this->buildUrl($bucket, $key);
-        $emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-        $headers = $this->buildAuthHeaders('GET', $bucket, $key, $emptyHash);
+        $headers = $this->buildAuthHeaders('GET', $bucket, $key, self::EMPTY_SHA256);
 
-        $response = $this->doRequest('GET', $url, null, $headers);
-
-        if ($response === null || $response->getStatusCode() !== 200) {
+        $dir = dirname($destination);
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
             return false;
         }
 
-        $content = (string) $response->getBody();
-
-        $dir = dirname($destination);
-        if (!is_dir($dir)) {
-            mkdir($dir, 0755, true);
+        $tempPath = $dir . '/.' . basename($destination) . '.' . bin2hex(random_bytes(8)) . '.part';
+        $sink = fopen($tempPath, 'wb');
+        if ($sink === false) {
+            return false;
         }
 
-        return file_put_contents($destination, $content) !== false;
+        $promoted = false;
+        try {
+            $response = $this->doRequest('GET', $url, null, $headers, $sink);
+            if ($response === null || $response->getStatusCode() !== 200) {
+                return false;
+            }
+
+            $promoted = rename($tempPath, $destination);
+            return $promoted;
+        } finally {
+            fclose($sink);
+            if (!$promoted) {
+                @unlink($tempPath);
+            }
+        }
     }
 
     /**
      * List objects in a bucket with optional prefix filter.
+     *
+     * Follows the list-type=2 continuation ladder (platform-019): a bucket past
+     * S3's 1000-key page size is walked to completion instead of being silently
+     * truncated. Failure is all-or-nothing — any page that errors or answers
+     * non-200 returns [] (the method has no partial-result channel), and a page
+     * that claims truncation without a token stops with what it collected
+     * rather than looping on an empty token.
      *
      * @param string $bucket S3 bucket name
      * @param string $prefix Filter objects by prefix
@@ -244,41 +341,59 @@ class S3Client
      */
     public function listObjects(string $bucket, string $prefix = ''): array
     {
-        $queryParams = ['list-type' => '2'];
+        $baseParams = ['list-type' => '2'];
         if ($prefix !== '') {
-            $queryParams['prefix'] = $prefix;
-        }
-
-        $emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-        // The SAME canonicalQuery() feeds the wire URL and the signature, so
-        // the two can no longer disagree (phlix-server-platform-008: the old
-        // code signed rawurlencode pairs in insertion order while cURL/vendor
-        // sent http_build_query's RFC1738 form — '+' and '*' prefixes hit the
-        // bucket as SignatureDoesNotMatch).
-        $url = $this->buildUrl($bucket, '/') . '?' . $this->canonicalQuery($queryParams);
-        $headers = $this->buildAuthHeaders('GET', $bucket, '/', $emptyHash, $queryParams);
-
-        $response = $this->doRequest('GET', $url, null, $headers);
-
-        if ($response === null || $response->getStatusCode() !== 200) {
-            return [];
-        }
-
-        $body = (string) $response->getBody();
-        $xml = @simplexml_load_string($body);
-        if ($xml === false) {
-            return [];
+            $baseParams['prefix'] = $prefix;
         }
 
         $objects = [];
-        foreach ($xml->Contents as $item) {
-            $objects[] = (object) [
-                'key' => (string) $item->Key,
-                'size' => (int) $item->Size,
-                'lastModified' => (string) $item->LastModified,
-                'etag' => trim((string) $item->ETag, '"'),
-            ];
-        }
+        $continuationToken = null;
+
+        do {
+            $queryParams = $baseParams;
+            if ($continuationToken !== null) {
+                $queryParams['continuation-token'] = $continuationToken;
+            }
+            // Sort the PARAM SET before it feeds both the URL and the signer
+            // (platform-019): a continuation page's parameters can never drift
+            // from what was signed. canonicalQuery() sorts again downstream, so
+            // single-page lists — and their pinned signatures — stay byte-identical.
+            ksort($queryParams);
+
+            // The SAME canonicalQuery() feeds the wire URL and the signature, so
+            // the two can no longer disagree (phlix-server-platform-008: the old
+            // code signed rawurlencode pairs in insertion order while cURL/vendor
+            // sent http_build_query's RFC1738 form — '+' and '*' prefixes hit the
+            // bucket as SignatureDoesNotMatch).
+            $url = $this->buildUrl($bucket, '/') . '?' . $this->canonicalQuery($queryParams);
+            $headers = $this->buildAuthHeaders('GET', $bucket, '/', self::EMPTY_SHA256, $queryParams);
+
+            $response = $this->doRequest('GET', $url, null, $headers);
+
+            if ($response === null || $response->getStatusCode() !== 200) {
+                return [];
+            }
+
+            $body = (string) $response->getBody();
+            $xml = @simplexml_load_string($body);
+            if ($xml === false) {
+                return [];
+            }
+
+            foreach ($xml->Contents as $item) {
+                $objects[] = (object) [
+                    'key' => (string) $item->Key,
+                    'size' => (int) $item->Size,
+                    'lastModified' => (string) $item->LastModified,
+                    'etag' => trim((string) $item->ETag, '"'),
+                ];
+            }
+
+            $token = trim((string) $xml->NextContinuationToken);
+            $continuationToken = strtolower(trim((string) $xml->IsTruncated)) === 'true' && $token !== ''
+                ? $token
+                : null;
+        } while ($continuationToken !== null);
 
         return $objects;
     }
@@ -293,8 +408,7 @@ class S3Client
     public function deleteObject(string $bucket, string $key): bool
     {
         $url = $this->buildUrl($bucket, $key);
-        $emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-        $headers = $this->buildAuthHeaders('DELETE', $bucket, $key, $emptyHash);
+        $headers = $this->buildAuthHeaders('DELETE', $bucket, $key, self::EMPTY_SHA256);
 
         $response = $this->doRequest('DELETE', $url, null, $headers);
 
@@ -377,8 +491,57 @@ class S3Client
     }
 
     /**
-     * Dispatch an HTTP request, using the async client when a Workerman event
-     * loop is running and falling back to synchronous cURL otherwise.
+     * Dispatch one logical request through the bounded retry ladder
+     * (platform-045/-046): a transport failure (null), a throttle (429) or a
+     * server error (5xx) earns another attempt with exponential backoff and
+     * jitter; every other answer — auth/config 4xx especially — is permanent
+     * and returned to the caller as-is, never retried into wasted requests.
+     * The ladder is small and every sleep is capped at one second, mirroring
+     * the {@see \Phlix\Webhooks\WebhookDispatcher} posture (the long-ladder
+     * freeze lesson: no inline wait on a worker path may approach a second).
+     *
+     * A stream body is rewound and a sink body is truncated before each retry,
+     * so attempt N+1 resends identical bytes into a clean temp file. When a
+     * $sink is given, the winning response's body is drained into it (the cURL
+     * leg already wrote there; async and seam responses arrive as buffers).
+     *
+     * @param string $method HTTP method
+     * @param string $url Full URL
+     * @param string|resource|null $body Request body — stream or string
+     * @param array<string, string> $headers Request headers
+     * @param resource|null $sink Optional handle the response body is written to
+     * @return ResponseInterface|null Response or null after a ladder of failures
+     */
+    private function doRequest(
+        string $method,
+        string $url,
+        $body,
+        array $headers,
+        $sink = null
+    ): ?ResponseInterface {
+        $attempt = 1;
+        while (true) {
+            if ($attempt > 1) {
+                $this->resetAttemptState($body, $sink);
+            }
+
+            $response = $this->dispatchOnce($method, $url, $body, $headers, $sink);
+
+            if (! $this->isRetryable($response) || $attempt >= self::RETRY_MAX_ATTEMPTS) {
+                if ($sink !== null && $response !== null) {
+                    $this->drainBodyToSink($response, $sink);
+                }
+
+                return $response;
+            }
+
+            $this->sleepMilliseconds($this->computeBackoffDelayMs($attempt - 1));
+            $attempt++;
+        }
+    }
+
+    /**
+     * One transport attempt — the seam fork first, then the async/cURL fork.
      *
      * `Workerman\Http\Client` (and the `Timer` it uses internally for request
      * timeouts) requires an active Workerman event loop. Under PHPUnit (or any
@@ -386,14 +549,17 @@ class S3Client
      * throws `RuntimeException: Timer can only be used in workerman running
      * environment`.
      *
-     * @param string $method HTTP method
-     * @param string $url Full URL
-     * @param string|null $body Request body
-     * @param array<string, string> $headers Request headers
-     * @return ResponseInterface|null Response or null on error/timeout
+     * @param string|resource|null $body
+     * @param array<string, string> $headers
+     * @param resource|null $sink
      */
-    private function doRequest(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
-    {
+    private function dispatchOnce(
+        string $method,
+        string $url,
+        $body,
+        array $headers,
+        $sink = null
+    ): ?ResponseInterface {
         // Determinism seam (class property docblock): captured before the
         // transport fork, so the test sees the exact method/URL/body/headers
         // the wire would carry — signature and request built by the real code.
@@ -415,21 +581,118 @@ class S3Client
             return $this->requestAsync($method, $url, $body, $headers);
         }
 
-        return $this->requestCurl($method, $url, $body, $headers);
+        return $this->requestCurl($method, $url, $body, $headers, $sink);
+    }
+
+    /**
+     * Is this transport answer worth another attempt? null means the request
+     * never got an HTTP answer at all (connect refused, timeout, TLS failure)
+     * — those retry. Among real answers only the named transient statuses do.
+     */
+    private function isRetryable(?ResponseInterface $response): bool
+    {
+        if ($response === null) {
+            return true;
+        }
+
+        return in_array($response->getStatusCode(), self::RETRYABLE_STATUS_CODES, true);
+    }
+
+    /**
+     * Make request inputs reusable for another attempt: rewind the upload
+     * stream, wipe any bytes a failed streamed download left in the sink.
+     *
+     * @param string|resource|null $body
+     * @param resource|null $sink
+     */
+    private function resetAttemptState($body, $sink): void
+    {
+        if (is_resource($body)) {
+            rewind($body);
+        }
+
+        if (is_resource($sink)) {
+            ftruncate($sink, 0);
+            rewind($sink);
+        }
+    }
+
+    /**
+     * Copy a buffered PSR-7 body into the download sink (async and seam legs).
+     * The cURL streamed leg already wrote the bytes and carries an empty
+     * response body, which makes this a no-op there.
+     *
+     * @param resource $sink
+     */
+    private function drainBodyToSink(ResponseInterface $response, $sink): void
+    {
+        $stream = $response->getBody();
+        if ($stream->isSeekable()) {
+            $stream->rewind();
+        }
+
+        while (! $stream->eof()) {
+            $chunk = $stream->read(65536);
+            if ($chunk === '') {
+                break;
+            }
+
+            fwrite($sink, $chunk);
+        }
+    }
+
+    /**
+     * Exponential backoff with full jitter for retry attempt $attempt
+     * (0-based): 250ms base, 500ms cap on the un-jittered step, whole ladder
+     * clamped to {@see RETRY_CEILING_MS} — the dispatcher family's schedule,
+     * so no single wait on a worker path approaches a second.
+     */
+    private function computeBackoffDelayMs(int $attempt): int
+    {
+        $delay = min(self::RETRY_BASE_DELAY_MS * (2 ** $attempt), self::RETRY_MAX_DELAY_MS);
+        $delay += mt_rand(0, $delay);
+
+        return min($delay, self::RETRY_CEILING_MS);
+    }
+
+    /**
+     * Sleep seam for the retry ladder — protected so suites can capture the
+     * schedule instead of burning wall-clock (same shape the WebhookDispatcher
+     * family exposes).
+     */
+    protected function sleepMilliseconds(int $milliseconds): void
+    {
+        if ($milliseconds <= 0) {
+            return;
+        }
+
+        usleep($milliseconds * 1000);
     }
 
     /**
      * Fallback synchronous cURL request for CLI/testing contexts where no
      * Workerman event loop is running.
      *
-     * @param string $method HTTP method
-     * @param string $url Full URL
-     * @param string|null $body Request body
-     * @param array<string, string> $headers Request headers
-     * @return ResponseInterface|null Response or null on error
+     * platform-018 anatomy: the handle is closed in `finally` (every early
+     * return used to leak it — a long admin session accumulated dead curl
+     * handles), the dial gets its own CONNECTTIMEOUT (a black-holed host used
+     * to hold the caller for the full transfer budget), and response headers
+     * are folded onto the returned PSR-7 response via HEADERFUNCTION — the
+     * ETag included, so a download can now be verified against the server's
+     * fingerprint. platform-013: a stream body uploads through a READFUNCTION
+     * and a $sink downloads through CURLOPT_FILE, both zero-buffer.
+     *
+     * @param string|resource|null $body
+     * @param array<string, string> $headers
+     * @param resource|null $sink
      */
-    private function requestCurl(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
-    {
+    private function requestCurl(
+        string $method,
+        string $url,
+        $body,
+        array $headers,
+        $sink = null
+    ): ?ResponseInterface {
         if ($url === '' || $method === '') {
             return null;
         }
@@ -444,39 +707,123 @@ class S3Client
             $headerLines[] = "$key: $value";
         }
 
+        /** @var array<string, string|list<string>> $responseHeaders */
+        $responseHeaders = [];
+
         curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, self::CONNECT_TIMEOUT_SECONDS);
+        curl_setopt($ch, CURLOPT_TIMEOUT, self::TRANSFER_TIMEOUT_SECONDS);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($ch, string $header) use (&$responseHeaders): int {
+            $responseHeaders = self::mergeResponseHeader($responseHeaders, $header);
+
+            return strlen($header);
+        });
+
+        if ($sink !== null) {
+            curl_setopt($ch, CURLOPT_FILE, $sink);
+        } else {
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        }
 
         if ($method !== 'GET') {
             curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
-            if ($body !== null) {
+            if (is_resource($body)) {
+                curl_setopt($ch, CURLOPT_UPLOAD, true);
+                curl_setopt($ch, CURLOPT_INFILE, $body);
+                if (isset($headers['Content-Length']) && defined('CURLOPT_INFILESIZE_LARGE')) {
+                    curl_setopt($ch, CURLOPT_INFILESIZE_LARGE, (int) $headers['Content-Length']);
+                }
+                $readCallback = static function ($ch, $stream, int $length): string {
+                    if (! is_resource($stream) || $length < 1) {
+                        return '';
+                    }
+
+                    $chunk = fread($stream, $length);
+
+                    // '' (EOF) must not be smuggled through `?:` — a literal
+                    // one-byte "0" read is falsy and would truncate the upload.
+                    return $chunk === false ? '' : $chunk;
+                };
+                curl_setopt($ch, CURLOPT_READFUNCTION, $readCallback);
+            } elseif (is_string($body)) {
                 curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
             }
         }
 
-        $responseBody = curl_exec($ch);
-        $statusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        try {
+            $result = curl_exec($ch);
+            $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        } finally {
+            curl_close($ch);
+        }
 
-        if (!is_string($responseBody)) {
+        if ($result === false) {
             return null;
         }
 
-        return new \Workerman\Http\Response($statusCode, [], $responseBody);
+        $responseBody = is_string($result) ? $result : '';
+
+        return new \Workerman\Http\Response($statusCode, $responseHeaders, $responseBody);
+    }
+
+    /**
+     * Fold one raw response header line into the carry map: status lines,
+     * empty separators and non-`name:` continuations are skipped; a repeated
+     * name collects its values into a list so multi-valued headers survive.
+     *
+     * @param array<string, string|list<string>> $carry
+     * @return array<string, string|list<string>>
+     */
+    private static function mergeResponseHeader(array $carry, string $line): array
+    {
+        $line = rtrim($line, "\r\n");
+        if ($line === '' || str_starts_with($line, 'HTTP/') || ! str_contains($line, ':')) {
+            return $carry;
+        }
+
+        [$name, $value] = explode(':', $line, 2);
+        $name = trim($name);
+        if ($name === '') {
+            return $carry;
+        }
+
+        if (array_key_exists($name, $carry)) {
+            $existing = $carry[$name];
+            $carry[$name] = is_array($existing) ? [...$existing, trim($value)] : [$existing, trim($value)];
+        } else {
+            $carry[$name] = trim($value);
+        }
+
+        return $carry;
     }
 
     /**
      * Perform an async HTTP request with cooperative wait.
      *
-     * @param string $method HTTP method
-     * @param string $url Full URL
-     * @param string|null $body Request body
-     * @param array<string, string> $headers Request headers
-     * @return ResponseInterface|null Response or null on error/timeout
+     * The vendor Client offers no per-request timeout knob and no abort handle
+     * (Client/Request/ConnectionPool expose neither), so the wait deadline
+     * below is the caller-side bound: a missed pop with no callback is a
+     * TIMEOUT outcome, a delivered error callback an ERROR outcome — the two
+     * are no longer collapsed into one indistinguishable null (platform-018).
+     * A request whose deadline lapsed keeps its connection until the vendor
+     * pool times it out; its late callbacks find a dead waiter and are dropped.
+     *
+     * The async leg cannot stream: workerman/http-client accepts string/array
+     * request data only and serialises the whole request in one write, so a
+     * resource body is materialised here. The memory-critical transfers (the
+     * admin backup paths, platform-013) ride the streaming cURL leg — under
+     * https on Swoole that is the default leg anyway (SV-0.4/EventLoopTls).
+     *
+     * @param string|resource|null $body
+     * @param array<string, string> $headers
      */
-    private function requestAsync(string $method, string $url, ?string $body, array $headers): ?ResponseInterface
-    {
+    private function requestAsync(
+        string $method,
+        string $url,
+        $body,
+        array $headers
+    ): ?ResponseInterface {
         $client = $this->getAsyncClient();
 
         $options = [
@@ -485,7 +832,7 @@ class S3Client
         ];
 
         if ($body !== null) {
-            $options['data'] = $body;
+            $options['data'] = self::stringifyBody($body);
         }
 
         // Channel-based wait: push is called by success/error callbacks,
@@ -511,14 +858,41 @@ class S3Client
         // Initiate async request (non-blocking)
         $client->request($url, $options);
 
-        // Yield to event loop via Channel pop with timeout (60 seconds)
-        $channel->pop(60.0);
+        // Yield to event loop via Channel pop with the async wait ceiling —
+        // strictly above the pool's own transfer timeout so vendor errors land
+        // as callbacks inside the window and a false pop is a genuine timeout.
+        $woke = $channel->pop((float) self::ASYNC_WAIT_TIMEOUT_SECONDS);
+
+        if ($woke === false && $state['error'] === null && $state['response'] === null) {
+            // TIMEOUT outcome: the wait budget lapsed with no callback.
+            return null;
+        }
 
         if ($state['error'] !== null) {
+            // ERROR outcome: the vendor transport reported a failure.
             return null;
         }
 
         return $state['response'];
+    }
+
+    /**
+     * Materialise a request body for the async leg, which accepts strings only
+     * (see {@see requestAsync()}). The stream is rewound first so a retried
+     * upload still sends its full content here.
+     *
+     * @param string|resource|null $body
+     */
+    private static function stringifyBody($body): string
+    {
+        if (is_resource($body)) {
+            rewind($body);
+            $contents = stream_get_contents($body);
+
+            return $contents === false ? '' : $contents;
+        }
+
+        return is_string($body) ? $body : '';
     }
 
     /**

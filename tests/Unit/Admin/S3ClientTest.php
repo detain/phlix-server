@@ -4,6 +4,7 @@ namespace Phlix\Tests\Unit\Admin;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Admin\S3Client;
+use Psr\Http\Message\ResponseInterface;
 use ReflectionMethod;
 use Workerman\Http\Response;
 
@@ -33,7 +34,16 @@ use Workerman\Http\Response;
  * tagged @group network: that group is excluded wholesale by phpunit.xml and
  * no CI leg runs it, so tagging would silently delete working error-path
  * coverage. Loopback refusals need no external network; bind-then-release is
- * the durable cure, the group tag was the fallback.
+ * the durable cure, the group tag was the fallback. They run on the
+ * quiet-retry subclass so the transport-resilience ladder (below) cannot
+ * spend wall-clock sleeping against a port that will never answer.
+ *
+ * Transport resilience (phlix-server-platform-013/-018/-019/-045/-046): the
+ * scripted-transport tests drive the bounded retry ladder, prove uploads
+ * stream (the seam receives a resource, rewound between attempts), that
+ * downloads land via temp+rename, that listings follow continuation tokens,
+ * and — against a live loopback HTTP server — that the cURL leg closes its
+ * handle and folds response headers (ETag) into the PSR response.
  */
 class S3ClientTest extends TestCase
 {
@@ -103,7 +113,7 @@ class S3ClientTest extends TestCase
     {
         // Port hygiene (phlix-server-platform-056): bind-then-release an
         // ephemeral port instead of praying :9000 is unclaimed on the runner.
-        $client = new S3Client(
+        $client = new S3ClientQuietRetry(
             'us-east-1',
             'test-access-key',
             'test-secret-key',
@@ -116,7 +126,7 @@ class S3ClientTest extends TestCase
 
     public function testDeleteObjectReturnsFalseAgainstDeadServer(): void
     {
-        $client = new S3Client(
+        $client = new S3ClientQuietRetry(
             'us-east-1',
             'test-access-key',
             'test-secret-key',
@@ -129,7 +139,7 @@ class S3ClientTest extends TestCase
 
     public function testDownloadReturnsFalseAgainstDeadServerWithoutCreatingDestination(): void
     {
-        $client = new S3Client(
+        $client = new S3ClientQuietRetry(
             'us-east-1',
             'test-access-key',
             'test-secret-key',
@@ -140,7 +150,12 @@ class S3ClientTest extends TestCase
         $destFile = sys_get_temp_dir() . '/s3test_' . uniqid() . '/subdir/test.txt';
 
         $this->assertFalse($client->download('test-bucket', 'test-key', $destFile));
-        $this->assertFileDoesNotExist(dirname($destFile));
+        // Streaming-sink posture (platform-013): the destination directory may
+        // now exist after a failed pull — the promise is that the destination
+        // FILE was never created and no temp stream residue survives.
+        $this->assertFileDoesNotExist($destFile);
+        $this->assertSame([], glob(dirname($destFile) . '/*.part') ?: []);
+        $this->assertSame([], glob(dirname($destFile) . '/.*.part') ?: []);
     }
 
     public function testS3ClientWithEmptyEndpointUsesAwsDefault(): void
@@ -175,7 +190,7 @@ class S3ClientTest extends TestCase
 
         $actualChecksum = hash('sha256', $content);
 
-        $client = new S3Client(
+        $client = new S3ClientQuietRetry(
             'us-east-1',
             'test-access-key',
             'test-secret-key',
@@ -190,7 +205,7 @@ class S3ClientTest extends TestCase
 
     public function testListObjectsWithEmptyPrefixAgainstDeadServer(): void
     {
-        $client = new S3Client(
+        $client = new S3ClientQuietRetry(
             'us-east-1',
             'test-access-key',
             'test-secret-key',
@@ -332,6 +347,10 @@ class S3ClientTest extends TestCase
         );
         $this->assertSame('PUT', $captured['method']);
         $this->assertSame($content, $captured['body']);
+        $this->assertTrue(
+            $captured['bodyWasStream'],
+            'Upload must hand the transport a stream, never a whole-file string (platform-013).'
+        );
 
         // Payload header is the hash of the EXACT bytes sent.
         $this->assertSame(hash('sha256', $captured['body']), $captured['headers']['x-amz-content-sha256']);
@@ -378,6 +397,402 @@ class S3ClientTest extends TestCase
         );
 
         $this->assertSignatureMatchesWire($captured);
+    }
+
+    // ---------------------------------------------------------------- transport resilience
+
+    /**
+     * platform-046: a throttled answer is transient — the ladder retries it
+     * and the operation succeeds on the next attempt, with exactly one
+     * bounded backoff sleep in between.
+     */
+    public function testTransientThrottleIsRetriedThenSucceeds(): void
+    {
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [new Response(429), new Response(200)], $attempts)
+        );
+
+        $this->assertTrue($client->deleteObject('test-bucket', 'test-key'));
+        $this->assertSame(2, $attempts);
+        $this->assertCount(1, $client->sleeps);
+        $this->assertGreaterThanOrEqual(250, $client->sleeps[0]);
+        $this->assertLessThanOrEqual(500, $client->sleeps[0]);
+    }
+
+    /**
+     * platform-046: 4xx (other than 429) is a permanent configuration-class
+     * answer — retrying it is the silent budget-burn the ladder must refuse.
+     */
+    public function testPermanentClientErrorIsNotRetried(): void
+    {
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [new Response(403)], $attempts)
+        );
+
+        $this->assertFalse($client->deleteObject('test-bucket', 'test-key'));
+        $this->assertSame(1, $attempts);
+        $this->assertSame([], $client->sleeps);
+    }
+
+    /**
+     * platform-046: transport failures (null answers) are retryable, but the
+     * ladder is bounded — it gives up after RETRY_MAX_ATTEMPTS with a pass
+     * through to the caller's failure contract.
+     */
+    public function testTransportFailuresRetryUpToTheBoundedLadder(): void
+    {
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [null, null, null, new Response(200)], $attempts)
+        );
+
+        $this->assertFalse($client->deleteObject('test-bucket', 'test-key'));
+        $this->assertSame(3, $attempts, 'The ladder must stop at the bounded attempt count.');
+        $this->assertCount(2, $client->sleeps);
+        $this->assertGreaterThanOrEqual(250, $client->sleeps[0]);
+        $this->assertLessThanOrEqual(500, $client->sleeps[0]);
+        $this->assertGreaterThanOrEqual(500, $client->sleeps[1]);
+        $this->assertLessThanOrEqual(1_000, $client->sleeps[1]);
+    }
+
+    /**
+     * platform-046: the delay schedule is bounded exponential with jitter —
+     * first step 250..500 ms, later steps 500..1000 ms, ceiling 1 s so the
+     * worker can never be frozen by a ladder (WebhookDispatcher posture).
+     */
+    public function testBackoffScheduleIsBoundedExponentialWithJitter(): void
+    {
+        $client = new S3Client('us-east-1', 'test-access-key', 'test-secret-key', 'https://minio.example.com:9000');
+
+        for ($attempt = 0; $attempt <= 6; $attempt++) {
+            for ($sample = 0; $sample < 40; $sample++) {
+                $delay = $this->invokePrivate($client, 'computeBackoffDelayMs', [$attempt]);
+
+                $this->assertIsInt($delay);
+                $this->assertGreaterThanOrEqual($attempt === 0 ? 250 : 500, $delay);
+                $this->assertLessThanOrEqual($attempt === 0 ? 500 : 1_000, $delay);
+            }
+        }
+    }
+
+    /**
+     * platform-013 + -046: a retried upload must re-send the EXACT same bytes
+     * — the stream is rewound between attempts, so a half-consumed body can
+     * never go out as a truncated PUT.
+     */
+    public function testRetriedUploadResendsIdenticalBytesFromTheRewoundStream(): void
+    {
+        $content = 'rewind-me-please';
+        $tempFile = tempnam(sys_get_temp_dir(), 's3retry_');
+        file_put_contents($tempFile, $content);
+
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            self::KAT_REGION,
+            self::KAT_ACCESS_KEY,
+            self::KAT_SECRET_KEY,
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [new Response(503), new Response(200)], $attempts)
+        );
+
+        $this->assertTrue($client->upload('test-bucket', 'test-key', $tempFile, hash('sha256', $content)));
+
+        $this->assertSame(2, $attempts);
+        $this->assertCount(1, $client->sleeps);
+        $this->assertTrue($captured[0]['bodyWasStream']);
+        $this->assertTrue($captured[1]['bodyWasStream']);
+        $this->assertSame($content, $captured[0]['body']);
+        $this->assertSame($content, $captured[1]['body']);
+
+        unlink($tempFile);
+    }
+
+    /**
+     * platform-013: downloads stream to a hidden temp sibling and are only
+     * renamed onto the destination after a 200 — the caller never sees a
+     * half-written file.
+     */
+    public function testDownloadStreamsToTempFileAndPromotesAtomically(): void
+    {
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [new Response(200, [], 'payload-bytes')], $attempts)
+        );
+
+        $destFile = sys_get_temp_dir() . '/s3dl_' . uniqid('', true) . '/sub/back.bin';
+
+        $this->assertTrue($client->download('test-bucket', 'store/backup.bin', $destFile));
+        $this->assertSame('payload-bytes', (string) file_get_contents($destFile));
+        $this->assertSame(
+            ['back.bin'],
+            array_values(array_diff((array) scandir(dirname($destFile)), ['.', '..'])),
+            'Only the promoted destination may remain — no temp residue.'
+        );
+
+        unlink($destFile);
+        rmdir(dirname($destFile));
+        rmdir(dirname(dirname($destFile)));
+    }
+
+    /**
+     * platform-013: a failed pull must leave an already-present destination
+     * byte-for-byte untouched (the whole point of temp+rename over the old
+     * file_put_contents straight onto the target path).
+     */
+    public function testFailedDownloadLeavesExistingDestinationUntouched(): void
+    {
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [new Response(404)], $attempts)
+        );
+
+        $dir = sys_get_temp_dir() . '/s3dlkeep_' . uniqid('', true);
+        mkdir($dir, 0755, true);
+        $destFile = $dir . '/existing.bin';
+        file_put_contents($destFile, 'old');
+
+        $this->assertFalse($client->download('test-bucket', 'store/gone.bin', $destFile));
+
+        $this->assertSame('old', (string) file_get_contents($destFile));
+        $this->assertSame(
+            ['existing.bin'],
+            array_values(array_diff((array) scandir($dir), ['.', '..'])),
+            'A refused pull leaves neither a partial write nor temp residue behind.'
+        );
+
+        unlink($destFile);
+        rmdir($dir);
+    }
+
+    /**
+     * platform-019: listObjects must walk pagination — a truncated first page
+     * refetches with the returned continuation token, and every page request
+     * is signed over its exact canonical query (ksorted param set).
+     */
+    public function testListObjectsFollowsTheContinuationToken(): void
+    {
+        $page1 = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ListBucketResult>'
+            . '<Contents><Key>a/1</Key><Size>1</Size>'
+            . '<LastModified>2026-05-24T00:00:00.000Z</LastModified><ETag>"e1"</ETag></Contents>'
+            . '<Contents><Key>a/2</Key><Size>2</Size>'
+            . '<LastModified>2026-05-24T00:00:01.000Z</LastModified><ETag>"e2"</ETag></Contents>'
+            . '<IsTruncated>true</IsTruncated><NextContinuationToken>TOKEN2</NextContinuationToken>'
+            . '</ListBucketResult>';
+        $page2 = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ListBucketResult>'
+            . '<Contents><Key>b/1</Key><Size>3</Size>'
+            . '<LastModified>2026-05-24T00:00:02.000Z</LastModified><ETag>"e3"</ETag></Contents>'
+            . '<IsTruncated>false</IsTruncated>'
+            . '</ListBucketResult>';
+
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            self::KAT_REGION,
+            self::KAT_ACCESS_KEY,
+            self::KAT_SECRET_KEY,
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport(
+                $captured,
+                [new Response(200, [], $page1), new Response(200, [], $page2)],
+                $attempts
+            )
+        );
+
+        $objects = $client->listObjects(self::KAT_BUCKET, 'dumps/');
+
+        $keys = array_map(static fn (object $o): string => (string) $o->key, $objects);
+        $this->assertSame(['a/1', 'a/2', 'b/1'], $keys);
+        $this->assertSame(2, $attempts);
+        $this->assertSame(
+            'https://minio.example.com:9000/phlix-backups/?list-type=2&prefix=dumps%2F',
+            $captured[0]['url']
+        );
+        $this->assertSame(
+            'https://minio.example.com:9000/phlix-backups/?continuation-token=TOKEN2&list-type=2&prefix=dumps%2F',
+            $captured[1]['url'],
+            'Page two must carry the token in the SAME strict sorted canonical-query form it was signed with.'
+        );
+        $this->assertSignatureMatchesWire($captured[1]);
+    }
+
+    /**
+     * platform-019: a truncated flag WITHOUT a token cannot be followed —
+     * the walk stops with what it has instead of spinning forever.
+     */
+    public function testListObjectsStopsWhenTruncatedFlagCarriesNoToken(): void
+    {
+        $page = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ListBucketResult>'
+            . '<Contents><Key>a/1</Key><Size>1</Size>'
+            . '<LastModified>2026-05-24T00:00:00.000Z</LastModified><ETag>"e1"</ETag></Contents>'
+            . '<IsTruncated>true</IsTruncated>'
+            . '</ListBucketResult>';
+
+        $attempts = 0;
+        $captured = [];
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [new Response(200, [], $page)], $attempts)
+        );
+
+        $objects = $client->listObjects('test-bucket');
+
+        $this->assertCount(1, $objects);
+        $this->assertSame(1, $attempts);
+    }
+
+    /**
+     * platform-018: raw header lines from the cURL leg fold into a PSR-shaped
+     * carrier — status lines and garbage skipped, repeated names collected
+     * into lists so nothing silently overwrites, e.g., a multi-value header.
+     */
+    public function testRawHeaderLinesFoldIntoThePsrResponseCarrier(): void
+    {
+        $client = new S3Client('us-east-1', 'test-access-key', 'test-secret-key', 'https://minio.example.com:9000');
+
+        $carry = [];
+        $rawLines = [
+            "HTTP/1.1 200 OK\r",
+            "ETag: \"abc\"\r",
+            "Set-Cookie: a=1\r",
+            "Set-Cookie: b=2\r",
+            "garbage\r",
+            "\r",
+        ];
+        foreach ($rawLines as $line) {
+            /** @var array<string, string|list<string>> $carry */
+            $carry = $this->invokePrivate($client, 'mergeResponseHeader', [$carry, $line]);
+        }
+
+        $this->assertSame(['ETag' => '"abc"', 'Set-Cookie' => ['a=1', 'b=2']], $carry);
+    }
+
+    /**
+     * platform-018 + -013 end-to-end against a REAL loopback HTTP server:
+     * the cURL leg captures response headers (ETag reaches the PSR response)
+     * and the download streams through CURLOPT_FILE + temp+rename while the
+     * upload streams from the resource via READFUNCTION.
+     */
+    public function testLiveCurlLegCapturesHeadersAndStreamsBothDirections(): void
+    {
+        $dir = sys_get_temp_dir() . '/s3live_' . uniqid('', true);
+        mkdir($dir, 0755, true);
+        $router = $dir . '/router.php';
+        file_put_contents(
+            $router,
+            "<?php\n"
+            . "if ((\$_SERVER['REQUEST_METHOD'] ?? 'GET') === 'PUT') {\n"
+            . "    file_get_contents('php://input');\n"
+            . "    header('ETag: \"put-etag\"');\n"
+            . "    echo 'put-ack';\n"
+            . "    return true;\n"
+            . "}\n"
+            . "header('ETag: \"live-server-etag\"');\n"
+            . "echo 'hello-from-live-server';\n"
+        );
+
+        $endpoint = $this->unusedLocalEndpoint();
+        $port = (int) parse_url($endpoint, PHP_URL_PORT);
+
+        $process = @proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:' . $port, $router],
+            [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']],
+            $pipes
+        );
+
+        if (!is_resource($process)) {
+            unlink($router);
+            rmdir($dir);
+            $this->markTestSkipped('cannot start the PHP built-in server for the live curl leg');
+        }
+
+        $destFile = $dir . '/dl/sub/back.bin';
+        $putFile = tempnam(sys_get_temp_dir(), 's3put_');
+
+        try {
+            $ready = false;
+            for ($tick = 0; $tick < 100; $tick++) {
+                $probe = @stream_socket_client('tcp://127.0.0.1:' . $port, $errno, $errstr, 0.1);
+                if (is_resource($probe)) {
+                    fclose($probe);
+                    $ready = true;
+                    break;
+                }
+                usleep(50_000);
+            }
+            if (!$ready) {
+                $this->markTestSkipped('PHP built-in server did not come up for the live curl leg');
+            }
+
+            $client = new S3ClientQuietRetry('us-east-1', 'k', 's', $endpoint, true);
+
+            // (a) Raw header capture on the RETURNTRANSFER leg: ETag survives
+            // into the PSR response (it was dropped on the floor before -018).
+            $response = $this->invokePrivate($client, 'requestCurl', ['GET', $endpoint . '/anything/here', null, []]);
+            $this->assertInstanceOf(ResponseInterface::class, $response);
+            $this->assertSame('"live-server-etag"', $response->getHeaderLine('ETag'));
+            $this->assertSame('hello-from-live-server', (string) $response->getBody());
+
+            // (b) Real streaming download: CURLOPT_FILE -> temp -> rename.
+            $this->assertTrue($client->download('bucket', 'some/key', $destFile));
+            $this->assertSame('hello-from-live-server', (string) file_get_contents($destFile));
+            $this->assertSame(
+                ['back.bin'],
+                array_values(array_diff((array) scandir(dirname($destFile)), ['.', '..']))
+            );
+
+            // (c) Real streaming upload: READFUNCTION from the open handle.
+            $content = 'streamed-through-a-real-socket';
+            file_put_contents($putFile, $content);
+            $this->assertTrue($client->upload('bucket', 'up/object.bin', $putFile, hash('sha256', $content)));
+        } finally {
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+            proc_terminate($process);
+            proc_close($process);
+            @unlink($destFile);
+            @rmdir($dir . '/dl/sub');
+            @rmdir($dir . '/dl');
+            @unlink($putFile);
+            @unlink($router);
+            @rmdir($dir);
+        }
     }
 
     // ---------------------------------------------------------------- url building
@@ -486,14 +901,54 @@ class S3ClientTest extends TestCase
 
     /**
      * Transport capture closure for the constructor's determinism seam:
-     * records exactly what would go on the wire and answers 200 with $body.
+     * records exactly what would go on the wire — streaming upload bodies
+     * arrive as resources and are slurped for the record, with bodyWasStream
+     * proving the streaming leg — and answers 200 with $body.
      */
     private function captureTransport(?array &$captured, string $body): callable
     {
-        return function (string $method, string $url, ?string $reqBody, array $headers) use (&$captured, $body): Response {
-            $captured = ['method' => $method, 'url' => $url, 'body' => $reqBody, 'headers' => $headers];
+        return function (string $method, string $url, $reqBody, array $headers) use (&$captured, $body): Response {
+            $captured = [
+                'method' => $method,
+                'url' => $url,
+                'body' => is_resource($reqBody) ? stream_get_contents($reqBody) : $reqBody,
+                'bodyWasStream' => is_resource($reqBody),
+                'headers' => $headers,
+            ];
 
             return new Response(200, [], $body);
+        };
+    }
+
+    /**
+     * Scripted transport seam for the retry ladder: hands back the scripted
+     * answers in order (null once the script is exhausted) and records every
+     * attempt, slurping streamed bodies the same way captureTransport does.
+     *
+     * @param list<ResponseInterface|null> $script
+     */
+    private function scriptTransport(array &$captured, array $script, int &$attempts): callable
+    {
+        return function (
+            string $method,
+            string $url,
+            $reqBody,
+            array $headers
+        ) use (
+            &$captured,
+            $script,
+            &$attempts
+        ): ?ResponseInterface {
+            $captured[] = [
+                'method' => $method,
+                'url' => $url,
+                'body' => is_resource($reqBody) ? stream_get_contents($reqBody) : $reqBody,
+                'bodyWasStream' => is_resource($reqBody),
+                'headers' => $headers,
+            ];
+            $attempts++;
+
+            return $script[$attempts - 1] ?? null;
         };
     }
 
@@ -503,7 +958,8 @@ class S3ClientTest extends TestCase
      * chain implemented here, independent of the class. The class's own
      * Authorization header must then carry that exact signature.
      *
-     * @param array{method: string, url: string, body: string|null, headers: array<string, string>} $captured
+     * @param array{method: string, url: string, body: string|null, bodyWasStream: bool,
+     *              headers: array<string, string>} $captured
      */
     private function assertSignatureMatchesWire(array $captured): void
     {
@@ -585,5 +1041,22 @@ class S3ClientTest extends TestCase
         $reflection->setAccessible(true);
 
         return $reflection->invokeArgs($target, $args);
+    }
+}
+
+/**
+ * Test subclass: records the retry ladder's backoff sleeps instead of
+ * spending wall clock on them (the sleepMilliseconds seam idiom from the
+ * WebhookDispatcher test family). Dead-port refusals still walk the full
+ * bounded ladder — they just no longer slow the suite down.
+ */
+final class S3ClientQuietRetry extends S3Client
+{
+    /** @var list<int> backoff delays (ms) the ladder asked for, in order. */
+    public array $sleeps = [];
+
+    protected function sleepMilliseconds(int $milliseconds): void
+    {
+        $this->sleeps[] = $milliseconds;
     }
 }

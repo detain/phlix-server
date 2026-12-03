@@ -1608,7 +1608,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // this commit adds src/Plugins/Catalog/PluginInstallJobRepository.php,
     // src/Plugins/Installer/InstallExecutionSeat.php and their two unit tests
     // (PluginInstallJobRepositoryTest, InstallExecutionSeatTest).
-    private const EXPECTED_PHP_FILES = 2259;
+    // Re-measured from the phpunit red AFTER rebasing onto the post-base origin
+    // chain (S-server-metadata-32 vendored fixtures +4); the sibling files could
+    // not rotate their own pins while the repo-wide suite was fatally broken at
+    // origin tip — the FakePluginLoader signature cure in this lane exposed them.
+    private const EXPECTED_PHP_FILES = 2263;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1804,7 +1808,10 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // commit (+1 new pin file, see census 1); the WRITES leg moved with it too
     // (+6, see that staircase); the undeclared/dynamic posture legs passed
     // unmodified in the confirming run.
-    private const EXPECTED_DECLARED_READS = 526;
+    // S-server-plugins-06 (2026-12-06) 526->527: measured-from-red at the rebased
+    // tip; the +1 read arrived with the post-base origin chain (http-03 trickplay
+    // gate era) and could not self-pin while the suite was repo-fatally broken.
+    private const EXPECTED_DECLARED_READS = 527;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2236,7 +2243,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // helper (path/query) and HttpHandlerWiringTest's two sharedUi-memo dispatch
     // requests (path/query ×2). The src change itself writes no Request root.
     // The undeclared/dynamic posture legs passed unmodified in the confirming run.
-    private const EXPECTED_DECLARED_WRITES = 1413;
+    // S-server-plugins-06 (2026-12-06) 1413->1417: measured-from-red at the
+    // rebased tip; the +4 writes arrived with the post-base origin chain
+    // (metadata-10/http-03 era) and could not self-pin while the suite was
+    // repo-fatally broken at origin tip — this lane's cure exposed the drift.
+    private const EXPECTED_DECLARED_WRITES = 1417;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

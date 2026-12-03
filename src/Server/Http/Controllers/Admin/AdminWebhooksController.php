@@ -157,7 +157,8 @@ final class AdminWebhooksController
      * @param Request              $request HTTP request
      * @param array<string, string> $params Path parameters including 'id'
      *
-     * @return Response Empty 204 on success, or error response
+     * @return Response Empty 204 on success, 404 when no row matched, or error
+     *                  response
      */
     public function deleteSubscription(Request $request, array $params): Response
     {
@@ -167,7 +168,17 @@ final class AdminWebhooksController
                 return $this->validationError('Invalid or missing subscription ID');
             }
 
-            $this->webhookService->deleteSubscription($id);
+            $deleted = $this->webhookService->deleteSubscription($id);
+            if (!$deleted) {
+                // S-server-plugins-10 (finding phlix-server-plugins-032): the
+                // delete carries write truth now — a miss-id delete affected no
+                // row, so the wire says 404 instead of a theater 204.
+                return (new Response())->status(404)->json([
+                    'success' => false,
+                    'error' => 'Not found',
+                    'message' => 'Webhook subscription not found.',
+                ]);
+            }
 
             return (new Response())->status(204);
         } catch (Throwable $e) {

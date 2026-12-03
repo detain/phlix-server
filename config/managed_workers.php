@@ -42,4 +42,10 @@ return [
     // worker. The fork calls PluginLoader::bootstrapEnabled() first so the
     // per-process MetadataWriterRegistry holds the enabled plugin writers.
     'metadata-write'     => \Phlix\Media\Metadata\Writer\MetadataWriteWorker::class,
+    // S-server-plugins-10: webhook delivery recovery sweeper. Retries lived
+    // only as in-process timers, so restarts orphaned the backlog and
+    // crash-before-first-tick rows were invisible (finding -007). This poller
+    // claims due rows atomically — the durable picker-upper the queue always
+    // needed but never had.
+    'webhook-retry-sweep' => \Phlix\Webhooks\WebhookRetrySweeperWorker::class,
 ];

@@ -1,35 +1,53 @@
 <?php
 
+/**
+ * Phlix media server test: Webhooks.
+ *
+ * @copyright 2026 Joe Huss <detain@interserver.net>
+ * @license   MPL-2.0
+ */
+
 declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Webhooks;
 
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\SsrfGuard;
 use Phlix\Webhooks\WebhookDeliveryRecord;
 use Phlix\Webhooks\WebhookHttpClient;
 use Phlix\Webhooks\WebhookService;
 use ReflectionMethod;
 use ReflectionProperty;
+use RuntimeException;
 use Workerman\MySQL\Connection;
 use Workerman\Timer;
 use Workerman\Worker;
 
 /**
- * Unit tests for WebhookService's failed-delivery retry scheduling — the
- * LIVE production webhook delivery path fed by WebhookEventSubscriber
- * (SV-4.4 / S-F10).
+ * Unit tests for WebhookService's delivery law (S-server-plugins-10).
  *
- * Covers: the retry Timer is genuinely ONE-SHOT (Workerman's own internal
- * bookkeeping is inspected directly, not just re-asserted from source), the
- * persisted `next_retry_at` and the actual Timer delay never drift apart
- * (both are derived from a single jittered delay), and max attempts caps
- * retries.
+ * The SV-4.4/S-F10 retry-scheduling trio at the bottom keeps its original
+ * teeth (one-shot timers, single-source jitter, max-attempt cap); the legs
+ * added by this step pin the durability contract from findings
+ * phlix-server-plugins-007/008/032/042:
+ *
+ *  - emit pays ONE multi-VALUES INSERT and ZERO re-SELECTs;
+ *  - delivery POSTs only behind the atomic claim (exactly one executor wins);
+ *  - the sweeper SELECT sees NULL-`next_retry_at` crash-orphan rows, expired
+ *    'processing' leases, and externally-reset failed rows;
+ *  - a throwing dependency inside a timer callback is CONTAINED (logged,
+ *    never escapes to the event loop);
+ *  - deleteSubscription returns write truth, not theater.
  */
 class WebhookServiceTest extends TestCase
 {
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
+
+    /** @var array<int, int> Timer ids armed during the current test */
+    private array $armedTimers = [];
 
     protected function setUp(): void
     {
@@ -40,6 +58,7 @@ class WebhookServiceTest extends TestCase
         // is what made Workerman\Timer::add() order-dependent for the six
         // LiveTv/Relay cases across the estate (±6 skips between seeds).
         $this->savedWorkers = Worker::getAllWorkers();
+        $this->armedTimers = [];
 
         // Workerman\Timer::add() throws unless at least one Worker exists in
         // the process (same bare-Worker idiom as StreamSessionServiceTest,
@@ -51,6 +70,11 @@ class WebhookServiceTest extends TestCase
 
     protected function tearDown(): void
     {
+        foreach ($this->armedTimers as $timerId) {
+            Timer::del($timerId);
+        }
+        SsrfGuard::reset();
+
         $workers = new ReflectionProperty(Worker::class, 'workers');
         $workers->setValue(null, $this->savedWorkers);
         parent::tearDown();
@@ -81,7 +105,27 @@ class WebhookServiceTest extends TestCase
         array $httpResponse,
     ): void {
         $method = new ReflectionMethod(WebhookService::class, 'handleFailedDelivery');
-        $method->invoke($service, $delivery, $httpResponse);
+        $method->invoke($service, $delivery, $httpResponse, 1, 'playback.started', []);
+    }
+
+    private function invokeClaim(WebhookService $service, int $deliveryId): bool
+    {
+        $method = new ReflectionMethod(WebhookService::class, 'claimDelivery');
+        return $method->invoke($service, $deliveryId);
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function invokeProcessDelivery(
+        WebhookService $service,
+        int $eventId,
+        string $eventType,
+        array $payload,
+        WebhookDeliveryRecord $delivery,
+    ): bool {
+        $method = new ReflectionMethod(WebhookService::class, 'processDelivery');
+        return $method->invoke($service, $eventId, $eventType, $payload, $delivery);
     }
 
     /**
@@ -143,15 +187,387 @@ class WebhookServiceTest extends TestCase
         return null;
     }
 
+    /**
+     * Reads the callback Workerman stored for a timer id (tuple slot [0]).
+     */
+    private function timerCallbackFor(int $timerId): ?callable
+    {
+        $tasksProp = new ReflectionProperty(Timer::class, 'tasks');
+        /** @var array<int, array<int, array{0: callable, 1: array<mixed>, 2: bool, 3: float}>> $tasks */
+        $tasks = $tasksProp->getValue();
+
+        foreach ($tasks as $taskGroup) {
+            if (array_key_exists($timerId, $taskGroup)) {
+                return $taskGroup[$timerId][0];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * A Connection mock that records every (sql, params) pair and answers
+     * SELECTs containing $selectRows needles with rows, writes with
+     * $writeResult. Params arrive `mixed` because some service calls pass no
+     * bind list at all (Workerman's own signature defaults it to null) — the
+     * recorder normalizes to a list.
+     *
+     * @param array<string, list<array<string, mixed>>> $selectRows
+     * @param list<array{sql: string, params: list<mixed>}> $seen
+     */
+    private function recordingConnection(array &$seen, array $selectRows = [], mixed $writeResult = []): Connection
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $selectRows, $writeResult): mixed {
+                $seen[] = ['sql' => $sql, 'params' => is_array($params) ? $params : []];
+                foreach ($selectRows as $needle => $rows) {
+                    if (str_contains($sql, (string) $needle)) {
+                        return $rows;
+                    }
+                }
+                return $writeResult;
+            }
+        );
+        $db->method('lastInsertId')->willReturn('10');
+
+        return $db;
+    }
+
+    // ─── -042: batched emit, zero re-SELECTs ─────────────────────────────────
+
+    public function testEmitWritesOneBatchedDeliveryInsertAndZeroDeliveryReselects(): void
+    {
+        $subscriptionRows = [
+            ['id' => 1, 'url' => 'http://93.184.216.34/a', 'events' => '["playback.started"]',
+             'is_active' => true, 'created_at' => '2026-11-04 00:00:00',
+             'updated_at' => '2026-11-04 00:00:00'],
+            ['id' => 2, 'url' => 'http://93.184.216.34/b', 'events' => '["playback.started"]',
+             'is_active' => true, 'created_at' => '2026-11-04 00:00:00',
+             'updated_at' => '2026-11-04 00:00:00'],
+            ['id' => 3, 'url' => 'http://93.184.216.34/c', 'events' => '["playback.started"]',
+             'is_active' => true, 'created_at' => '2026-11-04 00:00:00',
+             'updated_at' => '2026-11-04 00:00:00'],
+        ];
+        /** @var list<array{sql: string, params: list<mixed>}> $seen */
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $subscriptionRows): mixed {
+                $seen[] = ['sql' => $sql, 'params' => is_array($params) ? $params : []];
+                if (str_contains($sql, 'FROM webhook_subscriptions')) {
+                    return $subscriptionRows;
+                }
+                return [];
+            }
+        );
+        $db->method('lastInsertId')->willReturn('10');
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $before = $this->currentTimerId();
+        $service->emit('playback.started', ['media' => 'm-1']);
+
+        $inserts = array_values(array_filter(
+            $seen,
+            static fn (array $q): bool => str_starts_with($q['sql'], 'INSERT'),
+        ));
+        // Exactly two INSERTs for three subscriptions: the event row plus ONE
+        // multi-VALUES delivery row-set. (Pre-fix: 1 + N singles.)
+        $this->assertCount(2, $inserts, 'emit must pay one event INSERT and one BATCHED delivery INSERT');
+        $this->assertStringContainsString('INSERT INTO webhook_events', $inserts[0]['sql']);
+        $this->assertStringContainsString('INSERT INTO webhook_deliveries', $inserts[1]['sql']);
+        $this->assertSame(
+            3,
+            substr_count($inserts[1]['sql'], '(?, ?, 1,'),
+            'the delivery INSERT must carry one value group per subscription',
+        );
+        // next_retry_at deliberately unlisted: migration 133 defaults it
+        // CURRENT_TIMESTAMP(6) so every row is due-at-birth.
+        $this->assertStringNotContainsString('next_retry_at', $inserts[1]['sql']);
+        $this->assertSame(
+            [10, 'http://93.184.216.34/a', 10, 'http://93.184.216.34/b', 10, 'http://93.184.216.34/c'],
+            $inserts[1]['params'],
+        );
+
+        $deliverySelects = array_values(array_filter(
+            $seen,
+            static fn (array $q): bool => str_starts_with($q['sql'], 'SELECT')
+                && str_contains($q['sql'], 'FROM webhook_deliveries'),
+        ));
+        $this->assertCount(0, $deliverySelects, 'the emit hot path must never re-SELECT a delivery row (finding -042)');
+
+        // One one-shot timer per subscription, hydrated ids from the batch.
+        $after = $this->currentTimerId();
+        $this->assertSame($before + 3, $after);
+        for ($id = $before + 1; $id <= $after; $id++) {
+            $this->armedTimers[] = $id;
+            $this->assertSame(false, $this->persistentFlagFor($id), 'each emit leg must stay one-shot');
+            $this->assertSame(0.0, $this->scheduledIntervalFor($id));
+        }
+    }
+
+    // ─── -008: the atomic claim gate ─────────────────────────────────────────
+
+    public function testClaimSqlIsTheWholeDueNessGateInOneStatement(): void
+    {
+        $seen = [];
+        $db = $this->recordingConnection($seen, [], 1);
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $this->assertTrue($this->invokeClaim($service, 42));
+        $this->assertCount(1, $seen);
+        $sql = $seen[0]['sql'];
+        $this->assertStringContainsString("SET status = 'processing'", $sql);
+        $this->assertStringContainsString('next_retry_at IS NULL', $sql);
+        $this->assertStringContainsString('attempt <= ?', $sql);
+        $this->assertStringContainsString("status = 'failed' AND attempt < ?", $sql);
+        $this->assertSame([120, 42, 3, 3], $seen[0]['params']);
+    }
+
+    public function testTwoExecutorsRaceTheClaimAndExactlyOneDelivers(): void
+    {
+        $claimed = false;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$claimed): mixed {
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    if ($claimed) {
+                        return 0; // second claimer: the row is already owned
+                    }
+                    $claimed = true;
+                    return 1;
+                }
+                return [];
+            }
+        );
+
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->expects($this->once())
+            ->method('post')
+            ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
+
+        $service = new WebhookService($db, $httpClient);
+        $delivery = $this->delivery(attempt: 1);
+
+        $this->assertTrue($this->invokeProcessDelivery($service, 1, 'playback.started', [], $delivery));
+        $this->assertFalse(
+            $this->invokeProcessDelivery($service, 1, 'playback.started', [], $delivery),
+            'losing the claim must be a silent stand-down, never a second POST',
+        );
+    }
+
+    public function testLosingTheClaimPostsNothingAndWritesNothingElse(): void
+    {
+        // Mutation guard for the claim condition itself: with the claim UPDATE
+        // answering rowCount 0 (the value a stripped WHERE would still return
+        // when no row matched), the delivery leg must never run. Reverting
+        // processDelivery to a lock-free read-check-act makes this RED: the
+        // POST expectation below gets two calls and the params list gains
+        // mark/handle writes.
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen): mixed {
+                $seen[] = ['sql' => $sql, 'params' => $params];
+                return 0;
+            }
+        );
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->expects($this->never())->method('post');
+
+        $service = new WebhookService($db, $httpClient);
+        $this->assertFalse(
+            $this->invokeProcessDelivery($service, 1, 'playback.started', [], $this->delivery(attempt: 1)),
+        );
+        $this->assertCount(1, $seen, 'only the claim UPDATE may run when the claim is lost');
+    }
+
+    // ─── -020: timer-callback containment ────────────────────────────────────
+
+    public function testThrowingDependencyInsideATimerCallbackIsContainedAndLogged(): void
+    {
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->expects($this->atLeastOnce())->method('error');
+
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null): mixed {
+                if (str_contains($sql, 'FROM webhook_subscriptions')) {
+                    return [[
+                        'id' => 1,
+                        'url' => 'http://93.184.216.34/a',
+                        'events' => '["playback.started"]',
+                        'is_active' => true,
+                        'created_at' => '2026-11-04 00:00:00',
+                        'updated_at' => '2026-11-04 00:00:00',
+                    ]];
+                }
+                if (str_contains($sql, 'INSERT INTO')) {
+                    return [];
+                }
+                // The claim UPDATE — the first thing the timer callback does.
+                throw new RuntimeException('database exploded mid-tick');
+            }
+        );
+        $db->method('lastInsertId')->willReturn('10');
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class), $logger);
+
+        $before = $this->currentTimerId();
+        $service->emit('playback.started', ['media' => 'm-1']);
+        $timerId = $this->currentTimerId();
+        $this->armedTimers[] = $timerId;
+        $this->assertSame($before + 1, $timerId, 'emit must arm exactly one one-shot per subscription');
+
+        $callback = $this->timerCallbackFor($timerId);
+        $this->assertNotNull($callback);
+
+        // The Workerman event loop would die on an escaped throw; failSafe()
+        // must convert the very same failure into a logged, swallowed event.
+        // Reaching the next line at all IS the assertion (an escaping
+        // RuntimeException would fail the test), and the $logger expectation
+        // above proves the failure was REPORTED, not merely silenced.
+        $callback();
+        // The timer entry still holds its callable after the contained throw —
+        // the worker did not die and Workerman's bookkeeping is intact.
+        $this->assertSame($callback, $this->timerCallbackFor($timerId));
+    }
+
+    // ─── -032: truthful delete ───────────────────────────────────────────────
+
+    public function testDeleteSubscriptionReturnsWriteTruth(): void
+    {
+        $rowsDeleted = 1;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$rowsDeleted): mixed {
+                $this->assertStringStartsWith('DELETE FROM webhook_subscriptions', $sql);
+                return $rowsDeleted--;
+            }
+        );
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $this->assertTrue($service->deleteSubscription(7), 'an affected row must report true');
+        $this->assertFalse($service->deleteSubscription(7), 'a miss-id delete must report false (finding -032)');
+    }
+
+    // ─── -007: recovery-visibility of stuck rows ─────────────────────────────
+
+    public function testPendingRetryListingSeesNullNextRetryAtRows(): void
+    {
+        $seen = [];
+        $db = $this->recordingConnection($seen, ['FROM webhook_deliveries' => []]);
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $service->getPendingRetries();
+
+        $this->assertCount(1, $seen);
+        $sql = $seen[0]['sql'];
+        // The pre-fix listing required next_retry_at NOT NULL — exactly the
+        // crash-before-first-tick rows the finding calls invisible.
+        $this->assertStringContainsString('(next_retry_at IS NULL OR next_retry_at <= NOW(6))', $sql);
+        $this->assertStringNotContainsString('next_retry_at IS NOT NULL', $sql);
+        $this->assertStringContainsString("status IN ('pending', 'failed')", $sql);
+    }
+
+    public function testSweeperSelectCoversNullDueProcessingLeaseAndResetFailedArms(): void
+    {
+        $seen = [];
+        $db = $this->recordingConnection($seen, ['FROM webhook_deliveries d' => []]);
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $this->assertSame(0, $service->sweepDueDeliveries());
+
+        $this->assertCount(1, $seen);
+        $sql = $seen[0]['sql'];
+        $this->assertStringContainsString(
+            'INNER JOIN webhook_events',
+            $sql,
+            'the envelope must ride the same query — no per-row event re-read',
+        );
+        $this->assertStringContainsString('d.next_retry_at IS NULL', $sql, 'crash-before-first-tick rows must be due');
+        $this->assertStringContainsString("'processing'", $sql, 'expired-lease rows must be reclaimable');
+        $this->assertStringContainsString(
+            "'failed' AND d.attempt < ?",
+            $sql,
+            'externally-reset failed rows must be recoverable',
+        );
+        $this->assertStringContainsString('LIMIT ?', $sql);
+        $this->assertSame([3, 3, 50], $seen[0]['params']);
+    }
+
+    public function testSweepRehydratesCrashOrphanRowAndDeliversItOnce(): void
+    {
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null, // the crash-before-first-tick shape
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+        ];
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $row): mixed {
+                $seen[] = ['sql' => $sql, 'params' => $params];
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1; // the claim is won
+                }
+                return [];
+            }
+        );
+
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->expects($this->once())
+            ->method('post')
+            ->with(
+                'http://93.184.216.34/a',
+                'playback.started',
+                '42',
+                $this->callback(static fn (array $envelope): bool => $envelope['payload'] === ['media' => 'm-1']
+                    && $envelope['event_id'] === 1
+                    && $envelope['delivery_id'] === 42),
+            )
+            ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
+
+        $service = new WebhookService($db, $httpClient);
+
+        $this->assertSame(1, $service->sweepDueDeliveries());
+        $this->assertTrue(
+            (bool) array_filter(
+                $seen,
+                static fn (array $q): bool => str_contains($q['sql'], "SET status = 'delivered'"),
+            ),
+            'a swept success must land the delivered write',
+        );
+    }
+
+    // ─── SV-4.4 / S-F10 retry-scheduling trio (pre-existing law, re-anchored) ─
+
     public function testFailedDeliveryWithRetriesRemainingSchedulesAGenuineOneShotTimer(): void
     {
         $capturedParams = null;
+        $capturedSql = null;
 
         $db = $this->createMock(Connection::class);
         $db->expects($this->once())
             ->method('query')
             ->with(
-                $this->stringContains('UPDATE webhook_deliveries'),
+                $this->callback(function (string $sql) use (&$capturedSql): bool {
+                    $capturedSql = $sql;
+                    return str_contains($sql, 'UPDATE webhook_deliveries');
+                }),
                 $this->callback(function ($params) use (&$capturedParams) {
                     $capturedParams = $params;
                     return true;
@@ -183,6 +599,7 @@ class WebhookServiceTest extends TestCase
 
         $timerIdAfter = $this->currentTimerId();
         $this->assertSame($timerIdBefore + 1, $timerIdAfter, 'exactly one new timer must be registered');
+        $this->armedTimers[] = $timerIdAfter;
 
         // Genuinely one-shot: Workerman's own bookkeeping (not just the source
         // code) must show `persistent === false` for the timer this call
@@ -241,16 +658,24 @@ class WebhookServiceTest extends TestCase
         // attempt was bumped to 2 (nextAttempt = attempt + 1).
         $this->assertSame(2, $capturedParams[0]);
 
-        // Timer cleanup so it doesn't linger for other tests in this process.
-        Timer::del($timerIdAfter);
+        // The release write must hand the row back to 'pending' so the
+        // sweeper's due-ness law (and the next claim) can see it (finding
+        // -008's lease discipline).
+        $this->assertStringContainsString("status = 'pending'", (string) $capturedSql);
     }
 
     public function testFailedDeliveryAtMaxAttemptsMarksPermanentlyFailedWithoutSchedulingATimer(): void
     {
+        $capturedSql = null;
         $db = $this->createMock(Connection::class);
         $db->expects($this->once())
             ->method('query')
-            ->with($this->stringContains("status = 'failed'"))
+            ->with(
+                $this->callback(function (string $sql) use (&$capturedSql): bool {
+                    $capturedSql = $sql;
+                    return str_contains($sql, "status = 'failed'");
+                }),
+            )
             ->willReturn([]);
 
         $httpClient = $this->createMock(WebhookHttpClient::class);
@@ -271,6 +696,10 @@ class WebhookServiceTest extends TestCase
             $this->currentTimerId(),
             'max attempts must be capped — no further retry timer scheduled',
         );
+        // The terminal write must also be claim-scoped (only the lease holder
+        // may land 'failed'), so a stale executor cannot overwrite a fresher
+        // state after its lease expired.
+        $this->assertStringContainsString("WHERE id = ? AND status = 'processing'", (string) $capturedSql);
     }
 
     /**
@@ -305,7 +734,7 @@ class WebhookServiceTest extends TestCase
         $this->assertSame(false, $this->persistentFlagFor($firstTimerId));
         $this->assertSame(false, $this->persistentFlagFor($secondTimerId));
 
-        Timer::del($firstTimerId);
-        Timer::del($secondTimerId);
+        $this->armedTimers[] = $firstTimerId;
+        $this->armedTimers[] = $secondTimerId;
     }
 }

@@ -14,7 +14,7 @@ use ReflectionMethod;
  * Findings phlix-server-platform-032 / -033 asked for an executable pin of
  * what until now was prose: the runner's `glob('*.sql') + sort()` IS the
  * whole chain-membership and ordering law. Pinned here, against today's
- * shipped set (133 `.sql` files, max ordinal 131):
+ * shipped set (135 `.sql` files, max ordinal 133):
  *
  *  - Determinism: discovery equals a second, independent run and equals a
  *    manual `sort()` — application order is a pure function of filenames,
@@ -138,7 +138,7 @@ final class MigrationDiscoveryOrderTest extends TestCase
      * adds a migration is the ordinary duty (same law as the
      * static-analysis floors); rotating it DOWN means files left the chain.
      */
-    private const MAX_ORDINAL_FLOOR = 131;
+    private const MAX_ORDINAL_FLOOR = 133;
 
     /** @return list<string> absolute paths, in discovery order */
     private static function discoverIn(string $dir): array

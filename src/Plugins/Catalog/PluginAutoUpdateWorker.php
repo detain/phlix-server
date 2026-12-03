@@ -100,22 +100,29 @@ final class PluginAutoUpdateWorker
      */
     public function runOnce(): bool
     {
-        if (!$this->catalog->autoUpdateEnabled()) {
-            // The disabled posture costs exactly one settings read — the
-            // catalog refresh below sits behind the toggle.
-            return false;
-        }
-
-        // Worker-owned freshness (S-server-plugins-09): the sweep starts by
-        // forcing the catalog sources to revalidate (ETag/If-None-Match where
-        // held), so the update legs run against current pins while HTTP
-        // request paths never fan out — they read this process's cache.
-        $this->catalog->refresh();
-
-        $this->logger()->info('PluginAutoUpdateWorker::runOnce Starting update cycle');
         $startTime = hrtime(true);
 
         try {
+            // S-server-plugins-10 (finding phlix-server-plugins-020): the gate
+            // read and the catalog refresh sit INSIDE the try. A settings-store
+            // throw at autoUpdateEnabled()/refresh() previously escaped
+            // runOnce() — the exact promise this docblock makes ('Never
+            // throws') was untrue on its earliest lines, and one escaped
+            // Throwable from a timer callback takes the worker down.
+            if (!$this->catalog->autoUpdateEnabled()) {
+                // The disabled posture costs exactly one settings read — the
+                // catalog refresh below sits behind the toggle.
+                return false;
+            }
+
+            // Worker-owned freshness (S-server-plugins-09): the sweep starts by
+            // forcing the catalog sources to revalidate (ETag/If-None-Match where
+            // held), so the update legs run against current pins while HTTP
+            // request paths never fan out — they read this process's cache.
+            $this->catalog->refresh();
+
+            $this->logger()->info('PluginAutoUpdateWorker::runOnce Starting update cycle');
+
             // The sweep is a blocking-seat execution path: updateAll() reaches
             // the installer legs, which refuse to run unmarked (S-plugins-06).
             $result = InstallExecutionSeat::runBlocking(fn(): array => $this->updates->updateAll());
@@ -217,12 +224,20 @@ final class PluginAutoUpdateWorker
         }
 
         // Queue drain — fast cadence, toggle-independent (see constant docblock).
+        // Every timer body below runs failSafe()-wrapped (finding
+        // phlix-server-plugins-020): an escaped Throwable from a Workerman
+        // timer callback kills the worker process, so a tick must contain its
+        // own failures and let the next one retry.
         if ($this->jobs !== null) {
-            Timer::add(self::QUEUE_DRAIN_SECONDS, fn(): int => $this->drainQueue());
+            Timer::add(self::QUEUE_DRAIN_SECONDS, function (): void {
+                $this->failSafe('queue drain tick', fn(): int => $this->drainQueue());
+            });
         }
 
         // Steady-state poll.
-        Timer::add($pollSeconds, fn(): bool => $this->runOnce());
+        Timer::add($pollSeconds, function (): void {
+            $this->failSafe('update poll tick', fn(): bool => $this->runOnce());
+        });
 
         // Catch-up check shortly after boot.
         //
@@ -246,7 +261,42 @@ final class PluginAutoUpdateWorker
         // any install off the boot path — it is not a correctness guard.
         //
         // One-shot: Workerman's Timer::add repeats unless passed [], false.
-        Timer::add(self::BOOT_CATCHUP_DELAY, fn(): bool => $this->runOnce(), [], false);
+        Timer::add(self::BOOT_CATCHUP_DELAY, function (): void {
+            $this->failSafe('boot catch-up tick', fn(): bool => $this->runOnce());
+        }, [], false);
+    }
+
+    /**
+     * Contain a failure inside a timer callback (finding phlix-server-plugins-020).
+     *
+     * The estate doctrine for managed timers: the callback body catches
+     * Throwable, reports through both channels (error_log belt + structured
+     * log), and returns normally so the worker survives and the next tick
+     * retries. Mirrors {@see \Phlix\Webhooks\WebhookService::failSafe()} and
+     * {@see \Phlix\Webhooks\WebhookRetrySweeperWorker::failSafe()}.
+     *
+     * @param string   $context Callback label for the log line.
+     * @param callable $work    The tick body.
+     */
+    private function failSafe(string $context, callable $work): void
+    {
+        try {
+            $work();
+        } catch (Throwable $e) {
+            error_log(sprintf(
+                'PluginAutoUpdateWorker: contained timer failure in %s: %s',
+                $context,
+                $e->getMessage(),
+            ));
+            try {
+                $this->logger()->error('PluginAutoUpdateWorker: contained timer failure', [
+                    'context' => $context,
+                    'error'   => $e->getMessage(),
+                ]);
+            } catch (Throwable) {
+                // The logger itself failed; the error_log belt already fired.
+            }
+        }
     }
 
     /**

@@ -56,6 +56,7 @@ use Phlix\Server\Updates\CoreUpdateCheckWorker;
 use Phlix\Server\Updates\VersionMarkerFetcherInterface;
 use Phlix\Stats\StatsCollector;
 use Phlix\Webhooks\WebhookHttpClient;
+use Phlix\Webhooks\WebhookRetrySweeperWorker;
 use Phlix\Webhooks\WebhookService;
 use Psr\Container\ContainerInterface;
 use Workerman\MySQL\Connection;
@@ -309,6 +310,13 @@ final class AdminServicesProvider implements ServiceProviderInterface
             WebhookService::class => autowire()
                 ->constructorParameter('logger', get(StructuredLogger::class)),
             AdminWebhooksController::class => autowire(),
+
+            // S-server-plugins-10 (finding phlix-server-plugins-007): the retry
+            // recovery sweeper. Spawned by the managed-worker loop in start.php
+            // under config key 'webhook-retry-sweep'; the ctor self-heals a null
+            // logger, but bind the container's instance like the service above.
+            WebhookRetrySweeperWorker::class => autowire()
+                ->constructorParameter('logger', get(StructuredLogger::class)),
 
             // Phase 8: graceful server restart via SIGUSR1.
             AdminRestartController::class => factory(

@@ -120,14 +120,23 @@ final class WebhookEventVocabularyTest extends TestCase
     }
 
     /**
-     * @return list<list<mixed>> the bind params of every delivery INSERT
+     * @return list<list<mixed>> the bind params of every delivery row
+     *
+     * S-server-plugins-10 (-042): emit now writes ONE multi-VALUES INSERT
+     * per event, so the per-statement param list is flattened into one
+     * (event_id, url) pair per value group. Pre-batch this helper collected
+     * one single-row statement per subscription; the row-level law it pins
+     * is unchanged.
      */
     private function deliveryInsertParams(): array
     {
         $params = [];
         foreach ($this->queries as $query) {
             if (str_contains($query['sql'], 'INSERT INTO webhook_deliveries')) {
-                $params[] = $query['params'];
+                $flat = $query['params'];
+                foreach (array_chunk($flat, 2) as $pair) {
+                    $params[] = $pair;
+                }
             }
         }
 

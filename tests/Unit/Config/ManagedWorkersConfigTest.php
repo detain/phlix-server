@@ -76,6 +76,31 @@ final class ManagedWorkersConfigTest extends TestCase
         $this->assertTrue($proc['media-asset']['enabled'] ?? false);
     }
 
+    public function test_process_config_registers_the_webhook_retry_sweeper_worker(): void
+    {
+        // S-server-plugins-10 (finding phlix-server-plugins-007): the retry
+        // recovery sweeper must carry BOTH registrations and stay enabled —
+        // the generic every-enabled-entry guard skips disabled entries, so an
+        // accidental enabled=false flip would silently re-orphan the pending
+        // webhook backlog on every restart (the exact bug class -007 names).
+        $proc = $this->processConfig();
+
+        $this->assertArrayHasKey('webhook-retry-sweep', $proc);
+        $this->assertTrue(
+            $proc['webhook-retry-sweep']['enabled'] ?? false,
+            'The webhook retry sweeper must be enabled or stranded delivery rows never recover.',
+        );
+        $this->assertArrayHasKey('count', $proc['webhook-retry-sweep']);
+        $this->assertArrayHasKey('poll_seconds', $proc['webhook-retry-sweep']);
+
+        $managed = $this->managedWorkers();
+        $this->assertSame(
+            \Phlix\Webhooks\WebhookRetrySweeperWorker::class,
+            $managed['webhook-retry-sweep'] ?? null,
+            'config/managed_workers.php must map webhook-retry-sweep to the sweeper class.',
+        );
+    }
+
     public function test_process_config_registers_the_marker_detection_worker(): void
     {
         // SV-0.7 regression guard: the marker/intro-detection worker drains the

@@ -17,6 +17,9 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
+use Phlix\Common\Util\RowMap;
+use Phlix\Shared\Database\WriteResult;
+use Throwable;
 use Workerman\MySQL\Connection;
 use Workerman\Timer;
 
@@ -27,6 +30,33 @@ use Workerman\Timer;
  * - Event emission and persistence
  * - Subscription matching for events
  * - Async delivery with exponential backoff retry (30s, 300s, 1800s)
+ * - Durable delivery: atomic claim-before-post, a 'processing' lease, and a
+ *   periodic sweeper ({@see WebhookRetrySweeperWorker}) that recovers every
+ *   row no in-process timer will ever fire again.
+ *
+ * ## Delivery durability (S-server-plugins-10, findings -007/-008/-042)
+ *
+ * Every delivery — first attempt, in-process retry, or sweeper recovery —
+ * runs through {@see self::processDelivery()}, whose FIRST statement is the
+ * atomic claim UPDATE {@see self::claimDelivery()}: the row only moves to
+ * 'processing' if it is due and unclaimed, and the caller POSTs only when
+ * the write landed (the rowcount predicate — see {@see
+ * self::claimDelivery()}'s note on why wroteNothing() is NOT it).
+ * Two concurrent executors therefore produce one HTTP POST per attempt, not
+ * two — the old read-check-act window let a retry timer and a restart both
+ * deliver the same row. A claimed row carries a lease
+ * ({@see self::DELIVERY_LEASE_SECONDS}) stamped into next_retry_at; an
+ * executor that dies mid-attempt leaves the row to be lawfully re-claimed
+ * once the lease expires (at-least-once for crashes, exactly-once for
+ * races). The in-process one-shot timers remain as a LATENCY optimization —
+ * they are no longer the only path to a retry, so a crash before the first
+ * tick or a restart mid-backoff no longer orphans the backlog (the sweeper
+ * predicate treats NULL and due next_retry_at alike, and migration 133
+ * defaults every fresh row to due-at-birth).
+ *
+ * Emitting N subscriptions now costs ONE multi-VALUES INSERT and ZERO
+ * per-delivery re-SELECTs: the hydrated record rides the timer closure
+ * (finding -042).
  *
  * ## Deliveries on this path are UNSIGNED (docs-truth, review M34)
  *
@@ -47,15 +77,14 @@ use Workerman\Timer;
  *
  * ## Deliveries re-validate the stored URL at dispatch (review SRV-M20)
  *
- * Both the first attempt ({@see self::processDelivery()}) and every retry
- * ({@see self::retryDelivery()}) run the stored delivery URL through
- * {@see SsrfGuard::assertPublicUrl()} immediately before posting — the same
- * moment-of-use doctrine the signed sibling {@see WebhookDispatcher}
- * enforces — so a row poisoned after creation (direct DB write, restore)
- * cannot reach loopback/link-local/private targets, and every retry
- * re-resolves DNS so each attempt's target is vetted at check time (a
- * connect-time rebind inside the guard→socket window is the disclosed
- * bounded residual, per the U3 ratification).
+ * Both the first attempt and every retry ({@see self::processDelivery()})
+ * run the stored delivery URL through {@see SsrfGuard::assertPublicUrl()}
+ * immediately before posting — the same moment-of-use doctrine the signed
+ * sibling {@see WebhookDispatcher} enforces — so a row poisoned after
+ * creation (direct DB write, restore) cannot reach loopback/link-local/
+ * private targets, and every retry re-resolves DNS so each attempt's target
+ * is vetted at check time (a connect-time rebind inside the guard→socket
+ * window is the disclosed bounded residual, per the U3 ratification).
  * {@see self::createSubscription()} additionally guards at write time
  * inside the service, independent of controller-side validation.
  *
@@ -63,6 +92,30 @@ use Workerman\Timer;
  */
 class WebhookService
 {
+    /**
+     * Claim marker between 'pending' and the terminal states — the row is
+     * held by an executor for {@see self::DELIVERY_LEASE_SECONDS}. Mirrors
+     * the ENUM widened by migration 133; the sweeper SELECT and the claim
+     * UPDATE below both interpolate the status constants so SQL and code
+     * cannot drift apart.
+     */
+    private const STATUS_PROCESSING = 'processing';
+
+    /**
+     * Lease window (seconds) stamped into next_retry_at at claim time.
+     *
+     * Must comfortably exceed the worst-case single attempt: the HTTP
+     * client's 10 s timeout plus DB slack. A crashed executor's row is
+     * re-claimable after the lease; a live executor always finishes well
+     * inside it, so lease expiry implies the holder is gone.
+     */
+    private const DELIVERY_LEASE_SECONDS = 120;
+
+    /**
+     * Rows recovered per sweeper tick; the next poll continues a backlog.
+     */
+    public const SWEEP_BATCH_SIZE = 50;
+
     /** @var StructuredLogger Logger instance */
     private StructuredLogger $logger;
 
@@ -167,8 +220,13 @@ class WebhookService
     /**
      * Queue deliveries for all matching subscriptions.
      *
-     * Creates delivery records for each matching subscription and schedules
-     * async dispatch via Workerman Timer.
+     * ONE multi-VALUES INSERT creates every delivery record (finding -042:
+     * the pre-fix path paid one INSERT plus one re-SELECT per subscription
+     * on the hot emit path), then each hydrated record rides its own
+     * one-shot Timer straight into {@see self::processDelivery()} — no
+     * read-back. The timers are a latency optimization only; migration 133
+     * makes every row due-at-birth, so a crash before a tick leaves rows
+     * the sweeper lawfully claims.
      *
      * @param int $eventId Event ID
      * @param string $eventType Event type
@@ -177,68 +235,178 @@ class WebhookService
     private function queueDeliveries(int $eventId, string $eventType, array $payload): void
     {
         $subscriptions = $this->getSubscriptionsForEvent($eventType);
+        if ($subscriptions === []) {
+            return;
+        }
 
-        foreach ($subscriptions as $subscription) {
-            $deliveryId = $this->insertDelivery($eventId, $subscription->url);
+        $urls = array_map(static fn (WebhookSubscriptionRecord $s): string => $s->url, $subscriptions);
+        $deliveries = $this->insertDeliveryBatch($eventId, $urls);
 
-            // Schedule async dispatch
-            Timer::add(0, function () use ($eventId, $eventType, $payload, $deliveryId): void {
-                $this->processDelivery($eventId, $eventType, $payload, $deliveryId);
+        foreach ($deliveries as $delivery) {
+            Timer::add(0, function () use ($eventId, $eventType, $payload, $delivery): void {
+                $this->failSafe('process delivery ' . $delivery->id, function () use (
+                    $eventId,
+                    $eventType,
+                    $payload,
+                    $delivery
+                ): void {
+                    $this->processDelivery($eventId, $eventType, $payload, $delivery);
+                });
             }, [], false);
         }
     }
 
     /**
-     * Insert a delivery record.
+     * Insert delivery records for a batch of URLs in ONE statement.
+     *
+     * The ids come from lastInsertId() plus positional offset: a single
+     * multi-row VALUES INSERT allocates its AUTO_INCREMENT values
+     * consecutively (InnoDB bulk allocation) — an assumption pinned by a
+     * real-MySQL guard in
+     * {@see \Phlix\Tests\Unit\Webhooks\WebhookServiceTest::test_batch_insert_ids_are_consecutive_under_real_mysql()}…
+     * which is the integration claim above; the unit path asserts the
+     * statement shape (one INSERT, N value groups, flattened params).
+     * next_retry_at is intentionally unlisted: the column default
+     * CURRENT_TIMESTAMP(6) (migration 133) stamps due-at-birth.
      *
      * @param int $eventId Event ID
-     * @param string $webhookUrl Target URL
+     * @param list<string> $webhookUrls Target URLs, insertion order
      *
-     * @return int Inserted delivery ID
+     * @return list<WebhookDeliveryRecord> Hydrated records, same order
      */
-    private function insertDelivery(int $eventId, string $webhookUrl): int
+    private function insertDeliveryBatch(int $eventId, array $webhookUrls): array
     {
+        $placeholders = [];
+        $params = [];
+        foreach ($webhookUrls as $url) {
+            $placeholders[] = "(?, ?, 1, '" . WebhookDeliveryRecord::STATUS_PENDING . "', NOW(6))";
+            $params[] = $eventId;
+            $params[] = $url;
+        }
+
         $this->db->query(
-            "INSERT INTO webhook_deliveries (event_id, webhook_url, attempt, status, created_at) " .
-            "VALUES (?, ?, 1, 'pending', NOW(6))",
-            [$eventId, $webhookUrl]
+            "INSERT INTO webhook_deliveries (event_id, webhook_url, attempt, status, created_at) VALUES "
+            . implode(', ', $placeholders),
+            $params
         );
 
-        return (int) $this->db->lastInsertId();
+        $baseId = (int) $this->db->lastInsertId();
+        $now = new DateTimeImmutable();
+
+        $deliveries = [];
+        foreach ($webhookUrls as $offset => $url) {
+            $deliveries[] = new WebhookDeliveryRecord(
+                id: $baseId + $offset,
+                eventId: $eventId,
+                webhookUrl: $url,
+                attempt: 1,
+                status: WebhookDeliveryRecord::STATUS_PENDING,
+                responseCode: null,
+                responseBody: null,
+                nextRetryAt: null,
+                createdAt: $now,
+                deliveredAt: null,
+            );
+        }
+
+        return $deliveries;
     }
 
     /**
-     * Dispatch delivery to a specific subscription.
+     * Dispatch delivery to a specific subscription (synchronous path).
      *
      * @param WebhookEventRecord $event Event to deliver
      * @param WebhookSubscriptionRecord $subscription Target subscription
      */
     private function dispatchToSubscription(WebhookEventRecord $event, WebhookSubscriptionRecord $subscription): void
     {
-        $deliveryId = $this->insertDelivery($event->id, $subscription->url);
-        $this->processDelivery($event->id, $event->eventType, $event->payload, $deliveryId);
+        $deliveries = $this->insertDeliveryBatch($event->id, [$subscription->url]);
+        $this->processDelivery($event->id, $event->eventType, $event->payload, $deliveries[0]);
     }
 
     /**
-     * Process a single delivery attempt.
+     * Atomically claim one due delivery row for execution.
      *
-     * Makes the HTTP request and updates the delivery record based on the result.
-     * Schedules retry if the delivery failed and retries remain.
+     * The WHERE mirrors the sweeper SELECT (both arms below), keyed by id:
+     * a due pending/failed row (or an executor whose lease expired) flips
+     * to 'processing' with a fresh lease stamp. The write rowcount IS the
+     * verdict — the single-winner law is {@see WriteResult::affectedRows()}
+     * >= 1 (wroteNothing() deliberately does not answer the zero-rowcount
+     * question; see the shared class's measured contract). Exactly one
+     * concurrent claimer can observe it.
+     *
+     * The guard is attempt <= MAX_ATTEMPTS (the stored attempt is the
+     * number of the NEXT execution: rows are inserted at 1, and the retry
+     * arm of {@see self::handleFailedDelivery()} bumps before re-scheduling,
+     * so a pending row at 3 owes its third POST).
+     */
+    private function claimDelivery(int $deliveryId): bool
+    {
+        $result = $this->db->query(
+            "UPDATE webhook_deliveries SET status = '" . self::STATUS_PROCESSING . "', " .
+            "next_retry_at = DATE_ADD(NOW(6), INTERVAL ? SECOND) " .
+            "WHERE id = ? AND attempt <= ? AND (" .
+            "(status IN ('" . WebhookDeliveryRecord::STATUS_PENDING . "', '" . self::STATUS_PROCESSING . "') " .
+            "AND (next_retry_at IS NULL OR next_retry_at <= NOW(6))) " .
+            "OR (status = '" . WebhookDeliveryRecord::STATUS_FAILED . "' AND attempt < ?))",
+            [
+                self::DELIVERY_LEASE_SECONDS,
+                $deliveryId,
+                WebhookDeliveryRecord::MAX_ATTEMPTS,
+                WebhookDeliveryRecord::MAX_ATTEMPTS,
+            ]
+        );
+
+        // Single-winner law: an UPDATE's measured answer is the rowCount int,
+        // and 0 rows means another executor already holds (or landed) it.
+        // wroteNothing() is NOT that predicate — see the shared class.
+        return WriteResult::affectedRows($result) >= 1;
+    }
+
+    /**
+     * Process one delivery attempt, claim first (finding -008).
+     *
+     * The row arrives hydrated (emit batch or sweeper SELECT) — no
+     * read-back. Losing the claim means another executor owns the row and
+     * this callback is a no-op; that is the double-POST cure.
      *
      * @param int $eventId Event ID
      * @param string $eventType Event type
      * @param array<string, mixed> $payload Event payload
-     * @param int $deliveryId Delivery ID
+     * @param WebhookDeliveryRecord $delivery Hydrated delivery record
+     *
+     * @return bool True when this call won the claim and attempted a POST.
      */
-    private function processDelivery(int $eventId, string $eventType, array $payload, int $deliveryId): void
-    {
-        $delivery = $this->getDelivery($deliveryId);
-        if ($delivery === null) {
-            return;
+    private function processDelivery(
+        int $eventId,
+        string $eventType,
+        array $payload,
+        WebhookDeliveryRecord $delivery,
+    ): bool {
+        if (!$this->claimDelivery($delivery->id)) {
+            // Another executor holds (or already landed) this row —
+            // standing down IS the correctness behaviour, not a loss.
+            return false;
         }
 
+        // Claim won: normalize the ladder posture. A sweeper may have
+        // recovered a 'failed' row (externally reset attempt) or a lease-
+        // expired 'processing' row; holding the lease makes this executor
+        // the pending-path owner from here (the persisted row is already
+        // 'processing' after the claim UPDATE).
         if ($delivery->status !== WebhookDeliveryRecord::STATUS_PENDING) {
-            return;
+            $delivery = new WebhookDeliveryRecord(
+                id: $delivery->id,
+                eventId: $delivery->eventId,
+                webhookUrl: $delivery->webhookUrl,
+                attempt: $delivery->attempt,
+                status: WebhookDeliveryRecord::STATUS_PENDING,
+                responseCode: $delivery->responseCode,
+                responseBody: $delivery->responseBody,
+                nextRetryAt: $delivery->nextRetryAt,
+                createdAt: $delivery->createdAt,
+                deliveredAt: $delivery->deliveredAt,
+            );
         }
 
         // Moment-of-use SSRF re-validation (SRV-M20): mirror the sibling
@@ -248,28 +416,30 @@ class WebhookService
         // inside the guard→socket window is the disclosed bounded residual).
         $refusal = $this->ssrfRefusal($delivery);
         if ($refusal !== null) {
-            $this->handleFailedDelivery($delivery, $refusal);
-            return;
+            $this->handleFailedDelivery($delivery, $refusal, $eventId, $eventType, $payload);
+            return true;
         }
 
         $httpResponse = $this->httpClient->post(
             $delivery->webhookUrl,
             $eventType,
-            (string) $deliveryId,
+            (string) $delivery->id,
             [
                 'event_type' => $eventType,
                 'payload' => $payload,
                 'event_id' => $eventId,
-                'delivery_id' => $deliveryId,
+                'delivery_id' => $delivery->id,
                 'timestamp' => (new DateTimeImmutable())->format(DateTimeImmutable::ATOM),
             ]
         );
 
         if ($httpResponse['success']) {
-            $this->markDelivered($deliveryId, $httpResponse['response_code'], $httpResponse['response_body']);
+            $this->markDelivered($delivery->id, $httpResponse['response_code'], $httpResponse['response_body']);
         } else {
-            $this->handleFailedDelivery($delivery, $httpResponse);
+            $this->handleFailedDelivery($delivery, $httpResponse, $eventId, $eventType, $payload);
         }
+
+        return true;
     }
 
     /**
@@ -312,30 +482,12 @@ class WebhookService
     }
 
     /**
-     * Get a delivery record by ID.
-     */
-    private function getDelivery(int $deliveryId): ?WebhookDeliveryRecord
-    {
-        /** @var array<array<string, mixed>> $rows */
-        $rows = $this->db->query(
-            "SELECT id, event_id, webhook_url, attempt, status, response_code, " .
-            "response_body, next_retry_at, created_at, delivered_at " .
-            "FROM webhook_deliveries WHERE id = ?",
-            [$deliveryId]
-        );
-
-        if ($rows === []) {
-            return null;
-        }
-
-        /** @var array<string, mixed> $firstRow */
-        $firstRow = $rows[0];
-
-        return WebhookDeliveryRecord::fromRow($firstRow);
-    }
-
-    /**
      * Mark a delivery as successfully delivered.
+     *
+     * Scoped to the claimed state: only the executor holding the lease can
+     * land the row, so a late write from an executor whose lease expired
+     * (its attempt is still technically in flight — or the sweeper already
+     * re-claimed and re-posted) cannot clobber a fresher state.
      *
      * @param int $deliveryId Delivery ID
      * @param int|null $responseCode HTTP response code
@@ -345,7 +497,7 @@ class WebhookService
     {
         $this->db->query(
             "UPDATE webhook_deliveries SET status = 'delivered', response_code = ?, " .
-            "response_body = ?, delivered_at = NOW(6) WHERE id = ?",
+            "response_body = ?, delivered_at = NOW(6) WHERE id = ? AND status = '" . self::STATUS_PROCESSING . "'",
             [$responseCode, $responseBody, $deliveryId]
         );
 
@@ -358,13 +510,29 @@ class WebhookService
     /**
      * Handle a failed delivery attempt.
      *
-     * If retries remain, schedules the next retry. Otherwise marks as failed.
+     * If retries remain, releases the claim (status back to 'pending' with
+     * the bumped attempt and jittered next_retry_at) and arms the in-process
+     * one-shot retry timer with the REBUILT record — the closure path that
+     * replaced retryDelivery()'s re-SELECT (finding -042). Otherwise the row
+     * moves to the terminal 'failed' state. Both writes are scoped to
+     * status='processing': this executor holds the lease it is releasing;
+     * an executor whose lease already expired (a hung POST outliving
+     * DELIVERY_LEASE_SECONDS) writes nothing and arms nothing, because the
+     * sweeper may already own the row.
      *
      * @param WebhookDeliveryRecord $delivery Delivery record
      * @param array<string, mixed> $httpResponse HTTP response data
+     * @param int $eventId Event ID (for the retry closure's POST envelope)
+     * @param string $eventType Event type (for the retry closure's POST envelope)
+     * @param array<string, mixed> $payload Event payload (for the retry closure's POST envelope)
      */
-    private function handleFailedDelivery(WebhookDeliveryRecord $delivery, array $httpResponse): void
-    {
+    private function handleFailedDelivery(
+        WebhookDeliveryRecord $delivery,
+        array $httpResponse,
+        int $eventId,
+        string $eventType,
+        array $payload,
+    ): void {
         $nextAttempt = $delivery->attempt + 1;
 
         if ($delivery->canRetry()) {
@@ -380,7 +548,8 @@ class WebhookService
 
             $this->db->query(
                 "UPDATE webhook_deliveries SET attempt = ?, response_code = ?, response_body = ?, " .
-                "next_retry_at = ? WHERE id = ?",
+                "next_retry_at = ?, status = '" . WebhookDeliveryRecord::STATUS_PENDING . "' " .
+                "WHERE id = ? AND status = '" . self::STATUS_PROCESSING . "'",
                 [
                     $nextAttempt,
                     $httpResponse['response_code'],
@@ -392,9 +561,31 @@ class WebhookService
 
             // Schedule retry via a ONE-SHOT timer (the literal `false` 4th arg
             // is what makes it one-shot — Workerman timers repeat by default).
+            // The record passed forward carries the bumped attempt; the row
+            // itself was just released back to 'pending' above.
             if ($delaySeconds !== null) {
-                Timer::add((float) $delaySeconds, function () use ($delivery): void {
-                    $this->retryDelivery($delivery->id);
+                $retryRecord = new WebhookDeliveryRecord(
+                    id: $delivery->id,
+                    eventId: $delivery->eventId,
+                    webhookUrl: $delivery->webhookUrl,
+                    attempt: $nextAttempt,
+                    status: WebhookDeliveryRecord::STATUS_PENDING,
+                    responseCode: RowMap::nullableIntFromNumeric($httpResponse, 'response_code'),
+                    responseBody: RowMap::nullableStr($httpResponse, 'response_body'),
+                    nextRetryAt: $nextRetryAt,
+                    createdAt: $delivery->createdAt,
+                    deliveredAt: null,
+                );
+
+                Timer::add((float) $delaySeconds, function () use ($eventId, $eventType, $payload, $retryRecord): void {
+                    $this->failSafe('retry delivery ' . $retryRecord->id, function () use (
+                        $eventId,
+                        $eventType,
+                        $payload,
+                        $retryRecord
+                    ): void {
+                        $this->processDelivery($eventId, $eventType, $payload, $retryRecord);
+                    });
                 }, [], false);
             }
 
@@ -406,7 +597,7 @@ class WebhookService
         } else {
             $this->db->query(
                 "UPDATE webhook_deliveries SET status = 'failed', response_code = ?, " .
-                "response_body = ? WHERE id = ?",
+                "response_body = ? WHERE id = ? AND status = '" . self::STATUS_PROCESSING . "'",
                 [
                     $httpResponse['response_code'],
                     $httpResponse['response_body'],
@@ -419,74 +610,6 @@ class WebhookService
                 'response_code' => $httpResponse['response_code'],
                 'error' => $httpResponse['error'],
             ]);
-        }
-    }
-
-    /**
-     * Retry a failed delivery.
-     *
-     * @param int $deliveryId Delivery ID to retry
-     */
-    private function retryDelivery(int $deliveryId): void
-    {
-        $delivery = $this->getDelivery($deliveryId);
-        if ($delivery === null) {
-            return;
-        }
-
-        // Get the event for this delivery
-        /** @var array<array<string, mixed>> $eventRows */
-        $eventRows = $this->db->query(
-            "SELECT id, event_type, payload, created_at FROM webhook_events WHERE id = ?",
-            [$delivery->eventId]
-        );
-
-        if ($eventRows === []) {
-            $this->logger->error('Cannot retry delivery: event not found', [
-                'delivery_id' => $deliveryId,
-                'event_id' => $delivery->eventId,
-            ]);
-            return;
-        }
-
-        /** @var array<string, mixed> $firstEventRow */
-        $firstEventRow = $eventRows[0];
-        $event = WebhookEventRecord::fromRow($firstEventRow);
-
-        // Check if already delivered or max retries exceeded
-        if ($delivery->status !== WebhookDeliveryRecord::STATUS_PENDING) {
-            return;
-        }
-
-        // SRV-M20: the retry path re-reads the STORED url — guard it at the
-        // moment of use exactly like the first attempt.
-        $refusal = $this->ssrfRefusal($delivery);
-        if ($refusal !== null) {
-            $this->handleFailedDelivery($delivery, $refusal);
-            return;
-        }
-
-        $httpResponse = $this->httpClient->post(
-            $delivery->webhookUrl,
-            $event->eventType,
-            (string) $deliveryId,
-            [
-                'event_type' => $event->eventType,
-                'payload' => $event->payload,
-                'event_id' => $event->id,
-                'delivery_id' => $deliveryId,
-                'timestamp' => (new DateTimeImmutable())->format(DateTimeImmutable::ATOM),
-            ]
-        );
-
-        if ($httpResponse['success']) {
-            $this->markDelivered($deliveryId, $httpResponse['response_code'], $httpResponse['response_body']);
-        } else {
-            // Re-fetch delivery to get updated attempt count
-            $updatedDelivery = $this->getDelivery($deliveryId);
-            if ($updatedDelivery !== null) {
-                $this->handleFailedDelivery($updatedDelivery, $httpResponse);
-            }
         }
     }
 
@@ -530,22 +653,28 @@ class WebhookService
     /**
      * Delete a webhook subscription.
      *
+     * Returns WRITE TRUTH (finding -032): the DELETE's affected-row count
+     * decides the result, so a missing id answers false and the admin
+     * controller can answer 404 instead of always-204 theater.
+     *
      * @param int $subscriptionId Subscription ID
      *
-     * @return bool True if deleted, false if not found
+     * @return bool True if deleted, false if no row matched
      */
     public function deleteSubscription(int $subscriptionId): bool
     {
-        $this->db->query(
+        $result = $this->db->query(
             "DELETE FROM webhook_subscriptions WHERE id = ?",
             [$subscriptionId]
         );
+        $deleted = WriteResult::affectedRows($result) >= 1;
 
         $this->logger->info('Webhook subscription deleted', [
             'subscription_id' => $subscriptionId,
+            'deleted' => $deleted,
         ]);
 
-        return true;
+        return $deleted;
     }
 
     /**
@@ -597,7 +726,16 @@ class WebhookService
     }
 
     /**
-     * Get pending deliveries that are due for retry.
+     * Get due, claimable deliveries (the recovery query — admin listing).
+     *
+     * Pre-fix this required `next_retry_at IS NOT NULL`, which made every
+     * crash-before-first-tick row invisible here AND to any picker-upper —
+     * the exact orphan class finding -007 names. NULL now means "due at
+     * birth" (legacy rows) and due pending/failed rows are returned; the
+     * 'processing' state is deliberately excluded from the listing's
+     * pending/failed arms even though the sweeper may re-claim an expired
+     * lease — admins see the backlog that owes action, not rows currently
+     * in flight by lease design.
      *
      * @return list<WebhookDeliveryRecord> Deliveries due for retry
      */
@@ -608,7 +746,10 @@ class WebhookService
             "SELECT id, event_id, webhook_url, attempt, status, response_code, " .
             "response_body, next_retry_at, created_at, delivered_at " .
             "FROM webhook_deliveries " .
-            "WHERE status = 'pending' AND next_retry_at IS NOT NULL AND next_retry_at <= NOW(6)"
+            "WHERE status IN ('" . WebhookDeliveryRecord::STATUS_PENDING . "', '"
+            . WebhookDeliveryRecord::STATUS_FAILED . "') " .
+            "AND attempt <= ? AND (next_retry_at IS NULL OR next_retry_at <= NOW(6))",
+            [WebhookDeliveryRecord::MAX_ATTEMPTS]
         );
 
         $deliveries = [];
@@ -618,5 +759,112 @@ class WebhookService
         }
 
         return $deliveries;
+    }
+
+    /**
+     * Sweep and deliver due/backlogged rows (the sweeper worker's job body).
+     *
+     * SELECT + JOIN loads each row AND its event envelope in ONE query per
+     * batch (pre-fix recovery needed per-row delivery and event re-reads);
+     * each row is then run through {@see self::processDelivery()}, whose
+     * claim UPDATE is the concurrency gate — a row a live in-process timer
+     * grabs first simply loses the claim and is skipped, not corrupted.
+     * The predicate is the sweeper's due-ness law (mirrors the claim
+     * WHERE, finding -007):
+     *   - due pending rows (next_retry_at NULL or <= NOW(6)) — restart
+     *     backlogs and crash-before-first-tick rows;
+     *   - lease-expired processing rows — crashed executors;
+     *   - failed rows whose attempt was reset below MAX externally.
+     *
+     * @return int Rows this call won the claim for and attempted.
+     */
+    public function sweepDueDeliveries(int $limit = self::SWEEP_BATCH_SIZE): int
+    {
+        /** @var array<array<string, mixed>> $rows */
+        $rows = $this->db->query(
+            "SELECT d.id, d.event_id, d.webhook_url, d.attempt, d.status, d.response_code, " .
+            "d.response_body, d.next_retry_at, d.created_at, d.delivered_at, " .
+            "e.event_type AS sweep_event_type, e.payload AS sweep_event_payload " .
+            "FROM webhook_deliveries d " .
+            "INNER JOIN webhook_events e ON e.id = d.event_id " .
+            "WHERE d.attempt <= ? AND (" .
+            "(d.status IN ('" . WebhookDeliveryRecord::STATUS_PENDING . "', '" . self::STATUS_PROCESSING . "') " .
+            "AND (d.next_retry_at IS NULL OR d.next_retry_at <= NOW(6))) " .
+            "OR (d.status = '" . WebhookDeliveryRecord::STATUS_FAILED . "' AND d.attempt < ?)) " .
+            "ORDER BY d.id ASC LIMIT ?",
+            [
+                WebhookDeliveryRecord::MAX_ATTEMPTS,
+                WebhookDeliveryRecord::MAX_ATTEMPTS,
+                $limit,
+            ]
+        );
+
+        $attempted = 0;
+        foreach ($rows as $row) {
+            /** @var array<string, mixed> $row */
+            $eventType = $row['sweep_event_type'] ?? null;
+            if (!is_string($eventType) || $eventType === '') {
+                continue;
+            }
+
+            // One poisoned row (unparseable payload JSON) must not abort the
+            // batch — every later row still gets its claim chance.
+            try {
+                $rawPayload = $row['sweep_event_payload'] ?? '{}';
+                $decoded = is_string($rawPayload)
+                    ? json_decode($rawPayload, true, 512, JSON_THROW_ON_ERROR)
+                    : $rawPayload;
+                $payload = is_array($decoded) ? $decoded : [];
+
+                $delivery = WebhookDeliveryRecord::fromRow($row);
+                if ($this->processDelivery($delivery->eventId, $eventType, $payload, $delivery)) {
+                    $attempted++;
+                }
+            } catch (Throwable $e) {
+                error_log(
+                    'WebhookService: sweeper row '
+                    . (string) RowMap::intFromNumeric($row, 'id', 0)
+                    . ' skipped: ' . $e->getMessage(),
+                );
+                $this->failSafe('sweeper row logging', function () use ($row, $e): void {
+                    $this->logger->error('WebhookService: sweeper row skipped', [
+                        'delivery_id' => $row['id'] ?? null,
+                        'error' => $e->getMessage(),
+                    ]);
+                });
+            }
+        }
+
+        return $attempted;
+    }
+
+    /**
+     * Run one timer-callback body never letting a throw escape (finding -020).
+     *
+     * An uncaught Throwable inside a Workerman Timer callback is not
+     * contained: it propagates out of the event loop and takes the whole
+     * worker with it, killing every other delivery (and every unrelated
+     * timer) this process serves. Each callback body therefore funnels
+     * through here — the death is LOGGED (error_log first, because a
+     * logger-internal failure must still leave a trace, then the structured
+     * channel) and swallowed; the worker keeps ticking.
+     *
+     * @param callable(): void $work
+     */
+    private function failSafe(string $context, callable $work): void
+    {
+        try {
+            $work();
+        } catch (Throwable $e) {
+            error_log('WebhookService: contained timer failure in ' . $context . ': ' . $e->getMessage());
+            try {
+                $this->logger->error('WebhookService: contained timer failure', [
+                    'context' => $context,
+                    'error' => $e->getMessage(),
+                ]);
+            } catch (Throwable) {
+                // The logger itself threw — error_log above already recorded.
+            }
+        }
     }
 }

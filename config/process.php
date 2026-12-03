@@ -117,4 +117,19 @@ return [
         'count'        => 1,
         'poll_seconds' => 30,   // matches config/metadata_write_jobs.php worker_interval
     ],
+
+    // S-server-plugins-10: webhook delivery recovery sweeper. Polls the
+    // webhook_deliveries table for DUE rows no in-process timer will ever
+    // fire again — restart backlogs mid-backoff, crash-before-first-tick
+    // rows (next_retry_at default now makes them due-at-birth, migration
+    // 133), and 'processing' leases whose executor died. The prompt retry
+    // timers stay armed (latency), but durability no longer depends on the
+    // process that queued the row staying alive. 30 s recovery latency on a
+    // path whose own backoff ladder starts at 30 s; a busy poll would only
+    // compete with the HTTP pool for one indexed range read.
+    'webhook-retry-sweep' => [
+        'enabled'      => true,
+        'count'        => 1,
+        'poll_seconds' => 30,
+    ],
 ];

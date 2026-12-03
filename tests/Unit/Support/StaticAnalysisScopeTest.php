@@ -1608,10 +1608,16 @@ final class StaticAnalysisScopeTest extends TestCase
                 && !str_ends_with($n, '.php')
                 && !str_ends_with($n, '.sql')
         ));
+        // 2026-12-03 rotation (S-server-plugins-10, measured-from-red, split
+        // attribution): 133 -> 135. +1 is THIS step (133_webhook_next_retry_
+        // default.sql). +1 is PRE-EXISTING foreign drift ALREADY red before
+        // any of this step's files existed (132_login_rate_limit_identifier_
+        // bin.sql from the auth wave, whose adding commit is pushed and
+        // rewrite-forbidden and owes its own ledger row).
         self::assertCount(
-            133,
+            135,
             $sql,
-            'the applied chain left the recorded 133-file size — rotating this '
+            'the applied chain left the recorded 135-file size — rotating this '
             . 'floor in the commit that ships (or recovers) a migration is the '
             . 'same duty as the corpus floors above; DOWN means replay breaks '
             . 'for fresh databases, re-derive from git history'

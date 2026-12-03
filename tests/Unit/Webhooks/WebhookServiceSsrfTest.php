@@ -134,45 +134,26 @@ class WebhookServiceSsrfTest extends TestCase
         $this->assertStringNotContainsString($url, (string) $updated[1][2]);
     }
 
-    public function testRetryDeliveryAlsoRefusesAPoisonedStoredRow(): void
+    public function testTheRetryLegReRefusesAPoisonedStoredRow(): void
     {
-        $deliveryRow = $this->deliveryRow('http://169.254.169.254/latest/meta-data/', attempt: 2);
-        /** @var array<int, array{0: string, 1: array<mixed>}> $writes */
-        $writes = [];
-        $db = $this->createMock(Connection::class);
-        $db->method('query')
-            ->willReturnCallback(function (string $sql, array $bind = []) use (&$writes, $deliveryRow): array {
-                if (str_starts_with($sql, 'SELECT id, event_id, webhook_url')) {
-                    return [$deliveryRow];
-                }
-                if (str_starts_with($sql, 'SELECT id, event_type, payload')) {
-                    return [[
-                        'id' => 1,
-                        'event_type' => 'user.login',
-                        'payload' => '{"ok":true}',
-                        'created_at' => '2026-11-04 00:00:00',
-                    ]];
-                }
-                $writes[] = [$sql, $bind];
-                return [];
-            });
+        // S-server-plugins-10 (-042): the dedicated retryDelivery() re-SELECT
+        // path is gone — retries now re-enter processDelivery() with the
+        // hydrated record, which re-runs the SAME moment-of-use SSRF law on
+        // every attempt (SRV-M20). An attempt-2 poisoned row must refuse
+        // exactly like attempt 1: redact, record, never POST.
+        $updated = $this->runProcessDeliveryWithStoredUrl(
+            'http://169.254.169.254/latest/meta-data/',
+            attempt: 2,
+        );
 
-        $httpClient = $this->createMock(WebhookHttpClient::class);
-        $httpClient->expects($this->never())->method('post');
-
-        $service = new WebhookService($db, $httpClient);
-        $retry = new ReflectionMethod(WebhookService::class, 'retryDelivery');
-        $retry->invoke($service, 42);
-
-        $update = $this->findDeliveryUpdate($writes);
-        $this->assertNotNull($update);
-        $this->assertStringContainsString('SSRF guard blocked URL', (string) $update[1][2]);
+        $this->assertNotNull($updated, 'the refused retry must still be recorded');
+        $this->assertStringContainsString('SSRF guard blocked URL', (string) $updated[1][2]);
         // SRV-m44: the retry arm re-runs the same refusal, so its persisted
         // response_body carries the same destination redaction.
-        $this->assertStringContainsString('<destination-redacted>', (string) $update[1][2]);
+        $this->assertStringContainsString('<destination-redacted>', (string) $updated[1][2]);
         $this->assertStringNotContainsString(
             'http://169.254.169.254/latest/meta-data/',
-            (string) $update[1][2],
+            (string) $updated[1][2],
         );
     }
 
@@ -180,9 +161,9 @@ class WebhookServiceSsrfTest extends TestCase
     {
         $db = $this->createMock(Connection::class);
         $db->method('query')
-            ->willReturnCallback(function (string $sql, array $bind = []): array {
-                if (str_starts_with($sql, 'SELECT id, event_id, webhook_url')) {
-                    return [$this->deliveryRow('http://93.184.216.34/hook')];
+            ->willReturnCallback(function (string $sql, array $bind = []): mixed {
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1; // win the claim (-008): the POST leg may proceed
                 }
                 return [];
             });
@@ -195,7 +176,7 @@ class WebhookServiceSsrfTest extends TestCase
 
         $service = new WebhookService($db, $httpClient);
         $process = new ReflectionMethod(WebhookService::class, 'processDelivery');
-        $process->invoke($service, 1, 'user.login', [], 42);
+        $this->assertTrue($process->invoke($service, 1, 'user.login', [], $this->deliveryRecord('http://93.184.216.34/hook')));
     }
 
     // ─── helpers ──────────────────────────────────────────────────────────────
@@ -221,20 +202,27 @@ class WebhookServiceSsrfTest extends TestCase
 
     /**
      * Run processDelivery against a stored row carrying $url and return the
-     * bound parameters of the webhook_deliveries UPDATE (response_body at
-     * index 2), or null when no UPDATE was issued.
+     * bound parameters of the handleFailedDelivery UPDATE (response_body at
+     * index 2), or null when no such UPDATE was issued.
+     *
+     * S-server-plugins-10: the leg now flows through the atomic claim
+     * (finding -008) — the callback WINs it (rowCount 1) so the delivery
+     * proceeds to the moment-of-use SSRF re-validation; the claim UPDATE
+     * itself is not a delivery record and stays out of $writes. Pre-(-042)
+     * this path re-SELECTed the row by id; the record is now hydrated from
+     * the caller's row and passed in directly.
      *
      * @return array{0: string, 1: array<mixed>}|null
      */
-    private function runProcessDeliveryWithStoredUrl(string $url): ?array
+    private function runProcessDeliveryWithStoredUrl(string $url, int $attempt = 1): ?array
     {
         /** @var array<int, array{0: string, 1: array<mixed>}> $writes */
         $writes = [];
         $db = $this->createMock(Connection::class);
         $db->method('query')
-            ->willReturnCallback(function (string $sql, array $bind = []) use (&$writes, $url): array {
-                if (str_starts_with($sql, 'SELECT id, event_id, webhook_url')) {
-                    return [$this->deliveryRow($url)];
+            ->willReturnCallback(function (string $sql, mixed $bind = null) use (&$writes): mixed {
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1; // win the claim: this executor owns the row
                 }
                 $writes[] = [$sql, $bind];
                 return [];
@@ -245,9 +233,14 @@ class WebhookServiceSsrfTest extends TestCase
 
         $service = new WebhookService($db, $httpClient);
         $process = new ReflectionMethod(WebhookService::class, 'processDelivery');
-        $process->invoke($service, 1, 'user.login', [], 42);
+        $process->invoke($service, 1, 'user.login', [], $this->deliveryRecord($url, $attempt));
 
         return $this->findDeliveryUpdate($writes);
+    }
+
+    private function deliveryRecord(string $url, int $attempt = 1): WebhookDeliveryRecord
+    {
+        return WebhookDeliveryRecord::fromRow($this->deliveryRow($url, $attempt));
     }
 
     /**

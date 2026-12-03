@@ -1641,7 +1641,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // read of 2275; neither is in this commit) — that lane owns its rotation
     // when it lands. This pin is proven against the clean COMMIT TREE via a
     // fresh clone of origin/master plus this commit, not the shared tree.
-    private const EXPECTED_PHP_FILES = 2273;
+    // S-server-plugins-10 (2026-12-03) +3 2273->2276: measured-from-red —
+    // src/Webhooks/WebhookRetrySweeperWorker.php and
+    // tests/Unit/Webhooks/WebhookRetrySweeperWorkerTest.php (the two files the
+    // devices-06 row above pre-announced as this lane's) plus
+    // tests/Unit/Server/Http/Controllers/Admin/AdminWebhooksDeleteSubscriptionTest.php
+    // added later in the same lane for the -032 wire-truth acceptance leg. No
+    // foreign drift in this delta; the probe matches the pin byte-for-byte.
+    private const EXPECTED_PHP_FILES = 2276;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

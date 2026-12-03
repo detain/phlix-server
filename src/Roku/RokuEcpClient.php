@@ -189,9 +189,12 @@ class RokuEcpClient
      * Failure: logged at error level and notified as (false, reason) — the
      * error is contained here, never rethrown, because this runs inside a
      * Workerman timer callback where an escaping Throwable becomes an
-     * unhandled worker error (devices-009). Success: notified as (true, null).
-     * Protected so tests can drive the timer body directly (same convention
-     * as {@see self::scheduleDeferredPlay()}).
+     * unhandled worker error (devices-009). Success: notified as (true,
+     * null). Both notification legs go through
+     * {@see self::notifyPlayResult()}, so a throwing listener is contained
+     * too — the never-rethrows invariant covers the whole callback body,
+     * not only the POST leg. Protected so tests can drive the timer body
+     * directly (same convention as {@see self::scheduleDeferredPlay()}).
      *
      * @param string $formData urlencoded play POST body
      * @param callable(bool, string|null): void|null $onPlayResult
@@ -207,20 +210,44 @@ class RokuEcpClient
                 'error' => $error->getMessage(),
             ]);
 
-            if ($onPlayResult === null) {
-                return;
-            }
-
-            $onPlayResult(false, $error->getMessage());
+            $this->notifyPlayResult($onPlayResult, false, $error->getMessage());
 
             return;
         }
 
+        $this->notifyPlayResult($onPlayResult, true, null);
+    }
+
+    /**
+     * Deliver a play verdict to the listener behind a containment barrier.
+     *
+     * $onPlayResult is caller-supplied code running inside a Workerman timer
+     * callback: an exception from it would surface as an unhandled worker
+     * error — the very devices-009 class the POST containment ends,
+     * reintroduced through the listener seam itself. The invocation is
+     * wrapped in try/catch(\Throwable); a throwing listener is logged at
+     * error level and NEVER re-notified, so the exactly-once law on the play
+     * verdict holds whether the listener succeeds or fails.
+     *
+     * @param callable(bool, string|null): void|null $onPlayResult
+     * @param bool $ok true when the deferred POST succeeded, false when it failed
+     * @param string|null $reason failure reason, null on success
+     *
+     * @return void
+     */
+    private function notifyPlayResult(?callable $onPlayResult, bool $ok, ?string $reason): void
+    {
         if ($onPlayResult === null) {
             return;
         }
 
-        $onPlayResult(true, null);
+        try {
+            $onPlayResult($ok, $reason);
+        } catch (\Throwable $error) {
+            $this->log('error', 'ECP deferred play result listener failed: {error}', [
+                'error' => $error->getMessage(),
+            ]);
+        }
     }
 
     /**

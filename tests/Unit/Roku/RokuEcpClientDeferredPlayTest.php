@@ -162,6 +162,77 @@ final class RokuEcpClientDeferredPlayTest extends TestCase
         $this->assertCount(1, $logged, 'the failure is logged even with no listener attached');
     }
 
+    /**
+     * r2 containment pin (review round 1, Major): $onPlayResult is
+     * caller-supplied code running inside the Workerman timer callback, so a
+     * throwing listener would reintroduce the devices-009 unhandled-worker-
+     * error class through this step's own seam. The notification must be
+     * contained on BOTH verdict arms, logged at error level, and the listener
+     * never re-notified — the exactly-once law holds even when the listener
+     * itself fails.
+     */
+    public function testThrowingPlayResultListenerIsContainedAndLoggedOnBothArms(): void
+    {
+        $logged = [];
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('error')->willReturnCallback(
+            static function (string|\Stringable $message, array $context = []) use (&$logged): void {
+                $logged[] = [(string) $message, $context];
+            }
+        );
+
+        $seen = [];
+        $notify = static function (bool $ok, ?string $reason) use (&$seen): void {
+            $seen[] = [$ok, $reason];
+            throw new RuntimeException('listener blew up');
+        };
+
+        // Both captures are bound by reference: reassigning $logged/$seen
+        // between the arms resets them.
+
+        // --- success arm: the POST lands, the listener blows up -----------
+        $client = new RokuEcpClientDeferredPlayDouble($logger);
+        $client->playMedia(self::MEDIA_URL, 'video/mp4', 'Title', '', $notify);
+        $client->blockingResponse = '<html><body>played</body></html>';
+
+        $escaped = null;
+        try {
+            $client->runDeferredPlay();
+        } catch (\Throwable $error) {
+            $escaped = $error;
+        }
+
+        // Mutation teeth: strip the try/catch around the notification in
+        // notifyPlayResult() and this RuntimeException escapes the timer body.
+        $this->assertNull($escaped, 'a throwing listener must never escape the timer callback');
+        $this->assertSame([[true, null]], $seen, 'verdict reaches the listener exactly once');
+        $this->assertCount(1, $logged, 'the throwing listener is logged once on the success arm');
+        $this->assertStringContainsString('deferred play result listener failed', $logged[0][0]);
+        $this->assertStringContainsString('listener blew up', (string) $logged[0][1]['error']);
+
+        // --- failure arm: POST fails, listener blows up on (false, reason) --
+        $logged = [];
+        $seen = [];
+        $client = new RokuEcpClientDeferredPlayDouble($logger);
+        $client->playMedia(self::MEDIA_URL, 'video/mp4', 'Title', '', $notify);
+        $client->blockingResponse = null;
+
+        $escaped = null;
+        try {
+            $client->runDeferredPlay();
+        } catch (\Throwable $error) {
+            $escaped = $error;
+        }
+
+        $this->assertNull($escaped, 'a throwing listener must not escape on the failure arm either');
+        $this->assertCount(1, $seen, 'the (false, reason) verdict reaches the listener exactly once');
+        $this->assertFalse($seen[0][0]);
+        $this->assertStringContainsString('Failed to connect', (string) $seen[0][1]);
+        $this->assertCount(2, $logged, 'the failure arm logs the POST error and the listener error, in order');
+        $this->assertStringContainsString('deferred media play POST failed', $logged[0][0]);
+        $this->assertStringContainsString('deferred play result listener failed', $logged[1][0]);
+    }
+
     public function testFallbackPathPostsSynchronouslyWithHonestResult(): void
     {
         $client = new RokuEcpClientDeferredPlayDouble();

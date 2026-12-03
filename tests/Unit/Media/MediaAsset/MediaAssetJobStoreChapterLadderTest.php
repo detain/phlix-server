@@ -130,6 +130,7 @@ final class MediaAssetJobStoreChapterLadderTest extends TestCase
 
         $this->store->clear();
 
-        $this->assertSame([], array_filter(array_merge((array) glob($this->dir . '/*'), (array) glob($this->dir . '/.*')), 'is_file'));
+        $files = array_merge((array) glob($this->dir . '/*'), (array) glob($this->dir . '/.*'));
+        $this->assertSame([], array_filter($files, 'is_file'));
     }
 }

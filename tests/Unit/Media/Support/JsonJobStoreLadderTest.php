@@ -35,10 +35,8 @@ final class JsonJobStoreLadderTest extends TestCase
     {
         foreach ($this->tmpQueues as $dir) {
             if (is_dir($dir)) {
-                foreach (array_merge(
-                    (array) glob($dir . '/*'),
-                    (array) glob($dir . '/.*')
-                ) as $file) {
+                $files = array_merge((array) glob($dir . '/*'), (array) glob($dir . '/.*'));
+                foreach ($files as $file) {
                     if (is_string($file) && is_file($file)) {
                         @unlink($file);
                     }

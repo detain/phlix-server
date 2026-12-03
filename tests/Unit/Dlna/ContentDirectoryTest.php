@@ -431,4 +431,129 @@ class ContentDirectoryTest extends TestCase
 
         $this->assertSame(50, $calls);
     }
+
+    /**
+     * devices-024: `<res>` must carry `size=` and `duration=` whenever the
+     * row actually has them. The stream route advertises byte-range seeking
+     * (DLNA.ORG_OP=01) and renderers compute seek offsets from the resource
+     * size; `duration` drives the seek bar itself. Values come from scanned
+     * metadata (media_items has no size column), and DIDL-Lite says
+     * `size` is bytes while `duration` is MILLISECONDS.
+     */
+    public function testResCarriesSizeAndDurationWhenTheRowHasThem(): void
+    {
+        $bridge = $this->createMock(\Phlix\Dlna\LibraryBridge::class);
+        $bridge->method('getStreamUrl')->willReturnCallback(
+            fn (array $item): string => 'http://192.168.1.10:8096/dlna/stream/' . $item['id']
+        );
+        $this->contentDirectory->setLibraryBridge($bridge);
+
+        $didl = $this->contentDirectory->generateDidl([[
+            'id' => 'item-1',
+            'parent_id' => 'library-video',
+            'name' => 'Film',
+            'type' => 'movie',
+            'class' => 'object.item.videoItem.movie',
+            'path' => '/library/Film.mp4',
+            'mime_type' => 'video/mp4',
+            'duration' => 754,
+            'metadata' => ['file_size' => 1048576],
+        ]], true);
+
+        $this->assertStringContainsString('size="1048576"', $didl);
+        $this->assertStringContainsString('duration="754000"', $didl);
+        // `upnp:duration` is the UPnP AV SPEC form — integer SECONDS, not the
+        // HH:MM:SS the emitter used to write (devices-024; AvTransport was
+        // meanwhile taught to read this form back, the two ends now agree).
+        $this->assertStringContainsString('<upnp:duration>754</upnp:duration>', $didl);
+    }
+
+    /**
+     * A clock-string duration living only in `metadata` (raw-row shape) is
+     * still understood, emitted as spec seconds, and a row with NO size
+     * information gets no `size=` — inventing a length is as wrong as
+     * omitting a real one.
+     */
+    public function testClockStringDurationInMetadataEmitsSpecSecondsAndNoInventedSize(): void
+    {
+        $bridge = $this->createMock(\Phlix\Dlna\LibraryBridge::class);
+        $bridge->method('getStreamUrl')->willReturnCallback(
+            fn (array $item): string => 'http://192.168.1.10:8096/dlna/stream/' . $item['id']
+        );
+        $this->contentDirectory->setLibraryBridge($bridge);
+
+        $didl = $this->contentDirectory->generateDidl([[
+            'id' => 'item-2',
+            'parent_id' => 'library-video',
+            'name' => 'Special',
+            'type' => 'movie',
+            'class' => 'object.item.videoItem.movie',
+            'path' => '/library/Special.mkv',
+            'mime_type' => 'video/x-matroska',
+            'metadata' => ['duration' => '01:00:00'],
+        ]], true);
+
+        $this->assertStringContainsString('<upnp:duration>3600</upnp:duration>', $didl);
+        $this->assertStringContainsString('duration="3600000"', $didl);
+        $this->assertStringNotContainsString('size="', $didl);
+    }
+
+    /**
+     * devices-031: the resolved-object cache used to grow with every Browse —
+     * one hydrated row per object ever seen, for the life of the worker, with
+     * no removal anywhere. It is now a bounded LRU, and the eviction is
+     * OBSERVABLE: an invisible bound is only assumed bounded growth. The
+     * touch-on-read is pinned too: evicting the entry a renderer is climbing
+     * mid-page would refetch it on the next request.
+     */
+    public function testResolvedObjectCacheIsBoundedAndEvictionIsObservable(): void
+    {
+        $resolve = new ReflectionMethod(ContentDirectory::class, 'resolveObjectId');
+
+        $calls = 0;
+        $this->itemRepositoryMock
+            ->method('findById')
+            ->willReturnCallback(function (string $id) use (&$calls): array {
+                $calls++;
+                return ['id' => $id, 'type' => 'movie', 'name' => 'Item ' . $id];
+            });
+
+        for ($i = 0; $i < ContentDirectory::OBJECT_CACHE_MAX + 1; $i++) {
+            $resolve->invoke($this->contentDirectory, 'fill-' . $i);
+        }
+
+        $this->assertSame(ContentDirectory::OBJECT_CACHE_MAX + 1, $calls);
+        $this->assertSame(ContentDirectory::OBJECT_CACHE_MAX, $this->contentDirectory->objectCacheSize());
+        $this->assertSame(1, $this->contentDirectory->objectCacheEvictions());
+
+        // LRU victim order: reading an entry promotes it, so the NEXT overflow
+        // drops the head (o0) and not the just-touched entry.
+        $touchingRepository = $this->createMock(ItemRepository::class);
+        $service = new ContentDirectory($touchingRepository);
+        $touchCalls = 0;
+        $touchingRepository
+            ->method('findById')
+            ->willReturnCallback(function (string $id) use (&$touchCalls): array {
+                $touchCalls++;
+                return ['id' => $id, 'type' => 'movie', 'name' => 'Item ' . $id];
+            });
+
+        for ($i = 0; $i < ContentDirectory::OBJECT_CACHE_MAX; $i++) {
+            $resolve->invoke($service, 'o' . $i);
+        }
+        $this->assertSame(ContentDirectory::OBJECT_CACHE_MAX, $touchCalls);
+        $this->assertSame(0, $service->objectCacheEvictions());
+
+        $resolve->invoke($service, 'o1'); // cache hit — promotes, no refetch
+        $this->assertSame(ContentDirectory::OBJECT_CACHE_MAX, $touchCalls);
+
+        $resolve->invoke($service, 'o' . ContentDirectory::OBJECT_CACHE_MAX); // overflow
+        $this->assertSame(1, $service->objectCacheEvictions());
+
+        $resolve->invoke($service, 'o1'); // still cached (was promoted)
+        $this->assertSame(ContentDirectory::OBJECT_CACHE_MAX + 1, $touchCalls);
+
+        $resolve->invoke($service, 'o0'); // the LRU victim had to be refetched
+        $this->assertSame(ContentDirectory::OBJECT_CACHE_MAX + 2, $touchCalls);
+    }
 }

@@ -503,9 +503,13 @@ class AvTransport
             $info['title'] = htmlspecialchars_decode($matches[1]);
         }
 
-        // Extract duration
+        // Extract duration — tolerantly (devices-024). The UPnP AV spec
+        // writes `upnp:duration` as INTEGER SECONDS; senders in the wild (and
+        // this estate's own pre-devices-19 ContentDirectory emitter) use
+        // HH:MM:SS. A strict parse of one form returned -1 — i.e. "unknown" —
+        // for the other, silently disarming every duration clamp.
         if (preg_match('/<upnp:duration>([^<]+)<\/upnp:duration>/i', $metadata, $matches)) {
-            $info['duration'] = $this->parseTimeToTicks($matches[1]);
+            $info['duration'] = $this->parseDurationToTicks(trim($matches[1]));
         }
 
         // Extract artist
@@ -519,6 +523,24 @@ class AvTransport
         }
 
         return $info;
+    }
+
+    /**
+     * Parse one `upnp:duration` value into ticks (100-nanosecond units).
+     *
+     * All-digits is the spec form — integer SECONDS (devices-024); anything
+     * else falls back to the HH:MM:SS parse legacy senders (and our own old
+     * emitter) produced. A garbage value keeps parseTimeToTicks() existing
+     * -1 "unknown" answer.
+     */
+    private function parseDurationToTicks(string $value): int
+    {
+        if ($value !== '' && ctype_digit($value)) {
+            // 1 second = 10000000 ticks (same constant parseTimeToTicks uses).
+            return (int) $value * 10000000;
+        }
+
+        return $this->parseTimeToTicks($value);
     }
 
     /**

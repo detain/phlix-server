@@ -152,4 +152,96 @@ final class DlnaProtocolInfoTest extends TestCase
         self::assertStringNotContainsString('DLNA.ORG_CI', $protocolInfo);
         self::assertSame('http-get:*:application/octet-stream:*', $protocolInfo);
     }
+
+    /**
+     * devices-023, THE defect this round names: a `.mp4` holding HEVC was
+     * announced as `AVC_MP4_MP_HD` — the S53 fix stopped containers that never
+     * imply AVC from claiming it, but `video/mp4` still GUESSED AVC, which is
+     * only true when the stream actually is H.264. The container picks the
+     * MIME; the probed codec picks the profile.
+     */
+    public function testHevcInMp4AdvertisesHevcProfileName(): void
+    {
+        $item = [
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+            'metadata' => ['source' => ['video_codec' => 'hevc']],
+        ];
+
+        self::assertSame('hevc', DlnaProtocolInfo::videoCodecFor($item));
+        self::assertSame(
+            'http-get:*:video/mp4:DLNA.ORG_PN=HEVC_MP4_MP_HD;DLNA.ORG_OP=01;DLNA.ORG_CI=0',
+            DlnaProtocolInfo::forItem($item)
+        );
+    }
+
+    /**
+     * A known codec is AUTHORITATIVE, not advisory: an AVC item keeps the
+     * profile the container would have guessed (so the rewrite cannot
+     * "fix" honesty by silently downgrading true AVC rows)…
+     */
+    public function testExplicitH264CodecKeepsTheAvcProfileName(): void
+    {
+        $protocolInfo = DlnaProtocolInfo::forItem([
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+            'metadata' => ['source' => ['video_codec' => 'h264']],
+        ]);
+
+        self::assertStringContainsString('DLNA.ORG_PN=AVC_MP4_MP_HD', $protocolInfo);
+    }
+
+    /**
+     * …while a codec with no honest profile under this container REFUSES the
+     * claim the container-only guess used to make. AV1-in-mp4 advertising
+     * `AVC_MP4_MP_HD` is the same mid-decode failure class as HEVC-in-mp4.
+     */
+    public function testAProbedCodecOutsideTheTableRefusesTheContainerGuess(): void
+    {
+        $protocolInfo = DlnaProtocolInfo::forItem([
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+            'metadata' => ['source' => ['video_codec' => 'av1']],
+        ]);
+
+        self::assertStringNotContainsString('DLNA.ORG_PN=', $protocolInfo);
+        // The flags describe the stream route, which still honors seeks:
+        self::assertStringContainsString('DLNA.ORG_OP=01', $protocolInfo);
+    }
+
+    /**
+     * Codec info travels from BOTH shapes the estate actually produces: the
+     * hydrated raw row (`metadata.source`, per the media scanner) and a
+     * top-level/`metadata` key (hand-built arrays and tests). Normalization
+     * lowercases — ffmpeg reports `hevc`, tables are keyed lowercase.
+     */
+    public function testCodecCandidatesCoverTopLevelMetadataAndSourceLayers(): void
+    {
+        self::assertSame('hevc', DlnaProtocolInfo::videoCodecFor(['video_codec' => 'HEVC']));
+        self::assertSame('hevc', DlnaProtocolInfo::videoCodecFor(['metadata' => ['video_codec' => ' hevc ']]));
+        self::assertSame('aac', DlnaProtocolInfo::audioCodecFor([
+            'metadata' => ['source' => ['audio_codec' => 'AAC']],
+        ]));
+        // No codec information at all → '' and the container tiebreaker applies:
+        self::assertSame('', DlnaProtocolInfo::videoCodecFor(['type' => 'movie']));
+
+        $legacy = DlnaProtocolInfo::forItem(['type' => 'movie', 'path' => '/library/Film.mp4']);
+        self::assertStringContainsString('DLNA.ORG_PN=AVC_MP4_MP_HD', $legacy);
+    }
+
+    /**
+     * Images name no codec profile here even if a stray `video_codec` key
+     * exists — the claim is keyed by the container class, so a photo row can
+     * never route into the video table.
+     */
+    public function testImageRowsKeepTheirMimeProfileUnaffectedByCodecKeys(): void
+    {
+        $protocolInfo = DlnaProtocolInfo::forItem([
+            'type' => 'photo',
+            'path' => '/library/Holiday.jpg',
+            'metadata' => ['source' => ['video_codec' => 'hevc']],
+        ]);
+
+        self::assertStringContainsString('DLNA.ORG_PN=JPEG_LRG', $protocolInfo);
+    }
 }

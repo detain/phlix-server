@@ -75,8 +75,24 @@ class ContentDirectory
     /** @var StructuredLogger Logger instance for debugging and diagnostics */
     private StructuredLogger $logger;
 
-    /** @var array<string, array<string, mixed>> Cache of resolved object IDs to items */
+    /**
+     * Hard bound of the resolved-object cache (devices-031).
+     *
+     * The cache used to be write-only-growing: every `resolveObjectId()` miss
+     * appended and NOTHING ever removed an entry, so a long-lived Browse
+     * session over a large library retained one hydrated row per object seen,
+     * unbounded, for the lifetime of the worker. 512 rows is comfortably more
+     * than one DIDL page (MAX_PAGE_ROWS-class browsing) re-resolves in quick
+     * succession, so the bound costs no fetched rows in practice while ending
+     * the unbounded growth.
+     */
+    public const OBJECT_CACHE_MAX = 512;
+
+    /** @var array<string, array<string, mixed>> LRU cache of resolved object IDs to items (bounded by OBJECT_CACHE_MAX) */
     private array $objectCache = [];
+
+    /** @var int Number of entries evicted from the object cache to honor its bound — observable per devices-031 */
+    private int $objectCacheEvictions = 0;
 
     /** @var int Current browse flag (0=BrowseMetadata, 1=BrowseDirectChildren) */
     private int $browseFlag = 1;
@@ -612,16 +628,22 @@ class ContentDirectory
      */
     private function resolveObjectId(string $objectId): ?array
     {
-        // Check cache first
+        // Check cache first. A hit re-appends the entry so PHP's insertion
+        // order tracks recency and array_key_first() is always the
+        // least-recently-used key (devices-031 LRU).
         if (isset($this->objectCache[$objectId])) {
-            return $this->objectCache[$objectId];
+            $cached = $this->objectCache[$objectId];
+            unset($this->objectCache[$objectId]);
+            $this->objectCache[$objectId] = $cached;
+
+            return $cached;
         }
 
         // Use LibraryBridge if available
         if ($this->libraryBridge !== null) {
             $item = $this->libraryBridge->getMediaObject($objectId);
             if ($item !== null) {
-                $this->objectCache[$objectId] = $item;
+                $this->cacheObject($objectId, $item);
             }
             return $item;
         }
@@ -641,10 +663,52 @@ class ContentDirectory
         $item = $this->itemRepository->findById($objectId);
 
         if ($item !== null) {
-            $this->objectCache[$objectId] = $item;
+            $this->cacheObject($objectId, $item);
         }
 
         return $item;
+    }
+
+    /**
+     * Store one resolved object, enforcing the LRU bound.
+     *
+     * Re-appends so the newest entry is last, then drops from the head until
+     * the cache fits {@see self::OBJECT_CACHE_MAX}. Every dropped entry is
+     * counted — {@see self::objectCacheEvictions()} is the observable pin the
+     * devices-031 fix requires: an eviction that no one can see is only
+     * assumed bounded growth.
+     *
+     * @param array<string, mixed> $item
+     */
+    private function cacheObject(string $objectId, array $item): void
+    {
+        unset($this->objectCache[$objectId]);
+        $this->objectCache[$objectId] = $item;
+
+        while (count($this->objectCache) > self::OBJECT_CACHE_MAX) {
+            $leastRecentlyUsed = array_key_first($this->objectCache);
+            if ($leastRecentlyUsed === null) {
+                break;
+            }
+            unset($this->objectCache[$leastRecentlyUsed]);
+            $this->objectCacheEvictions++;
+        }
+    }
+
+    /**
+     * Current number of cached resolved objects.
+     */
+    public function objectCacheSize(): int
+    {
+        return count($this->objectCache);
+    }
+
+    /**
+     * How many entries the bounded cache has evicted so far.
+     */
+    public function objectCacheEvictions(): int
+    {
+        return $this->objectCacheEvictions;
     }
 
     /**
@@ -920,10 +984,14 @@ class ContentDirectory
             $metadata .= sprintf('<upnp:genre>%s</upnp:genre>', htmlspecialchars((string) $item['genre']));
         }
 
-        // Duration (in seconds, but DIDL uses mm:ss or hh:mm:ss)
-        if (!empty($item['duration']) && is_numeric($item['duration'])) {
-            $duration = $this->formatDuration((int) $item['duration']);
-            $metadata .= sprintf('<upnp:duration>%s</upnp:duration>', $duration);
+        // Duration — `upnp:duration` is an INTEGER SECONDS value per the UPnP
+        // AV service spec (devices-024). This emitter used to write HH:MM:SS,
+        // which spec-parsing control points read as a malformed number —
+        // while AvTransport meanwhile learned to read the all-digits form the
+        // spec defines. Emitter and parser now agree on the spec form.
+        $durationSeconds = $this->durationSecondsFor($item);
+        if ($durationSeconds > 0) {
+            $metadata .= sprintf('<upnp:duration>%d</upnp:duration>', $durationSeconds);
         }
 
         // Date
@@ -978,9 +1046,30 @@ class ContentDirectory
             $streamUrl = $this->libraryBridge->getStreamUrl($item);
             if ($streamUrl !== '') {
                 $protocolInfo = $this->getProtocolInfo($item);
+                // devices-024: `DLNA.ORG_OP=01` (byte-range seek) is
+                // advertised, yet `<res>` carried neither `size=` nor
+                // `duration=`. A renderer cannot build a seek bar or resolve
+                // byte-position seeking without them — org.pnosort and
+                // range-offset arithmetic are defined against resource size.
+                // DIDL-Lite: `size` is bytes, `duration` is milliseconds.
+                // Both are emitted only when the row actually carries the
+                // value; inventing a length is exactly the guessing this
+                // file's protocolInfo table refuses.
+                $attributes = sprintf(' protocolInfo="%s"', htmlspecialchars($protocolInfo));
+
+                $sizeBytes = $this->sizeBytesFor($item);
+                if ($sizeBytes !== null) {
+                    $attributes .= sprintf(' size="%d"', $sizeBytes);
+                }
+
+                $durationSeconds = $this->durationSecondsFor($item);
+                if ($durationSeconds > 0) {
+                    $attributes .= sprintf(' duration="%d"', $durationSeconds * 1000);
+                }
+
                 $metadata .= sprintf(
-                    '<res protocolInfo="%s">%s</res>',
-                    htmlspecialchars($protocolInfo),
+                    '<res%s>%s</res>',
+                    $attributes,
                     htmlspecialchars($streamUrl)
                 );
             }
@@ -990,15 +1079,113 @@ class ContentDirectory
     }
 
     /**
-     * Format duration in seconds to DIDL duration format (HH:MM:SS).
+     * The item's duration in whole seconds, or 0 when it carries none.
+     *
+     * Candidate order mirrors the two shapes an item reaches this class in:
+     * the bridge path's flattened CDS object carries a top-level int
+     * `duration` (already parsed by {@see LibraryBridge::parseDuration()}),
+     * while a hydrated raw row carries only `metadata.duration`, which the
+     * scanner may have written as int seconds or as an `HH:MM:SS`/`MM:SS`
+     * string — both forms are accepted, matching the bridge's own tolerant
+     * parse. This is the single source for BOTH the `<upnp:duration>`
+     * element (integer seconds, the UPnP AV spec form — devices-024) and the
+     * `<res duration=` attribute (milliseconds, the DIDL-Lite form).
+     *
+     * @param array<string, mixed> $item
      */
-    private function formatDuration(int $seconds): string
+    private function durationSecondsFor(array $item): int
     {
-        $hours = floor($seconds / 3600);
-        $minutes = floor(($seconds % 3600) / 60);
-        $secs = $seconds % 60;
+        return $this->parseDurationSeconds($item['duration'] ?? null)
+            ?? $this->parseDurationSeconds($this->metadataOf($item)['duration'] ?? null)
+            ?? 0;
+    }
 
-        return sprintf('%02d:%02d:%02d', $hours, $minutes, $secs);
+    /**
+     * The item's resource size in bytes, or null when it carries none.
+     *
+     * `media_items` has no size COLUMN — the scanned value lives in
+     * `metadata_json` (`file_size`, per the scanners; `size` is also
+     * tolerated for hand-built/hydrated arrays). A row without either gets
+     * NO `size=` attribute rather than a fabricated one (devices-024).
+     *
+     * @param array<string, mixed> $item
+     */
+    private function sizeBytesFor(array $item): ?int
+    {
+        $candidates = [
+            $item['file_size'] ?? null,
+            $item['size'] ?? null,
+            $this->metadataOf($item)['file_size'] ?? null,
+            $this->metadataOf($item)['size'] ?? null,
+        ];
+
+        foreach ($candidates as $candidate) {
+            if (is_int($candidate) && $candidate > 0) {
+                return $candidate;
+            }
+
+            if (is_string($candidate) && ctype_digit($candidate) && (int) $candidate > 0) {
+                return (int) $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The decoded metadata blob of a hydrated row, defensively.
+     *
+     * @param array<string, mixed> $item
+     *
+     * @return array<string, mixed>
+     */
+    private function metadataOf(array $item): array
+    {
+        $metadata = $item['metadata'] ?? null;
+
+        return is_array($metadata) ? $metadata : [];
+    }
+
+    /**
+     * One duration value in any of its on-the-wire forms to whole seconds.
+     *
+     * @param mixed $value int/numeric-string seconds, `HH:MM:SS`, `MM:SS`, or junk.
+     *
+     * @return int|null null when the value names no duration at all.
+     */
+    private function parseDurationSeconds(mixed $value): ?int
+    {
+        if ($value === null || $value === '' || $value === false) {
+            return null;
+        }
+
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+
+        if (is_float($value)) {
+            return $value > 0 ? (int) $value : null;
+        }
+
+        if (!is_string($value)) {
+            return null;
+        }
+
+        if (ctype_digit($value)) {
+            $seconds = (int) $value;
+
+            return $seconds > 0 ? $seconds : null;
+        }
+
+        if (preg_match('/^(\d+):(\d{1,2}):(\d{1,2})$/', $value, $parts) === 1) {
+            return ((int) $parts[1]) * 3600 + ((int) $parts[2]) * 60 + (int) $parts[3];
+        }
+
+        if (preg_match('/^(\d+):(\d{1,2})$/', $value, $parts) === 1) {
+            return ((int) $parts[1]) * 60 + (int) $parts[2];
+        }
+
+        return null;
     }
 
     /**

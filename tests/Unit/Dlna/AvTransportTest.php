@@ -283,4 +283,25 @@ class AvTransportTest extends TestCase
         $instance = $this->avTransport->getInstance(0);
         $this->assertEquals('2', $instance->getPlaybackSpeed());
     }
+
+    /**
+     * devices-024: `upnp:duration` is SPEC integer SECONDS. The URI-metadata
+     * parse used to run every value through the HH:MM:SS parser, so a spec-
+     * compliant `123` answered -1 — "unknown duration" — silently disarming
+     * the position clamps that consume it. Padded digits are the same form;
+     * the legacy clock shape keeps working through the fallback (pinned by
+     * the HH:MM:SS tests above).
+     */
+    public function testDurationInSpecIntegerSecondsFormParsesToTicks(): void
+    {
+        $metadata = '<DIDL-Lite><item><upnp:duration>123</upnp:duration></item></DIDL-Lite>';
+        $this->avTransport->setAvTransportUri(0, 'http://example.com/media.mp4', $metadata);
+
+        $this->assertSame(123 * 10000000, $this->avTransport->getInstance(0)->getMediaDuration());
+
+        $padded = '<DIDL-Lite><item><upnp:duration>  123  </upnp:duration></item></DIDL-Lite>';
+        $this->avTransport->setAvTransportUri(1, 'http://example.com/other.mp4', $padded);
+
+        $this->assertSame(123 * 10000000, $this->avTransport->getInstance(1)->getMediaDuration());
+    }
 }

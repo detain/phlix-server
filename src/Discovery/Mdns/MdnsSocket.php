@@ -69,11 +69,16 @@ class MdnsSocket
      *
      * @param string $name DNS name to query (e.g., '_googlecast._tcp.local.')
      * @param int $qtype DNS query type (default: PTR)
+     * @param int|null $timeoutSecs Per-query receive-timeout override; null keeps
+     *                              the socket default. Sub-queries issued while an
+     *                              HTTP worker is waiting on the result pass a
+     *                              shorter bound so a silent segment cannot stack
+     *                              full timeouts behind one scan (devices-005).
      * @return array<string> Array of raw response strings
      *
      * @since 0.12.0
      */
-    public function query(string $name, int $qtype = self::QTYPE_PTR): array
+    public function query(string $name, int $qtype = self::QTYPE_PTR, ?int $timeoutSecs = null): array
     {
         $socket = $this->createSocket();
         if ($socket === null) {
@@ -89,8 +94,22 @@ class MdnsSocket
             return [];
         }
 
-        /** @var array<string> $responses */
-        $responses = $this->receiveResponses($socket);
+        $override = $timeoutSecs !== null && $timeoutSecs !== $this->timeoutSecs;
+        if ($override) {
+            @socket_set_option($socket, SOL_SOCKET, SO_RCVTIMEO, ['sec' => $timeoutSecs, 'usec' => 0]);
+        }
+
+        try {
+            /** @var array<string> $responses */
+            $responses = $this->receiveResponses($socket);
+        } finally {
+            // The socket is cached across queries, so the default must be restored
+            // even if the receive loop throws — otherwise a later full scan would
+            // silently inherit the shortened bound.
+            if ($override) {
+                @socket_set_option($socket, SOL_SOCKET, SO_RCVTIMEO, ['sec' => $this->timeoutSecs, 'usec' => 0]);
+            }
+        }
 
         return $responses;
     }

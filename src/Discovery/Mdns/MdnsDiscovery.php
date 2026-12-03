@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Discovery\Mdns;
 
+use Phlix\Common\Net\LanEndpointGuard;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -19,6 +20,12 @@ use Psr\Log\NullLogger;
  *
  * Provides methods to discover services via mDNS queries. mDNS uses
  * UDP multicast address 224.0.0.251 port 5353.
+ *
+ * mDNS answers are unauthenticated, so every resolved SRV target is
+ * pin-or-refused through {@see LanEndpointGuard} before it is handed out as
+ * the host consumers dial (devices-001); scan results are memoized with a
+ * short TTL and their sub-queries bounded so a silent segment cannot stack
+ * blocking 5-second timeouts on the HTTP worker (devices-005).
  *
  * @since 0.12.0
  */
@@ -36,11 +43,30 @@ class MdnsDiscovery
     /** Roku Entertainment Control Protocol */
     public const SERVICE_ROKU = '_roku-ecnp._tcp.local.';
 
+    /**
+     * How long a completed scan (positive or negative) is memoized.
+     * Monotonically compared via hrtime(); the wall clock is irrelevant.
+     */
+    private const SCAN_CACHE_TTL_SECONDS = 15;
+
+    /** Cap on SRV/TXT sub-query fan-out per PTR scan (devices-005). */
+    public const MAX_INSTANCES_PER_SCAN = 12;
+
+    /** Shortened socket bound for per-instance SRV/TXT resolution sub-queries. */
+    private const RESOLVE_TIMEOUT_SECONDS = 2;
+
     /** @var MdnsSocket */
     private MdnsSocket $socket;
 
     /** @var LoggerInterface */
     private LoggerInterface $logger;
+
+    /**
+     * Memoized scan results keyed by service type.
+     *
+     * @var array<string, array{services: list<MdnsService>, expiresNs: int}>
+     */
+    private array $scanCache = [];
 
     /**
      * @param MdnsSocket $socket mDNS socket instance
@@ -215,14 +241,43 @@ class MdnsDiscovery
     }
 
     /**
-     * Discover services of a given type.
-     *
-     * Sends an mDNS PTR query and resolves each result to get SRV and TXT records.
+     * Discover services of a given type, memoized for {@see SCAN_CACHE_TTL_SECONDS}.
      *
      * @param string $serviceType Service type to query (e.g., '_googlecast._tcp.local.')
      * @return MdnsService[] Array of discovered services
      */
     private function discoverService(string $serviceType): array
+    {
+        $nowNs = hrtime(true);
+        $cached = $this->scanCache[$serviceType] ?? null;
+        if ($cached !== null && $cached['expiresNs'] > $nowNs) {
+            $this->logger->debug('mDNS: Serving memoized scan', [
+                'type' => $serviceType,
+                'count' => count($cached['services']),
+            ]);
+            return $cached['services'];
+        }
+
+        $services = $this->scanService($serviceType);
+
+        // Positive and negative results are both memoized: an idle or hostile
+        // segment that answers nothing is exactly the case that used to park
+        // the worker on every session start (devices-005).
+        $this->scanCache[$serviceType] = [
+            'services' => $services,
+            'expiresNs' => $nowNs + self::SCAN_CACHE_TTL_SECONDS * 1_000_000_000,
+        ];
+
+        return $services;
+    }
+
+    /**
+     * Run one full PTR → SRV/TXT scan for a service type.
+     *
+     * @param string $serviceType Service type to query
+     * @return list<MdnsService> Discovered (policy-guarded) services
+     */
+    private function scanService(string $serviceType): array
     {
         // First query for PTR records (service discovery)
         $responses = $this->socket->query($serviceType, MdnsSocket::QTYPE_PTR);
@@ -273,10 +328,21 @@ class MdnsDiscovery
             }
         }
 
-        // Resolve each service instance to get SRV and TXT records
-        /** @var list<string> $uniqueInstances */
-        $uniqueInstances = array_unique($serviceInstances);
-        foreach ($uniqueInstances as $instanceName) {
+        // Resolve each service instance to get SRV and TXT records. The
+        // per-scan sub-query fan-out is capped: one flooding (or spoofed)
+        // responder must not turn a single scan into N blocking round-trips
+        // (devices-005).
+        /** @var list<string> $allInstances */
+        $allInstances = array_values(array_unique($serviceInstances));
+        if (count($allInstances) > self::MAX_INSTANCES_PER_SCAN) {
+            $this->logger->debug('mDNS: Capping scan sub-queries', [
+                'type' => $serviceType,
+                'seen' => count($allInstances),
+                'cap' => self::MAX_INSTANCES_PER_SCAN,
+            ]);
+            $allInstances = array_slice($allInstances, 0, self::MAX_INSTANCES_PER_SCAN);
+        }
+        foreach ($allInstances as $instanceName) {
             $service = $this->resolveService($instanceName, $serviceType);
             if ($service !== null) {
                 $services[] = $service;
@@ -294,7 +360,9 @@ class MdnsDiscovery
     /**
      * Resolve a specific service instance.
      *
-     * Queries for SRV and TXT records to get full service information.
+     * Queries for SRV and TXT records to get full service information. The SRV
+     * target is only trusted as a fetch host after pin-or-refuse through
+     * {@see LanEndpointGuard} (devices-001).
      *
      * @param string $instanceName Instance name to resolve
      * @param string $serviceType Service type (for extracting device ID)
@@ -302,8 +370,9 @@ class MdnsDiscovery
      */
     private function resolveService(string $instanceName, string $serviceType): ?MdnsService
     {
-        // Query SRV record
-        $srvResponses = $this->socket->query($instanceName, MdnsSocket::QTYPE_SRV);
+        // Query SRV record (shortened interactive bound: this leg runs inside
+        // the worker-side scan loop, devices-005)
+        $srvResponses = $this->socket->query($instanceName, MdnsSocket::QTYPE_SRV, self::RESOLVE_TIMEOUT_SECONDS);
         $srvRecord = $this->findSrvRecord($srvResponses);
 
         if ($srvRecord === null) {
@@ -323,11 +392,22 @@ class MdnsDiscovery
             return null;
         }
 
-        $host = $srvTarget;
+        // The raw SRV target is attacker-chosen (mDNS replies are gated only
+        // by source port, not identity): resolve it from A/AAAA records seen
+        // in the SAME response window and policy-check whatever host we
+        // settle on before it becomes the address consumers dial.
+        $host = $this->guardedHost(
+            $instanceName,
+            $srvTarget,
+            $this->collectWindowAddresses($srvResponses, $srvTarget)
+        );
+        if ($host === null) {
+            return null;
+        }
         $port = $srvPort;
 
-        // Query TXT record
-        $txtResponses = $this->socket->query($instanceName, MdnsSocket::QTYPE_TXT);
+        // Query TXT record (same shortened interactive bound)
+        $txtResponses = $this->socket->query($instanceName, MdnsSocket::QTYPE_TXT, self::RESOLVE_TIMEOUT_SECONDS);
         $txtRecords = $this->findTxtRecords($txtResponses);
 
         // Extract device ID from instance name or TXT records
@@ -341,6 +421,108 @@ class MdnsDiscovery
             $txtRecords,
             $deviceId
         );
+    }
+
+    /**
+     * Collect A/AAAA answer strings for the SRV target from the same
+     * response window the SRV record arrived in.
+     *
+     * @param array<string> $responses Raw mDNS responses from the SRV query
+     * @param string $srvTarget SRV target name to match
+     * @return list<string> Address records seen for the target (may be empty)
+     *
+     * @phpstan-return list<string>
+     */
+    private function collectWindowAddresses(array $responses, string $srvTarget): array
+    {
+        $wanted = strtolower(rtrim($srvTarget, '.'));
+        /** @var list<string> $addresses */
+        $addresses = [];
+
+        foreach ($responses as $response) {
+            $parsed = $this->socket->parseResponse($response);
+            if (!is_array($parsed)) {
+                continue;
+            }
+
+            /** @var mixed $rawRecords */
+            $rawRecords = $parsed['records'] ?? null;
+            if (!is_array($rawRecords)) {
+                continue;
+            }
+
+            /** @var array<mixed> $records */
+            $records = $rawRecords;
+
+            foreach ($records as $record) {
+                if (!is_array($record)) {
+                    continue;
+                }
+                $type = $record['type'] ?? 0;
+                if ($type !== MdnsSocket::QTYPE_A && $type !== MdnsSocket::QTYPE_AAAA) {
+                    continue;
+                }
+
+                /** @var mixed $name */
+                $name = $record['name'] ?? null;
+                if (!is_string($name) || strtolower(rtrim($name, '.')) !== $wanted) {
+                    continue;
+                }
+
+                /** @var mixed $data */
+                $data = $record['data'] ?? null;
+                if (is_string($data) && $data !== '') {
+                    $addresses[] = $data;
+                }
+            }
+        }
+
+        return $addresses;
+    }
+
+    /**
+     * Pin-or-refuse the resolved SRV target (devices-001).
+     *
+     * An IP-literal target is accepted only when it is a usable LAN address;
+     * a hostname target is accepted only via an A/AAAA address seen in the
+     * same response window that is itself LAN-allowed. mDNS carries no
+     * trust anchor for the target, so a hostname WITHOUT a usable same-window
+     * address is refused outright rather than being name-resolved later at
+     * dial time (which would re-open the spoofing window).
+     *
+     * @param string $instanceName Service instance name (log context)
+     * @param string $srvTarget Raw SRV target as reported
+     * @param list<string> $windowAddresses A/AAAA answers seen in the same window
+     * @return string|null Host to store on the service, or null to refuse it
+     */
+    private function guardedHost(string $instanceName, string $srvTarget, array $windowAddresses): ?string
+    {
+        if (LanEndpointGuard::isIpLiteral($srvTarget)) {
+            if (LanEndpointGuard::isLanAddress($srvTarget) && !LanEndpointGuard::isRefusedAddress($srvTarget)) {
+                return $srvTarget;
+            }
+            $this->logger->warning('mDNS: Refusing service with out-of-policy SRV address', [
+                'name' => $instanceName,
+                'target' => $srvTarget,
+            ]);
+            return null;
+        }
+
+        foreach ($windowAddresses as $address) {
+            if (
+                LanEndpointGuard::isIpLiteral($address)
+                && LanEndpointGuard::isLanAddress($address)
+                && !LanEndpointGuard::isRefusedAddress($address)
+            ) {
+                return $address;
+            }
+        }
+
+        $this->logger->warning('mDNS: Refusing service: SRV target has no usable same-window LAN address', [
+            'name' => $instanceName,
+            'target' => $srvTarget,
+        ]);
+        return null;
     }
 
     /**

@@ -12,13 +12,22 @@ declare(strict_types=1);
 namespace Phlix\Chromecast;
 
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\LanEndpointGuard;
 
 /**
- * HTTP/JSON Cast protocol client.
+ * Chromecast local HTTP (Eureka) API client.
  *
- * Implements the Google Cast protocol for communicating with Chromecast
- * devices over HTTP. Uses the Default Media Receiver app (CC1AD845)
- * for media playback control.
+ * Talks to the plain-HTTP setup surface Chromecast exposes on port 8009 —
+ * `/setup/eureka_info` for device identity plus the dev-mode `/apps` media
+ * endpoints — via JSON POSTs through PHP stream wrappers
+ * ({@see self::sendHttpRequest()}).
+ *
+ * This is NOT the full Google Cast sender protocol: real Cast session control
+ * runs over an authenticated protobuf-over-TLS channel on the same port and
+ * is not implemented here. The Default Media Receiver app id (CC1AD845) is
+ * used for the dev-mode media endpoints only. Responses are read through a
+ * bounded stream capped at LanEndpointGuard::MAX_RESPONSE_BYTES so a hostile
+ * endpoint cannot buffer an unbounded body into the worker (devices-001).
  *
  * Cast protocol reference:
  * https://developers.google.com/cast/docs/reference/chromium/
@@ -162,14 +171,18 @@ class CastApiClient
     /**
      * Send an HTTP POST request to the Cast device API.
      *
-     * Uses PHP's stream_socket_client for network communication.
+     * Uses PHP stream wrappers (fopen()/stream_get_contents()) over the http
+     * transport with a bounded read: the response is capped at
+     * {@see LanEndpointGuard::MAX_RESPONSE_BYTES} and oversized bodies abort
+     * rather than buffering into memory (devices-001/-035; there is no
+     * max-bytes option for file_get_contents, so the fetch never used it).
      *
      * @param string $path API endpoint path
      * @param array<string, mixed> $body Request body as associative array
      *
      * @return array<string, mixed> Decoded JSON response
      *
-     * @throws \RuntimeException If request fails
+     * @throws \RuntimeException If request fails or the response exceeds the size cap
      */
     private function sendHttpRequest(string $path, array $body = []): array
     {
@@ -185,16 +198,16 @@ class CastApiClient
                     'Accept: application/json',
                 ],
                 'content' => $jsonBody,
-                'timeout' => 5,
+                'timeout' => LanEndpointGuard::FETCH_TIMEOUT_SECONDS,
                 'ignore_errors' => true,
             ],
         ]);
 
         $this->log('debug', 'Sending HTTP request', ['url' => $url, 'body' => $body]);
 
-        $response = @file_get_contents($url, false, $context);
+        $handle = @fopen($url, 'rb', false, $context);
 
-        if ($response === false) {
+        if ($handle === false) {
             // L2: the thrown message reaches API clients via the controller's
             // catch — never embed the internal LAN URL or PHP stream noise.
             // Constant message out, full detail to the log.
@@ -204,6 +217,30 @@ class CastApiClient
                 'reason' => $error['message'] ?? 'Unknown error',
             ]);
             throw new \RuntimeException('Cast API request failed');
+        }
+
+        // Bounded read (devices-001 FUZZ clause): pull one byte past the cap so
+        // an over-limit body is detectable, then refuse it. $http_response_header
+        // is populated by the fopen above.
+        $response = @stream_get_contents($handle, LanEndpointGuard::MAX_RESPONSE_BYTES + 1);
+        fclose($handle);
+
+        if (!is_string($response)) {
+            $error = error_get_last();
+            $this->log('error', 'Cast API response read failed', [
+                'url' => $url,
+                'reason' => $error['message'] ?? 'Unknown error',
+            ]);
+            throw new \RuntimeException('Cast API request failed');
+        }
+
+        if (strlen($response) > LanEndpointGuard::MAX_RESPONSE_BYTES) {
+            // L2: constant message out; the URL and observed size go to the log.
+            $this->log('error', 'Cast API response exceeded size cap', [
+                'url' => $url,
+                'cap' => LanEndpointGuard::MAX_RESPONSE_BYTES,
+            ]);
+            throw new \RuntimeException('Cast API response exceeded size cap');
         }
 
         // Parse response headers to check status

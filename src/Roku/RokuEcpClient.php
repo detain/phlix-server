@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Roku;
 
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Net\LanEndpointGuard;
 use Phlix\Common\Runtime\WorkerContext;
 use Workerman\Http\Client as AsyncHttpClient;
 
@@ -395,7 +396,18 @@ class RokuEcpClient
         $state = ['body' => null];
 
         $options['success'] = function ($response) use (&$state, $channel): void {
-            $state['body'] = (string) $response->getBody();
+            // Size cap on the consumed body (devices-001 FUZZ clause): an
+            // over-limit response is refused outright, never handed to callers.
+            $body = (string) $response->getBody();
+            if (strlen($body) > LanEndpointGuard::MAX_RESPONSE_BYTES) {
+                $this->log('warning', 'ECP async response exceeded size cap', [
+                    'bytes' => strlen($body),
+                    'cap' => LanEndpointGuard::MAX_RESPONSE_BYTES,
+                ]);
+                $channel->push(true);
+                return;
+            }
+            $state['body'] = $body;
             $channel->push(true);
         };
         $options['error'] = function ($error) use ($channel): void {
@@ -435,9 +447,32 @@ class RokuEcpClient
         }
 
         $context = stream_context_create(['http' => $http]);
-        $response = @file_get_contents($url, false, $context);
+        $handle = @fopen($url, 'rb', false, $context);
 
-        return $response === false ? null : $response;
+        if ($handle === false) {
+            return null;
+        }
+
+        // Bounded read (devices-001 FUZZ clause): file_get_contents has no
+        // max-bytes option, so the fetch pulled the whole body. Read one byte
+        // past the cap; an over-limit or failed read is surfaced through the
+        // same null → failure path callers already handle.
+        $response = @stream_get_contents($handle, LanEndpointGuard::MAX_RESPONSE_BYTES + 1);
+        fclose($handle);
+
+        if (!is_string($response)) {
+            return null;
+        }
+
+        if (strlen($response) > LanEndpointGuard::MAX_RESPONSE_BYTES) {
+            $this->log('warning', 'ECP response exceeded size cap', [
+                'bytes' => strlen($response),
+                'cap' => LanEndpointGuard::MAX_RESPONSE_BYTES,
+            ]);
+            return null;
+        }
+
+        return $response;
     }
 
     /**

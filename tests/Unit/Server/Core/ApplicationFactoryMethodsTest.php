@@ -257,7 +257,7 @@ class ApplicationFactoryMethodsTest extends TestCase
     }
 
     /**
-     * Test that LibraryManager is constructed with 4 arguments in the factory methods.
+     * Test that LibraryManager is constructed with 8 arguments in the factory methods.
      *
      * This is a structural test that verifies the factory methods create
      * MusicLibraryScanner and MusicLibraryService before creating LibraryManager.
@@ -265,22 +265,25 @@ class ApplicationFactoryMethodsTest extends TestCase
      * The factory methods should create:
      * 1. MusicLibraryScanner(db, FfmpegRunner)
      * 2. MusicLibraryService(db, musicScanner)
-     * 3. LibraryManager(db, scanner, watcher, musicLibraryService) <-- 4 arguments
+     * 3. LibraryManager(db, scanner, watcher, musicLibraryService,
+     *      logger?, itemRepository?, artworkStorage?,
+     *      embeddedSubtitleCache?) <-- 8 arguments total
      */
-    public function testLibraryManagerReceivesFourArguments(): void
+    public function testLibraryManagerReceivesEightArguments(): void
     {
         // Get the LibraryManager constructor to verify parameter count
         $ref = new \ReflectionClass(LibraryManager::class);
         $constructor = $ref->getConstructor();
 
         $this->assertNotNull($constructor);
-        // 4 required (db, scanner, watcher, musicLibraryService) + 3 optional
+        // 4 required (db, scanner, watcher, musicLibraryService) + 4 optional
         // (logger, itemRepository, artworkStorage — the latter two wire the
-        // fine-grained maintenance ops, migration 084).
+        // fine-grained maintenance ops, migration 084 — and
+        // embeddedSubtitleCache, the stream-32 cache-eviction seam).
         $this->assertCount(
-            7,
+            8,
             $constructor->getParameters(),
-            'LibraryManager should have 7 parameters (4 required + 3 optional)',
+            'LibraryManager should have 8 parameters (4 required + 4 optional)',
         );
 
         // Verify the 4th parameter is MusicLibraryService

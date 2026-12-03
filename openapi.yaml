@@ -7656,7 +7656,7 @@ paths:
       tags: ["Media"]
       summary: "Get chapter thumbnail"
       description: "Get chapter thumbnail (get /api/v1/media/{id}/chapters/{index}/thumbnail)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -8772,7 +8772,7 @@ paths:
       tags: ["Media"]
       summary: "Get trickplay"
       description: "Get trickplay (get /api/v1/media/{id}/trickplay)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -11949,7 +11949,7 @@ paths:
       tags: ["Media"]
       summary: "Get sprite"
       description: "Get sprite (get /trickplay/{jobId}/sprite.jpg)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [SignedUrlMiddleware]
       parameters:
         - name: "jobId"
           in: path
@@ -11972,7 +11972,7 @@ paths:
       tags: ["Media"]
       summary: "Get bif"
       description: "Get bif (get /trickplay/{jobId}/thumbs.bif)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [SignedUrlMiddleware]
       parameters:
         - name: "jobId"
           in: path
@@ -11997,7 +11997,7 @@ paths:
       tags: ["Media"]
       summary: "Get timeline"
       description: "Get timeline (get /trickplay/{jobId}/timeline.json)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [SignedUrlMiddleware]
       parameters:
         - name: "jobId"
           in: path

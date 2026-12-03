@@ -62,6 +62,18 @@ use function DI\factory;
  * through reflection against the canonical provider stack with only the MySQL
  * {@see Connection} doubled, so this cannot pass by re-declaring the routes the
  * way the test wishes they were written.
+ *
+ * History: the deliberately-public media-rails provider and its test were
+ * retired at S-http-03 (phlix-server-http-003). `trickplay` and `chapter
+ * thumbnail` — its last two members — moved behind `AuthMiddleware` (the
+ * same group as playback-info/download; every client that calls them attaches
+ * a Bearer header), and the byte-level artefacts they advertise sit behind
+ * `SignedUrlMiddleware`, with MediaItemController::getTrickplay() minting a
+ * short-lived token per artefact for the headerless `<img>`-driven fetches
+ * the old public posture existed to serve. The anti-over-gating purpose that
+ * provider served is preserved differently: the minted-URL round trip is
+ * pinned by tests/Unit/Server/Http/Controllers/MediaItemTrickplayBifTest.php,
+ * and the middleware columns by ApplicationRouterWirePathGuardTest.
  */
 final class ApplicationPlaybackAuthGateTest extends TestCase
 {
@@ -167,21 +179,6 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
             'The auth gate must pass a request that carries a user id through to the handler.'
         );
     }
-
-    /**
-     * S-http-03 (phlix-server-http-003) retired this provider and its test: the
-     * set of deliberately-PUBLIC media rails is now EMPTY. `trickplay` and
-     * `chapter thumbnail` — its last two members — moved behind
-     * `AuthMiddleware` (same group as playback-info/download; every client
-     * that calls them attaches a Bearer header), and the byte-level artefacts
-     * they advertise sit behind `SignedUrlMiddleware`, with
-     * MediaItemController::getTrickplay() minting a short-lived token per
-     * artefact for the headerless `<img>`-driven fetches the old public
-     * posture existed to serve. The anti-over-gating purpose this test served
-     * is preserved differently: the minted-URL round trip is pinned by
-     * tests/Unit/Server/Http/Controllers/MediaItemTrickplayBifTest.php, and
-     * the middleware columns by ApplicationRouterWirePathGuardTest.
-     */
 
     /**
      * The closed routes really are closed BY MIDDLEWARE on the real route entries

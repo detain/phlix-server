@@ -15,13 +15,17 @@ use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
+use Phlix\Tests\Support\Coroutine\RunsInCoroutine;
+use Phlix\Tests\Support\Coroutine\WithWorkerEventLoop;
 use Phlix\Webhooks\WebhookDeliveryRecord;
 use Phlix\Webhooks\WebhookHttpClient;
 use Phlix\Webhooks\WebhookService;
 use ReflectionMethod;
 use ReflectionProperty;
 use RuntimeException;
+use Workerman\Http\Client as HttpClientTransport;
 use Workerman\MySQL\Connection;
+use Workerman\Psr7\Response;
 use Workerman\Timer;
 use Workerman\Worker;
 
@@ -40,9 +44,17 @@ use Workerman\Worker;
  *  - a throwing dependency inside a timer callback is CONTAINED (logged,
  *    never escapes to the event loop);
  *  - deleteSubscription returns write truth, not theater.
+ *
+ * And the legs added by S-server-plugins-16 (finding phlix-server-plugins-019)
+ * pin the delivery-seat law: emit persists without touching the HTTP client or
+ * arming timers, and the transport fork is exercised from the executor seats —
+ * async arm inside a coroutine, blocking arm on the main-stack tick.
  */
 class WebhookServiceTest extends TestCase
 {
+    use RunsInCoroutine;
+    use WithWorkerEventLoop;
+
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
@@ -297,14 +309,15 @@ class WebhookServiceTest extends TestCase
         ));
         $this->assertCount(0, $deliverySelects, 'the emit hot path must never re-SELECT a delivery row (finding -042)');
 
-        // One one-shot timer per subscription, hydrated ids from the batch.
-        $after = $this->currentTimerId();
-        $this->assertSame($before + 3, $after);
-        for ($id = $before + 1; $id <= $after; $id++) {
-            $this->armedTimers[] = $id;
-            $this->assertSame(false, $this->persistentFlagFor($id), 'each emit leg must stay one-shot');
-            $this->assertSame(0.0, $this->scheduledIntervalFor($id));
-        }
+        // S-server-plugins-16 (finding -019) rotated this leg: emit used to
+        // arm one zero-delay one-shot per delivery, and the callback's POST
+        // ran on the SERVING worker's next tick. Emit is persistence-only
+        // now — the zero-timer delta IS the cure's load-bearing assertion.
+        $this->assertSame(
+            $before,
+            $this->currentTimerId(),
+            'emit must arm ZERO delivery timers; the drain seat executes (finding -019)',
+        );
     }
 
     // ─── -008: the atomic claim gate ─────────────────────────────────────────
@@ -383,43 +396,48 @@ class WebhookServiceTest extends TestCase
         $this->assertCount(1, $seen, 'only the claim UPDATE may run when the claim is lost');
     }
 
-    // ─── -020: timer-callback containment ────────────────────────────────────
+    // ─── -020: timer-callback containment (arm rotated by S-server-plugins-16) ─
 
+    /**
+     * Post-cure, {@see WebhookService::emit()} arms nothing, so this law is
+     * pinned on the service's only remaining in-process arm: the retry
+     * one-shot scheduled by handleFailedDelivery(). Its callback runs the
+     * very same processDelivery body inside failSafe(), so the containment
+     * guarantee is unchanged — only the seat that arms it is.
+     */
     public function testThrowingDependencyInsideATimerCallbackIsContainedAndLogged(): void
     {
         $logger = $this->createMock(StructuredLogger::class);
         $logger->expects($this->atLeastOnce())->method('error');
 
+        $claimGate = new class {
+            public bool $nowThrows = false;
+        };
         $db = $this->createMock(Connection::class);
         $db->method('query')->willReturnCallback(
-            function (string $sql, mixed $params = null): mixed {
-                if (str_contains($sql, 'FROM webhook_subscriptions')) {
-                    return [[
-                        'id' => 1,
-                        'url' => 'http://93.184.216.34/a',
-                        'events' => '["playback.started"]',
-                        'is_active' => true,
-                        'created_at' => '2026-11-04 00:00:00',
-                        'updated_at' => '2026-11-04 00:00:00',
-                    ]];
+            function (string $sql, mixed $params = null) use ($claimGate): mixed {
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    if ($claimGate->nowThrows) {
+                        // The first statement inside the armed callback.
+                        throw new RuntimeException('database exploded mid-tick');
+                    }
+                    return 1;
                 }
-                if (str_contains($sql, 'INSERT INTO')) {
-                    return [];
-                }
-                // The claim UPDATE — the first thing the timer callback does.
-                throw new RuntimeException('database exploded mid-tick');
+                return [];
             }
         );
-        $db->method('lastInsertId')->willReturn('10');
 
         $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class), $logger);
 
         $before = $this->currentTimerId();
-        $service->emit('playback.started', ['media' => 'm-1']);
+        $this->invokeHandleFailedDelivery($service, $this->delivery(attempt: 1, id: 42), [
+            'response_code' => 500, 'response_body' => null, 'error' => 'HTTP 500',
+        ]);
         $timerId = $this->currentTimerId();
         $this->armedTimers[] = $timerId;
-        $this->assertSame($before + 1, $timerId, 'emit must arm exactly one one-shot per subscription');
+        $this->assertSame($before + 1, $timerId, 'a retryable failure arms exactly one one-shot');
 
+        $claimGate->nowThrows = true;
         $callback = $this->timerCallbackFor($timerId);
         $this->assertNotNull($callback);
 
@@ -739,5 +757,204 @@ class WebhookServiceTest extends TestCase
 
         $this->armedTimers[] = $firstTimerId;
         $this->armedTimers[] = $secondTimerId;
+    }
+
+    // ─── -019: the delivery seat (S-server-plugins-16) ──────────────────────
+
+    /**
+     * Acceptance leg 1: emit must be persistence-only. A slow https receiver
+     * cannot stall a serving worker through a path the HTTP client never
+     * sees: the client is spied with never() arms and the timer counter must
+     * not move at all, so there is no zero-delay callback whose invocation
+     * could ever reach postCurl on this tick.
+     */
+    public function testEmitPersistsWithoutTouchingHttpClient(): void
+    {
+        $subscriptionRows = [
+            ['id' => 1, 'url' => 'https://slow.example.com/webhook', 'events' => '["playback.started"]',
+             'is_active' => true, 'created_at' => '2026-11-04 00:00:00',
+             'updated_at' => '2026-11-04 00:00:00'],
+        ];
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $subscriptionRows): mixed {
+                $seen[] = ['sql' => $sql, 'params' => is_array($params) ? $params : []];
+                if (str_contains($sql, 'FROM webhook_subscriptions')) {
+                    return $subscriptionRows;
+                }
+                return [];
+            }
+        );
+        $db->method('lastInsertId')->willReturn('10');
+
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->expects($this->never())->method('post');
+        $httpClient->expects($this->never())->method('postWithHeaders');
+
+        $service = new WebhookService($db, $httpClient);
+
+        $before = $this->currentTimerId();
+        $service->emit('playback.started', ['media' => 'm-1']);
+
+        $this->assertSame(
+            $before,
+            $this->currentTimerId(),
+            'emit that arms any timer re-creates the -019 stall door',
+        );
+        $this->assertCount(
+            2,
+            array_filter($seen, static fn (array $q): bool => str_starts_with($q['sql'], 'INSERT')),
+            'emit still pays exactly the event INSERT and the batched delivery INSERT',
+        );
+    }
+
+    /**
+     * Acceptance leg 2 ("Coroutine test with the async client green"): when
+     * the delivery seat runs inside a coroutine on a live event loop — where
+     * the transport fork says async is legal (http://) — the POST flows
+     * through the async transport. The fork lives in WebhookHttpClient; the
+     * sweep executes the delivery as its caller, so the drain seat executed
+     * from a coroutine IS the live async path.
+     */
+    public function testSweepInsideCoroutineTakesAsyncArm(): void
+    {
+        if (!extension_loaded('swoole')) {
+            $this->markTestSkipped('the coroutine delivery seat requires ext-swoole');
+        }
+
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null,
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+        ];
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $row): mixed {
+                $seen[] = ['sql' => $sql, 'params' => $params];
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1; // the claim is won
+                }
+                return [];
+            }
+        );
+
+        $transport = $this->createMock(HttpClientTransport::class);
+        $transport->expects($this->once())
+            ->method('request')
+            ->willReturnCallback(
+                function (string $url, array $options) use ($transport): HttpClientTransport {
+                    $onSuccess = $options['success'] ?? null;
+                    $this->assertIsCallable($onSuccess, 'postAsync must pass its success callback via options');
+                    /** @var callable $onSuccess */
+                    $onSuccess(new Response(200, [], 'ok'));
+                    return $transport;
+                }
+            );
+
+        $httpClient = new WebhookHttpClient();
+        (new ReflectionProperty(WebhookHttpClient::class, 'asyncClient'))->setValue($httpClient, $transport);
+
+        $service = new WebhookService($db, $httpClient);
+
+        $attempted = $this->runWithWorkerEventLoop(
+            fn (): int => $this->runInCoroutine(fn (): int => $service->sweepDueDeliveries())
+        );
+
+        $this->assertSame(1, $attempted, 'the coroutine-driven sweep must deliver the row');
+        $this->assertTrue(
+            (bool) array_filter(
+                $seen,
+                static fn (array $q): bool => str_contains((string) $q['sql'], "SET status = 'delivered'"),
+            ),
+            'async-arm success must land the delivered write',
+        );
+        $this->assertWorkerEventLoopRestored();
+    }
+
+    /**
+     * Acceptance leg 3, the mirror: the production drain tick is a main-stack
+     * Timer callback, and a main-stack delivery must never touch the async
+     * transport. The unroutable port fails fast in the blocking arm; the row
+     * lands on the retry path (attempt bump + one-shot armed on the seat that
+     * just posted).
+     */
+    public function testSweepOnMainStackNeverTouchesAsyncArm(): void
+    {
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34:12345/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null,
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+        ];
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $row): mixed {
+                $seen[] = ['sql' => $sql, 'params' => $params];
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1; // the claim is won
+                }
+                return [];
+            }
+        );
+
+        $transport = $this->createMock(HttpClientTransport::class);
+        $transport->expects($this->never())->method('request');
+
+        $httpClient = new WebhookHttpClient();
+        (new ReflectionProperty(WebhookHttpClient::class, 'asyncClient'))->setValue($httpClient, $transport);
+
+        $service = new WebhookService($db, $httpClient);
+
+        $before = $this->currentTimerId();
+        $attempted = $service->sweepDueDeliveries();
+
+        $this->assertSame(1, $attempted, 'the claim is won, so the row was attempted on the blocking arm');
+        $deliveredSeen = array_filter(
+            $seen,
+            static fn (array $q): bool => str_contains((string) $q['sql'], "SET status = 'delivered'"),
+        );
+        $this->assertCount(
+            0,
+            $deliveredSeen,
+            'a refused connection must never land the delivered write',
+        );
+        $retryWrites = array_values(array_filter(
+            $seen,
+            static fn (array $q): bool => str_contains((string) $q['sql'], "status = 'pending'"),
+        ));
+        $this->assertCount(1, $retryWrites, 'the transport failure must land the retry UPDATE');
+        $this->assertSame(2, $retryWrites[0]['params'][0], 'attempt bumped to 2');
+        $this->assertSame(
+            $before + 1,
+            $this->currentTimerId(),
+            'the retry one-shot arms on the seat that just ran the POST',
+        );
+        $this->armedTimers[] = $this->currentTimerId();
     }
 }

@@ -223,6 +223,43 @@ loop-shape × provider-host matrix and the width decision. **If
 S-server-metadata-02 ever exempts the metadata hosts on the async path, the
 sweep regains real overlap and this row re-opens for re-cost.**
 
+### 2026-12-03 data-plane amplification, cured off the workers — domain-event webhook delivery (S-server-plugins-16, finding phlix-server-plugins-019)
+
+The Site row lists `WebhookHttpClient` among the fallback holders and the Cost
+row reads "on a control-plane call". For the domain-event path that framing was
+a fiction: `WebhookService::emit()` — reached from `WebhookEventSubscriber` for
+every `playback.*`, `library.updated` and `user.*` event **on the serving
+workers** — armed one zero-delay `Timer` per matching subscription, and because
+Timer callbacks are never coroutines each fired callback took the blocking cURL
+arm inline on that worker's next tick. A slow https receiver therefore cost
+**per event × per subscription** (≤5 s connect + ≤10 s read each, serialized),
+and the in-process retry timers re-armed the same stall on whatever seat ran
+the attempt. This is the same door Exception 2 registers; the blast radius was
+the data plane.
+
+Disposition (the finding's "dedicated count=1 drain leg"): `emit()` is now
+**persistence-only** — one event INSERT plus ONE multi-VALUES delivery INSERT,
+zero timers; rows are due-at-birth (migration 133), so the count=1
+`webhook-retry-sweep` worker (30 s poll, 10 s boot catch-up) executes every
+first attempt through `sweepDueDeliveries()`, and `handleFailedDelivery()`'s
+one-shot retry arm now lands only on the seat that just performed the POST.
+Tradeoff, disclosed: first-attempt freshness moves from "next tick" to "next
+poll" (≤~30 s steady-state) in exchange for zero serving-worker stalls; the
+claim-before-post law (S-server-plugins-10) makes the extra pickup latency
+safe, and the synchronous `dispatchToSubscription()` legacy surface stays a
+deliberate admin-path call, not a domain-event path. On the drain seat's
+main-stack tick, https still serializes on the verified blocking cURL arm per
+this exception — worst cost is `SWEEP_BATCH_SIZE` (50) rows × ≤15 s per tick,
+webhook freshness only, paid by one worker that serves nothing. Wherever a
+delivery is driven from inside a coroutine the async arm becomes the live path
+where legal (http:// on any loop; https off the Swoole loop) — no nested loop
+is ever started from a tick (the serialized-honestly doctrine above).
+Regression guards: `WebhookServiceTest::testEmitWritesOneBatchedDeliveryInsertAndZeroDeliveryReselects`
+(zero-timer leg), `::testEmitPersistsWithoutTouchingHttpClient`,
+`::testSweepInsideCoroutineTakesAsyncArm`,
+`::testSweepOnMainStackNeverTouchesAsyncArm`, and the rotated
+`::testThrowingDependencyInsideATimerCallbackIsContainedAndLogged`.
+
 ---
 
 ## Exception 3 — SyncPlay write-through bridge publish (unix socket, S445)

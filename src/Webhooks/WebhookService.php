@@ -36,9 +36,10 @@ use Workerman\Timer;
  *
  * ## Delivery durability (S-server-plugins-10, findings -007/-008/-042)
  *
- * Every delivery — first attempt, in-process retry, or sweeper recovery —
- * runs through {@see self::processDelivery()}, whose FIRST statement is the
- * atomic claim UPDATE {@see self::claimDelivery()}: the row only moves to
+ * Every delivery — drain sweep, in-process retry, or the synchronous legacy
+ * dispatch surface — runs through {@see self::processDelivery()}, whose
+ * FIRST statement is the atomic claim UPDATE {@see self::claimDelivery()}:
+ * the row only moves to
  * 'processing' if it is due and unclaimed, and the caller POSTs only when
  * the write landed (the rowcount predicate — see {@see
  * self::claimDelivery()}'s note on why wroteNothing() is NOT it).
@@ -54,9 +55,28 @@ use Workerman\Timer;
  * predicate treats NULL and due next_retry_at alike, and migration 133
  * defaults every fresh row to due-at-birth).
  *
- * Emitting N subscriptions now costs ONE multi-VALUES INSERT and ZERO
- * per-delivery re-SELECTs: the hydrated record rides the timer closure
- * (finding -042).
+ * Emitting N subscriptions costs ONE multi-VALUES INSERT, ZERO per-delivery
+ * re-SELECTs (finding -042) and — since finding -019 — ZERO timers: see the
+ * delivery-seat law below.
+ *
+ * ## The delivery seat (S-server-plugins-16, finding -019)
+ *
+ * {@see self::emit()} is persistence-only. It used to arm one zero-delay
+ * Timer per delivery, and Timer callbacks are never coroutines — so every
+ * domain event paid its webhook POSTs inline on the SERVING worker's next
+ * tick, up to connect 5 s + read 10 s per subscription, per event
+ * (docs/dev/BLOCKING_IO_EXCEPTIONS.md, Exception 2). Now every POST executes
+ * on the dedicated count=1 {@see WebhookRetrySweeperWorker} seat: rows are
+ * due-at-birth, the poll (30 s default, plus the worker's 10 s boot catch-up)
+ * is the first-attempt executor, and the in-process retry timer arms only on
+ * the seat that just ran the POST. The cost of a slow receiver is webhook
+ * freshness on one drain worker — never a serving stall. Inside that seat
+ * the transport fork in {@see WebhookHttpClient::postWithHeaders()} is the
+ * law: on the main-stack timer tick https takes the verified blocking cURL
+ * arm exactly as Exception 2 registers it, while deliveries driven from a
+ * coroutine (tests, harnesses, any future coroutine-native executor) take
+ * the async arm wherever it is legal. This method never starts a nested
+ * event loop (the S-server-metadata-08 serialized-honestly doctrine).
  *
  * ## Deliveries on this path are UNSIGNED (docs-truth, review M34)
  *
@@ -134,8 +154,12 @@ class WebhookService
     /**
      * Emit a webhook event.
      *
-     * Saves the event to the database and queues deliveries to all matching
-     * subscriptions. Delivery is attempted asynchronously via Workerman Timer.
+     * Persists the event and creates one delivery row per matching
+     * subscription (due-at-birth). Since S-server-plugins-16 emission itself
+     * performs NO HTTP: every POST — first attempt and retry recovery alike —
+     * executes on the dedicated drain seat
+     * ({@see WebhookRetrySweeperWorker} → {@see self::sweepDueDeliveries()}),
+     * never on a serving worker's tick (finding -019).
      *
      * @param string $eventType Event type — a {@see WebhookEventCatalog}
      *        canonical name (e.g., playback.started, user.login); legacy
@@ -145,7 +169,7 @@ class WebhookService
     public function emit(string $eventType, array $payload): void
     {
         $eventId = $this->insertEvent($eventType, $payload);
-        $this->queueDeliveries($eventId, $eventType, $payload);
+        $this->queueDeliveries($eventId, $eventType);
 
         $this->logger->debug('Webhook event emitted', [
             'event_id' => $eventId,
@@ -218,21 +242,23 @@ class WebhookService
     }
 
     /**
-     * Queue deliveries for all matching subscriptions.
+     * Persist deliveries for all matching subscriptions — nothing more.
      *
-     * ONE multi-VALUES INSERT creates every delivery record (finding -042:
-     * the pre-fix path paid one INSERT plus one re-SELECT per subscription
-     * on the hot emit path), then each hydrated record rides its own
-     * one-shot Timer straight into {@see self::processDelivery()} — no
-     * read-back. The timers are a latency optimization only; migration 133
-     * makes every row due-at-birth, so a crash before a tick leaves rows
-     * the sweeper lawfully claims.
+     * ONE multi-VALUES INSERT creates every delivery row (finding -042: the
+     * pre-fix path paid one INSERT plus one re-SELECT per subscription on
+     * the hot emit path). Since S-server-plugins-16 the emit call pays no
+     * delivery work at all beyond that: the zero-delay per-delivery Timer
+     * this method used to arm executed its POST on the SERVING worker's
+     * next tick, which is the stall the finding names. Migration 133 makes
+     * every row due-at-birth, so the dedicated count=1 drain seat
+     * ({@see WebhookRetrySweeperWorker} → {@see self::sweepDueDeliveries()})
+     * is the first-attempt executor, and the first-attempt latency is one
+     * poll interval by design (finding -019).
      *
      * @param int $eventId Event ID
      * @param string $eventType Event type
-     * @param array<string, mixed> $payload Event payload
      */
-    private function queueDeliveries(int $eventId, string $eventType, array $payload): void
+    private function queueDeliveries(int $eventId, string $eventType): void
     {
         $subscriptions = $this->getSubscriptionsForEvent($eventType);
         if ($subscriptions === []) {
@@ -240,20 +266,7 @@ class WebhookService
         }
 
         $urls = array_map(static fn (WebhookSubscriptionRecord $s): string => $s->url, $subscriptions);
-        $deliveries = $this->insertDeliveryBatch($eventId, $urls);
-
-        foreach ($deliveries as $delivery) {
-            Timer::add(0, function () use ($eventId, $eventType, $payload, $delivery): void {
-                $this->failSafe('process delivery ' . $delivery->id, function () use (
-                    $eventId,
-                    $eventType,
-                    $payload,
-                    $delivery
-                ): void {
-                    $this->processDelivery($eventId, $eventType, $payload, $delivery);
-                });
-            }, [], false);
-        }
+        $this->insertDeliveryBatch($eventId, $urls);
     }
 
     /**
@@ -370,9 +383,12 @@ class WebhookService
     /**
      * Process one delivery attempt, claim first (finding -008).
      *
-     * The row arrives hydrated (emit batch or sweeper SELECT) — no
-     * read-back. Losing the claim means another executor owns the row and
-     * this callback is a no-op; that is the double-POST cure.
+     * The row arrives hydrated from its caller (the sweeper SELECT, or the
+     * synchronous legacy dispatch surface) — no read-back. Losing the claim
+     * means another executor owns the row and this callback is a no-op; that
+     * is the double-POST cure. Since S-server-plugins-16 every production
+     * caller of this method runs on the drain seat
+     * ({@see self::sweepDueDeliveries()}), never on a serving worker's tick.
      *
      * @param int $eventId Event ID
      * @param string $eventType Event type
@@ -569,6 +585,13 @@ class WebhookService
             // is what makes it one-shot — Workerman timers repeat by default).
             // The record passed forward carries the bumped attempt; the row
             // itself was just released back to 'pending' above.
+            //
+            // Post S-server-plugins-16 this is the ONLY in-process arm left in
+            // the service (emit is persistence-only), and it can only fire on
+            // the seat that just ran the POST — the drain worker, or a caller
+            // of the synchronous legacy dispatch surface. It stays exactly
+            // what S-server-plugins-10 made it: a latency optimization whose
+            // loss the sweeper already survives.
             if ($delaySeconds !== null) {
                 $retryRecord = new WebhookDeliveryRecord(
                     id: $delivery->id,
@@ -768,17 +791,33 @@ class WebhookService
     }
 
     /**
-     * Sweep and deliver due/backlogged rows (the sweeper worker's job body).
+     * Sweep and deliver due/backlogged rows (the sweeper worker's job body —
+     * and since S-server-plugins-16, the production executor of EVERY
+     * delivery, first attempt included: emit is persistence-only).
+     *
+     * Called from the count=1 webhook-retry-sweep worker's main-stack timer
+     * tick, the client's fork in {@see
+     * WebhookHttpClient::postWithHeaders()} routes https to the verified
+     * blocking cURL arm (docs/dev/BLOCKING_IO_EXCEPTIONS.md Exception 2) and
+     * rows drain serially — worst case {@see self::SWEEP_BATCH_SIZE} rows ×
+     * ≤15 s each per poll, a cost paid entirely on this one seat, never on a
+     * serving worker. When a caller drives this method from inside a
+     * coroutine (the acceptance harness, or any future coroutine-native
+     * executor) the async arm becomes the live path wherever it is legal —
+     * http:// on any loop shape, https only off the Swoole loop. This method
+     * never starts a nested event loop itself: while the loop shape forces
+     * blocking, the drain is serialized honestly (the S-server-metadata-08
+     * doctrine), not faked with phantom concurrency.
      *
      * SELECT + JOIN loads each row AND its event envelope in ONE query per
      * batch (pre-fix recovery needed per-row delivery and event re-reads);
      * each row is then run through {@see self::processDelivery()}, whose
-     * claim UPDATE is the concurrency gate — a row a live in-process timer
-     * grabs first simply loses the claim and is skipped, not corrupted.
+     * claim UPDATE is the concurrency gate — a row a live in-process retry
+     * timer grabs first simply loses the claim and is skipped, not corrupted.
      * The predicate is the sweeper's due-ness law (mirrors the claim
      * WHERE, finding -007):
      *   - due pending rows (next_retry_at NULL or <= NOW(6)) — restart
-     *     backlogs and crash-before-first-tick rows;
+     *     backlogs, fresh emit rows, and crash-before-first-tick rows;
      *   - lease-expired processing rows — crashed executors;
      *   - failed rows whose attempt was reset below MAX externally.
      *

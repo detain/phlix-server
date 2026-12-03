@@ -205,6 +205,14 @@ class WebhookHttpClient
      * the same connect-timeout-aware, coroutine/blocking-context-aware
      * dispatch used everywhere else in this class.
      *
+     * Since S-server-plugins-16 the domain-event callers here all run on the
+     * dedicated delivery seat (WebhookService::sweepDueDeliveries() behind
+     * the count=1 webhook-retry-sweep worker): on that seat's main-stack
+     * tick this fork lands on the verified blocking cURL arm, and the async
+     * arm is the live path wherever a delivery runs inside a coroutine and
+     * the loop shape allows it. Serving-worker ticks no longer reach this
+     * method at all for domain events — emit is persistence-only.
+     *
      * @param string $url Target URL
      * @param array<string, string> $headers Request headers, sent verbatim
      * @param string $body Raw request body, sent verbatim
@@ -215,9 +223,11 @@ class WebhookHttpClient
     {
         // SV-0.4: postAsync() waits on a Swoole\Coroutine\Channel, which is only
         // valid inside a coroutine (getCid() > 0); outside one Channel::pop()
-        // returns false immediately = a false timeout. Webhooks are often
-        // delivered from a Timer callback that is NOT a coroutine, so gate the
-        // async path on inCoroutine() and use blocking cURL otherwise.
+        // returns false immediately = a false timeout. Timer callbacks are NOT
+        // coroutines — the delivery seat's main-stack tick therefore takes the
+        // blocking arm, while any caller that runs a delivery inside a
+        // coroutine (the -019 acceptance harness, future coroutine-native
+        // executors) gets the async arm wherever it is legal.
         // https + Swoole event loop: async TLS reads also stall (see
         // EventLoopTls), so those requests take the blocking cURL path too.
         $useAsync = \Phlix\Common\Runtime\WorkerContext::isEventLoopRunning()

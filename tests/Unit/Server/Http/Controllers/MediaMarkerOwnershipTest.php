@@ -249,13 +249,15 @@ final class MediaMarkerOwnershipTest extends TestCase
 
                     return 1;
                 }
-                if (str_contains($sql, 'SELECT * FROM media_markers WHERE id')) {
+                if (str_contains($sql, 'SELECT * FROM media_markers') && str_contains($sql, 'ORDER BY id DESC')) {
+                    // The 137-era identity read-back: survivor selected by the
+                    // unique key (media_item_id, marker_type, start_time_ms,
+                    // user_id <=> ?), not by lastInsertId().
                     return [$this->markerRow(7, userId: 'user-1')];
                 }
                 $this->fail('unexpected SQL reached by the create path: ' . $sql);
             }
         );
-        $db->method('lastInsertId')->willReturn('7');
 
         $items = $this->createMock(ItemRepository::class);
         $items->method('findById')->with(self::ITEM_ID)->willReturn(['id' => self::ITEM_ID]);

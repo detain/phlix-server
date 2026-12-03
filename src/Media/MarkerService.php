@@ -43,6 +43,20 @@ final class MarkerService
     /**
      * Insert or update a marker.
      *
+     * The ODKU clause only fires once migration 137 gave media_markers a real
+     * unique key (media_item_id, marker_type, start_time_ms, user_id) — before it
+     * the AUTO_INCREMENT primary never collided and every re-save appended a twin.
+     *
+     * The read-back selects by that identity tuple, not by lastInsertId(): MySQL
+     * discards the pre-generated auto-increment value when an ODKU updates rather
+     * than inserts, so the connection has no reliable id to offer on the update
+     * path (the pre-137 lastInsertId() read-back was part of the same dead-syntax
+     * assumption). The key legs in the update arm are self-assignments, so the row
+     * the statement just created or refreshed always matches the identity tuple it
+     * was bound with; ORDER BY id DESC keeps that lookup deterministic for the
+     * NULL-user scanner leg, where MySQL's unique index exempts NULLs and re-saves
+     * append by design (see the 137 header).
+     *
      * @param string $mediaItemId The media item ID
      * @param MarkerType $type The marker type
      * @param int $startMs Start time in milliseconds
@@ -77,9 +91,13 @@ final class MarkerService
             ),
             [$mediaItemId, $type->value, $startMs, $endMs, $label, $userId, $thumbnailPath]
         );
-        $id = (int) $this->db->lastInsertId();
         /** @var array<array<string, mixed>> $rows */
-        $rows = $this->db->query('SELECT * FROM media_markers WHERE id = ?', [$id]);
+        $rows = $this->db->query(
+            'SELECT * FROM media_markers
+              WHERE media_item_id = ? AND marker_type = ? AND start_time_ms = ? AND user_id <=> ?
+              ORDER BY id DESC LIMIT 1',
+            [$mediaItemId, $type->value, $startMs, $userId]
+        );
         if (!is_array($rows) || count($rows) === 0) {
             throw new \RuntimeException('Failed to retrieve inserted marker');
         }

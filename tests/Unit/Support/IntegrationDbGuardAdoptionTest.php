@@ -641,7 +641,16 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // adopter without rotating this pin; its commit is pushed and
     // rewrite-forbidden, so the rotation rides the first lawful carrier and
     // owes its own ledger row. Measured from the phpunit red (98).
-    private const EXPECTED_ADOPTERS = 98;
+    // 98→99 by S-server-library-14 (2026-12-04, this commit):
+    // +tests/Integration/Media/MediaMarkersUniqueMigration137RealDbTest.php
+    // — the real-MySQL proof for migration 137's UNIQUE (media_item_id,
+    // marker_type, start_time_ms, user_id): twin-collapse pre-pass with
+    // largest-id survivorship, cross-user pairs preserved, the key present
+    // with the documented column order, idx_media_item_id retired, and the
+    // acceptance leg — MarkerService::upsert() run twice against the migrated
+    // scratch table lands EXACTLY one row; it composes `use UsesScratchDatabase;`.
+    // Measured from the phpunit red (99), not predicted.
+    private const EXPECTED_ADOPTERS = 99;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

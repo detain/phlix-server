@@ -219,13 +219,18 @@ class MediaScanner
 
     /**
      * S8 batch size for {@see scanFlat()}'s two-phase (collect-then-process)
-     * walk: candidates are processed in chunks of this size rather than
-     * collecting an entire multi-thousand-file library into memory at once,
-     * or (the other extreme) probing/looking-up one file at a time. Smaller
-     * than {@see DuplicateFinder::DEFAULT_BATCH_SIZE} (500) because each
-     * scanFlat candidate may additionally hold open an ffprobe child process
-     * for the duration of a coroutine fan-out slot, which is materially
-     * heavier per-row than DuplicateFinder's plain SELECT paging.
+     * walk. S-library-06 (-037) honesty pass: the collection phase DOES
+     * materialise the whole filtered candidate list in memory (one SplFileInfo
+     * per media file under the path — O(library) memory); this size bounds the
+     * PROCESSING phase — candidates are processed in chunks of it, rather than
+     * (the other extreme) probing/looking-up one file at a time. The chunking
+     * keeps each concurrent-probe pool and each
+     * {@see ItemRepository::findPathsMap()} batch small; it does NOT make the
+     * collection walk streaming. Smaller than
+     * {@see DuplicateFinder::DEFAULT_BATCH_SIZE} (500) because each scanFlat
+     * candidate may additionally hold open an ffprobe child process for the
+     * duration of a coroutine fan-out slot, which is materially heavier
+     * per-row than DuplicateFinder's plain SELECT paging.
      */
     private const SCAN_BATCH_SIZE = 200;
 
@@ -303,6 +308,38 @@ class MediaScanner
      * @var array<string, string>
      */
     private array $containerCache = [];
+
+    /**
+     * S-library-06 (-048): per-path memo of the most recent media-file count,
+     * keyed `"{type}\0{path}"`, consumed by {@see countFiles()} so the periodic
+     * scan/rescan progress denominators (LibraryManager counts each path, then
+     * scans it) stop paying for a SECOND full recursive walk of the same tree.
+     *
+     * Lifecycle is exact by design: every {@see scan()} INVALIDATES its own
+     * path's entry at the start, and the FLAT route RE-SEEDS it at the end from
+     * its own collection walk (after -039's strict extension check the two
+     * filters are the same set). A scan that throws therefore never leaves a
+     * seeded lie behind — the next count walks fresh. Series-per-directory
+     * scans only invalidate: their loose root files are processed without a
+     * {@see scanFlat()} collection pass and their junk-directory skips are a
+     * filter this walk does not apply, so their candidate sums do not agree
+     * with the counting walk.
+     *
+     * Values describe the filesystem as last observed by THIS instance — an
+     * informational progress denominator, never a completeness guarantee.
+     *
+     * @var array<string, int>
+     */
+    private array $fileCountCache = [];
+
+    /**
+     * S-library-06 (-048): size of the most recent {@see scanFlat()} candidate
+     * list, read by {@see scan()} after its single flat-route call to re-seed
+     * {@see $fileCountCache}. Only the flat top-level call is consumed; nested
+     * (series) calls overwrite it harmlessly because scan() never reads it on
+     * that route.
+     */
+    private int $lastScanFlatCandidates = 0;
 
     /**
      * S158 — MOVED-FILE ADOPTION CANDIDATES recorded during the current
@@ -788,10 +825,20 @@ class MediaScanner
 
         $extensions = $this->extensionsForLibraryType($type);
 
+        // S-library-06 (-048): a fresh enumeration invalidates any memoised
+        // count for this path+type; the flat route below re-seeds it from its
+        // own walk once that route completes.
+        unset($this->fileCountCache[$type . "\0" . $path]);
+
         if ($seriesPerDirectory && $type === 'series') {
             $added = $this->scanSeriesPerDirectory($libraryId, $path, $type, $extensions, $onFile);
         } else {
             $added = $this->scanFlat($libraryId, $path, $type, $extensions, null, $onFile);
+            // S-library-06 (-048): the flat collection walk above counted
+            // exactly the files countFiles() would count for this path+type
+            // (same extension set, same link/hidden/skip filters), so seed the
+            // denominator memo from it — the next countFiles() costs a lookup.
+            $this->fileCountCache[$type . "\0" . $path] = $this->lastScanFlatCandidates;
         }
 
         $endNs = hrtime(true);
@@ -804,9 +851,20 @@ class MediaScanner
      * Count the media files under $path that a {@see scan()} of $type would
      * process — the files passing the extension + skip filters. Used to derive
      * the *denominator* for a scan/rescan progress percentage before the walk
-     * begins. A single recursive pass; the same set is produced for both flat
-     * and series-per-directory scans (both ultimately process every media file
-     * beneath $path).
+     * begins.
+     *
+     * S-library-06 (-048): the counting pass is memoised per path+type for the
+     * lifetime of this instance (see {@see $fileCountCache} for the exact
+     * invalidation/re-seed lifecycle driven by {@see scan()}). A first sighting
+     * of a path performs one recursive pass; repeats — and the pass that
+     * immediately follows a completed flat scan of the same path — are O(1).
+     * The value is the count as last walked, an informational denominator, and
+     * is never a completeness guarantee.
+     *
+     * The walk itself lives in {@see walkFileCount()}; it produces the same set
+     * a flat scan processes. Series-per-directory scans can legitimately
+     * process a different set (junk-directory skips, loose-root files taking a
+     * non-scanFlat route), which is why only the flat route re-seeds the memo.
      *
      * @param string $path Directory to count beneath.
      * @param string $type Library type whose extension set applies.
@@ -821,6 +879,27 @@ class MediaScanner
             return 0;
         }
 
+        $key = $type . "\0" . $path;
+        if (isset($this->fileCountCache[$key])) {
+            return $this->fileCountCache[$key];
+        }
+
+        $count = $this->walkFileCount($path, $type);
+        $this->fileCountCache[$key] = $count;
+
+        return $count;
+    }
+
+    /**
+     * The recursive counting pass behind {@see countFiles()}, extracted as a
+     * protected seam so the memo's bite is testable by call-count (a repeat
+     * countFiles() must not invoke this again) rather than by timing.
+     *
+     * @param string $path Directory to count beneath (caller has proved it exists).
+     * @param string $type Library type whose extension set applies.
+     */
+    protected function walkFileCount(string $path, string $type): int
+    {
         // Same list the subsequent scan() will use, so the progress denominator
         // and the walk agree.
         $this->ignorePatterns->refresh();
@@ -878,9 +957,11 @@ class MediaScanner
      * @return int Number of items added.
      *
      * @since 0.35.0 (S8) Two-phase batch processing: candidates are collected
-     *        in chunks of {@see SCAN_BATCH_SIZE}, the already-scanned check is
-     *        a single batched {@see ItemRepository::findPathsMap()} query
-     *        instead of one {@see ItemRepository::findByPath()} per file, and
+     *        by one full filtered walk into a materialised list, then PROCESSED
+     *        in chunks of {@see SCAN_BATCH_SIZE} (see that constant's docblock
+     *        for the memory-vs-processing distinction), the already-scanned
+     *        check is a single batched {@see ItemRepository::findPathsMap()}
+     *        query instead of one {@see ItemRepository::findByPath()} per file, and
      *        brand-new files are probed via a BOUNDED CONCURRENT coroutine
      *        pool (see {@see probeManyConcurrently()}) before the rest of
      *        {@see processFile()}'s naming/dedup/create/persistStreams logic
@@ -931,7 +1012,11 @@ class MediaScanner
             }
 
             $extension = strtolower($file->getExtension());
-            if (!in_array($extension, $extensions)) {
+            // S-library-06 (-039): strict comparison — the extension is built
+            // via strtolower() and the list is a flat list of lowercase strings;
+            // loose in_array would let exotic loose-equal values match (the
+            // every-other-site convention in this class already passes `true`).
+            if (!in_array($extension, $extensions, true)) {
                 $skipped++;
                 continue;
             }
@@ -945,10 +1030,16 @@ class MediaScanner
             $candidates[] = $file;
         }
 
-        // Process in bounded chunks (SCAN_BATCH_SIZE) rather than collecting
-        // an entire multi-thousand-file library's SplFileInfo list before
-        // doing any work, and rather than one file at a time — see
-        // SCAN_BATCH_SIZE's docblock for the size rationale.
+        // S-library-06 (-048): the flat top-level route re-seeds the
+        // countFiles() denominator memo from this number — see scan().
+        $this->lastScanFlatCandidates = count($candidates);
+
+        // S-library-06 (-037): the collection walk above already materialised
+        // the whole filtered list; chunking applies to the PROCESSING phase —
+        // each bounded chunk keeps the probe pool and the findPathsMap batch
+        // small rather than processing the entire library's candidate list in
+        // one pass, and rather than one file at a time — see SCAN_BATCH_SIZE's
+        // docblock for the size rationale.
         foreach (array_chunk($candidates, self::SCAN_BATCH_SIZE) as $batch) {
             $added += $this->processScanBatch($libraryId, $batch, $type, $forcedSeries, $forcedSeason, $onFile);
             $scanned += count($batch);
@@ -1766,9 +1857,25 @@ class MediaScanner
         $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
         $supportsChapters = in_array($ext, MediaAssetJob::SUPPORTED_EXTENSIONS, true);
         if ($this->mediaAssetJobStore !== null && $this->ffmpeg !== null && $supportsChapters) {
-            $duration = is_numeric($metadata['duration_seconds'] ?? null) ? (int) $metadata['duration_seconds'] : 0;
-            $job = new MediaAssetJob((string) $itemId, $path, $duration);
-            $this->mediaAssetJobStore->enqueue($job);
+            // S-library-06 (-052): the chapter-kind enqueue was the last
+            // side-enqueue in this method NOT wrapped like its siblings
+            // (similarity/collection/metadata-write). MediaAssetJobStore::
+            // enqueue() throws RuntimeException on a failed write/rename (the
+            // store side of this finding shipped in S-07) and json_encode
+            // carries JSON_THROW_ON_ERROR — an enqueue failure must never abort
+            // the scan (same fail-safe contract as the metadata-write block
+            // below): a full/read-only queue directory degrades to a debug log,
+            // the item stays indexed.
+            try {
+                $duration = is_numeric($metadata['duration_seconds'] ?? null) ? (int) $metadata['duration_seconds'] : 0;
+                $job = new MediaAssetJob((string) $itemId, $path, $duration);
+                $this->mediaAssetJobStore->enqueue($job);
+            } catch (\Throwable $e) {
+                $this->logger->debug('Chapter asset enqueue failed for item', [
+                    'item_id' => $itemId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         $this->dispatchMediaItemAdded((string)$itemId, $libraryId, $path, $mediaType);

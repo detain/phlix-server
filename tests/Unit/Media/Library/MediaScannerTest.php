@@ -3599,6 +3599,116 @@ class MediaScannerTest extends TestCase
             @unlink($tmp);
         }
     }
+
+    /**
+     * S-library-06 (-052): a chapter-kind enqueue that FAILS (here: the job
+     * store's queue directory is read-only, so MediaAssetJobStore::enqueue()
+     * throws) must degrade the scan the same way its similarity/collection/
+     * metadata-write siblings do — the item stays indexed, the scan completes,
+     * and the failure lands in a debug log. Before this fix the raw enqueue
+     * threw through processFile() and aborted the whole scan tick.
+     */
+    public function testChapterAssetEnqueueFailureDegradesScanToDebugLog(): void
+    {
+        $assetQueue = sys_get_temp_dir() . '/phlix_asset_ro_' . uniqid();
+        mkdir($assetQueue, 0775, true);
+        chmod($assetQueue, 0555); // writes inside fail -> enqueue throws
+
+        try {
+            $assetStore = new MediaAssetJobStore($assetQueue);
+
+            $debugs = [];
+            $logger = $this->createMock(\Phlix\Common\Logger\StructuredLogger::class);
+            $logger->method('debug')->willReturnCallback(
+                static function (string|\Stringable $message, array $context = []) use (&$debugs): void {
+                    $debugs[] = [(string) $message, $context];
+                }
+            );
+
+            $repo = $this->makeFakeRepo();
+            $scanner = new MediaScanner(
+                $this->createMock(Connection::class),
+                $repo,
+                $logger,
+                null,
+                null,
+                $this->createMock(FfmpegRunner::class), // gates the chapter enqueue
+                null,
+                null,
+                null,
+                null,
+                $assetStore
+            );
+
+            $this->tmpDir = $this->makeTempDirWith(['A (2020).mkv']);
+
+            // The scan must complete and still index the item despite the
+            // enqueue failure (test does not assert on the return value's
+            // exact count to stay stable against repo-double bookkeeping —
+            // it asserts the item landed and no exception escaped).
+            $scanner->scan('lib-1', $this->tmpDir, 'movie');
+
+            $chapterFailures = array_values(array_filter(
+                $debugs,
+                static fn (array $entry): bool => $entry[0] === 'Chapter asset enqueue failed for item'
+            ));
+            $this->assertCount(
+                1,
+                $chapterFailures,
+                'Exactly one chapter-enqueue failure must be debug-logged.'
+            );
+            $this->assertSame('id-1', $chapterFailures[0][1]['item_id'] ?? null);
+            $this->assertStringContainsString('could not write', (string) ($chapterFailures[0][1]['error'] ?? ''));
+
+            $this->assertCount(1, $repo->items(), 'The item stays indexed.');
+            $this->assertSame(
+                [],
+                glob($assetQueue . '/*.job.json') ?: [],
+                'A failed enqueue leaves no half-written job file behind.'
+            );
+        } finally {
+            chmod($assetQueue, 0755);
+            $this->removeDir($assetQueue);
+        }
+    }
+
+    /**
+     * S-library-06 (-048): countFiles() is a progress DENOMINATOR for
+     * LibraryManager (count-then-scan per path). It used to run its own full
+     * recursive walk on every call. It now memoizes per (type, path) on the
+     * scanner instance, and scan() keeps the memo honest: it invalidates its
+     * own path at the start and re-seeds from the flat collection walk at the
+     * end, so a steady periodic-rescan loop never re-walks just to count.
+     */
+    public function testCountFilesMemoizesWalkPerPathAndScanReseedsIt(): void
+    {
+        $this->tmpDir = $this->makeTempDirWith([
+            'A (2020).mkv',
+            'B (2021).avi',
+            'notes.txt', // wrong extension -> not counted
+        ]);
+
+        $scanner = new CountingScanFileMediaScanner(
+            $this->createMock(Connection::class),
+            $this->makeFakeRepo()
+        );
+
+        $this->assertSame(2, $scanner->countFiles($this->tmpDir, 'movie'));
+        $this->assertSame(1, $scanner->countWalks, 'First count performs the walk.');
+
+        $this->assertSame(2, $scanner->countFiles($this->tmpDir, 'movie'));
+        $this->assertSame(1, $scanner->countWalks, 'Second count hits the memo — no re-walk.');
+
+        // A scan invalidates + re-seeds the entry from its own collection
+        // walk: after scanning, counting the same path costs ZERO extra walks.
+        $scanner->scan('lib-1', $this->tmpDir, 'movie');
+        $this->assertSame(2, $scanner->countFiles($this->tmpDir, 'movie'));
+        $this->assertSame(
+            1,
+            $scanner->countWalks,
+            'scan() re-seeded the denominator from its primary walk — counting again must not re-walk.'
+        );
+    }
 }
 
 
@@ -3865,5 +3975,22 @@ final class LibraryRecordingEventDispatcher implements EventDispatcherInterface
     public function reset(): void
     {
         $this->events = [];
+    }
+}
+
+/**
+ * S-library-06 (-048) test double: MediaScanner with a walk counter on the
+ * countFiles() enumeration seam, so the memoisation law ("counting never
+ * re-walks what a scan already counted") is assertable by call count.
+ */
+class CountingScanFileMediaScanner extends MediaScanner
+{
+    public int $countWalks = 0;
+
+    protected function walkFileCount(string $path, string $type): int
+    {
+        $this->countWalks++;
+
+        return parent::walkFileCount($path, $type);
     }
 }

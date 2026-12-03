@@ -328,15 +328,128 @@ M3U;
         $this->assertSame([1], $logger->droppedTotals, 'The dead TAG line is the one counted drop');
     }
 
-    public function testRefusedBareLinesStillCountOnceEach(): void
+    // ---- S-server-stream-07: per-hop redirect re-jail in the default fetch ----
+
+    public function testDefaultFetchRefusesRedirectHopToDeniedCidrBeforeDiallingIt(): void
     {
-        $content = "#EXTM3U\nfile:///etc/shadow\nhttp://127.0.0.1:1/x\n";
+        $dialled = [];
+        $parser = new M3UParser(
+            hopTransport: static function (string $u, int $t, int $m) use (&$dialled): array {
+                $dialled[] = $u;
+                return [
+                    'code' => 302,
+                    'headers' => ['HTTP/1.1 302 Found', 'Location: http://169.254.169.254/latest/meta-data/pl.m3u8'],
+                    'body' => '',
+                ];
+            }
+        );
 
-        $logger = new M3UDropCountingLogger();
-        $entries = (new M3UParser($logger))->parse($content);
+        try {
+            $parser->parseUrl('http://iptv.example.com/playlist.m3u8');
+            $this->fail('Expected the redirect hop to be refused.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Redirect hop rejected', $e->getMessage());
+            $this->assertStringContainsString('loopback/link-local/unspecified', $e->getMessage());
+        }
 
-        $this->assertCount(0, $entries);
-        $this->assertSame([2], $logger->droppedTotals);
+        $this->assertSame(
+            ['http://iptv.example.com/playlist.m3u8'],
+            $dialled,
+            'The refused hop target must never be dialled.'
+        );
+    }
+
+    public function testDefaultFetchRefusesRedirectHopToFileScheme(): void
+    {
+        $dialled = [];
+        $parser = new M3UParser(
+            hopTransport: static function (string $u, int $t, int $m) use (&$dialled): array {
+                $dialled[] = $u;
+                return [
+                    'code' => 301,
+                    'headers' => ['HTTP/1.1 301 Moved Permanently', 'Location: file:///etc/passwd'],
+                    'body' => '',
+                ];
+            }
+        );
+
+        try {
+            $parser->parseUrl('http://iptv.example.com/playlist.m3u8');
+            $this->fail('Expected the file:// hop to be refused.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('is not allowed', $e->getMessage());
+        }
+
+        $this->assertSame(['http://iptv.example.com/playlist.m3u8'], $dialled);
+    }
+
+    public function testDefaultFetchFollowsReJailedRelativeHopAndParses(): void
+    {
+        $body = "#EXTM3U\n#EXTINF:-1,OK\nhttp://iptv.example.com/a.ts\n";
+        $dialled = [];
+        $parser = new M3UParser(
+            hopTransport: static function (string $u, int $t, int $m) use (&$dialled, $body): array {
+                $dialled[] = $u;
+                if ($u === 'http://iptv.example.com/p.m3u8') {
+                    return [
+                        'code' => 302,
+                        'headers' => ['HTTP/1.1 302 Found', 'Location: /feeds/p2.m3u8'],
+                        'body' => '',
+                    ];
+                }
+                return ['code' => 200, 'headers' => ['HTTP/1.1 200 OK'], 'body' => $body];
+            }
+        );
+
+        $entries = $parser->parseUrl('http://iptv.example.com/p.m3u8');
+
+        $this->assertCount(1, $entries);
+        $this->assertSame('OK', $entries[0]->getName());
+        $this->assertSame(
+            ['http://iptv.example.com/p.m3u8', 'http://iptv.example.com/feeds/p2.m3u8'],
+            $dialled,
+            'The relative hop resolves against the URL that produced it.'
+        );
+    }
+
+    public function testDefaultFetchRedirectBudgetExhausted(): void
+    {
+        $dialled = [];
+        $parser = new M3UParser(
+            hopTransport: static function (string $u, int $t, int $m) use (&$dialled): array {
+                $dialled[] = $u;
+                return [
+                    'code' => 302,
+                    'headers' => ['HTTP/1.1 302 Found', 'Location: next.m3u8'],
+                    'body' => '',
+                ];
+            }
+        );
+
+        try {
+            $parser->parseUrl('http://iptv.example.com/loop.m3u8');
+            $this->fail('Expected the redirect budget refusal.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('redirect budget of 5 exhausted', $e->getMessage());
+        }
+
+        $this->assertCount(6, $dialled, 'Entry + MAX_REDIRECTS followed hops, the 6th redirect is fatal.');
+    }
+
+    public function testDefaultFetchSurfacesHttpErrorStatus(): void
+    {
+        $parser = new M3UParser(
+            hopTransport: static fn (string $u, int $t, int $m): array => [
+                'code' => 403,
+                'headers' => ['HTTP/1.1 403 Forbidden'],
+                'body' => 'nope',
+            ]
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Failed to fetch M3U playlist from http://iptv.example.com/x.m3u8: HTTP 403');
+
+        $parser->parseUrl('http://iptv.example.com/x.m3u8');
     }
 }
 

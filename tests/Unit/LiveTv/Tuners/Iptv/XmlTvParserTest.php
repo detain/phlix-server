@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\LiveTv\Tuners\Iptv;
 
+use Phlix\Common\Net\SsrfGuard;
 use PHPUnit\Framework\TestCase;
 use Phlix\LiveTv\Tuners\Iptv\XmlTvParser;
 use Phlix\LiveTv\Tuners\Iptv\XmlTvProgramme;
@@ -15,6 +16,12 @@ class XmlTvParserTest extends TestCase
     protected function setUp(): void
     {
         $this->parser = new XmlTvParser();
+    }
+
+    protected function tearDown(): void
+    {
+        SsrfGuard::reset();
+        parent::tearDown();
     }
 
     public function testParseBasicXmltv(): void
@@ -78,6 +85,254 @@ XML;
         $this->expectExceptionMessage('Failed to fetch XMLTV');
 
         $parser->parseUrl('https://example.com/epg.xml');
+    }
+
+    // ---- S-server-stream-07: EPG fetch jail (entry gate + per-hop re-jail) ----
+
+    /**
+     * Build a parser whose single-hop transport is a scripted fake: the
+     * caller's closure records every dialled URL and answers with a canned
+     * hop array, so the redirect re-jail runs without any network.
+     *
+     * @param callable(string, int, int): array{code:int, headers:array<array-key,mixed>, body:string} $transport
+     * @param list<string> $dialled collected dialled URLs (by reference)
+     */
+    private function jailedParser(callable $transport, array &$dialled, ?int $maxRedirects = null): XmlTvParser
+    {
+        $recorder = static function (string $u, int $t, int $m) use ($transport, &$dialled): array {
+            $dialled[] = $u;
+            return $transport($u, $t, $m);
+        };
+
+        return new XmlTvParser(maxRedirects: $maxRedirects, hopTransport: $recorder);
+    }
+
+    public function testParseUrlRefusesNonHttpEpgBeforeAnyDial(): void
+    {
+        $dialled = [];
+        $parser = $this->jailedParser(
+            static fn (string $u, int $t, int $m): array => [
+                'code' => 200,
+                'headers' => ['HTTP/1.1 200 OK'],
+                'body' => '<tv></tv>',
+            ],
+            $dialled
+        );
+
+        try {
+            $parser->parseUrl('file:///etc/passwd');
+            $this->fail('Expected a stream-policy refusal.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('is not allowed', $e->getMessage());
+        }
+
+        $this->assertSame([], $dialled, 'A refused EPG URL must never be dialled.');
+    }
+
+    public function testParseUrlRefusesRedirectHopToDeniedCidrBeforeDiallingIt(): void
+    {
+        $dialled = [];
+        $parser = $this->jailedParser(
+            static fn (string $u, int $t, int $m): array => [
+                'code' => 302,
+                'headers' => ['HTTP/1.1 302 Found', 'Location: http://169.254.169.254/latest/meta-data/epg.xml'],
+                'body' => '',
+            ],
+            $dialled
+        );
+
+        try {
+            $parser->parseUrl('http://epg.example.com/guide.xml');
+            $this->fail('Expected the redirect hop to be refused.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Redirect hop rejected', $e->getMessage());
+            $this->assertStringContainsString('loopback/link-local/unspecified', $e->getMessage());
+        }
+
+        $this->assertSame(
+            ['http://epg.example.com/guide.xml'],
+            $dialled,
+            'The refused hop target must never be dialled.'
+        );
+    }
+
+    public function testParseUrlRefusesRedirectHopToAnotherDeniedLiteral(): void
+    {
+        $dialled = [];
+        $seen = 0;
+        $parser = $this->jailedParser(
+            static function (string $u, int $t, int $m) use (&$seen): array {
+                $seen++;
+                if ($seen === 1) {
+                    return [
+                        'code' => 302,
+                        'headers' => ['HTTP/1.1 302 Found', 'Location: https://cdn.example.net/g.xml'],
+                        'body' => '',
+                    ];
+                }
+                return [
+                    'code' => 302,
+                    'headers' => ['HTTP/1.1 302 Found', 'Location: http://127.0.0.1:9999/admin'],
+                    'body' => '',
+                ];
+            },
+            $dialled
+        );
+
+        try {
+            $parser->parseUrl('http://epg.example.com/guide.xml');
+            $this->fail('Expected the second-hop refusal.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Redirect hop rejected', $e->getMessage());
+        }
+
+        $this->assertSame(
+            ['http://epg.example.com/guide.xml', 'https://cdn.example.net/g.xml'],
+            $dialled,
+            'The clean first hop is followed; the loopback second hop is refused before dialling.'
+        );
+    }
+
+    public function testParseUrlRefusesRedirectHopToFileScheme(): void
+    {
+        $dialled = [];
+        $parser = $this->jailedParser(
+            static fn (string $u, int $t, int $m): array => [
+                'code' => 301,
+                'headers' => ['HTTP/1.1 301 Moved Permanently', 'Location: file:///etc/passwd'],
+                'body' => '',
+            ],
+            $dialled
+        );
+
+        try {
+            $parser->parseUrl('http://epg.example.com/guide.xml');
+            $this->fail('Expected the file:// hop to be refused.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('is not allowed', $e->getMessage());
+        }
+
+        $this->assertSame(['http://epg.example.com/guide.xml'], $dialled);
+    }
+
+    public function testParseUrlFollowsReJailedRelativeHopChainAndParses(): void
+    {
+        $xml = <<<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <programme channel="cnn" start="20260101120000 +0000" stop="20260101130000 +0000">
+    <title>Lunchtime News</title>
+  </programme>
+</tv>
+XML;
+        $dialled = [];
+        $parser = $this->jailedParser(
+            static function (string $u, int $t, int $m) use ($xml): array {
+                if ($u === 'http://epg.example.com/guide.xml') {
+                    return [
+                        'code' => 302,
+                        'headers' => ['HTTP/1.1 302 Found', 'Location: /feeds/g2.xml'],
+                        'body' => '',
+                    ];
+                }
+                if ($u === 'http://epg.example.com/feeds/g2.xml') {
+                    return [
+                        'code' => 303,
+                        'headers' => ['HTTP/1.1 303 See Other', 'Location: current.xml'],
+                        'body' => '',
+                    ];
+                }
+                return ['code' => 200, 'headers' => ['HTTP/1.1 200 OK'], 'body' => $xml];
+            },
+            $dialled
+        );
+
+        $programmes = $parser->parseUrl('http://epg.example.com/guide.xml');
+
+        $this->assertCount(1, $programmes);
+        $this->assertSame('cnn', $programmes[0]->channelId);
+        $this->assertSame(
+            [
+                'http://epg.example.com/guide.xml',
+                'http://epg.example.com/feeds/g2.xml',
+                'http://epg.example.com/feeds/current.xml',
+            ],
+            $dialled,
+            'Relative hops resolve against the URL that produced them.'
+        );
+    }
+
+    public function testParseUrlRedirectBudgetExhausted(): void
+    {
+        $dialled = [];
+        $parser = $this->jailedParser(
+            static fn (string $u, int $t, int $m): array => [
+                'code' => 302,
+                'headers' => ['HTTP/1.1 302 Found', 'Location: next.xml'],
+                'body' => '',
+            ],
+            $dialled,
+            maxRedirects: 2
+        );
+
+        try {
+            $parser->parseUrl('http://epg.example.com/loop.xml');
+            $this->fail('Expected the redirect budget refusal.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('redirect budget of 2 exhausted', $e->getMessage());
+        }
+
+        $this->assertCount(3, $dialled, 'Entry + 2 followed hops dialled, the 3rd redirect is fatal.');
+    }
+
+    public function testParseUrlSurfacesHttpErrorStatus(): void
+    {
+        $dialled = [];
+        $parser = $this->jailedParser(
+            static fn (string $u, int $t, int $m): array => [
+                'code' => 404,
+                'headers' => ['HTTP/1.1 404 Not Found'],
+                'body' => 'not found',
+            ],
+            $dialled
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Failed to fetch XMLTV');
+
+        $parser->parseUrl('http://epg.example.com/gone.xml');
+    }
+
+    public function testParseUrlStrictPostureReachesTheHopGate(): void
+    {
+        // A public redirect target resolving to loopback: invisible to the
+        // lenient gate, fatal to the strict one (S-server-stream-06 posture
+        // now covers EPG hops, not just playlist entries).
+        SsrfGuard::setResolver(
+            static fn (string $host): array => $host === 'cdn.example' ? ['127.0.0.1'] : ['93.184.216.34']
+        );
+
+        $dialled = [];
+        $parser = new XmlTvParser(
+            strictStreamPolicy: true,
+            hopTransport: static function (string $u, int $t, int $m) use (&$dialled): array {
+                $dialled[] = $u;
+                return [
+                    'code' => 302,
+                    'headers' => ['HTTP/1.1 302 Found', 'Location: https://cdn.example/second.xml'],
+                    'body' => '',
+                ];
+            },
+        );
+
+        try {
+            $parser->parseUrl('http://epg.example.com/guide.xml');
+            $this->fail('Expected the strict posture to refuse the rebinding hop.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('strict policy', $e->getMessage());
+        }
+
+        $this->assertSame(['http://epg.example.com/guide.xml'], $dialled);
     }
 
     public function testParseHandlesEmptyXml(): void

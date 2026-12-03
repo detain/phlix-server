@@ -30,7 +30,9 @@ use Psr\Log\LoggerInterface;
  * metadata-IP entry is dropped at parse time (with a warning) and never becomes
  * a channel stream URL. The same guard is re-asserted at tune time inside
  * {@see IptvTunerDriver::getStreamUrl()} because playlist content can rotate
- * between the two.
+ * between the two. The playlist fetch itself follows redirects one manually
+ * re-jailed hop at a time (stream-028) — a 302 off a clean playlist host
+ * toward a denied CIDR never gets dialled.
  *
  * ## Bounded fetch (F-4)
  *
@@ -51,6 +53,13 @@ class M3UParser
      */
     public const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MiB
 
+    /**
+     * Redirect budget for the manual hop-follow (the old stream-context
+     * `max_redirects => 5` becomes explicit so the budget and the per-hop
+     * re-jail live in the same loop).
+     */
+    public const MAX_REDIRECTS = 5;
+
     /** @var LoggerInterface|null Optional logger */
     private ?LoggerInterface $logger;
 
@@ -61,12 +70,24 @@ class M3UParser
      * URL-body fetch seam: callable(string $url, int $timeoutSecs, int
      * $maxBytes): string returning AT MOST $maxBytes + 1 bytes and throwing
      * \RuntimeException when the URL cannot be fetched. Defaults to the
-     * stream-context fetch below; injectable so tests never hit the network
+     * hop-following fetch below; injectable so tests never hit the network
      * and can exercise the oversize path deterministically.
      *
      * @var callable(string, int, int): string
      */
     private $bodyFetcher;
+
+    /**
+     * Single-hop transport seam: callable(string $url, int $timeoutSecs,
+     * int $maxBytes): array{code:int, headers:array<array-key,mixed>,
+     * body:string}. Dials ONE URL without following redirects; only used by
+     * the default body fetch (the manual hop-follow loop, which re-jails
+     * every hop through {@see StreamUrlGuard::assertRedirectTarget()}).
+     * Injectable so tests exercise the hop jail without a network.
+     *
+     * @var callable(string, int, int): array{code:int, headers:array<array-key,mixed>, body:string}
+     */
+    private $hopTransport;
 
     /** Strict stream policy forwarded to {@see StreamUrlGuard} (DNS + full private deny). */
     private bool $strictStreamPolicy;
@@ -76,19 +97,24 @@ class M3UParser
      * @param int|null $maxBytes Maximum playlist download size in bytes (null = config / default)
      * @param callable(string, int, int): string|null $bodyFetcher Fetch seam (null = real HTTP fetch)
      * @param bool $strictStreamPolicy Apply {@see StreamUrlGuard} strict mode (blocking DNS)
+     * @param callable(string,int,int):array{code:int,headers:array<array-key,mixed>,body:string}|null $hopTransport
+     *        Single-hop fetch seam for the default body fetch
+     *        (null = real stream-context fetch, no auto-follow).
      */
     public function __construct(
         ?LoggerInterface $logger = null,
         ?int $maxBytes = null,
         ?callable $bodyFetcher = null,
         bool $strictStreamPolicy = false,
+        ?callable $hopTransport = null,
     ) {
         $this->logger = $logger;
         $iptv = $this->loadIptvConfig();
         $this->maxBytes = $maxBytes ?? (is_int($iptv['playlist_max_bytes'] ?? null)
             ? (int) $iptv['playlist_max_bytes']
             : self::DEFAULT_MAX_BYTES);
-        $this->bodyFetcher = $bodyFetcher ?? self::fetchViaStream(...);
+        $this->hopTransport = $hopTransport ?? self::fetchOneHopViaStream(...);
+        $this->bodyFetcher = $bodyFetcher ?? $this->fetchViaStream(...);
         $this->strictStreamPolicy = $strictStreamPolicy;
     }
 
@@ -367,20 +393,79 @@ class M3UParser
     }
 
     /**
-     * The default bounded body fetch: stream context (as the pre-cap
-     * implementation used) but reading at most $maxBytes + 1 bytes through
-     * {@see BoundedBodyReader}, so the oversize detection costs one byte, not
-     * an unbounded buffer.
+     * The default body fetch: follow redirects MANUALLY, one hop at a time,
+     * re-jailing every hop target through {@see StreamUrlGuard} before it is
+     * dialled (stream-004/028). The old context auto-followed
+     * `follow_location => true` past the guard, so a jail-clean playlist URL
+     * could 302 the dial to a metadata IP or a `file://` target and the hop
+     * would never be judged.
+     *
+     * @return string At most $maxBytes + 1 bytes of the final response body.
+     *
+     * @throws \RuntimeException On a refused hop, an exhausted redirect
+     *                           budget, or a failed fetch.
      */
-    private static function fetchViaStream(string $url, int $timeoutSecs, int $maxBytes): string
+    private function fetchViaStream(string $url, int $timeoutSecs, int $maxBytes): string
+    {
+        $transport = $this->hopTransport;
+        $current = $url;
+        $hops = 0;
+
+        while (true) {
+            // Entry URL and every redirect target share this one door.
+            StreamUrlGuard::assertTunable($current, $this->strictStreamPolicy);
+
+            $hop = $transport($current, $timeoutSecs, $maxBytes);
+            $headers = is_array($hop['headers'] ?? null) ? $hop['headers'] : [];
+            $location = StreamUrlGuard::redirectLocationFromResponse($headers);
+
+            if ($location === null) {
+                $code = (int) ($hop['code'] ?? 0);
+                if ($code >= 400) {
+                    throw new \RuntimeException("Failed to fetch M3U playlist from $current: HTTP $code");
+                }
+                return (string) $hop['body'];
+            }
+
+            $hops++;
+            if ($hops > self::MAX_REDIRECTS) {
+                throw new \RuntimeException(
+                    "Failed to fetch M3U playlist from $current: redirect budget of "
+                    . self::MAX_REDIRECTS . ' exhausted'
+                );
+            }
+
+            // Resolve + re-jail the redirect target; throws before any dial
+            // when this hop is refused.
+            $current = StreamUrlGuard::assertRedirectTarget($current, $location, $this->strictStreamPolicy);
+        }
+    }
+
+    /**
+     * The default single-hop transport: one stream-context GET with
+     * `follow_location => 0` and `ignore_errors => true`, so the caller sees
+     * the raw status/headers of THIS response (including 3xx) and decides
+     * whether the next hop is jail-legal. Reads at most $maxBytes + 1 bytes
+     * through {@see BoundedBodyReader}.
+     *
+     * @return array{code:int, headers:array<array-key,mixed>, body:string}
+     *
+     * @throws \RuntimeException When the connection/fopen itself fails.
+     */
+    private static function fetchOneHopViaStream(string $url, int $timeoutSecs, int $maxBytes): array
     {
         $context = stream_context_create([
             'http' => [
                 'method' => 'GET',
                 'timeout' => $timeoutSecs,
-                'follow_location' => true,
-                'max_redirects' => 5,
+                // Manual redirect control: the jail re-checks each hop target.
+                'follow_location' => 0,
+                // Surface 3xx/4xx status + headers instead of failing fopen; a
+                // >=400 final response is turned into a throw by the caller.
+                'ignore_errors' => true,
+                'max_redirects' => 1,
                 'user_agent' => 'Phlix/1.0 (M3U Parser)',
+                'protocol_version' => 1.1,
             ],
             'ssl' => [
                 'verify_peer' => true,
@@ -398,7 +483,20 @@ class M3UParser
         }
 
         try {
-            return BoundedBodyReader::read($handle, $maxBytes);
+            $meta = stream_get_meta_data($handle);
+            $headers = is_array($meta['wrapper_data'] ?? null) ? $meta['wrapper_data'] : [];
+
+            // The header list is the authoritative status source: the
+            // wrapper records the response's status line there, whereas
+            // $meta['http'] is omitted entirely for error responses fetched
+            // with ignore_errors=true — the very setting this hop uses.
+            $code = StreamUrlGuard::responseStatus($headers);
+
+            return [
+                'code' => $code,
+                'headers' => $headers,
+                'body' => BoundedBodyReader::read($handle, $maxBytes),
+            ];
         } finally {
             fclose($handle);
         }

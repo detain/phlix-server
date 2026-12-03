@@ -12,40 +12,19 @@ use PHPUnit\Framework\TestCase;
  * Bounds the XMLTV remote fetch so a malicious endpoint cannot OOM the
  * worker by serving an arbitrarily large response.
  *
- * Uses a stream wrapper to provide deterministic byte streams without
- * requiring outbound HTTP.
+ * Drives the parse URL through the single-hop transport seam with a jail-
+ * clean http(s) entry URL, so the bounded-read path runs deterministically
+ * without outbound HTTP. (S-server-stream-07 moved the fetch behind the
+ * StreamUrlGuard entry gate, which now refuses a `phlixtest://` scheme
+ * before it can reach a custom wrapper; the seam is the supported fake.)
  *
  * See post-O.7 wave 1 security audit, finding I.2.
  */
 final class XmlTvParserMaxBytesTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
-    {
-        parent::setUpBeforeClass();
-
-        if (in_array('phlixtest', stream_get_wrappers(), true)) {
-            stream_wrapper_unregister('phlixtest');
-        }
-        stream_wrapper_register('phlixtest', PhlixTestStreamWrapper::class);
-    }
-
-    public static function tearDownAfterClass(): void
-    {
-        if (in_array('phlixtest', stream_get_wrappers(), true)) {
-            stream_wrapper_unregister('phlixtest');
-        }
-        parent::tearDownAfterClass();
-    }
-
-    protected function tearDown(): void
-    {
-        PhlixTestStreamWrapper::$payload = '';
-        parent::tearDown();
-    }
-
     public function test_payload_under_limit_parses_normally(): void
     {
-        PhlixTestStreamWrapper::$payload = <<<'XML'
+        $payload = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <tv>
   <programme start="20260101120000 +0000" stop="20260101130000 +0000" channel="cnn">
@@ -54,9 +33,17 @@ final class XmlTvParserMaxBytesTest extends TestCase
 </tv>
 XML;
 
-        $parser = new XmlTvParser(logger: null, maxBytes: 1024, maxRedirects: 0);
+        $parser = new XmlTvParser(
+            logger: null,
+            maxBytes: 1024,
+            hopTransport: static fn (string $u, int $t, int $m): array => [
+                'code' => 200,
+                'headers' => ['HTTP/1.1 200 OK'],
+                'body' => $payload,
+            ],
+        );
 
-        $programmes = $parser->parseUrl('phlixtest://example.com/epg.xml');
+        $programmes = $parser->parseUrl('https://epg.example.com/epg.xml');
 
         self::assertCount(1, $programmes);
         self::assertSame('cnn', $programmes[0]->channelId);
@@ -65,83 +52,53 @@ XML;
 
     public function test_payload_over_limit_throws(): void
     {
-        // Cap the parser at 1 KiB; serve 2 KiB.
-        PhlixTestStreamWrapper::$payload = str_repeat('A', 2048);
-
-        $parser = new XmlTvParser(logger: null, maxBytes: 1024, maxRedirects: 0);
+        // Cap the parser at 1 KiB; the transport returns maxBytes + 1 so the
+        // bounded read sees the payload breach the limit.
+        $parser = new XmlTvParser(
+            logger: null,
+            maxBytes: 1024,
+            hopTransport: static fn (string $u, int $t, int $m): array => [
+                'code' => 200,
+                'headers' => ['HTTP/1.1 200 OK'],
+                'body' => str_repeat('A', $m + 1),
+            ],
+        );
 
         $this->expectException(XmlTvOversizedException::class);
         $this->expectExceptionMessage('exceeds maximum allowed size');
 
-        $parser->parseUrl('phlixtest://example.com/huge.xml');
+        $parser->parseUrl('https://epg.example.com/huge.xml');
+    }
+
+    public function test_transport_never_reads_past_the_configured_cap_plus_one(): void
+    {
+        $seenCap = null;
+        $payload = str_repeat('B', 4096);
+        $parser = new XmlTvParser(
+            logger: null,
+            maxBytes: 2048,
+            hopTransport: static function (string $u, int $t, int $m) use (&$seenCap, $payload): array {
+                $seenCap = $m;
+                // Emulate a transport that itself bounds the read to $m + 1.
+                return [
+                    'code' => 200,
+                    'headers' => ['HTTP/1.1 200 OK'],
+                    'body' => substr($payload, 0, $m + 1),
+                ];
+            },
+        );
+
+        $this->expectException(XmlTvOversizedException::class);
+
+        try {
+            $parser->parseUrl('https://epg.example.com/huge.xml');
+        } finally {
+            self::assertSame(2048, $seenCap, 'The transport is handed exactly maxBytes.');
+        }
     }
 
     public function test_default_max_bytes_constant_is_64_mib(): void
     {
         self::assertSame(64 * 1024 * 1024, XmlTvParser::DEFAULT_MAX_BYTES);
-    }
-}
-
-/**
- * Minimal in-memory stream wrapper used by the test above.
- *
- * fopen("phlixtest://...") returns a handle that streams
- * {@see self::$payload}. fread/stream_get_contents read from it
- * sequentially.
- *
- * @internal Test fixture only.
- */
-final class PhlixTestStreamWrapper
-{
-    public static string $payload = '';
-    private int $position = 0;
-
-    /** @var resource|null PHP populates this when the wrapper is opened via fopen. */
-    public $context;
-
-    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
-    {
-        $this->position = 0;
-        return true;
-    }
-
-    public function stream_read(int $count): string
-    {
-        $chunk = substr(self::$payload, $this->position, $count);
-        $this->position += strlen($chunk);
-        return $chunk;
-    }
-
-    public function stream_eof(): bool
-    {
-        return $this->position >= strlen(self::$payload);
-    }
-
-    /** @return array<string, int> */
-    public function stream_stat(): array
-    {
-        return [
-            'dev' => 0, 'ino' => 0, 'mode' => 0100644, 'nlink' => 1,
-            'uid' => 0, 'gid' => 0, 'rdev' => 0,
-            'size' => strlen(self::$payload),
-            'atime' => 0, 'mtime' => 0, 'ctime' => 0,
-            'blksize' => -1, 'blocks' => -1,
-        ];
-    }
-
-    /** @return array<string, int> */
-    public function url_stat(string $path, int $flags): array
-    {
-        return $this->stream_stat();
-    }
-
-    public function stream_close(): void
-    {
-        $this->position = 0;
-    }
-
-    public function stream_seek(int $offset, int $whence = SEEK_SET): bool
-    {
-        return false;
     }
 }

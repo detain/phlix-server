@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\LiveTv\Tuners\Iptv;
 
+use Phlix\LiveTv\BoundedBodyReader;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -23,6 +24,15 @@ use Psr\Log\LoggerInterface;
  * - Programme metadata: title, description, category, episode-num
  * - Content rating via <rating> and <star-rating>
  * - Year via <production-date> or <date>
+ *
+ * ## EPG URLs are untrusted fetch targets (stream-004)
+ *
+ * {@see parseUrl()} runs the EPG URL through {@see StreamUrlGuard} before the
+ * first dial — a configured `file:///etc/passwd` is refused pre-fetch — and
+ * fetches with redirect-following DISABLED, re-jailing every redirect target
+ * ({@see StreamUrlGuard::assertRedirectTarget()}) before dialing the next hop.
+ * An auto-followed 302 to a link-local metadata IP or a scheme swap to
+ * `file://` therefore dies at the hop instead of silently moving the dial.
  *
  * @since 0.12.0
  */
@@ -45,14 +55,40 @@ class XmlTvParser
     private int $maxRedirects;
 
     /**
+     * Strict stream policy forwarded to {@see StreamUrlGuard} (DNS + full
+     * private deny), applied at the entry URL and re-asserted at every
+     * redirect hop.
+     */
+    private bool $strictStreamPolicy;
+
+    /**
+     * Single-hop transport seam: callable(string $url, int $timeoutSecs,
+     * int $maxBytes): array{code:int, headers:array<array-key,mixed>,
+     * body:string}. Defaults to the stream-context fetch below (which does
+     * NOT auto-follow redirects); injectable so tests exercise the
+     * per-hop redirect re-jail deterministically without a network.
+     *
+     * @var callable(string, int, int): array{code:int, headers:array<array-key,mixed>, body:string}
+     */
+    private $hopTransport;
+
+    /**
      * @param LoggerInterface|null $logger Optional logger instance
      * @param int|null $maxBytes Maximum download size in bytes (null = use config / default)
      * @param int|null $maxRedirects Maximum HTTP redirects (null = use config / default)
+     * @param bool $strictStreamPolicy Apply {@see StreamUrlGuard} strict mode
+     *                                 (blocking DNS) at every hop.
+     * @param callable(string,int,int):array{code:int,headers:array<array-key,mixed>,body:string}|null $hopTransport
+     *        Single-hop fetch seam (null = real HTTP fetch, no
+     *        auto-follow); the per-hop redirect re-jail always runs, so a
+     *        hostile response can never silently move the dial off-guard.
      */
     public function __construct(
         ?LoggerInterface $logger = null,
         ?int $maxBytes = null,
         ?int $maxRedirects = null,
+        bool $strictStreamPolicy = false,
+        ?callable $hopTransport = null,
     ) {
         $this->logger = $logger;
         $config = $this->loadXmltvConfig();
@@ -60,6 +96,8 @@ class XmlTvParser
             self::DEFAULT_MAX_BYTES);
         $this->maxRedirects = $maxRedirects ?? (is_int($config['max_redirects'] ?? null) ?
             (int) $config['max_redirects'] : 3);
+        $this->strictStreamPolicy = $strictStreamPolicy;
+        $this->hopTransport = $hopTransport ?? self::fetchOneHopViaStream(...);
     }
 
     /**
@@ -204,10 +242,18 @@ class XmlTvParser
     /**
      * Fetch and parse an XMLTV file from a URL.
      *
+     * The EPG URL is a third-party endpoint on the same trust tier as M3U
+     * playlist content, so it runs through the {@see StreamUrlGuard} jail at
+     * the entry URL and, because the fetch follows redirects one hop at a
+     * time WITHOUT auto-following, at every redirect target. A response that
+     * 302s to a `file://` scheme, a loopback/link-local/metadata literal, or
+     * (strict posture) a rebinding hostname is refused at the hop, before the
+     * next dial.
+     *
      * @param string $url The URL to fetch the XMLTV file from
      * @param int $timeoutSecs Timeout in seconds for the HTTP request (default: 30)
      * @return XmlTvProgramme[] Array of parsed programmes
-     * @throws \RuntimeException If the URL cannot be fetched
+     * @throws \RuntimeException If the URL fails the stream policy or cannot be fetched
      *
      * @example
      * ```php
@@ -223,13 +269,93 @@ class XmlTvParser
             'max_bytes' => $this->maxBytes,
         ]);
 
+        $content = $this->fetchBounded($url, $timeoutSecs);
+
+        // Read at most maxBytes + 1 (the transport's own bound) so that we
+        // distinguish "exactly at limit" from "exceeded limit" without
+        // buffering an unbounded amount of memory on a malicious endpoint.
+        if (strlen($content) > $this->maxBytes) {
+            throw new XmlTvOversizedException(
+                "XMLTV payload from {$url} exceeds maximum allowed size of {$this->maxBytes} bytes"
+            );
+        }
+
+        return $this->parse($content);
+    }
+
+    /**
+     * Fetch one body through the jail, following redirects MANUALLY so every
+     * hop target is re-jailed through {@see StreamUrlGuard} before it is
+     * dialled. Auto-followed redirects (the old follow_location fetch) never
+     * passed the hop target through the guard, so a clean-looking EPG endpoint
+     * could bounce the dial to file:// or a link-local metadata IP.
+     *
+     * @return string The final (non-redirect) response body, read at most
+     *                maxBytes + 1 bytes.
+     *
+     * @throws \RuntimeException On a refused hop, an exhausted redirect
+     *                           budget, or a failed/unreachable fetch.
+     */
+    private function fetchBounded(string $url, int $timeoutSecs): string
+    {
+        $transport = $this->hopTransport;
+        $current = $url;
+        $hops = 0;
+
+        while (true) {
+            // Jail the URL we are about to dial: entry gate and every redirect
+            // target share this one door.
+            StreamUrlGuard::assertTunable($current, $this->strictStreamPolicy);
+
+            $hop = $transport($current, $timeoutSecs, $this->maxBytes);
+            $headers = is_array($hop['headers'] ?? null) ? $hop['headers'] : [];
+            $location = StreamUrlGuard::redirectLocationFromResponse($headers);
+
+            if ($location === null) {
+                $code = (int) ($hop['code'] ?? 0);
+                if ($code >= 400) {
+                    throw new \RuntimeException("Failed to fetch XMLTV from $current: HTTP $code");
+                }
+                return (string) $hop['body'];
+            }
+
+            $hops++;
+            if ($hops > $this->maxRedirects) {
+                throw new \RuntimeException(
+                    "Failed to fetch XMLTV from $current: redirect budget of {$this->maxRedirects} exhausted"
+                );
+            }
+
+            // Resolve + re-jail the redirect target; throws before any dial
+            // when this hop is refused.
+            $current = StreamUrlGuard::assertRedirectTarget($current, $location, $this->strictStreamPolicy);
+        }
+    }
+
+    /**
+     * The default single-hop transport: one stream-context GET with
+     * `follow_location => 0` and `ignore_errors => true`, so the caller sees
+     * the raw status/headers of THIS response (including 3xx) and decides
+     * whether the next hop is jail-legal. Reads at most $maxBytes + 1 bytes.
+     *
+     * @return array{code:int, headers:array<array-key,mixed>, body:string}
+     *
+     * @throws \RuntimeException When the connection/fopen itself fails.
+     */
+    private static function fetchOneHopViaStream(string $url, int $timeoutSecs, int $maxBytes): array
+    {
         $context = stream_context_create([
             'http' => [
                 'method' => 'GET',
                 'timeout' => $timeoutSecs,
-                'follow_location' => 1,
-                'max_redirects' => $this->maxRedirects,
+                // Manual redirect control: the jail re-checks each hop target.
+                'follow_location' => 0,
+                // Surface 3xx/4xx status + headers instead of failing fopen; a
+                // >=400 final response is turned into a throw by the caller.
+                'ignore_errors' => true,
+                'max_redirects' => 1,
                 'user_agent' => 'Phlix/1.0 (XMLTV Parser)',
+                'protocol_version' => 1.1,
             ],
             'ssl' => [
                 'verify_peer' => true,
@@ -245,26 +371,23 @@ class XmlTvParser
         }
 
         try {
-            // Read at most maxBytes + 1 so that we can distinguish "exactly at
-            // limit" from "exceeded limit" without buffering an unbounded
-            // amount of memory on a malicious endpoint.
-            $content = stream_get_contents($handle, $this->maxBytes + 1);
+            $meta = stream_get_meta_data($handle);
+            $headers = is_array($meta['wrapper_data'] ?? null) ? $meta['wrapper_data'] : [];
+
+            // The header list is the authoritative status source: the
+            // wrapper records the response's status line there, whereas
+            // $meta['http'] is omitted entirely for error responses fetched
+            // with ignore_errors=true — the very setting this hop uses.
+            $code = StreamUrlGuard::responseStatus($headers);
+
+            return [
+                'code' => $code,
+                'headers' => $headers,
+                'body' => BoundedBodyReader::read($handle, $maxBytes),
+            ];
         } finally {
             fclose($handle);
         }
-
-        if ($content === false) {
-            $error = error_get_last();
-            throw new \RuntimeException("Failed to read XMLTV from $url: " . ($error['message'] ?? 'Unknown error'));
-        }
-
-        if (strlen($content) > $this->maxBytes) {
-            throw new XmlTvOversizedException(
-                "XMLTV payload from {$url} exceeds maximum allowed size of {$this->maxBytes} bytes"
-            );
-        }
-
-        return $this->parse($content);
     }
 
     /**

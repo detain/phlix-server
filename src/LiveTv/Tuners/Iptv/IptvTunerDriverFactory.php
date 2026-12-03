@@ -79,7 +79,10 @@ final class IptvTunerDriverFactory
             : null;
 
         $m3uParser = new M3UParser($logger, null, null, $strictStreamPolicy);
-        $xmlTvParser = new XmlTvParser($logger);
+        // The EPG fetch is the same trust tier as the playlist fetch: the
+        // shipped posture must reach XmlTvParser::parseUrl too (it threads
+        // the guard at the entry URL and every redirect hop).
+        $xmlTvParser = new XmlTvParser($logger, strictStreamPolicy: $strictStreamPolicy);
 
         return new IptvTunerDriver(
             $m3uParser,

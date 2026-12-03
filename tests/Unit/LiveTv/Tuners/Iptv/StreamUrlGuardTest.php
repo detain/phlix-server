@@ -158,4 +158,194 @@ final class StreamUrlGuardTest extends TestCase
 
         $this->assertTrue($iptv['strict_stream_policy']);
     }
+
+    // ---- S-server-stream-07: per-hop redirect re-jail ----
+
+    public static function finalResponseHeadersProvider(): array
+    {
+        return [
+            'plain 200' => [['HTTP/1.1 200 OK', 'Content-Type: text/plain']],
+            '200 with stray Location' => [['HTTP/1.1 200 OK', 'Location: http://elsewhere.example/x']],
+            '304 not modified' => [['HTTP/1.1 304 Not Modified', 'Location: /x']],
+            '3xx without Location' => [['HTTP/1.1 302 Found']],
+            '1xx prelude then 200' => [
+                ['HTTP/1.1 100 Continue', 'HTTP/1.1 200 OK', 'Location: /late'],
+            ],
+            'empty Location header' => [['HTTP/1.1 302 Found', 'Location: ']],
+        ];
+    }
+
+    #[DataProvider('finalResponseHeadersProvider')]
+    public function testFinalResponsesHaveNoFollowableHop(array $headers): void
+    {
+        $this->assertNull(StreamUrlGuard::redirectLocationFromResponse($headers));
+    }
+
+    public function testResponseStatusReadsTheFinalStatusLine(): void
+    {
+        // The regression this pins: ignore_errors fetches of 4xx/5xx carry
+        // the status ONLY in wrapper_data — $meta['http'] stays unset — so
+        // the jail's error surfacing must parse the header itself.
+        $this->assertSame(404, StreamUrlGuard::responseStatus(['HTTP/1.1 404 Not Found']));
+        $this->assertSame(200, StreamUrlGuard::responseStatus(['HTTP/1.1 100 Continue', 'HTTP/1.1 200 OK']));
+        $this->assertSame(302, StreamUrlGuard::responseStatus(['HTTP/1.0 302 Found', 'Location: /x']));
+        $this->assertSame(0, StreamUrlGuard::responseStatus(['Content-Type: text/plain']));
+        $this->assertSame(0, StreamUrlGuard::responseStatus([]));
+    }
+
+    public function testRedirectLocationExtractedForRedirectStatuses(): void
+    {
+        $this->assertSame(
+            '/moved.xml',
+            StreamUrlGuard::redirectLocationFromResponse(['HTTP/1.1 302 Found', 'Location: /moved.xml'])
+        );
+        $this->assertSame(
+            'http://cdn.example/x.m3u8',
+            StreamUrlGuard::redirectLocationFromResponse([
+                'HTTP/1.0 301 Moved Permanently',
+                'LOCATION: http://cdn.example/x.m3u8',
+            ])
+        );
+        $this->assertSame(
+            '../up.m3u8',
+            StreamUrlGuard::redirectLocationFromResponse(['HTTP/1.1 307 Temporary Redirect', 'Location: ../up.m3u8'])
+        );
+        // A stale Location before the final status line must not be followed.
+        $this->assertNull(StreamUrlGuard::redirectLocationFromResponse([
+            'HTTP/1.1 302 Found',
+            'Location: http://discarded.example/x',
+            'HTTP/1.1 200 OK',
+        ]));
+    }
+
+    public function testRedirectTargetRefusesFileSchemeHop(): void
+    {
+        // The entry URL is jail-clean; its 302 points at /etc/passwd.
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Redirect hop rejected');
+
+        StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml', 'file:///etc/passwd');
+    }
+
+    public function testRedirectTargetRefusesDeniedLiteralHostHop(): void
+    {
+        foreach (
+            [
+                'http://169.254.169.254/latest/meta-data/epg.xml',
+                'http://127.0.0.1:9999/admin',
+                'http://[::ffff:127.0.0.1]:8080/x',
+                'http://0.0.0.0:8080/x',
+            ] as $hop
+        ) {
+            try {
+                StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml', $hop);
+                $this->fail("Hop to {$hop} must be refused.");
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('Redirect hop rejected', $e->getMessage());
+            }
+        }
+    }
+
+    public static function malformedLocationProvider(): array
+    {
+        return [
+            'empty' => [''],
+            'whitespace only' => ['   '],
+            'header injection' => ["/x\r\nInjected: 1"],
+            'embedded NUL' => ["http://a.example/\x00x"],
+            'tab-only' => ["\t"],
+        ];
+    }
+
+    #[DataProvider('malformedLocationProvider')]
+    public function testRedirectTargetRefusesUnusableLocation(string $hop): void
+    {
+        try {
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml', $hop);
+            $this->fail("Location \"{$hop}\" must be refused.");
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString(
+                'Location header is empty or carries control characters',
+                $e->getMessage()
+            );
+        }
+    }
+
+    public function testRelativeHopsResolveAgainstTheRedirectingUrl(): void
+    {
+        // path-absolute keeps origin + port
+        $this->assertSame(
+            'http://epg.example.com:8080/moved.xml',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com:8080/guide/old.xml', '/moved.xml')
+        );
+        // relative against the base directory
+        $this->assertSame(
+            'http://epg.example.com/guide/new.xml',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide/old.xml', 'new.xml')
+        );
+        // dot segments collapse, clamped at the root
+        $this->assertSame(
+            'http://epg.example.com/etc/passwd.xml',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/backup/guide/', '../../etc/passwd.xml')
+        );
+        // scheme-relative inherits the base scheme
+        $this->assertSame(
+            'https://cdn.example.net/guide.xml',
+            StreamUrlGuard::assertRedirectTarget('https://epg.example.com/guide.xml', '//cdn.example.net/guide.xml')
+        );
+        // query-only reference keeps the base path, swaps the query
+        $this->assertSame(
+            'http://epg.example.com/guide.xml?rev=2',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml?rev=1', '?rev=2')
+        );
+        // a fragment is a player directive, never part of the dial
+        $this->assertSame(
+            'http://epg.example.com/guide.xml',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/old.xml', 'guide.xml#frag')
+        );
+        // absolute target passes through untouched
+        $this->assertSame(
+            'http://other.example/a',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml', 'http://other.example/a')
+        );
+        // a LAN hop stays legal in the lenient posture (documented opt-down)
+        $this->assertSame(
+            'http://192.168.1.50:8000/live.m3u8',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/p.m3u8', 'http://192.168.1.50:8000/live.m3u8')
+        );
+    }
+
+    public function testRedirectHopInheritsStrictPosture(): void
+    {
+        // DNS-rebinding shape AT THE HOP: a public redirect target that
+        // resolves to loopback. Lenient cannot see it; strict must refuse.
+        SsrfGuard::setResolver(static fn (string $host): array => $host === 'cdn.example'
+            ? ['127.0.0.1']
+            : ['93.184.216.34']);
+
+        $this->assertSame(
+            'http://cdn.example/epg.xml',
+            StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml', 'http://cdn.example/epg.xml')
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('strict policy');
+
+        StreamUrlGuard::assertRedirectTarget(
+            'http://epg.example.com/guide.xml',
+            'http://cdn.example/epg.xml',
+            strict: true
+        );
+    }
+
+    public function testRedirectTargetRefusesUnparseableLocation(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('not a parseable URL');
+
+        // PHP's lenient parse_url still accepts 'http://bad host/x' (host
+        // with a space) but rejects an invalid port — that is the shape the
+        // guard must refuse before any join logic runs.
+        StreamUrlGuard::assertRedirectTarget('http://epg.example.com/guide.xml', 'http://a.example:notaport/x');
+    }
 }

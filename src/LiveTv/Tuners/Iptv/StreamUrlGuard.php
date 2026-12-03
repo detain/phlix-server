@@ -65,6 +65,19 @@ use Phlix\Common\Net\SsrfGuard;
  * IPTV providers and any such list would either be empty in practice or push
  * operators into disabling the module.
  *
+ * ## Redirects are re-jailed at EVERY hop ({@see self::assertRedirectTarget()})
+ *
+ * A jail-clean URL is only clean for the request it was judged for: its FIRST
+ * response can be a 302 to `file:///etc/passwd` or to the metadata IP, and an
+ * auto-followed redirect (stream-context `follow_location`) never passes the
+ * hop target through this guard at all — the response body of an intermediate
+ * 2xx looks just as hostile as a direct dial. Fetchers therefore must dial
+ * with `follow_location => 0` and, for every redirect response, resolve the
+ * raw Location value against the URL that produced it
+ * ({@see self::redirectLocationFromResponse()} for the header extraction),
+ * re-jail it with {@see self::assertRedirectTarget()}, and only then dial the
+ * next hop — same posture (lenient/strict) as the entry URL.
+ *
  * @since 2.3.0
  */
 final class StreamUrlGuard
@@ -170,5 +183,213 @@ final class StreamUrlGuard
         } catch (\RuntimeException $e) {
             return $e->getMessage();
         }
+    }
+
+    /**
+     * Redirect status codes whose Location target fetchers must re-jail and
+     * re-dial. 304 and other 3xx shapes carry no followable target.
+     *
+     * @var list<int>
+     */
+    public const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+
+    /**
+     * The FINAL status code carried by a raw HTTP wrapper header list (the
+     * `wrapper_data` entry of {@see stream_get_meta_data()}), or 0 when no
+     * status line is present. This parses the headers themselves rather than
+     * trusting `$meta['http']['response_code']`, which PHP does not populate
+     * for error statuses fetched with `ignore_errors=true` — the exact shape
+     * the redirect re-jail fetches with. With several status lines the last
+     * one wins.
+     *
+     * @param array<array-key, mixed> $wrapperData
+     */
+    public static function responseStatus(array $wrapperData): int
+    {
+        return self::finalStatusAndLocation($wrapperData)[0];
+    }
+
+    /**
+     * Extract the followable redirect target from a raw HTTP wrapper header
+     * list (the `wrapper_data` entry of {@see stream_get_meta_data()}).
+     *
+     * Returns the RAW (unresolved) Location value when the final status line
+     * is one of {@see self::REDIRECT_STATUSES} and carries a non-empty
+     * Location header; null for every final response (2xx body, 304, or a
+     * location-less 3xx — nothing to follow). With several status lines (an
+     * informational 1xx prelude) the last one wins and any Location seen
+     * before it is discarded. The response's own base URL is not known here,
+     * so the raw value still needs {@see self::assertRedirectTarget()}.
+     *
+     * @param array<array-key, mixed> $wrapperData
+     */
+    public static function redirectLocationFromResponse(array $wrapperData): ?string
+    {
+        [$status, $location] = self::finalStatusAndLocation($wrapperData);
+
+        if (!in_array($status, self::REDIRECT_STATUSES, true)) {
+            return null;
+        }
+
+        return $location;
+    }
+
+    /**
+     * One pass over a wrapper header list: the final status line wins and
+     * resets any Location captured before it; the first Location after the
+     * winning status line is kept.
+     *
+     * @param array<array-key, mixed> $wrapperData
+     *
+     * @return array{0:int,1:?string} [final status (0 = none), raw Location]
+     */
+    private static function finalStatusAndLocation(array $wrapperData): array
+    {
+        $status = 0;
+        $location = null;
+
+        foreach ($wrapperData as $header) {
+            if (!is_string($header)) {
+                continue;
+            }
+            if (preg_match('#^HTTP/\d+(?:\.\d+)?[ \t]+(\d{3})#', $header, $matches) === 1) {
+                $status = (int) $matches[1];
+                $location = null;
+                continue;
+            }
+            if ($location === null && preg_match('/^location:[ \t]*(.*\S)[ \t]*$/i', $header, $matches) === 1) {
+                $location = $matches[1];
+            }
+        }
+
+        return [$status, $location];
+    }
+
+    /**
+     * The per-hop gate: resolve one redirect Location against the URL that
+     * produced it and run the FULL jail ({@see self::assertTunable()} — same
+     * posture) on the resolved target before it may be dialled.
+     *
+     * Relative, path-absolute and scheme-relative Locations are resolved per
+     * RFC 3986 (fragments dropped — a dial never uses one). A hop may never
+     * smuggle a scheme the entry URL could not use: `Location:
+     * file:///etc/passwd` from a perfectly clean http(s) endpoint is refused
+     * here, exactly as it would be at parse time.
+     *
+     * @param string $fromUrl  The URL whose response carried the redirect.
+     * @param string $location Raw Location header value.
+     * @param bool   $strict   Forwarded to the jail (strict hops resolve too).
+     *
+     * @return string The absolute, jail-clean target to dial next.
+     *
+     * @throws \RuntimeException With a log-safe reason when the hop is refused
+     *                           (or the Location/base pair is unresolvable).
+     */
+    public static function assertRedirectTarget(string $fromUrl, string $location, bool $strict = false): string
+    {
+        $raw = trim($location, " \t\r\n\0\x0B");
+        if ($raw === '' || preg_match('/[\x00-\x1F\x7F]/', $raw) === 1) {
+            throw new \RuntimeException(
+                'Redirect hop rejected: the Location header is empty or carries control characters.'
+            );
+        }
+
+        $target = self::joinRedirectUrl($fromUrl, $raw);
+
+        try {
+            self::assertTunable($target, $strict);
+        } catch (\RuntimeException $e) {
+            throw new \RuntimeException('Redirect hop rejected: ' . $e->getMessage(), 0, $e);
+        }
+
+        return $target;
+    }
+
+    /**
+     * RFC 3986 reference resolution of a Location against the redirecting
+     * URL, so relative hops become absolute URLs the jail can actually see.
+     */
+    private static function joinRedirectUrl(string $fromUrl, string $ref): string
+    {
+        $base = parse_url($fromUrl);
+        if ($base === false || !isset($base['scheme'], $base['host'])) {
+            throw new \RuntimeException(
+                'Redirect hop rejected: the redirecting URL is not an absolute http(s) URL, '
+                . 'so its Location cannot be resolved.'
+            );
+        }
+
+        // Scheme-relative ("//host/x"): inherits the base scheme.
+        if (str_starts_with($ref, '//')) {
+            $ref = $base['scheme'] . ':' . $ref;
+        }
+
+        $parts = parse_url($ref);
+        if ($parts === false) {
+            throw new \RuntimeException('Redirect hop rejected: the Location header is not a parseable URL.');
+        }
+
+        if (isset($parts['scheme'])) {
+            // Already absolute — pass through; the jail judges its scheme/host.
+            return $ref;
+        }
+
+        $authority = $base['host'] . (isset($base['port']) ? ':' . $base['port'] : '');
+        $refPath = $parts['path'] ?? '';
+
+        if ($refPath === '') {
+            // Query-only reference: keeps the base path.
+            $path = $base['path'] ?? '/';
+        } elseif (str_starts_with($refPath, '/')) {
+            $path = $refPath;
+        } else {
+            $basePath = $base['path'] ?? '/';
+            $dir = (($slash = strrpos($basePath, '/')) === false) ? '/' : substr($basePath, 0, $slash + 1);
+            $path = self::removeDotSegments($dir . $refPath);
+        }
+
+        $url = $base['scheme'] . '://' . $authority . $path;
+        if (isset($parts['query']) && $parts['query'] !== '') {
+            $url .= '?' . $parts['query'];
+        }
+
+        return $url;
+    }
+
+    /**
+     * Collapse "." and ".." segments of a path (RFC 3986 §5.2.4), clamped at
+     * the root so a hop can never climb above the origin's path space.
+     */
+    private static function removeDotSegments(string $path): string
+    {
+        $out = [];
+        $trailingSelf = false;
+
+        foreach (explode('/', $path) as $segment) {
+            if ($segment === '.') {
+                $trailingSelf = true;
+                continue;
+            }
+            if ($segment === '..') {
+                $trailingSelf = true;
+                for ($i = count($out) - 1; $i >= 0; $i--) {
+                    if ($out[$i] !== '') {
+                        array_splice($out, $i, 1);
+                        break;
+                    }
+                }
+                continue;
+            }
+            $out[] = $segment;
+            $trailingSelf = false;
+        }
+
+        if ($trailingSelf) {
+            $out[] = '';
+        }
+
+        $joined = implode('/', $out);
+
+        return str_starts_with($joined, '/') ? $joined : '/' . $joined;
     }
 }

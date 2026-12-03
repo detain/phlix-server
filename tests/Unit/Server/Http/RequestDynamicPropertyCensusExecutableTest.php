@@ -2259,7 +2259,15 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // userId), the same fixture-seed idiom this staircase has carried since its
     // first re-pin. The src change itself writes no Request root; reads leg 527
     // untouched; both posture zeros passed unmodified in the confirming run.
-    private const EXPECTED_DECLARED_WRITES = 1422;
+    // S-server-devices-04-r1 (2026-12-02) +3 1422->1425: measured from the
+    // phpunit red (1425), not predicted. All three are the [r1] cure's
+    // Host-authority fixture seeds — CastPushTargetValidationTest::request(),
+    // RendererListControllerTest::dispatch() and RokuControllerTest::dispatch()
+    // each gained a $request->headers assignment (a declared member), the same
+    // fixture-seed idiom this staircase has carried since its first re-pin.
+    // The src cure itself writes no Request root; reads leg 527 untouched;
+    // both posture zeros passed unmodified in the confirming run.
+    private const EXPECTED_DECLARED_WRITES = 1425;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

@@ -172,6 +172,9 @@ final class RokuControllerTest extends TestCase
         $request->remoteIp = '127.0.0.1';
         $request->body = $body;
         $request->userId = $userId;
+        // [r1] The push arrives on the authority the minted fixtures name;
+        // the guard threads this Host header as the own-authority proof.
+        $request->headers = ['HOST' => '192.0.2.5:8096'];
 
         return ($via ?? $this->app)->dispatch($request);
     }

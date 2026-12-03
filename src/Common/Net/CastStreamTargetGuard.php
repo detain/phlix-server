@@ -15,20 +15,26 @@
  * Three laws, all pure and pre-socket:
  *
  *  1. PUSH ADMITTANCE — a media/thumbnail URL must be an absolute http(s) URL
- *     whose path lives in a server stream family AND whose authority is either
- *     cryptographically minted or the server's own surface:
+ *     whose path lives in a server stream family AND whose authority is OWN:
+ *     the configured advertise_host, the Host header the push itself arrived
+ *     on (clients compose stream URLs from the origin they reached the API
+ *     on — behind a proxy or port-forward that origin is not the LAN IP), or
+ *     loopback. Inside that authority requirement, admission splits by
+ *     family:
  *       - the signed families (the {@see SignedUrl} stream set: /hls, /dash,
  *         /livetv/timeshift, /livetv/recording, audiobook, media stream,
- *         artwork) require a FRESH exp/sig (plus the pid binding when the
- *         mint carried one) that verify against the signing key — path shape
- *         alone is not authority, the mint is;
- *       - the authless /dlna/stream family is never minted, so its host must
- *         be an OWN authority: the configured advertise_host, the Host header
- *         the push itself arrived on (clients compose stream URLs from the
- *         origin they reached the API on — behind a proxy or port-forward
- *         that origin is not the LAN IP), or loopback.
- *     A caller-chosen foreign host (http://evil.example/x) has neither a
- *     verifiable mint on a stream path nor an own authority → refusal.
+ *         artwork) additionally require a FRESH exp/sig (plus the pid
+ *         binding when the mint carried one) that verifies against the
+ *         signing key — path shape alone is not authority, the mint is. But
+ *         the mint signs path+exp+pid only, NEVER the host ([r1] cure): a
+ *         valid mint is necessary, not sufficient — minted bytes
+ *         republished under a foreign authority (http://evil.example/hls/…)
+ *         still name content the server never serves there, and are
+ *         refused just like the unsigned foreign URL;
+ *       - the authless /dlna/stream family is never minted, so its own-host
+ *         requirement is the whole proof.
+ *     A caller-chosen foreign host (http://evil.example/x) is refused with
+ *     or without authentic mint bytes.
  *
  *  2. DIDL SANITATION — the play-to metadata field is written into a SOAP
  *     CurrentURIMetaData parameter and parsed by the renderer. It must be
@@ -102,7 +108,12 @@ final class CastStreamTargetGuard
     /**
      * May this URL be pushed to a cast device as a media/thumbnail target?
      *
-     * @param string $url        Caller-supplied push target.
+     * [r1] Both stream families require an OWN authority; the signed
+     * families additionally require a fresh key-verified mint. The mint
+     * never covers the host, so possession of signed bytes alone cannot
+     * authorize pointing a renderer at a foreign server.
+     *
+     * @param string $url         Caller-supplied push target.
      * @param string $requestHost Value of the push request's Host header
      *                            ('' when absent) — an own authority because
      *                            clients compose server stream URLs from the
@@ -123,7 +134,7 @@ final class CastStreamTargetGuard
         }
 
         if (self::matchesSignedFamily($path)) {
-            return self::hasFreshMint($path, $normalized);
+            return self::hasFreshMint($path, $normalized) && self::hostIsOwn($normalized, $requestHost);
         }
 
         if (preg_match(self::OWN_STREAM_PATTERN, $path) === 1) {
@@ -342,7 +353,10 @@ final class CastStreamTargetGuard
     /**
      * First-occurrence raw query parameter, or null. Raw bytes are preserved
      * (the mint's own alphabet — digits/base64url/uuid-shaped pid — never
-     * needs a decode pass).
+     * needs a decode pass). A duplicated exp/sig key keeps its FIRST pair
+     * here where PHP's $_GET would keep the last — an availability edge only
+     * (a self-duplicated mint could refuse while the route serves): no
+     * foreign bytes ever verify, so forgery admission is not reachable.
      */
     private static function queryParam(?string $rawQuery, string $name): ?string
     {

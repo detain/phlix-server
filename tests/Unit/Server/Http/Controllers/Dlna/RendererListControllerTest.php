@@ -137,6 +137,9 @@ final class RendererListControllerTest extends TestCase
         $request->remoteIp = '127.0.0.1';
         $request->body = $body;
         $request->userId = $userId;
+        // [r1] The push arrives on the authority the minted fixtures name;
+        // the guard threads this Host header as the own-authority proof.
+        $request->headers = ['HOST' => '192.0.2.5:8096'];
 
         return $this->app->dispatch($request);
     }
@@ -292,7 +295,8 @@ final class RendererListControllerTest extends TestCase
     public function test_play_starts_a_session_and_answers_the_documented_shape(): void
     {
         // [S-devices-04] the PLAY rail now admits only server-minted targets;
-        // this fixture mints a genuine HLS URL (signature = host-agnostic).
+        // this fixture mints a genuine HLS URL on the authority the request
+        // below arrives on ([r1] the mint names the path; the host must be own).
         $uri = 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint('/hls/job-9/master.m3u8');
 
         $this->manager->expects(self::once())

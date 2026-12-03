@@ -32,7 +32,10 @@ use PHPUnit\Framework\TestCase;
  * a caller-chosen absolute URL (http://evil.example/x and friends) is
  * refused with the half-envelope {error} BEFORE any manager (and therefore
  * any device, any SOAP SetAVTransportURI, any Roku/Cast ECU command) sees
- * the request, while a genuinely minted stream URL flows through verbatim.
+ * the request, while a genuinely minted stream URL on the request's own
+ * authority flows through verbatim. [r1] Minted bytes republished under a
+ * foreign authority are in the refused class too — the signature never
+ * covered the host, so the header/name must match this server.
  *
  * Handlers are called DIRECTLY (the router-level suites already pin rails,
  * middleware, and envelopes) so the exact manager doubles can prove the
@@ -41,6 +44,7 @@ use PHPUnit\Framework\TestCase;
 final class CastPushTargetValidationTest extends TestCase
 {
     private const USER = 'user-1';
+    private const AUTHORITY = '192.0.2.5:8096';
 
     private function request(string $path, array $body): Request
     {
@@ -50,13 +54,17 @@ final class CastPushTargetValidationTest extends TestCase
         $request->remoteIp = '127.0.0.1';
         $request->body = $body;
         $request->userId = self::USER;
+        // [r1] The push arrives ON the authority the minted fixtures name —
+        // the controller threads this Host header into the guard, so the
+        // accept legs carry an own authority exactly like production.
+        $request->headers = ['HOST' => self::AUTHORITY];
 
         return $request;
     }
 
     private function minted(string $path = '/hls/job-9/master.m3u8'): string
     {
-        return 'http://192.0.2.5:8096' . SignedUrl::fromEnv()->mint($path);
+        return 'http://' . self::AUTHORITY . SignedUrl::fromEnv()->mint($path);
     }
 
     private function jsonOf(Response $response): mixed
@@ -74,6 +82,28 @@ final class CastPushTargetValidationTest extends TestCase
             $this->request('/api/v1/dlna/renderers/r-1/play', [
                 'media_item_id' => 'item-9',
                 'uri' => 'http://evil.example/x',
+            ]),
+            ['id' => 'r-1']
+        );
+
+        self::assertSame(400, $response->statusCode);
+        self::assertSame(['error' => CastStreamTargetGuard::REFUSAL_MEDIA], $this->jsonOf($response));
+    }
+
+    public function test_play_to_refuses_authentic_mint_bytes_republished_under_a_foreign_authority(): void
+    {
+        // [r1] CONVICTION: the exp/sig pair verifies against the real key on
+        // a real stream path — pre-cure this exact string was pushable. The
+        // mint proves the server signed the bytes, never that it serves them
+        // at the host the URL names.
+        $manager = $this->createMock(PlayToManager::class);
+        $manager->expects(self::never())->method('startSession');
+        $controller = new RendererListController($manager);
+
+        $response = $controller->playTo(
+            $this->request('/api/v1/dlna/renderers/r-1/play', [
+                'media_item_id' => 'item-9',
+                'uri' => 'http://evil.example' . SignedUrl::fromEnv()->mint('/hls/job-9/master.m3u8'),
             ]),
             ['id' => 'r-1']
         );

@@ -328,6 +328,17 @@ M3U;
         $this->assertSame([1], $logger->droppedTotals, 'The dead TAG line is the one counted drop');
     }
 
+    public function testRefusedBareLinesStillCountOnceEach(): void
+    {
+        $content = "#EXTM3U\nfile:///etc/shadow\nhttp://127.0.0.1:1/x\n";
+
+        $logger = new M3UDropCountingLogger();
+        $entries = (new M3UParser($logger))->parse($content);
+
+        $this->assertCount(0, $entries);
+        $this->assertSame([2], $logger->droppedTotals);
+    }
+
     // ---- S-server-stream-07: per-hop redirect re-jail in the default fetch ----
 
     public function testDefaultFetchRefusesRedirectHopToDeniedCidrBeforeDiallingIt(): void

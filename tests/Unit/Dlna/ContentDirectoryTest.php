@@ -5,7 +5,9 @@ namespace Phlix\Tests\Unit\Dlna;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\MockObject\MockObject;
 use Phlix\Dlna\ContentDirectory;
+use Phlix\Dlna\LibraryBridge;
 use Phlix\Media\Library\ItemRepository;
+use Phlix\Media\Streaming\HlsStreamer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
 
@@ -496,6 +498,76 @@ class ContentDirectoryTest extends TestCase
         $this->assertStringContainsString('<upnp:duration>3600</upnp:duration>', $didl);
         $this->assertStringContainsString('duration="3600000"', $didl);
         $this->assertStringNotContainsString('size="', $didl);
+    }
+
+    /**
+     * devices-19 r1 MAJOR (production-shape pin): every live item reaches
+     * generateDidl() as a LibraryBridge::itemToCdsObject() output — the raw
+     * hydrated row never travels this path. The raw-blob tests above stayed
+     * green while the codec/size fix was inert on production; this pin drives
+     * a real flattened object through the emitter so that smuggling cannot
+     * recur: HEVC-in-mp4 must advertise the HEVC profile and `<res>` must
+     * carry `size=`.
+     */
+    public function testResAdvertisesProbedCodecAndSizeForBridgeFlattenedRows(): void
+    {
+        $flattenBridge = new LibraryBridge(
+            $this->createMock(ItemRepository::class),
+            $this->createMock(HlsStreamer::class)
+        );
+        $item = $flattenBridge->itemToCdsObject([
+            'id' => 'media-hevc',
+            'parent_id' => 'library-video',
+            'name' => 'HEVC Movie',
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+            'metadata' => [
+                'duration' => 754,
+                'file_size' => 1048576,
+                'source' => ['video_codec' => 'hevc', 'audio_codec' => 'aac'],
+            ],
+        ]);
+
+        $bridge = $this->createMock(LibraryBridge::class);
+        $bridge->method('getStreamUrl')->willReturnCallback(
+            fn (array $i): string => 'http://192.168.1.10:8096/dlna/stream/' . $i['id']
+        );
+        $this->contentDirectory->setLibraryBridge($bridge);
+
+        $didl = $this->contentDirectory->generateDidl([$item], true);
+
+        $this->assertStringContainsString('DLNA.ORG_PN=HEVC_MP4_MP_HD', $didl);
+        $this->assertStringNotContainsString('AVC_MP4_MP_HD', $didl);
+        $this->assertStringContainsString('size="1048576"', $didl);
+        $this->assertStringContainsString('duration="754000"', $didl);
+    }
+
+    /**
+     * devices-19 r2: an all-digits duration beyond the safe range must answer
+     * "no duration" rather than feed the `<res>` emitter a value it multiplies
+     * by 1000 into float territory (where `%d` would print a wrong length).
+     */
+    public function testOversizedDigitDurationSecondsEmitNoDuration(): void
+    {
+        $bridge = $this->createMock(LibraryBridge::class);
+        $bridge->method('getStreamUrl')->willReturnCallback(
+            fn (array $i): string => 'http://192.168.1.10:8096/dlna/stream/' . $i['id']
+        );
+        $this->contentDirectory->setLibraryBridge($bridge);
+
+        $didl = $this->contentDirectory->generateDidl([[
+            'id' => 'item-3',
+            'parent_id' => 'library-video',
+            'name' => 'Junk',
+            'type' => 'movie',
+            'class' => 'object.item.videoItem.movie',
+            'path' => '/library/Junk.mp4',
+            'mime_type' => 'video/mp4',
+            'metadata' => ['duration' => '9223372036854775807'],
+        ]], true);
+
+        $this->assertStringNotContainsString('duration=', $didl);
+        $this->assertStringNotContainsString('<upnp:duration>', $didl);
     }
 
     /**

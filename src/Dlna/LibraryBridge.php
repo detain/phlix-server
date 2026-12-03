@@ -703,6 +703,14 @@ class LibraryBridge
      * Maps database fields to CDS (Content Directory Service) object format with
      * all necessary metadata for DIDL-Lite generation.
      *
+     * The flattened object is the ONLY shape the browse path's emitters ever see
+     * ({@see ContentDirectory::generateDidl()}, {@see DlnaProtocolInfo::forItem()}),
+     * so the scanner probe facts those readers key on ride out as top-level
+     * `video_codec` / `audio_codec` / `file_size` keys instead of being dropped
+     * with the metadata blob. Without them a live HEVC-in-mp4 row silently fell
+     * back to the container guess (devices-023) and `<res>` lost `size=`
+     * (devices-024) — the fix could not bind on production paths.
+     *
      * @param array<string, mixed> $item Raw media item from ItemRepository
      * @return array<string, mixed> CDS-compatible object array
      *
@@ -712,6 +720,8 @@ class LibraryBridge
     {
         /** @var array<string, mixed> $metadata */
         $metadata = is_array($item['metadata'] ?? null) ? $item['metadata'] : [];
+        /** @var array<string, mixed> $source */
+        $source = is_array($metadata['source'] ?? null) ? $metadata['source'] : [];
 
         // Handle genre field - could be string or array
         $genreValue = $metadata['genre'] ?? '';
@@ -751,7 +761,46 @@ class LibraryBridge
             'thumbnail' => $this->buildThumbnailUrl($item),
             'creator' => $metadata['creator'] ?? '',
             'mime_type' => $this->determineMimeType($item),
+            // Probe facts the DIDL emitters read off the flattened shape;
+            // absent means '' / 0 — never an invented value.
+            'video_codec' => self::firstTrimmedString($source['video_codec'] ?? null, $metadata['video_codec'] ?? null),
+            'audio_codec' => self::firstTrimmedString($source['audio_codec'] ?? null, $metadata['audio_codec'] ?? null),
+            'file_size' => self::positiveSize($metadata['file_size'] ?? null, $metadata['size'] ?? null),
         ];
+    }
+
+    /**
+     * First candidate that is a non-blank string, trimmed; '' when none is.
+     */
+    private static function firstTrimmedString(mixed ...$candidates): string
+    {
+        foreach ($candidates as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '') {
+                return trim($candidate);
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * First candidate that denotes a positive byte count (int or digit
+     * string), normalised to int; 0 when none does — the emitters read 0 as
+     * "no size known" and omit the attribute.
+     */
+    private static function positiveSize(mixed ...$candidates): int
+    {
+        foreach ($candidates as $candidate) {
+            if (is_int($candidate) && $candidate > 0) {
+                return $candidate;
+            }
+
+            if (is_string($candidate) && ctype_digit($candidate) && (int) $candidate > 0) {
+                return (int) $candidate;
+            }
+        }
+
+        return 0;
     }
 
     /**

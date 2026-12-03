@@ -1174,7 +1174,16 @@ class ContentDirectory
         if (ctype_digit($value)) {
             $seconds = (int) $value;
 
-            return $seconds > 0 ? $seconds : null;
+            // The `<res duration="">` emitter multiplies seconds by 1000 for
+            // milliseconds; an arbitrary-length digit string saturates to
+            // PHP_INT_MAX on the cast and overflows that product. Past the
+            // multiplication ceiling the value answers as unknown — a
+            // silently wrong duration is the same error class as a crash.
+            if ($seconds <= 0 || $seconds > intdiv(PHP_INT_MAX, 1000)) {
+                return null;
+            }
+
+            return $seconds;
         }
 
         if (preg_match('/^(\d+):(\d{1,2}):(\d{1,2})$/', $value, $parts) === 1) {

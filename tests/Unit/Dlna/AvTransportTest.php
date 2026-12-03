@@ -304,4 +304,37 @@ class AvTransportTest extends TestCase
 
         $this->assertSame(123 * 10000000, $this->avTransport->getInstance(1)->getMediaDuration());
     }
+
+    /**
+     * devices-19 r2 MAJOR: `upnp:duration` arrives from UNTRUSTED SOAP
+     * SetAVTransportURI metadata, and `ctype_digit` accepts arbitrary-length
+     * digit strings — the bare `(int) $value * 10000000` overflowed to float
+     * past the int ceiling and the `: int` return threw a TypeError (a crash
+     * vector on the control path). Oversized values now answer the existing
+     * -1 "unknown" instead; the exact boundary still parses (control pins the
+     * clamp is a ceiling, not a rejection of large-but-valid durations).
+     */
+    public function testOversizedDigitDurationAnswersUnknownWithoutThrowing(): void
+    {
+        foreach (['99999999999999', '999999999999999999999999999999', '9223372036854775807'] as $value) {
+            $metadata = "<DIDL-Lite><item><upnp:duration>{$value}</upnp:duration></item></DIDL-Lite>";
+            $this->avTransport->setAvTransportUri(0, 'http://example.com/overflow.mp4', $metadata);
+
+            $this->assertSame(
+                -1,
+                $this->avTransport->getInstance(0)->getMediaDuration(),
+                "Digit string {$value} must answer unknown, not overflow"
+            );
+        }
+
+        // CONTROL: the exact cap parses — 9.22e11 seconds is already absurd
+        // but representable; the guard rejects only what cannot be multiplied.
+        $boundary = '<DIDL-Lite><item><upnp:duration>922337203685</upnp:duration></item></DIDL-Lite>';
+        $this->avTransport->setAvTransportUri(1, 'http://example.com/boundary.mp4', $boundary);
+
+        $this->assertSame(
+            922337203685 * 10000000,
+            $this->avTransport->getInstance(1)->getMediaDuration()
+        );
+    }
 }

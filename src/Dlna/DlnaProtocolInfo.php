@@ -50,7 +50,11 @@ namespace Phlix\Dlna;
  * claimed AVC just as loudly. Meanwhile the scanner ALREADY knows the real
  * answer: `metadata_json.$.source.video_codec` / `.audio_codec` (ffmpeg
  * `codec_name` values, written by {@see \Phlix\Media\Library\MediaScanner}),
- * and hydrated rows reach this class with that blob attached.
+ * and hydrated rows reach this class with that blob attached. On the CDS
+ * browse path the row is flattened first, so
+ * {@see LibraryBridge::itemToCdsObject()} copies the probe summary onto
+ * top-level `video_codec` / `audio_codec` keys — the flattened object keeps
+ * the fact.
  *
  * ## What it does now
  *
@@ -67,9 +71,11 @@ namespace Phlix\Dlna;
  * - codec present but having no profile this server can honestly name → NO
  *   profile is claimed. A present codec fact REPLACES the container guess;
  *   that is the whole point of keying from it;
- * - no codec information at all (older rows, bridge-flattened objects,
- *   images) → the container-tiebreaker table
- *   {@see self::MIME_TO_DLNA_PN}, exactly the S53 behavior.
+ * - no codec information at all (older unprobed rows, images) → the
+ *   container-tiebreaker table {@see self::MIME_TO_DLNA_PN}, exactly the S53
+ *   behavior. Bridge-flattened objects are NOT in that bucket any more: the
+ *   probe summary rides out on top-level keys, which {@see firstStringAt()}
+ *   reads first.
  *
  * ## What this deliberately does NOT do
  *

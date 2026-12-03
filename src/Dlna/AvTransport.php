@@ -532,12 +532,23 @@ class AvTransport
      * else falls back to the HH:MM:SS parse legacy senders (and our own old
      * emitter) produced. A garbage value keeps parseTimeToTicks() existing
      * -1 "unknown" answer.
+     *
+     * The value is UNTRUSTED SOAP metadata: a digit string of arbitrary
+     * length casts to an int that, multiplied by 10000000, leaves the integer
+     * range — the float result would break the `: int` return with a
+     * TypeError inside the request path. Anything past the multiplication
+     * ceiling answers -1, the same honest "unknown" as other garbage.
      */
     private function parseDurationToTicks(string $value): int
     {
         if ($value !== '' && ctype_digit($value)) {
+            $seconds = (int) $value;
+            if ($seconds > intdiv(PHP_INT_MAX, 10000000)) {
+                return -1;
+            }
+
             // 1 second = 10000000 ticks (same constant parseTimeToTicks uses).
-            return (int) $value * 10000000;
+            return $seconds * 10000000;
         }
 
         return $this->parseTimeToTicks($value);

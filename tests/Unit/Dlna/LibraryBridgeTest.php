@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Dlna;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\MockObject\MockObject;
 use Phlix\Dlna\LibraryBridge;
+use Phlix\Dlna\DlnaProtocolInfo;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Music\MusicLibraryService;
 use Phlix\Media\Streaming\HlsStreamer;
@@ -288,6 +289,83 @@ class LibraryBridgeTest extends TestCase
         $this->assertEquals('image-123', $cdsObject['id']);
         $this->assertEquals('photo', $cdsObject['type']);
         $this->assertEquals('object.item.imageItem.photo', $cdsObject['class']);
+    }
+
+    /**
+     * devices-19 r1 MAJOR: the flattened object is the ONLY shape the browse
+     * path's emitters ever see, so the probe facts must ride out on it. They
+     * used to be dropped with the `metadata` blob, which left every live item
+     * on the container guess — HEVC-in-mp4 advertised AVC on production while
+     * the raw-blob tests stayed green.
+     */
+    public function testItemToCdsObjectCarriesProbedCodecAndFileSizeFromSourceBlob(): void
+    {
+        $cdsObject = $this->bridge->itemToCdsObject([
+            'id' => 'media-hevc',
+            'parent_id' => 'library-video',
+            'name' => 'HEVC Movie',
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+            'metadata' => [
+                'duration' => 754,
+                'file_size' => 1048576,
+                'source' => ['video_codec' => 'hevc', 'audio_codec' => 'aac'],
+            ],
+        ]);
+
+        $this->assertSame('hevc', $cdsObject['video_codec']);
+        $this->assertSame('aac', $cdsObject['audio_codec']);
+        $this->assertSame(1048576, $cdsObject['file_size']);
+
+        $protocolInfo = DlnaProtocolInfo::forItem($cdsObject);
+        $this->assertStringContainsString('DLNA.ORG_PN=HEVC_MP4_MP_HD', $protocolInfo);
+        $this->assertStringNotContainsString('AVC_MP4_MP_HD', $protocolInfo);
+    }
+
+    /**
+     * The metadata top level is the documented fallback carrier, `size` is
+     * tolerated beside `file_size`, and a trimmed value is stored as trimmed —
+     * normalization to lowercase is DlnaProtocolInfo's job, not this method's.
+     */
+    public function testItemToCdsObjectFallsBackToMetadataCodecAndToleratesSizeKey(): void
+    {
+        $cdsObject = $this->bridge->itemToCdsObject([
+            'id' => 'media-fb',
+            'parent_id' => 'library-video',
+            'name' => 'Fallback Movie',
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+            'metadata' => ['video_codec' => ' HEVC ', 'size' => '2048'],
+        ]);
+
+        $this->assertSame('HEVC', $cdsObject['video_codec']);
+        $this->assertSame('', $cdsObject['audio_codec']);
+        $this->assertSame(2048, $cdsObject['file_size']);
+    }
+
+    /**
+     * Absent probe facts stay absent — '' and 0, never an invented value —
+     * and the container tiebreaker still answers for such rows (control: the
+     * empty keys must not DISABLE the S53 guess, only coexist with it).
+     */
+    public function testItemToCdsObjectReportsAbsentProbeFactsAsEmptyNotFabricated(): void
+    {
+        $cdsObject = $this->bridge->itemToCdsObject([
+            'id' => 'media-bare',
+            'parent_id' => 'library-video',
+            'name' => 'Unprobed Movie',
+            'type' => 'movie',
+            'path' => '/library/Film.mp4',
+        ]);
+
+        $this->assertSame('', $cdsObject['video_codec']);
+        $this->assertSame('', $cdsObject['audio_codec']);
+        $this->assertSame(0, $cdsObject['file_size']);
+
+        $this->assertStringContainsString(
+            'DLNA.ORG_PN=AVC_MP4_MP_HD',
+            DlnaProtocolInfo::forItem($cdsObject)
+        );
     }
 
     /**

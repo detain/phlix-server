@@ -513,14 +513,21 @@ class WebhookService
      *
      * @param int $deliveryId Delivery ID
      * @param int|null $responseCode HTTP response code
-     * @param string|null $responseBody HTTP response body
+     * @param string|null $responseBody HTTP response body (trimmed to the
+     *        webhook display bound before it is stored — S-server-plugins-14)
      */
     private function markDelivered(int $deliveryId, ?int $responseCode, ?string $responseBody): void
     {
+        // S-server-plugins-14 (finding phlix-server-plugins-009): the stored
+        // body never exceeds the subsystem display bound at rest.
+        $boundedBody = $responseBody === null
+            ? null
+            : WebhookHttpClient::truncateResponseBody($responseBody);
+
         $this->db->query(
             "UPDATE webhook_deliveries SET status = 'delivered', response_code = ?, " .
             "response_body = ?, delivered_at = NOW(6) WHERE id = ? AND status = '" . self::STATUS_PROCESSING . "'",
-            [$responseCode, $responseBody, $deliveryId]
+            [$responseCode, $boundedBody, $deliveryId]
         );
 
         $this->logger->debug('Webhook delivered', [
@@ -568,6 +575,13 @@ class WebhookService
                 ? $delivery->calculateNextRetryAt(null, $delaySeconds)
                 : null;
 
+            // S-server-plugins-14 (finding phlix-server-plugins-009): the
+            // stored body never exceeds the subsystem display bound at rest.
+            $storedBody = RowMap::nullableStr($httpResponse, 'response_body');
+            $storedBody = $storedBody === null
+                ? null
+                : WebhookHttpClient::truncateResponseBody($storedBody);
+
             $this->db->query(
                 "UPDATE webhook_deliveries SET attempt = ?, response_code = ?, response_body = ?, " .
                 "next_retry_at = ?, status = '" . WebhookDeliveryRecord::STATUS_PENDING . "' " .
@@ -575,7 +589,7 @@ class WebhookService
                 [
                     $nextAttempt,
                     $httpResponse['response_code'],
-                    $httpResponse['response_body'],
+                    $storedBody,
                     $nextRetryAt?->format('Y-m-d H:i:s.u'),
                     $delivery->id,
                 ]
@@ -624,12 +638,19 @@ class WebhookService
                 'next_retry_at' => $nextRetryAt?->format(DateTimeImmutable::ATOM),
             ]);
         } else {
+            // S-server-plugins-14: same display bound on the terminal write
+            // as the retry arm above.
+            $storedBody = RowMap::nullableStr($httpResponse, 'response_body');
+            $storedBody = $storedBody === null
+                ? null
+                : WebhookHttpClient::truncateResponseBody($storedBody);
+
             $this->db->query(
                 "UPDATE webhook_deliveries SET status = 'failed', response_code = ?, " .
                 "response_body = ? WHERE id = ? AND status = '" . self::STATUS_PROCESSING . "'",
                 [
                     $httpResponse['response_code'],
-                    $httpResponse['response_body'],
+                    $storedBody,
                     $delivery->id,
                 ]
             );

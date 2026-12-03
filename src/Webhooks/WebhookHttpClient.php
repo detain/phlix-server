@@ -71,8 +71,16 @@ class WebhookHttpClient
      */
     private const DEFAULT_CONNECT_TIMEOUT = 5;
 
-    /** Maximum response body length to store (truncate if longer). */
-    private const MAX_RESPONSE_BODY_LENGTH = 65535;
+    /**
+     * Maximum response body length to store (truncate if longer).
+     *
+     * S-server-plugins-14 (finding phlix-server-plugins-009): this is the
+     * webhook subsystem's stored-body bound — every writer that persists a
+     * response body (dispatcher log, service delivery rows) trims to it via
+     * {@see self::truncateResponseBody()}, so the cap lives on the class
+     * that invented it and is shared, not duplicated.
+     */
+    public const MAX_RESPONSE_BODY_LENGTH = 65535;
 
     /** @var int Request timeout in seconds */
     private int $timeout;
@@ -340,7 +348,7 @@ class WebhookHttpClient
         return [
             'success' => $responseCode >= 200 && $responseCode < 300,
             'response_code' => $responseCode,
-            'response_body' => $this->truncateResponseBody($responseBody),
+            'response_body' => self::truncateResponseBody($responseBody),
             'error' => null,
         ];
     }
@@ -437,7 +445,7 @@ class WebhookHttpClient
         return [
             'success' => $responseCode >= 200 && $responseCode < 300,
             'response_code' => $responseCode,
-            'response_body' => $this->truncateResponseBody($captured),
+            'response_body' => self::truncateResponseBody($captured),
             'error' => null,
         ];
     }
@@ -506,8 +514,14 @@ class WebhookHttpClient
      * later json_encode of the delivery record as a MySQL 1366-class write
      * failure. ASCII-only truncation output is byte-identical to the old
      * substr form; only a window ending mid-scalar loses the partial tail.
+     *
+     * S-server-plugins-14 (finding phlix-server-plugins-009): widened from a
+     * private transport detail to the subsystem's stored-body law — the
+     * dispatcher log write and the service's delivery-row writes trim here
+     * too, so no persisted webhook_logs.response_body or
+     * webhook_deliveries.response_body can exceed the bound at rest.
      */
-    private function truncateResponseBody(string $body): string
+    public static function truncateResponseBody(string $body): string
     {
         if (strlen($body) <= self::MAX_RESPONSE_BODY_LENGTH) {
             return $body;

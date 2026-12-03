@@ -89,6 +89,17 @@ class WebhookDispatcher
 
     public function unregister(string $webhookId): bool
     {
+        // S-server-plugins-14 (finding phlix-server-plugins-009): delete the
+        // dispatch-log children BEFORE the parent row. Migration 134 adds the
+        // FK ON DELETE CASCADE as the DB-side backstop for bare deletes that
+        // bypass this class, but the explicit child sweep makes the cascade
+        // driver-independent (true even against a connection that predates or
+        // omits the constraint) and observable to the spy tests here.
+        $this->db->query(
+            "DELETE FROM webhook_logs WHERE webhook_id = ?",
+            [$webhookId]
+        );
+
         $this->db->query(
             "DELETE FROM webhooks WHERE id = ?",
             [$webhookId]
@@ -618,10 +629,17 @@ class WebhookDispatcher
     ): void {
         $id = $this->generateUuid();
 
+        // S-server-plugins-14 (finding phlix-server-plugins-009): the stored
+        // body never exceeds the subsystem display bound — a chatty endpoint
+        // cannot grow webhook_logs.response_body without limit (PII at rest).
+        $boundedBody = $responseBody === null
+            ? null
+            : WebhookHttpClient::truncateResponseBody($responseBody);
+
         $this->db->query(
             "INSERT INTO webhook_logs (id, webhook_id, event_type, response_code, " .
             "response_body, error_message, triggered_at) VALUES (?, ?, ?, ?, ?, ?, NOW())",
-            [$id, $webhookId, $eventType, $responseCode, $responseBody, $errorMessage]
+            [$id, $webhookId, $eventType, $responseCode, $boundedBody, $errorMessage]
         );
     }
 

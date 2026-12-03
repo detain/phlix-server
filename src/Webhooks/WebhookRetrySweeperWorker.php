@@ -49,6 +49,14 @@ use Workerman\Timer;
  * loop and kills the worker. runOnce() itself never throws — a DB failure
  * mid-sweep is logged and the next tick retries.
  *
+ * **Retention seat (S-server-plugins-14, finding phlix-server-plugins-009).**
+ * When a {@see WebhookRetentionSweep} is wired, start() additionally arms an
+ * hourly persistent tick for it on this same count=1 seat — the sweep is a
+ * bounded maintenance job, the failSafe containment law already covers its
+ * callbacks, and minting a second managed worker for an hourly prune of two
+ * tables would be ceremony. Without the sweep wired the seat is exactly the
+ * pre-134 poll + boot catch-up it always was (zero new timers).
+ *
  * @package Phlix\Webhooks
  * @since 1.11
  */
@@ -66,8 +74,23 @@ final class WebhookRetrySweeperWorker
      */
     private const BOOT_CATCHUP_DELAY = 10;
 
+    /**
+     * Interval (seconds) for the webhook-history retention tick
+     * (S-server-plugins-14).
+     *
+     * Retention pruning is not latency-critical — an hour of extra history
+     * after the window closes is invisible — so it rides an hourly tick on
+     * the seat that is already alive every few seconds, mirroring how the
+     * stats sweeper gets its hourly arm in Application. One tick per hour
+     * with the batch caps inside WebhookRetentionSweep converges ordinary
+     * backlog without ever letting maintenance hog the poll loop that the
+     * delivery sweeps depend on.
+     */
+    private const RETENTION_TICK_SECONDS = 3600;
+
     public function __construct(
         private readonly WebhookService $service,
+        private ?WebhookRetentionSweep $retention = null,
         private ?StructuredLogger $logger = null,
     ) {
     }
@@ -122,6 +145,19 @@ final class WebhookRetrySweeperWorker
                 $this->runOnce();
             });
         }, [], false);
+
+        // Retention tick (S-server-plugins-14): armed only when the sweep is
+        // wired, so the pre-existing two-timer contract of an unwired seat
+        // stays byte-identical (pinned by the existing start() test). The
+        // sweep itself is HARD posture — a failure reaches failSafe, is
+        // contained + logged, and the next hourly tick retries.
+        if ($this->retention !== null) {
+            Timer::add(self::RETENTION_TICK_SECONDS, function (): void {
+                $this->failSafe('retention sweep', function (): void {
+                    $this->retention?->sweepExpired();
+                });
+            });
+        }
     }
 
     /**

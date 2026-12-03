@@ -957,4 +957,133 @@ class WebhookServiceTest extends TestCase
         );
         $this->armedTimers[] = $this->currentTimerId();
     }
+
+    // ─── S-server-plugins-14: stored response-body bound on the delivery writes ─
+
+    public function testDeliveredWriteBoundsOverCapResponseBody(): void
+    {
+        $raw = str_repeat('d', 70_000);
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null,
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+        ];
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $row): mixed {
+                $seen[] = ['sql' => $sql, 'params' => $params];
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1;
+                }
+                return [];
+            }
+        );
+
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->method('post')->willReturn([
+            'success' => true,
+            'response_code' => 200,
+            'response_body' => $raw,
+        ]);
+
+        $service = new WebhookService($db, $httpClient);
+        $this->assertSame(1, $service->sweepDueDeliveries());
+
+        $delivered = array_values(array_filter(
+            $seen,
+            static fn (array $q): bool => str_contains((string) $q['sql'], "SET status = 'delivered'"),
+        ));
+        $this->assertCount(1, $delivered, 'the success must land the delivered write');
+        $bound = $delivered[0]['params'][1];
+        $this->assertIsString($bound);
+        $this->assertNotSame($raw, $bound, 'the unbounded body must never reach webhook_deliveries');
+        $this->assertSame(65_550, strlen($bound));
+        $this->assertStringEndsWith('... (truncated)', $bound);
+    }
+
+    public function testRetryArmBoundsOverCapResponseBody(): void
+    {
+        $raw = str_repeat('r', 70_000);
+        $capturedParams = null;
+
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->callback(static fn (string $sql): bool => str_contains($sql, 'UPDATE webhook_deliveries')),
+                $this->callback(function ($params) use (&$capturedParams): bool {
+                    $capturedParams = $params;
+                    return true;
+                })
+            )
+            ->willReturn([]);
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $before = $this->currentTimerId();
+        $this->invokeHandleFailedDelivery($service, $this->delivery(attempt: 1), [
+            'response_code' => 500,
+            'response_body' => $raw,
+            'error' => 'HTTP 500',
+        ]);
+        $after = $this->currentTimerId();
+        $this->assertSame($before + 1, $after, 'exactly one retry timer must be registered');
+        $this->armedTimers[] = $after;
+
+        $this->assertIsArray($capturedParams);
+        $this->assertSame(2, $capturedParams[0]);
+        $bound = $capturedParams[2];
+        $this->assertIsString($bound);
+        $this->assertNotSame($raw, $bound);
+        $this->assertSame(65_550, strlen($bound));
+        $this->assertStringEndsWith('... (truncated)', $bound);
+    }
+
+    public function testTerminalArmBoundsOverCapResponseBody(): void
+    {
+        $raw = str_repeat('t', 70_000);
+        $capturedParams = null;
+
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->callback(static fn (string $sql): bool => str_contains($sql, "status = 'failed'")),
+                $this->callback(function ($params) use (&$capturedParams): bool {
+                    $capturedParams = $params;
+                    return true;
+                })
+            )
+            ->willReturn([]);
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+
+        $before = $this->currentTimerId();
+        $this->invokeHandleFailedDelivery($service, $this->delivery(attempt: WebhookDeliveryRecord::MAX_ATTEMPTS), [
+            'response_code' => 503,
+            'response_body' => $raw,
+            'error' => 'HTTP 503',
+        ]);
+        $this->assertSame($before, $this->currentTimerId(), 'terminal arm must never arm a retry timer');
+
+        $this->assertIsArray($capturedParams);
+        $bound = $capturedParams[1];
+        $this->assertIsString($bound);
+        $this->assertNotSame($raw, $bound);
+        $this->assertSame(65_550, strlen($bound));
+        $this->assertStringEndsWith('... (truncated)', $bound);
+    }
 }

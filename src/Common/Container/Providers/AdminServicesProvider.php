@@ -56,6 +56,7 @@ use Phlix\Server\Updates\CoreUpdateCheckWorker;
 use Phlix\Server\Updates\VersionMarkerFetcherInterface;
 use Phlix\Stats\StatsCollector;
 use Phlix\Webhooks\WebhookHttpClient;
+use Phlix\Webhooks\WebhookRetentionSweep;
 use Phlix\Webhooks\WebhookRetrySweeperWorker;
 use Phlix\Webhooks\WebhookService;
 use Psr\Container\ContainerInterface;
@@ -315,7 +316,18 @@ final class AdminServicesProvider implements ServiceProviderInterface
             // recovery sweeper. Spawned by the managed-worker loop in start.php
             // under config key 'webhook-retry-sweep'; the ctor self-heals a null
             // logger, but bind the container's instance like the service above.
+            //
+            // S-server-plugins-14 (finding phlix-server-plugins-009): the
+            // retention sweep rides this seat's hourly tick. PHP-DI autowire
+            // SKIPS optional defaulted ctor params unless bound explicitly
+            // (the law noted above) — so `retention` MUST be named here or the
+            // worker would silently boot without the sweep and history would
+            // keep growing; that silent-drop is exactly the failure this
+            // comment line guards.
+            WebhookRetentionSweep::class => autowire()
+                ->constructorParameter('logger', get(StructuredLogger::class)),
             WebhookRetrySweeperWorker::class => autowire()
+                ->constructorParameter('retention', get(WebhookRetentionSweep::class))
                 ->constructorParameter('logger', get(StructuredLogger::class)),
 
             // Phase 8: graceful server restart via SIGUSR1.

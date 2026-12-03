@@ -14,6 +14,7 @@ namespace Phlix\Tests\Unit\Webhooks;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\Webhooks\WebhookRetrySweeperWorker;
+use Phlix\Webhooks\WebhookRetentionSweep;
 use Phlix\Webhooks\WebhookHttpClient;
 use Phlix\Webhooks\WebhookService;
 use RuntimeException;
@@ -158,6 +159,40 @@ class WebhookRetrySweeperWorkerTest extends TestCase
         } catch (Throwable $escaped) {
             $this->fail('runOnce must never let a sweep failure escape to the timer: ' . $escaped::class);
         }
+    }
+
+    public function testStartArmsHourlyRetentionTickWhenSweepIsWired(): void
+    {
+        $service = $this->createMock(WebhookService::class);
+        $service->method('sweepDueDeliveries')->willReturn(0);
+
+        $retention = $this->createMock(WebhookRetentionSweep::class);
+        $retention->expects($this->once())
+            ->method('sweepExpired')
+            ->willThrowException(new RuntimeException('retention db exploded'));
+
+        // The retention seat is WIRED here (the DI binding passes the sweep);
+        // the existing +2 pin proves it stays absent when it is not.
+        $worker = new WebhookRetrySweeperWorker($service, $retention);
+
+        $before = $this->currentTimerId();
+        $worker->start(30);
+        $after = $this->currentTimerId();
+
+        $this->assertSame($before + 3, $after, 'poll + boot catch-up + hourly retention tick');
+        $this->armedTimers = [$before + 1, $before + 2, $before + 3];
+
+        $retentionTask = $this->taskFor($before + 3);
+        $this->assertNotNull($retentionTask);
+        [$callback, $persistent, $interval] = $retentionTask;
+        $this->assertTrue($persistent, 'the retention tick is steady-state, not one-shot');
+        $this->assertSame(3600.0, $interval, 'retention is not latency-critical — hourly on the count=1 seat');
+
+        // -020 law at the new seat: a throwing sweep must be CONTAINED inside
+        // the timer callback — an escaped throw would kill the worker and its
+        // retry poll with it. The once() expectation above proves the body
+        // actually reached the sweep before swallowing the failure.
+        $callback();
     }
 
     /**

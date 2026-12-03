@@ -89,16 +89,29 @@ class WebhookDispatcherTest extends TestCase
     {
         $webhookId = 'test-webhook-id-1234';
 
-        $this->db->expects($this->once())
+        /** @var list<array{sql: string, params: array}> $writes */
+        $writes = [];
+
+        $this->db->expects($this->exactly(2))
             ->method('query')
-            ->with(
-                $this->stringContains('DELETE FROM webhooks WHERE id = ?'),
-                [$webhookId]
+            ->willReturnCallback(
+                /** @param list<mixed> $params */
+                function ($sql, $params = []) use (&$writes): array {
+                    $writes[] = ['sql' => (string) $sql, 'params' => $params];
+                    return [];
+                }
             );
 
         $result = $this->dispatcher->unregister($webhookId);
 
         $this->assertTrue($result);
+        // Child-first law (S-server-plugins-14): the webhook_logs sweep runs
+        // BEFORE the parent delete so zero orphans survive regardless of FK
+        // support (the 134 cascade is the DB-side backstop only).
+        $this->assertStringContainsString('DELETE FROM webhook_logs WHERE webhook_id = ?', $writes[0]['sql']);
+        $this->assertSame([$webhookId], $writes[0]['params']);
+        $this->assertStringContainsString('DELETE FROM webhooks WHERE id = ?', $writes[1]['sql']);
+        $this->assertSame([$webhookId], $writes[1]['params']);
     }
 
     public function testDispatchSendsToMatchingWebhooks(): void
@@ -503,5 +516,88 @@ class WebhookDispatcherTest extends TestCase
             $this->assertGreaterThan(0, $sleep);
             $this->assertLessThanOrEqual(1_000, $sleep, 'request-path backoff must never exceed one second');
         }
+    }
+
+    public function testLogDispatchBoundsOverCapAsciiResponseBody(): void
+    {
+        $raw = str_repeat('a', 70_000);
+        $stored = $this->dispatchWithRemoteBody($raw);
+
+        $this->assertIsString($stored);
+        $this->assertNotSame($raw, $stored, 'the unbounded body must never reach webhook_logs');
+        // UTF-8-safe window (ASCII here) + the 15-byte marker.
+        $this->assertSame(65_550, strlen($stored));
+        $this->assertStringEndsWith('... (truncated)', $stored);
+    }
+
+    public function testLogDispatchPreservesUtf8ValidityWhenBoundingResponseBody(): void
+    {
+        $raw = str_repeat("\u{00e9}", 40_000); // 120,000 bytes, 2-byte chars
+        $stored = $this->dispatchWithRemoteBody($raw);
+
+        $this->assertIsString($stored);
+        $this->assertLessThan(strlen($raw), strlen($stored));
+        $this->assertSame(1, preg_match('//u', $stored), 'bounded body must be valid UTF-8 — no split multibyte char');
+        $this->assertStringEndsWith('... (truncated)', $stored);
+        $this->assertLessThanOrEqual(65_550, strlen($stored));
+    }
+
+    public function testLogDispatchStoresNullResponseBodyUnchanged(): void
+    {
+        $this->assertNull($this->dispatchWithRemoteBody(null));
+    }
+
+    /**
+     * Drive one full dispatch whose remote echoes $remoteBody, returning the
+     * value bound into the webhook_logs INSERT (position 4) — the S-plugins-03
+     * display bound is now the subsystem-wide STORED-body law at the
+     * dispatcher's own write too (S-server-plugins-14).
+     */
+    private function dispatchWithRemoteBody(?string $remoteBody): ?string
+    {
+        $http = $this->createMock(WebhookHttpClient::class);
+        $http->method('postWithHeaders')->willReturn([
+            'success' => true,
+            'response_code' => 200,
+            'response_body' => $remoteBody,
+            'error' => null,
+        ]);
+
+        $logged = null;
+        $this->db->method('query')->willReturnCallback(
+            static function ($sql = '', $params = []) use (&$logged): array {
+                if (is_string($sql) && strpos($sql, 'is_active = TRUE') !== false) {
+                    return [[
+                        'id' => 'wh-body-bound',
+                        'name' => 'Bound',
+                        'url' => 'https://example.com/webhook',
+                        'secret' => 's',
+                        'events_json' => '["playback.started"]',
+                    ]];
+                }
+
+                if (is_string($sql) && strpos($sql, 'INSERT INTO webhook_logs') !== false && is_array($params)) {
+                    $logged = $params[4] ?? null;
+                }
+
+                return [];
+            }
+        );
+
+        $dispatcher = new class ($this->db, $this->logger, $http) extends WebhookDispatcher {
+            public function __construct(Connection $db, StructuredLogger $logger, private readonly WebhookHttpClient $fakeClient)
+            {
+                parent::__construct($db, $logger);
+            }
+
+            protected function getHttpClient(): WebhookHttpClient
+            {
+                return $this->fakeClient;
+            }
+        };
+
+        $dispatcher->dispatch(new WebhookEvent('playback.started', ['media_id' => 'm-1'], new DateTimeImmutable()));
+
+        return $logged;
     }
 }

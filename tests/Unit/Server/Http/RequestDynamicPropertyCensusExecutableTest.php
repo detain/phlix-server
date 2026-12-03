@@ -1660,7 +1660,23 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // pin; its adding commit is pushed and rewrite-forbidden, so the rotation
     // rides the first lawful carrier and it owes its own ledger row. Measured
     // from the phpunit red (2278), not predicted.
-    private const EXPECTED_PHP_FILES = 2278;
+    // S-server-plugins-14 (2026-12-03) +4 2278->2282, split attribution as the
+    // S431 silence-law demands. +2 are THIS step: src/Webhooks/
+    // WebhookRetentionSweep.php and tests/Unit/Webhooks/
+    // WebhookRetentionSweepTest.php. +2 are PRE-EXISTING foreign origin drift
+    // ALREADY red at tip 840d3046 (git ls-tree probe measured 2280 vs the 2278
+    // pin before any file of this step existed): tests/Unit/LiveTv/
+    // RecorderGroupTerminateTest.php (840d3046) and tests/Unit/Media/Metadata/
+    // MetadataHttpClientAsyncTransportTest.php (db44f179) landed without
+    // rotating this pin; their adding commits are pushed and rewrite-forbidden,
+    // so the rotation rides the first lawful carrier and each owes its own
+    // ledger row. The shared working tree additionally carries the live
+    // recorder lane's UNTRACKED tests/Unit/LiveTv/
+    // RecorderStoredPidTerminateTest.php (local scanner read 2283; not in this
+    // commit) — that lane owns its rotation when it lands. This pin is proven
+    // against the clean COMMIT TREE via a fresh clone of origin/master plus
+    // this commit, not the shared tree.
+    private const EXPECTED_PHP_FILES = 2282;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

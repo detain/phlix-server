@@ -152,9 +152,16 @@ final class ScanJobRepositoryTest extends TestCase
                 }
                 if ($calls === 2) {
                     // Conditional UPDATE -> claim. Affected-row count = 1.
+                    // S-19: the claim also stamps the worker's owner token.
                     $this->assertStringContainsString('UPDATE library_scan_jobs', $sql);
                     $this->assertStringContainsString("status = 'running'", $sql);
-                    $this->assertSame(['job-7'], $params);
+                    $this->assertStringContainsString('owner_token = ?', $sql);
+                    $this->assertIsArray($params);
+                    $this->assertCount(2, $params);
+                    $this->assertStringStartsWith('v1:worker:', $params[0]);
+                    $segments = explode(':', $params[0]);
+                    $this->assertSame((string) getmypid(), $segments[5]);
+                    $this->assertSame('job-7', $params[1]);
                     return 1;
                 }
                 // findById(job-7) reload.
@@ -551,28 +558,108 @@ final class ScanJobRepositoryTest extends TestCase
         $this->assertSame([], $repo->getHistoryForLibrary('lib-1'));
     }
 
-    public function testReapStaleJobsFailsAllRunningRowsAndReturnsAffectedCount(): void
+    /**
+     * S-server-library-19 two-phase reap: Phase 1 reads the running rows
+     * WITH their owner tokens; the UPDATE then targets ONLY rows whose
+     * stamped owner fails liveness. A row stamped by this (live) process is
+     * never reaped; legacy NULL-token and foreign-host rows keep the old
+     * boot-reap behaviour (finding phlix-server-library-044).
+     */
+    public function testReapStaleJobsFailsDeadOwnerRowsAndSparesLiveOwner(): void
     {
+        $liveToken = ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_CLI);
+        // Foreign host AND pid 0 — reapable on either arm, deterministic
+        // regardless of whether gethostname() answers in this environment.
+        $deadForeign = sprintf(
+            'v1:cli:%s:inst:this-host-cannot-match-%s:0:na',
+            ScanJobRepository::machineBootId(),
+            bin2hex(random_bytes(6)),
+        );
+
+        $calls = 0;
         $captured = ['sql' => '', 'params' => []];
         $db = $this->createMock(Connection::class);
-        $db->expects($this->once())
-            ->method('query')
-            ->willReturnCallback(
-                static function (string $sql, ?array $params = null) use (&$captured) {
-                    $captured = ['sql' => $sql, 'params' => $params ?? []];
-                    return 3; // affected rows
-                },
-            );
+        $db->method('query')->willReturnCallback(
+            function (string $sql, ?array $params = null) use (&$calls, &$captured, $liveToken, $deadForeign) {
+                $calls++;
+                if ($calls === 1) {
+                    $this->assertStringContainsString('SELECT id, owner_token', $sql);
+                    $this->assertStringContainsString("WHERE status = 'running'", $sql);
+                    return [
+                        ['id' => 'legacy-null', 'owner_token' => null],
+                        ['id' => 'dead-foreign', 'owner_token' => $deadForeign],
+                        ['id' => 'live-self', 'owner_token' => $liveToken],
+                    ];
+                }
+                $captured = ['sql' => $sql, 'params' => $params ?? []];
+                return 2; // affected rows
+            },
+        );
 
         $repo = new ScanJobRepository($db);
         $reaped = $repo->reapStaleJobs('Interrupted by server restart');
 
-        $this->assertSame(3, $reaped);
-        // Targets ONLY running rows, flipping them to failed with the message.
+        $this->assertSame(2, $reaped);
+        $this->assertSame(2, $calls);
         $this->assertStringContainsString('UPDATE library_scan_jobs', $captured['sql']);
         $this->assertStringContainsString("status = 'failed'", $captured['sql']);
         $this->assertStringContainsString("WHERE status = 'running'", $captured['sql']);
-        $this->assertSame(['Interrupted by server restart'], $captured['params']);
+        $this->assertStringContainsString('id IN (?, ?)', $captured['sql']);
+        $this->assertSame(
+            ['Interrupted by server restart', 'legacy-null', 'dead-foreign'],
+            $captured['params'],
+        );
+        $this->assertNotContains('live-self', $captured['params']);
+    }
+
+    public function testReapStaleJobsReturnsZeroWhenEveryRunningRowHasALiveOwner(): void
+    {
+        $tokens = [
+            ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_CLI),
+            ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_WORKER),
+        ];
+
+        $calls = 0;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, ?array $params = null) use (&$calls, $tokens) {
+                $calls++;
+                return [
+                    ['id' => 'cli-row', 'owner_token' => $tokens[0]],
+                    ['id' => 'worker-row', 'owner_token' => $tokens[1]],
+                ];
+            },
+        );
+
+        $repo = new ScanJobRepository($db);
+        $this->assertSame(0, $repo->reapStaleJobs('Interrupted by server restart'));
+        $this->assertSame(1, $calls, 'No UPDATE is issued when every stamped owner is alive.');
+    }
+
+    public function testReapStaleJobsAppliesAgeBoundToLivenessSelect(): void
+    {
+        $calls = 0;
+        $captured = ['sql' => '', 'params' => []];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, ?array $params = null) use (&$calls, &$captured) {
+                $calls++;
+                if ($calls === 1) {
+                    $this->assertStringContainsString('started_at < (NOW() - INTERVAL 3600 SECOND)', $sql);
+                    return [['id' => 'old-row', 'owner_token' => null]];
+                }
+                $captured = ['sql' => $sql, 'params' => $params ?? []];
+                return 1;
+            },
+        );
+
+        $repo = new ScanJobRepository($db);
+        $this->assertSame(1, $repo->reapStaleJobs('Reaped by an administrator', 3600));
+        $this->assertStringContainsString("WHERE status = 'running'", $captured['sql']);
+        // The age bound is the Phase-1 pre-filter only; the UPDATE narrows by
+        // the dead-id set, never re-interpolates the age clause.
+        $this->assertStringNotContainsString('INTERVAL', $captured['sql']);
+        $this->assertSame(['Reaped by an administrator', 'old-row'], $captured['params']);
     }
 
     public function testReapStaleJobsReturnsZeroWhenDriverResultNotInt(): void
@@ -582,6 +669,69 @@ final class ScanJobRepositoryTest extends TestCase
 
         $repo = new ScanJobRepository($db);
         $this->assertSame(0, $repo->reapStaleJobs('x'));
+    }
+
+    public function testBuildOwnerTokenCarriesVersionKindAndOwnPid(): void
+    {
+        $token = ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_WORKER);
+        $segments = explode(':', $token);
+        $this->assertCount(7, $segments);
+        $this->assertSame('v1', $segments[0]);
+        $this->assertSame('worker', $segments[1]);
+        $this->assertSame(ScanJobRepository::machineBootId(), $segments[2]);
+        $this->assertSame((string) getmypid(), $segments[5]);
+        $this->assertFalse(ScanJobRepository::ownerRowFailsLiveness($token));
+    }
+
+    /**
+     * @return array<string, array{?string, bool}>
+     */
+    public static function ownerTokenLivenessProvider(): array
+    {
+        $host = gethostname();
+        $host = is_string($host) && $host !== '' ? $host : 'unknown-host';
+        $boot = ScanJobRepository::machineBootId();
+
+        return [
+            'null (pre-138 legacy row)' => [null, true],
+            'empty string' => ['', true],
+            'garbage' => ['not-a-token', true],
+            'future version' => ['v2:cli:b:i:h:1:na', true],
+            'unknown kind' => ['v1:daemon:' . $boot . ':i:' . $host . ':' . getmypid() . ':na', true],
+            'too few segments' => ['v1:cli:' . $boot, true],
+            'pid zero' => ['v1:cli:' . $boot . ':i:' . $host . ':0:na', true],
+            'pid negative' => ['v1:cli:' . $boot . ':i:' . $host . ':-5:na', true],
+            'different boot' => ['v1:cli:some-other-boot-uuid:i:' . $host . ':' . getmypid() . ':na', true],
+            'live worker stamp' => [
+                ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_WORKER),
+                false,
+            ],
+            'live cli stamp' => [
+                ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_CLI),
+                false,
+            ],
+        ];
+    }
+
+    #[DataProvider('ownerTokenLivenessProvider')]
+    public function testOwnerRowFailsLivenessJudgesTokens(?string $token, bool $expected): void
+    {
+        $this->assertSame($expected, ScanJobRepository::ownerRowFailsLiveness($token));
+    }
+
+    public function testOwnerRowFailsLivenessReapsForeignHost(): void
+    {
+        if (gethostname() === false) {
+            $this->markTestSkipped('gethostname() unreadable here; the host arm fail-opens by design.');
+        }
+
+        $token = sprintf(
+            'v1:cli:%s:inst:host-that-can-never-match-%s:%d:na',
+            ScanJobRepository::machineBootId(),
+            bin2hex(random_bytes(6)),
+            getmypid(),
+        );
+        $this->assertTrue(ScanJobRepository::ownerRowFailsLiveness($token));
     }
 
     public function testEnqueueIfNoneActiveOfTypeReportsCreatedWhenInsertSucceeded(): void

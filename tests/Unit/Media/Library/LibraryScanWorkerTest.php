@@ -12,6 +12,7 @@ use Phlix\Media\Library\ScanJobRepository;
 use Phlix\Media\Library\ScanResult;
 use Phlix\Media\Metadata\LibraryMetadataMatcher;
 use RuntimeException;
+use Workerman\MySQL\Connection;
 use Workerman\Timer;
 use Workerman\Worker;
 
@@ -792,5 +793,62 @@ class LibraryScanWorkerTest extends TestCase
             Timer::delAll();
             $workersProp->setValue(null, $saved);
         }
+    }
+
+    /**
+     * Acceptance (S-server-library-19, finding phlix-server-library-044): a
+     * reap with two distinct owner tokens leaves the live owner's row
+     * `running`. Drives the REAL {@see ScanJobRepository} against a mocked
+     * Connection — exactly what the worker's start() boot-reap calls — so a
+     * row stamped by a live process survives while a row whose stamped owner
+     * fails liveness flips to `failed`.
+     */
+    public function testReapWithTwoDistinctOwnerTokensLeavesTheLiveOwnersRowRunning(): void
+    {
+        $liveToken = ScanJobRepository::buildOwnerToken(ScanJobRepository::OWNER_KIND_CLI);
+        // Foreign host AND pid 0: reapable on either arm, deterministic no
+        // matter which /proc reads answer in this environment.
+        $deadToken = sprintf(
+            'v1:cli:%s:inst:host-that-cannot-exist-%s:0:na',
+            ScanJobRepository::machineBootId(),
+            bin2hex(random_bytes(6)),
+        );
+        $this->assertFalse(ScanJobRepository::ownerRowFailsLiveness($liveToken));
+        $this->assertTrue(ScanJobRepository::ownerRowFailsLiveness($deadToken));
+
+        $calls = 0;
+        $update = ['sql' => '', 'params' => []];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (
+                string $sql,
+                ?array $params = null,
+                $fetchmode = \PDO::FETCH_ASSOC,
+            ) use (
+                &$calls,
+                &$update,
+                $liveToken,
+                $deadToken
+            ) {
+                $calls++;
+                if ($calls === 1) {
+                    return [
+                        ['id' => 'live-row', 'owner_token' => $liveToken],
+                        ['id' => 'dead-row', 'owner_token' => $deadToken],
+                    ];
+                }
+                $update = ['sql' => $sql, 'params' => $params ?? []];
+                return 1;
+            },
+        );
+
+        $reaped = (new ScanJobRepository($db))->reapStaleJobs('Interrupted by server restart');
+
+        $this->assertSame(1, $reaped);
+        $this->assertSame(2, $calls);
+        $this->assertStringContainsString("status = 'failed'", $update['sql']);
+        $this->assertStringContainsString("WHERE status = 'running'", $update['sql']);
+        $this->assertSame(['Interrupted by server restart', 'dead-row'], $update['params']);
+        $this->assertNotContains('live-row', $update['params'], 'The live owner keeps its running row.');
     }
 }

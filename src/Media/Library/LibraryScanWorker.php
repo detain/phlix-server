@@ -440,52 +440,42 @@ class LibraryScanWorker
      */
     public function start(int $pollSeconds): void
     {
-        // Reap orphaned `running` jobs left behind by a previous worker's
+        // Reap orphaned `running` jobs left behind by a previous process's
         // restart/crash before we begin draining. Such a row would otherwise sit
         // `running` forever and keep a scan UI spinner alive (cf. the music-scan
         // hang incident).
         //
-        // ⚠ S96(c) — THE BLAST RADIUS IS DELIBERATE, AND IT IS THE WHOLE TABLE.
-        // reapStaleJobs() fails EVERY `running` row, not just this library's and not
-        // just old ones.
+        // ⚠ S-19 SUPERSEDES THE BLAST-RADIUS STORY. The historical S96(c)/S150
+        // notes here said the boot reaper fails EVERY `running` row and that a
+        // `phlix-server` restart mid-CLI-scan therefore lies about a healthy
+        // scan, because bounding the radius needed an owner/heartbeat column
+        // "well outside this step". Migration 138 landed exactly that column:
+        // `ScanJobRepository::reapStaleJobs()` is now LIVENESS-BOUNDED — a row
+        // stamped by a process still alive on this machine/boot is left
+        // `running`, and only rows whose owner has failed (dead/recycled pid,
+        // different boot generation, foreign host, or a legacy NULL stamp) are
+        // reaped, which is precisely the pre-S-19 set minus the alive owners the
+        // finding said were being lied about.
         //
-        // ⚠ S150 FALSIFIED THE INVARIANT THIS USED TO CLAIM, AND THE CLAIM HAS BEEN
-        // REMOVED RATHER THAN SOFTENED. The old text here said that because this
-        // worker is the single (`count:1`) consumer, "on a fresh start nothing is
-        // legitimately running", so every reaped row was by definition an orphan.
-        // That is no longer true: `php bin/phlix library:scan` inserts its OWN
-        // `running` row (ScanJobRepository::startRunning()) for a scan it executes in
-        // its own process. That row is never queued and never claimed, so this worker
-        // has no knowledge of it — and a `phlix-server` restart mid-CLI-scan reaps a
-        // row whose scan is alive. The observable damage is a `failed` badge on a
-        // healthy scan (until the CLI's markCompleted() overwrites it) PLUS
-        // hasActiveJobForLibrary() reporting the library idle, which re-opens the door
-        // to a second, genuinely concurrent scan. Bounding the reaper needs per-job
-        // worker ownership (an owner id / heartbeat column) — a schema change outside
-        // S150/S151, filed rather than half-done.
+        // The `count:1` constraint remains REAL and load-bearing for the queue:
+        //   * `config/process.php` pins `library-scan` to `count: 1`, and
+        //     `start.php` calls this method once per master boot — two forks
+        //     draining simultaneously would double-run claimed work even
+        //     though the boot reap itself is now owner-safe;
+        //   * `scripts/run-library-scan-worker.php` is an alternative
+        //     standalone spawner for the SAME worker. Since S-19 it is safe to
+        //     run alongside the managed worker for CLAIMING (atomic conditional
+        //     UPDATE) and for REAPING on the same machine: each reaper pass now
+        //     spares rows whose owner process is live, and a stamp written on a
+        //     different host stays reapable (no /proc here can vouch for it —
+        //     the conservative direction, documented on the reaper).
         //
-        // The `count:1` constraint is still REAL and still load-bearing for the rest
-        // of the queue, so it stays documented here:
-        //
-        //   * `config/process.php` sets `library-scan` to `count: 1`, and `start.php`
-        //     calls this method once per fork — so `count: 2` would have fork #2 fail
-        //     fork #1's just-claimed job while its scan kept running, silently, since
-        //     nothing re-reads the job row mid-scan;
-        //   * `scripts/run-library-scan-worker.php` is an alternative standalone
-        //     spawner for the SAME worker. Running it alongside the managed worker is
-        //     safe for CLAIMING (claimNext() is an atomic conditional UPDATE) but NOT
-        //     for this reaper. `config/process.php` documents that constraint.
-        //
-        // AN AGE GUARD WAS CONSIDERED AND REJECTED, because this is the only call
-        // site and it runs ONCE at boot: `started_at < NOW() - INTERVAL n` would mean
-        // an orphan younger than `n` at the instant of the restart is never reaped at
-        // all (the reaper does not run again), which is exactly the "spinner alive
-        // forever" hang it exists to prevent. Moving it onto a Timer to close that
-        // hole is worse still: a legitimate music scan of the production library ran
-        // for 4 h 09 m before its first durable write, so any age threshold small
-        // enough to be useful would fail live scans. Bounding the radius safely needs
-        // per-job worker ownership (an owner id / heartbeat column), which is a schema
-        // change well outside this step.
+        // The age-guard debate this block used to record is resolved by the same
+        // column: `reapStaleJobs()` at boot still judges EVERY `running` row
+        // (NULL age — an orphan younger than any threshold is caught at the very
+        // next boot, and no young live scan is harmed because live owners are
+        // spared), while the admin `reap-scan-jobs` task keeps its six-hour
+        // window as scope, no longer as the only shield for long scans.
         try {
             $reaped = $this->jobs->reapStaleJobs('Interrupted by server restart');
             if ($reaped > 0) {

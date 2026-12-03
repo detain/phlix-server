@@ -12,9 +12,11 @@ declare(strict_types=1);
 namespace Phlix\Media\Library;
 
 use InvalidArgumentException;
+use Phlix\Common\Process\Detached;
 use Phlix\Shared\Database\WriteResult;
 use Phlix\Common\Util\RowMap;
 use Phlix\Common\Uuid;
+use Phlix\Server\Runtime\BootIdentity;
 use Phlix\Shared\Database\MysqlError;
 use Workerman\MySQL\Connection;
 
@@ -377,20 +379,24 @@ class ScanJobRepository
      * that runs the work IN THIS PROCESS.** Do not use it to hand work to the worker
      * — that is {@see self::enqueue()}.
      *
-     * ⚠ **A row written here is still subject to {@see self::reapStaleJobs()}**, which
-     * the single-consumer worker calls at boot and which fails EVERY `running` row
-     * without scoping or an age guard. A `phlix-server` restart during a long CLI
-     * scan will therefore mark this row `failed` while the CLI keeps running. Bounding
-     * that needs per-job worker ownership, i.e. a schema change deliberately out of
-     * S150/S151's scope.
+     * ⚠ **A row written here is subject to {@see self::reapStaleJobs()}, but since
+     * S-19 that reaper is LIVENESS-BOUNDED, not blind:** the INSERT stamps this
+     * process's owner token (`cli` kind), and a boot reaper on the same machine
+     * SPARES the row while this process is still alive — a `phlix-server` restart
+     * during a long CLI scan no longer marks a healthy scan `failed`. Once the
+     * owning process is actually gone (boot generation differs, or its pid is
+     * dead/recycled) the row is a true orphan and the reaper fails it, which is
+     * the correct terminal state. Rows written BEFORE migration 138 carry no
+     * token and keep the old boot-reaped behavior (see the reaper's docblock).
      *
-     * ⚠ **The consequence is NOT only a false badge.** A reaped row is terminal, so
-     * {@see self::hasActiveJobForLibrary()} then reports the library idle while the CLI
-     * scan is still running — and a second `library:scan`, or an admin-UI "Scan" click
-     * (which has no active-job check at all), will start a genuinely concurrent scan
-     * over the same library. The scan already in flight is not itself lost or stuck:
-     * nothing re-reads the job row mid-scan, and the CLI's own `markCompleted()` will
-     * overwrite the reaped `failed` with `completed` when it finishes.
+     * ⚠ **Why liveness matters beyond the badge.** A reaped row is terminal, so
+     * {@see self::hasActiveJobForLibrary()} reports the library idle and a second
+     * `library:scan`, or an admin-UI "Scan" click (which has no active-job check
+     * at all), starts a genuinely concurrent scan over the same library. Before
+     * S-19 that race re-opened on every server restart mid-CLI-scan while the
+     * first scan was still writing; the owner token closes it for exactly the
+     * alive case the finding described. A CLI whose process DIES still loses its
+     * row to the next reaper pass, so no spinner survives the truly dead.
      *
      * ## ⚠ `$jobId` exists so a caller can know the id BEFORE the row exists (S151)
      *
@@ -421,9 +427,9 @@ class ScanJobRepository
         $id = ($jobId === null || $jobId === '') ? $this->generateUuid() : $jobId;
 
         $this->db->query(
-            'INSERT INTO library_scan_jobs (id, library_id, type, status, started_at)'
-            . ' VALUES (?, ?, ?, ?, NOW())',
-            [$id, $libraryId, $type, 'running'],
+            'INSERT INTO library_scan_jobs (id, library_id, type, status, started_at, owner_token)'
+            . ' VALUES (?, ?, ?, ?, NOW(), ?)',
+            [$id, $libraryId, $type, 'running', self::buildOwnerToken(self::OWNER_KIND_CLI)],
         );
 
         return $id;
@@ -481,12 +487,12 @@ class ScanJobRepository
 
         $id = ($jobId === null || $jobId === '') ? $this->generateUuid() : $jobId;
 
-        $sql = 'INSERT INTO library_scan_jobs (id, library_id, type, status, started_at)'
-            . " SELECT ?, ?, ?, 'running', NOW() FROM DUAL WHERE NOT EXISTS ("
+        $sql = 'INSERT INTO library_scan_jobs (id, library_id, type, status, started_at, owner_token)'
+            . " SELECT ?, ?, ?, 'running', NOW(), ? FROM DUAL WHERE NOT EXISTS ("
             . '    SELECT 1 FROM library_scan_jobs active'
             . "     WHERE active.library_id = ? AND active.status IN ('queued', 'running')"
             . ' )';
-        $params = [$id, $libraryId, $type, $libraryId];
+        $params = [$id, $libraryId, $type, self::buildOwnerToken(self::OWNER_KIND_CLI), $libraryId];
 
         try {
             $result = $this->db->query($sql, $params);
@@ -604,15 +610,163 @@ class ScanJobRepository
             || stripos($message, 'try restarting transaction') !== false;
     }
 
+    /*
+     * ---------------------------------------------------------------------
+     * Owner-token helpers (S-server-library-19, finding phlix-server-library-044)
+     * ---------------------------------------------------------------------
+     *
+     * A row moved to `running` is stamped with a token naming the process that
+     * did it, so {@see self::reapStaleJobs()} can judge each `running` row's
+     * liveness instead of assuming every one of them is an orphan. Grammar:
+     *
+     *   v1:<kind>:<boot-id>:<instance>:<host>:<pid>:<start-ticks>
+     *
+     *   kind        `worker` (claimNext(), the managed or the standalone
+     *               spawner) or `cli` (startRunning()/startRunningIfIdle(),
+     *               LibraryScanCommand).
+     *   boot-id     /proc/sys/kernel/random/boot_id of the stamping machine
+     *               ('' when unreadable). A reboot can recycle the recorded
+     *               pid into an unrelated live process; comparing boot
+     *               generations is what keeps "previous boot ⇒ dead" true.
+     *   instance    BootIdentity instance token when the managed boot stamped
+     *               one, else 'unstamped' — correlation for logs, never a gate.
+     *   host/pid    the claiming process, as gethostname()/getmypid().
+     *   start-ticks the kernel starttime of that pid at stamp time
+     *               (Detached::startTimeTicks()), 'na' when unreadable —
+     *               the PID-reuse guard Detached::isAlive() consumes.
+     *
+     * The token is deliberately NOT exposed through decodeRow(): it is
+     * reaper plumbing, not a consumer field — the scan-history wire shape
+     * stays byte-identical.
+     */
+
+    /** Grammar version carried in every token this build writes. */
+    public const OWNER_TOKEN_VERSION = 'v1';
+
+    /** Kind arm: row claimed off the queue by a worker process. */
+    public const OWNER_KIND_WORKER = 'worker';
+
+    /** Kind arm: row inserted `running` by the CLI scan process itself. */
+    public const OWNER_KIND_CLI = 'cli';
+
+    /** Memo of this machine's boot generation id; null = not probed yet. */
+    private static ?string $machineBootId = null;
+
+    /**
+     * This machine's boot generation id ('' when unreadable).
+     *
+     * Read once per process; the kernel regenerates it only on boot, so a memo
+     * cannot go stale inside one lifetime. A missing/empty reading is NEVER
+     * evidence of anything — probes that need it skip the boot arm instead
+     * (the blind-spot law {@see \Phlix\Common\Process\Detached} upholds).
+     */
+    public static function machineBootId(): string
+    {
+        if (self::$machineBootId !== null) {
+            return self::$machineBootId;
+        }
+
+        $raw = @file_get_contents('/proc/sys/kernel/random/boot_id');
+        $id = is_string($raw) ? trim($raw) : '';
+
+        // The file holds a UUID with a trailing newline; colons cannot appear
+        // in it, but strip any so the token grammar can never be split.
+        return self::$machineBootId = str_replace(':', '', $id);
+    }
+
+    /**
+     * Build the ownership stamp for a row THIS process is moving to `running`.
+     *
+     * @param string    $kind self::OWNER_KIND_WORKER | self::OWNER_KIND_CLI.
+     * @param int|null  $pid  Process to name; defaults to the current one.
+     */
+    public static function buildOwnerToken(string $kind, ?int $pid = null): string
+    {
+        $pid ??= (int) (getmypid() ?: 0);
+        $host = gethostname();
+        $identity = BootIdentity::current();
+
+        return sprintf(
+            '%s:%s:%s:%s:%s:%d:%s',
+            self::OWNER_TOKEN_VERSION,
+            $kind,
+            self::machineBootId(),
+            $identity?->instanceToken ?? 'unstamped',
+            is_string($host) && $host !== '' ? $host : 'unknown-host',
+            $pid,
+            (string) (Detached::startTimeTicks($pid) ?? 'na'),
+        );
+    }
+
+    /**
+     * Decide whether a `running` row's recorded owner has FAILED (reapable).
+     *
+     * The conservative direction is REAP, which keeps this method's behaviour
+     * a strict subset of the old unconditional boot reap: every case it
+     * cannot honestly judge falls back to exactly what the pre-S-19 reaper
+     * did (fail the row), and only the one case the finding is about — owner
+     * alive on this machine, this boot — is spared.
+     *
+     *  - NULL/'' token  → legacy or pre-upgrade row: reapable (old behaviour).
+     *  - malformed/foreign-version/unknown-kind → cannot be a row this build
+     *    stamped with working probes: reapable, fail-visible.
+     *  - host mismatch  → a different machine's process; /proc here cannot
+     *    speak for that kernel: reapable (old behaviour).
+     *  - boot-id mismatch (both non-empty) → the machine rebooted since the
+     *    stamp, so no live process here can be the old owner: reapable.
+     *    When either side is unreadable the arm is SKIPPED (blind spot).
+     *  - pid <= 0 → never a claimable identity: reapable.
+     *  - otherwise → Detached::isAlive() answers; alive means SPARED (a scan
+     *    in flight), dead or PID-recycled (starttime mismatch) means reapable.
+     */
+    public static function ownerRowFailsLiveness(?string $token): bool
+    {
+        if ($token === null || $token === '') {
+            return true;
+        }
+
+        $parts = explode(':', $token);
+        if (
+            count($parts) !== 7
+            || $parts[0] !== self::OWNER_TOKEN_VERSION
+            || ($parts[1] !== self::OWNER_KIND_WORKER && $parts[1] !== self::OWNER_KIND_CLI)
+        ) {
+            return true;
+        }
+
+        $bootId = $parts[2];
+        $host = $parts[4];
+        $pid = (int) $parts[5];
+
+        $myHost = gethostname();
+        if (is_string($myHost) && $myHost !== '' && $host !== $myHost) {
+            return true;
+        }
+
+        $myBootId = self::machineBootId();
+        if ($bootId !== '' && $myBootId !== '' && $bootId !== $myBootId) {
+            return true;
+        }
+
+        if ($pid <= 0) {
+            return true;
+        }
+
+        $recordedStartTicks = $parts[6] === 'na' ? null : (int) $parts[6];
+
+        return !Detached::isAlive($pid, $recordedStartTicks);
+    }
+
     /**
      * Atomically claim the oldest `queued` job and move it to `running`.
      *
      * Picks the oldest queued job id (by `queued_at`), then issues a
      * conditional UPDATE that flips it to `running` and stamps `started_at`
-     * only while it is still `queued`. The claim is honoured only when the
-     * UPDATE actually changed a row, so a second concurrent caller that lost
-     * the race observes zero affected rows and is treated as "nothing
-     * claimed" (a safety net even though the worker runs `count:1`).
+     * plus this process's owner token (S-19) only while it is still `queued`.
+     * The claim is honoured only when the UPDATE actually changed a row, so a
+     * second concurrent caller that lost the race observes zero affected rows
+     * and is treated as "nothing claimed" (a safety net even though the worker
+     * runs `count:1`).
      *
      * @return array<string, mixed>|null The decoded claimed job row, or null
      *                                    when no job was queued / the claim
@@ -639,11 +793,14 @@ class ScanJobRepository
         // Conditional UPDATE: only flip a row that is still `queued`. The
         // Workerman MySQL client returns the affected-row count for an UPDATE
         // (see Connection::query()), so a result < 1 means another caller won
-        // the race — treat that as "nothing claimed".
+        // the race — treat that as "nothing claimed". The owner_token arm is
+        // this process's stamp (S-19): it is what lets
+        // {@see self::reapStaleJobs()} tell a live claimant from an orphan
+        // instead of failing the row blindly at the next boot.
         $affected = $this->db->query(
-            "UPDATE library_scan_jobs SET status = 'running', started_at = NOW()"
+            "UPDATE library_scan_jobs SET status = 'running', started_at = NOW(), owner_token = ?"
             . " WHERE id = ? AND status = 'queued'",
-            [$jobId],
+            [self::buildOwnerToken(self::OWNER_KIND_WORKER), $jobId],
         );
 
         if (!is_int($affected) || $affected < 1) {
@@ -776,64 +933,63 @@ class ScanJobRepository
     }
 
     /**
-     * Fail every job still marked `running`, stamping the error + `completed_at`.
+     * Fail the `running` jobs whose recorded owner has FAILED, atomically.
      *
      * The single `count:1` {@see LibraryScanWorker} is the only consumer of this
-     * QUEUE and drains one job at a time. A row it did not claim would otherwise sit
-     * `running` forever after a restart/crash of the process that owned it, keeping a
-     * UI spinner alive. Call this once at worker startup to reap them.
+     * QUEUE and drains one job at a time. A row whose owning process died
+     * (restart/crash of the managed worker, a killed CLI scan) would otherwise
+     * sit `running` forever, keeping a UI spinner alive AND wedging
+     * {@see self::hasActiveJobForLibrary()} into a permanent "busy" refusal.
+     * Call this at worker startup to reap them.
      *
-     * ⚠ **UNSCOPED BY DESIGN. IT IS NO LONGER TRUE THAT EVERY `running` ROW AT WORKER
-     * BOOT IS ORPHANED (S150/S151).** This docblock previously said the `count:1`
-     * invariant made a live `running` row impossible on a fresh start. S150 falsified
-     * that: {@see self::startRunning()} lets `php bin/phlix library:scan` insert a
-     * `running` row for a scan it executes IN ITS OWN PROCESS, which the worker never
-     * claims and knows nothing about. A `phlix-server` restart during such a scan
-     * reaps a row whose scan is still running. Consequences, both real:
+     * ⚠ **LIVENESS-BOUNDED SINCE S-19 (finding phlix-server-library-044). THIS
+     * IS NO LONGER THE BLIND "fail EVERY `running` row" METHOD.** Each candidate
+     * row is judged by its owner token through
+     * {@see self::ownerRowFailsLiveness()}: a `running` row stamped by a process
+     * that is STILL ALIVE on this machine and boot generation is a scan in
+     * flight — the managed boot reaper leaves it alone, which is precisely the
+     * CLI-vs-managed coexistence lie this reaper used to tell (S150 falsified
+     * the old "nothing is legitimately running at boot" invariant because
+     * {@see self::startRunning()} had by then let `php bin/phlix library:scan`
+     * own `running` rows the worker never claimed). Every case the probe cannot
+     * honestly judge — NULL/legacy token, malformed stamp, foreign host, a
+     * different boot generation, a dead or PID-recycled owner — falls back to
+     * EXACTLY the old behaviour (the row is failed), so the fix is strictly a
+     * superset of the old safety: no pre-S-19 orphan state survives unreaped.
      *
-     *   * the badge says `failed` while the scan is healthy — and it is then NOT
-     *     re-corrected until the CLI finishes and `markCompleted()` overwrites it;
-     *   * {@see self::hasActiveJobForLibrary()} reports the library idle, so a second
-     *     CLI scan (or an admin-UI "Scan", which has no active-job check at all) can
-     *     start a genuinely concurrent scan over the same library.
+     * The `count:1` constraint around this call remains REAL and documented:
+     *   * `config/process.php` pins `library-scan` to `count: 1` — with two
+     *     managed forks the boot path is now liveness-safe, but two
+     *     simultaneously DRAINING forks still double-run claimed work;
+     *   * `scripts/run-library-scan-worker.php` (standalone spawner) and the
+     *     CLI rows are now coexistence-safe for BOTH claiming and reaping,
+     *     provided reaper and owner share a machine — a stamp written on ANOTHER
+     *     host cannot be probed here and stays reapable (documented limit of
+     *     /proc-based liveness, deliberately the conservative direction).
      *
-     * There is no `library_id` filter and no age guard: this fails EVERY `running` row
-     * in the table. Calling it from anywhere that is not a single-consumer worker's
-     * startup — an HTTP handler, a second concurrently-draining worker process, a
-     * `count > 1` fork — fails a job that IS still running, while its scan carries on
-     * unaware (nothing re-reads the job row mid-scan). {@see LibraryScanWorker::start()}
-     * documents why an age guard was rejected rather than added. Bounding the radius
-     * correctly needs per-job worker ownership (an owner id / heartbeat column), which
-     * is a schema change outside S150/S151.
+     * ## S77's OPTIONAL age bound — kept, now as a pre-filter
      *
-     * ## S77 added an OPTIONAL age bound — the default is unchanged
-     *
-     * The paragraph above is the contract for `$olderThanSeconds === null`, and
-     * {@see LibraryScanWorker::start()} still calls it that way: at boot, "reap
-     * everything running" is the only thing that closes the spinner-forever
-     * hang, because the reaper does not run again and an orphan younger than
-     * any threshold would never be reaped at all.
-     *
-     * The admin `reap-scan-jobs` maintenance task is the opposite situation —
-     * it runs on demand, repeatedly, while the server is live — so reaping
-     * every `running` row would fail scans that are healthy. It passes an age,
-     * which adds `started_at < NOW() - INTERVAL n SECOND`. That bound is
-     * WEAKER than per-job ownership would be (there is still no heartbeat
-     * column, so a long scan looks old rather than alive), which is why
-     * {@see \Phlix\Admin\Maintenance\MaintenanceTaskRunner::MIN_SCAN_JOB_AGE_SECONDS}
-     * imposes a six-hour FLOOR on what a caller may ask for, derived from the
-     * 4 h 09 m production music scan recorded in `LibraryScanWorker::start()`.
+     * `$olderThanSeconds === null` (the boot call) considers EVERY `running`
+     * row, each judged by liveness. An integer adds the `started_at` window and
+     * candidates inside it are then STILL liveness-judged: the admin
+     * `reap-scan-jobs` task passes {@see \Phlix\Admin\Maintenance\MaintenanceTaskRunner::MIN_SCAN_JOB_AGE_SECONDS}
+     * as its floor, and a healthy long scan (the 4 h 09 m production music scan
+     * is the record) is now spared by the liveness arm rather than only by the
+     * magnitude of the floor — the floor stays as belt-and-braces scoping for
+     * rows whose ownership cannot be probed.
      *
      * A row with a NULL `started_at` is never age-reaped: it was never claimed,
      * so it has no age, and treating "unknown" as "old" is the wrong direction.
      *
      * @param string   $error             Failure message stored on each reaped row.
-     * @param int|null $olderThanSeconds  NULL reaps EVERY `running` row (the boot
-     *        catch-up). An integer reaps only rows claimed longer ago than that.
+     * @param int|null $olderThanSeconds  NULL judges EVERY `running` row (the boot
+     *        catch-up). An integer narrows the judged set to rows claimed longer
+     *        ago than that. Either way only rows that FAIL the liveness probe are
+     *        written.
      *
      * @return int Number of rows reaped.
      *
-     * @since 0.35.0
+     * @since 0.35.0 (blind form); liveness-bounded two-phase since S-server-library-19
      */
     public function reapStaleJobs(string $error, ?int $olderThanSeconds = null): int
     {
@@ -849,10 +1005,43 @@ class ScanJobRepository
             );
         }
 
+        // Phase 1 — read the candidates with their ownership stamps and judge
+        // each one. `owner_token` is read here and only here: it is reaper
+        // plumbing, never part of decodeRow()'s consumer-facing shape.
+        $rows = $this->db->query(
+            "SELECT id, owner_token FROM library_scan_jobs"
+            . " WHERE status = 'running'" . $ageClause,
+        );
+
+        if (!is_array($rows) || $rows === []) {
+            return 0;
+        }
+
+        $deadIds = [];
+        foreach ($rows as $row) {
+            if (!is_array($row) || !is_string($row['id'] ?? null)) {
+                continue;
+            }
+            $token = $row['owner_token'] ?? null;
+            if (self::ownerRowFailsLiveness(is_string($token) ? $token : null)) {
+                $deadIds[] = $row['id'];
+            }
+        }
+
+        if ($deadIds === []) {
+            return 0;
+        }
+
+        // Phase 2 — fail exactly the judged-dead ids. Requiring
+        // `status = 'running'` keeps the write honest when the owner's own
+        // markCompleted()/markFailed() lands between the two statements: a row
+        // that FINISHED since phase 1 stays in its real terminal state, and the
+        // reaper only writes rows still claiming to run.
+        $placeholders = implode(', ', array_fill(0, count($deadIds), '?'));
         $affected = $this->db->query(
             "UPDATE library_scan_jobs SET status = 'failed', error = ?, completed_at = NOW()"
-            . " WHERE status = 'running'" . $ageClause,
-            [$error],
+            . " WHERE status = 'running' AND id IN (" . $placeholders . ")",
+            array_merge([$error], $deadIds),
         );
 
         return is_int($affected) ? $affected : 0;

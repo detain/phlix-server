@@ -53,6 +53,21 @@ final class DbLoginRateLimitStore
     private const int CLEANUP_BATCH_SIZE = 100;
 
     /**
+     * Minimum interval between cleanup sweeps for one store instance (~60 s).
+     *
+     * auth-021: recordFailedAttempt() used to run both bounded sweeps on
+     * EVERY failed login — under a brute-force flood the prune cost peaked
+     * exactly when the server was busiest. With a 15-minute window TTL,
+     * sweeping more often than once a minute per worker prunes nothing the
+     * next tick would not; the stamp keeps the janitor on the failure path
+     * but throttles it to the same >=60 s cadence the sibling token-session
+     * prune adopted (auth-020 pattern). Correctness never depended on the
+     * sweep: the lazy single-row delete in checkWindow() still releases any
+     * expired window the moment it is read.
+     */
+    private const int CLEANUP_THROTTLE_NS = 60_000_000_000;
+
+    /**
      * The per-IP window table (migration 074).
      */
     private const string IP_TABLE = 'login_rate_limit';
@@ -64,6 +79,13 @@ final class DbLoginRateLimitStore
 
     private Connection $db;
     private int $windowSeconds;
+
+    /**
+     * hrtime() stamp of this instance's last cleanup sweep (0 = never).
+     * Monotonic per the repo timing law — intervals use hrtime(true), not
+     * time(), so an NTP step can neither stretch nor shrink the throttle.
+     */
+    private int $lastSweepHrtimeNs = 0;
 
     /**
      * Create a new DbLoginRateLimitStore instance.
@@ -234,7 +256,9 @@ final class DbLoginRateLimitStore
      * Delete expired entries in batches from BOTH window tables to prevent
      * bloat.
      *
-     * Called after each recordFailedAttempt() to lazily clean up stale entries.
+     * Called from recordFailedAttempt() to lazily clean up stale entries,
+     * throttled to one sweep per CLEANUP_THROTTLE_NS per instance (auth-021);
+     * the first call on a fresh instance always sweeps.
      *
      * D-14: shared retention-prune engine, SOFT posture — this sweep rides
      * the failure-recording path, so a failing cleanup must never 500 the
@@ -251,6 +275,13 @@ final class DbLoginRateLimitStore
      */
     private function cleanupExpiredEntries(): void
     {
+        $nowNs = hrtime(true);
+        if ($this->lastSweepHrtimeNs !== 0 && ($nowNs - $this->lastSweepHrtimeNs) < self::CLEANUP_THROTTLE_NS) {
+            return;
+        }
+
+        $this->lastSweepHrtimeNs = $nowNs;
+
         RetentionPrune::sweep(
             $this->db,
             'login_rate_limit',

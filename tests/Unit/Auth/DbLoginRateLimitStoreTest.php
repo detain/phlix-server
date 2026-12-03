@@ -441,4 +441,46 @@ final class DbLoginRateLimitStoreTest extends TestCase
             . 'treating it as a failure double-charges every failed login'
         );
     }
+
+    /**
+     * auth-021: the sweep rides the failure path but is THROTTLED — a second
+     * recordFailedAttempt() inside the same instance's CLEANUP_THROTTLE_NS
+     * window must not re-run the prune. A brute-force flood used to pay two
+     * bounded DELETEs per failed login; now it pays them once per ~60 s per
+     * worker while every charge still lands. Mutation tooth: delete the stamp
+     * check in cleanupExpiredEntries() and this pin goes red at 4 sweeps.
+     */
+    public function test_repeated_failures_on_one_store_sweep_only_once_per_throttle_window(): void
+    {
+        $sqls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            /** @return mixed */
+            function (string $sql, array $params = []) use (&$sqls) {
+                $sqls[] = [$sql, $params];
+                return [];
+            }
+        );
+
+        $store = new DbLoginRateLimitStore($db);
+        $store->recordFailedAttempt('1.2.3.4', 'alice');
+        $store->recordFailedAttempt('1.2.3.4', 'alice');
+
+        $charges = array_values(array_filter(
+            $sqls,
+            static fn (array $s): bool => str_contains($s[0], 'INSERT INTO login_rate_limit')
+        ));
+        $this->assertCount(4, $charges, 'every failure charges both windows — the throttle gates the sweep only');
+
+        $sweeps = array_values(array_filter(
+            $sqls,
+            static fn (array $s): bool => str_contains($s[0], 'DELETE') && str_contains($s[0], 'LIMIT')
+        ));
+        $this->assertCount(
+            2,
+            $sweeps,
+            'the second failure in the same throttle window must reuse the first sweep, '
+            . 'not re-prune under flood load (auth-021)'
+        );
+    }
 }

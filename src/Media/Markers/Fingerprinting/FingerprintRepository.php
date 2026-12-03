@@ -19,6 +19,12 @@ use Phlix\Media\Library\ItemRepository;
  * Persists fingerprints in the media_items metadata_json column,
  * avoiding schema changes at this stage.
  *
+ * DORMANT PRODUCER (phlix-server-library-003): storeFingerprint() has
+ * zero production callers — nothing writes fingerprint rows into
+ * metadata_json today, so the marker-detection read path always finds an
+ * empty catalogue until a scan-path or admin producer is wired. The read
+ * side below is correct and ready for that day.
+ *
  * @since 0.12.0
  */
 class FingerprintRepository
@@ -28,6 +34,9 @@ class FingerprintRepository
 
     /** Metadata key for storing the fingerprint */
     public const FINGERPRINT_KEY = 'fingerprint';
+
+    /** @var int Ids per batched IN-list query (matches the 500-row page idiom) */
+    private const FINGERPRINT_FETCH_CHUNK = 500;
 
     /**
      * Creates a new FingerprintRepository.
@@ -43,6 +52,9 @@ class FingerprintRepository
 
     /**
      * Store a raw fingerprint string on a media item's metadata_json.
+     *
+     * No production producer calls this today — see the class note
+     * (phlix-server-library-003).
      *
      * @param string $mediaItemId The media item ID
      * @param string $fingerprint The fingerprint data to store
@@ -94,6 +106,50 @@ class FingerprintRepository
         /** @var string */
         $fingerprint = $metadata[self::FINGERPRINT_KEY] ?? '';
         return $fingerprint;
+    }
+
+    /**
+     * Batch-retrieve stored fingerprints for many media items at once.
+     *
+     * One chunked SELECT ... WHERE id IN (...) pass per batch instead of
+     * one full-row findById per item (phlix-server-library-033): a season
+     * walk hydrates each episode row once for the whole batch instead of
+     * N times just to pluck one metadata key.
+     *
+     * @param array<string> $mediaItemIds Item ids to fetch; duplicates are
+     *                                    collapsed, an empty list costs no
+     *                                    query at all
+     *
+     * @return array<string, string> Map of found item id => fingerprint
+     *                               (empty string when the item exists but
+     *                               stores none); ids absent from the
+     *                               catalogue are simply not in the map
+     *
+     * @since 0.12.0
+     */
+    public function getFingerprintsForIds(array $mediaItemIds): array
+    {
+        $ids = array_values(array_unique($mediaItemIds));
+        if ($ids === []) {
+            return [];
+        }
+
+        $map = [];
+        foreach (array_chunk($ids, self::FINGERPRINT_FETCH_CHUNK) as $chunk) {
+            foreach ($this->itemRepo->findByIds($chunk) as $item) {
+                /** @var array<string, mixed> $item */
+                $id = $item['id'] ?? null;
+                if (!is_string($id)) {
+                    continue;
+                }
+                /** @var array<string, mixed> $metadata */
+                $metadata = is_array($item['metadata'] ?? null) ? $item['metadata'] : [];
+                $fingerprint = $metadata[self::FINGERPRINT_KEY] ?? '';
+                $map[$id] = is_string($fingerprint) ? $fingerprint : '';
+            }
+        }
+
+        return $map;
     }
 
     /**

@@ -1008,6 +1008,9 @@ final class MediaServicesProvider implements ServiceProviderInterface
 
             // SV-0.7: marker/intro-detection worker (BackgroundDetectorWorker)
             // ChromaPrint: try FFI first, fall back to fpcalc shelled binary.
+            // In practice FFI is honestly unavailable (the libchromaprint C
+            // ABI is PCM-context only — phlix-server-library-003), so the
+            // factory selects the fpcalc path.
             // The fpcalc path ('fpcalc') matches scripts/run-marker-detection-worker.php.
             ChromaPrintInterface::class => factory(
                 static fn (): ChromaPrintInterface => ChromaPrintFactory::build('fpcalc')

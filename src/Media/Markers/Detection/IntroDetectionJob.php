@@ -24,6 +24,12 @@ use Psr\Log\NullLogger;
  * Fetches all episodes of a show, clusters their fingerprints to find
  * shared intro/outro regions, and returns detection results.
  *
+ * DORMANT PRODUCER (phlix-server-library-003): this job reads
+ * fingerprints and queue entries that no production code writes today
+ * (see {@see \Phlix\Media\Markers\Fingerprinting\FingerprintRepository}
+ * and {@see MarkerCandidateStore} class notes). The read path is
+ * correct and ready for the day a scan-path or admin producer is wired.
+ *
  * @since 0.12.0
  */
 class IntroDetectionJob
@@ -166,10 +172,12 @@ class IntroDetectionJob
     /**
      * Access the ChromaPrint implementation injected at construction.
      *
-     * Exposed primarily so callers (e.g. the
-     * {@see BackgroundDetectorWorker}) can reuse the same configured
-     * implementation when fingerprinting episodes that don't yet have
-     * stored fingerprints.
+     * Reserved for a future producer that fingerprints episodes lacking
+     * stored fingerprints. It has ZERO callers today (phlix-server-
+     * library-003): the {@see BackgroundDetectorWorker} never touches this
+     * seam — it only drains the queue and calls detectForShow(), which
+     * reads already-stored fingerprints. The previous claim that the
+     * worker reuses it was false.
      *
      * @return ChromaPrintInterface
      *
@@ -183,6 +191,10 @@ class IntroDetectionJob
     /**
      * Get all episodes for a show.
      *
+     * Fingerprints arrive via one batched IN-list fetch for the whole
+     * season (phlix-server-library-033) rather than a full-row
+     * findById per episode.
+     *
      * @param string $showId The show/series media item ID
      *
      * @return array<int, array{media_item_id: string, fingerprint: string, duration: int}> Episode data
@@ -193,7 +205,8 @@ class IntroDetectionJob
     {
         $items = $this->itemRepo->findByParent($showId);
 
-        $episodes = [];
+        /** @var list<array{0: string, 1: array<string, mixed>}> $episodeRows */
+        $episodeRows = [];
         foreach ($items as $item) {
             $type = $item['type'] ?? null;
             if ($type !== 'episode' && $type !== '_episode') {
@@ -203,14 +216,19 @@ class IntroDetectionJob
             if (!is_string($mediaItemId) || $mediaItemId === '') {
                 continue;
             }
+            $episodeRows[] = [$mediaItemId, $item];
+        }
 
-            $fingerprint = $this->fingerprintRepo->getFingerprint($mediaItemId);
-            $duration = $this->extractDuration($item);
+        $fingerprints = $this->fingerprintRepo->getFingerprintsForIds(
+            array_column($episodeRows, 0)
+        );
 
+        $episodes = [];
+        foreach ($episodeRows as [$mediaItemId, $item]) {
             $episodes[] = [
                 'media_item_id' => $mediaItemId,
-                'fingerprint' => $fingerprint,
-                'duration' => $duration,
+                'fingerprint' => $fingerprints[$mediaItemId] ?? '',
+                'duration' => $this->extractDuration($item),
             ];
         }
 

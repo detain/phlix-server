@@ -122,6 +122,75 @@ class FingerprintRepositoryTest extends TestCase
         $repo->storeFingerprint('nonexistent-id', 'fingerprint');
     }
 
+    /**
+     * phlix-server-library-033: one batched IN-list pass hydrates the
+     * whole set — a duplicate input collapses, found-but-unfingerprinted
+     * ids map to '', and ids absent from the rows are not in the map.
+     */
+    public function testGetFingerprintsForIdsUsesOneBatchedQuery(): void
+    {
+        $db = $this->createMock(Connection::class);
+        // findByIds: exactly one SELECT for the whole (deduplicated) set.
+        $db->expects($this->once())
+            ->method('query')
+            ->willReturn([
+                [
+                    'id' => 'ep-1',
+                    'name' => 'Episode 1',
+                    'type' => 'episode',
+                    'library_id' => 'lib-1',
+                    'parent_id' => 'show-1',
+                    'path' => '/shows/test/s01e01.mkv',
+                    'metadata_json' => '{"fingerprint": "fp1"}',
+                ],
+                [
+                    'id' => 'ep-2',
+                    'name' => 'Episode 2',
+                    'type' => 'episode',
+                    'library_id' => 'lib-1',
+                    'parent_id' => 'show-1',
+                    'path' => '/shows/test/s01e02.mkv',
+                    'metadata_json' => '{}',
+                ],
+            ]);
+
+        $itemRepo = new ItemRepository($db);
+        $repo = new FingerprintRepository($itemRepo);
+
+        $map = $repo->getFingerprintsForIds(['ep-1', 'ep-2', 'ep-1', 'ep-missing']);
+
+        $this->assertSame(['ep-1' => 'fp1', 'ep-2' => ''], $map);
+        $this->assertArrayNotHasKey('ep-missing', $map);
+    }
+
+    public function testGetFingerprintsForIdsChunksLargeIdLists(): void
+    {
+        $db = $this->createMock(Connection::class);
+        // 501 unique ids over the 500-row chunk bound = exactly two queries.
+        $db->expects($this->exactly(2))->method('query')->willReturn([]);
+
+        $itemRepo = new ItemRepository($db);
+        $repo = new FingerprintRepository($itemRepo);
+
+        $ids = [];
+        for ($i = 0; $i < 501; $i++) {
+            $ids[] = 'ep-' . $i;
+        }
+
+        $this->assertSame([], $repo->getFingerprintsForIds($ids));
+    }
+
+    public function testGetFingerprintsForIdsEmptyListCostsNoQuery(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->never())->method('query');
+
+        $itemRepo = new ItemRepository($db);
+        $repo = new FingerprintRepository($itemRepo);
+
+        $this->assertSame([], $repo->getFingerprintsForIds([]));
+    }
+
     public function testStoreFingerprintUpdatesMetadata(): void
     {
         $db = $this->createMock(Connection::class);

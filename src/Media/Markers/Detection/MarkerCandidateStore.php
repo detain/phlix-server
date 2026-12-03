@@ -41,6 +41,11 @@ use Psr\Log\LoggerInterface;
  *                  unreadable entries are LEFT (fail-closed),
  *                  corrupt ones are logged, dropped and end the call.
  *
+ * DORMANT QUEUE (phlix-server-library-003): no production code calls
+ * enqueueShow() today — the queue is fed only by manual seeding and
+ * tests. The {@see BackgroundDetectorWorker} drains it faithfully and is
+ * ready for the day a producer (scan path or admin action) is wired.
+ *
  * @since 0.12.0
  */
 final class MarkerCandidateStore
@@ -131,6 +136,9 @@ final class MarkerCandidateStore
      * Idempotent - if the show is already enqueued, this is a no-op. At the
      * queue bound the oldest pending entry is evicted and logged before the
      * newcomer is written; the write is rename-atomic and throws on failure.
+     *
+     * No production producer calls this today — see the class note
+     * (phlix-server-library-003).
      *
      * @param string $showId The show/series media item ID
      *

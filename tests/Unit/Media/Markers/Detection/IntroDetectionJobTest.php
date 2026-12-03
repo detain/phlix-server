@@ -123,6 +123,69 @@ class IntroDetectionJobTest extends TestCase
         $this->assertEquals('show-1', $result->show_id);
     }
 
+    /**
+     * phlix-server-library-033: a season walk costs exactly two queries —
+     * one findByParent and ONE batched IN-list fingerprint fetch — never a
+     * full-row findById per episode on top of the parent walk.
+     */
+    public function testGetEpisodesByShowFetchesFingerprintsInOneBatch(): void
+    {
+        $db = $this->createMockConnection();
+        $db->expects($this->exactly(2))
+            ->method('query')
+            ->willReturn([
+                [
+                    'id' => 'ep-1',
+                    'name' => 'Episode 1',
+                    'type' => 'episode',
+                    'library_id' => 'lib-1',
+                    'parent_id' => 'show-1',
+                    'path' => '/shows/test/s01e01.mkv',
+                    'metadata_json' => '{"fingerprint": "fp1", "duration": 2400}',
+                ],
+                [
+                    'id' => 'ep-2',
+                    'name' => 'Episode 2',
+                    'type' => 'episode',
+                    'library_id' => 'lib-1',
+                    'parent_id' => 'show-1',
+                    'path' => '/shows/test/s01e02.mkv',
+                    'metadata_json' => '{}',
+                ],
+                [
+                    'id' => 'ep-3',
+                    'name' => 'Episode 3',
+                    'type' => 'episode',
+                    'library_id' => 'lib-1',
+                    'parent_id' => 'show-1',
+                    'path' => '/shows/test/s01e03.mkv',
+                    'metadata_json' => '{"fingerprint": "fp3", "duration": 2400}',
+                ],
+            ]);
+
+        $itemRepo = new ItemRepository($db);
+        $fingerprintRepo = new FingerprintRepository($itemRepo);
+
+        $job = new IntroDetectionJob(
+            $fingerprintRepo,
+            $itemRepo,
+            $this->createMockChromaPrint(),
+            new NullLogger(),
+            3
+        );
+
+        $method = new \ReflectionMethod($job, 'getEpisodesByShow');
+        $method->setAccessible(true);
+        /** @var array<int, array{media_item_id: string, fingerprint: string, duration: int}> $episodes */
+        $episodes = $method->invoke($job, 'show-1');
+
+        $this->assertCount(3, $episodes);
+        $this->assertSame('fp1', $episodes[0]['fingerprint']);
+        $this->assertSame('', $episodes[1]['fingerprint']);
+        $this->assertSame('fp3', $episodes[2]['fingerprint']);
+        $this->assertSame(2400, $episodes[0]['duration']);
+    }
+
     public function testDetectForShowNeedsMinEpisodes(): void
     {
         $db = $this->createMockConnection();

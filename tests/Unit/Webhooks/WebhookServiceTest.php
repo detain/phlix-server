@@ -584,7 +584,8 @@ class WebhookServiceTest extends TestCase
         // exactly checkable: with a fixed seed the ONE jitter draw that feeds
         // both next_retry_at and the retry Timer is reproducible, and reverting
         // SV-4.4 to two INDEPENDENT draws makes them diverge by a fixed, non-zero
-        // amount (this seed's first two draws are +5s then -13s), flipping the
+        // amount (with the attempt-1 rung's ±6s window this seed's first two
+        // draws are -3s then -6s — a 3s divergence), flipping the
         // interval-equality assertion below RED.
         mt_srand(20260713);
 
@@ -642,15 +643,17 @@ class WebhookServiceTest extends TestCase
             . 'delay — the persisted timestamp and the actual retry must never drift apart',
         );
 
-        // That single shared delay is the attempt-1 base (RETRY_DELAYS[2]=300s)
-        // with the documented +/-20% jitter applied.
+        // That single shared delay is the attempt-1 rung (RETRY_DELAYS[1]=30s,
+        // the documented FIRST retry — finding phlix-server-plugins-029 cured
+        // the attempt+1 shift that made this band 300s) with the documented
+        // +/-20% jitter applied.
         $this->assertGreaterThanOrEqual(
-            240,
+            24,
             $scheduledInterval,
             'scheduled retry interval must stay within the documented +/-20% jitter window (lower bound)',
         );
         $this->assertLessThanOrEqual(
-            360,
+            36,
             $scheduledInterval,
             'scheduled retry interval must stay within the documented +/-20% jitter window (upper bound)',
         );

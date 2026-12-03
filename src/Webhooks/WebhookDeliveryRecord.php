@@ -46,12 +46,23 @@ final class WebhookDeliveryRecord implements JsonSerializable
     /**
      * Exponential backoff delays in seconds: 30s, 300s (5min), 1800s (30min).
      *
+     * Keyed by the attempt NUMBER whose failure the delay answers — the row's
+     * stored $attempt is the execution that just ran (rows are inserted at 1),
+     * so RETRY_DELAYS[N] is the wait the ladder prescribes for retry #N, the
+     * one scheduled after execution N failed. With MAX_ATTEMPTS = 3 executions
+     * the waits actually SCHEDULED are the first two rungs (30s, then 300s);
+     * the third rung is the ladder's terminal value — computed for a row
+     * resting at attempt 3, but the executor's canRetry()/claim guard stops
+     * at three POSTs, so it is never armed (finding -029: it used to be the
+     * FIRST rung that was unreachable, because the delay lookup shifted the
+     * whole ladder by one and attempt 1 waited 300s).
+     *
      * @var array<int, int>
      */
     public const RETRY_DELAYS = [
-        1 => 30,      // First retry: 30 seconds
-        2 => 300,     // Second retry: 5 minutes
-        3 => 1800,    // Third retry: 30 minutes
+        1 => 30,      // First retry (after execution 1 fails): 30 seconds
+        2 => 300,     // Second retry (after execution 2 fails): 5 minutes
+        3 => 1800,    // Third retry (terminal rung): 30 minutes
     ];
 
     /**
@@ -167,7 +178,14 @@ final class WebhookDeliveryRecord implements JsonSerializable
 
     /**
      * Compute the jittered delay, in seconds, before the next retry attempt —
-     * or null once max attempts have been reached.
+     * or null once the attempt number lies past the schedule's last rung.
+     *
+     * The rung is keyed directly by {@see $attempt} (the execution that just
+     * failed): attempt 1 ⇒ RETRY_DELAYS[1] = 30s — the documented first
+     * retry. The three-POST cap is enforced by {@see self::canRetry()} and
+     * the claim/sweeper guards, not here; at attempt = MAX_ATTEMPTS this
+     * still answers the ladder's terminal rung for any caller consulting it
+     * directly, and returns null only beyond the schedule.
      *
      * Base delay comes from the fixed {@see RETRY_DELAYS} schedule; a
      * uniformly-random +/-{@see RETRY_JITTER_FRACTION} adjustment is applied
@@ -182,15 +200,23 @@ final class WebhookDeliveryRecord implements JsonSerializable
      */
     public function calculateNextRetryDelaySeconds(): ?int
     {
-        if ($this->attempt >= self::MAX_ATTEMPTS) {
+        // The schedule itself defines the rungs: null only once the attempt
+        // number is past the map's last rung (attempt > MAX_ATTEMPTS has no
+        // wait prescribed at all). Whether another attempt is SCHEDULED is
+        // not this function's policy — canRetry() and the claim/sweeper
+        // guards own the three-POST cap (finding phlix-server-plugins-029:
+        // the lookup used to read RETRY_DELAYS[$attempt + 1], shifting the
+        // whole ladder so attempt 1 waited 300s and the documented 30s
+        // first-retry rung was unreachable; a >= MAX_ATTEMPTS null-guard
+        // here would additionally strand the third rung).
+        if ($this->attempt > self::MAX_ATTEMPTS) {
             return null;
         }
 
-        // Clamp into the schedule's actual key range (1..MAX_ATTEMPTS) instead of
-        // relying on `??` to absorb an out-of-range offset. Behaviour is
-        // unchanged for every reachable $attempt; the guard above already
-        // returned for $attempt >= MAX_ATTEMPTS.
-        $delayIndex = min(max($this->attempt + 1, 1), self::MAX_ATTEMPTS);
+        // Clamp a degenerate row (attempt <= 0, only reachable via an
+        // external reset — rows are inserted at 1) into the schedule's first
+        // rung instead of relying on `??` to absorb an out-of-range offset.
+        $delayIndex = max($this->attempt, 1);
         $baseDelay = self::RETRY_DELAYS[$delayIndex];
         $jitterWindow = (int) round($baseDelay * self::RETRY_JITTER_FRACTION);
         $jitter = $jitterWindow > 0 ? mt_rand(-$jitterWindow, $jitterWindow) : 0;

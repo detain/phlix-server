@@ -28,9 +28,16 @@
 --    pre-default dumps). `idx_status_retry (status, next_retry_at)` — dead
 --    since 066 shipped — is finally the access path for that poll.
 --
--- ENUM widening appends 'processing' at the END of the member list so stored
--- indices of the existing members are unchanged (MySQL stores ENUM by index);
--- MODIFY re-declares the full set, and the DEFAULT stays 'pending'.
+-- ENUM widening: MODIFY re-declares the full member set with 'processing'
+-- inserted SECOND, not appended — MySQL stores ENUM by ordinal, so the stored
+-- indices of 'delivered' and 'failed' DO shift (+1 each) relative to 066.
+-- The shift is benign: a superset MODIFY converts existing stored values by
+-- STRING (documented MySQL behavior — a value equal to a member that still
+-- exists keeps its meaning), and nothing in the estate compares enum
+-- ordinals: every reader, writer, and index predicate speaks status as a
+-- string literal. Future widenings that must preserve ordinals should append
+-- at the END instead; do not copy this mid-list placement for that purpose.
+-- The column stays NOT NULL and the DEFAULT stays 'pending'.
 --
 -- @copyright 2026 Joe Huss <detain@interserver.net>
 -- @license   MPL-2.0

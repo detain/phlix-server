@@ -261,11 +261,15 @@ class WebhookService
      *
      * The ids come from lastInsertId() plus positional offset: a single
      * multi-row VALUES INSERT allocates its AUTO_INCREMENT values
-     * consecutively (InnoDB bulk allocation) — an assumption pinned by a
-     * real-MySQL guard in
-     * {@see \Phlix\Tests\Unit\Webhooks\WebhookServiceTest::test_batch_insert_ids_are_consecutive_under_real_mysql()}…
-     * which is the integration claim above; the unit path asserts the
-     * statement shape (one INSERT, N value groups, flattened params).
+     * consecutively — InnoDB's documented bulk-allocation behavior for a
+     * known-count statement (the estate never sets innodb_autoinc_lock_mode,
+     * so MySQL 8.0's default interleaved mode applies, under which ids are
+     * still consecutive within one multi-row INSERT). The claim is pinned
+     * against a real MySQL by
+     * {@see \Phlix\Tests\Integration\Webhooks\WebhookDeliveryBatchIdSequenceRealDbTest};
+     * the unit path in {@see \Phlix\Tests\Unit\Webhooks\WebhookServiceTest}
+     * asserts the statement shape (one INSERT, N value groups, flattened
+     * params).
      * next_retry_at is intentionally unlisted: the column default
      * CURRENT_TIMESTAMP(6) (migration 133) stamps due-at-birth.
      *
@@ -484,10 +488,12 @@ class WebhookService
     /**
      * Mark a delivery as successfully delivered.
      *
-     * Scoped to the claimed state: only the executor holding the lease can
-     * land the row, so a late write from an executor whose lease expired
-     * (its attempt is still technically in flight — or the sweeper already
-     * re-claimed and re-posted) cannot clobber a fresher state.
+     * Scoped to the claimed state: each attempt's write lands only while that
+     * attempt still holds the lease. A late zombie write from an executor
+     * whose lease expired can still land if the sweeper lawfully re-claimed
+     * the row (it is 'processing' again under the new holder) — outcomes
+     * nevertheless converge: per-attempt single-winner plus at-least-once
+     * delivery, and terminal transitions never race a live claim.
      *
      * @param int $deliveryId Delivery ID
      * @param int|null $responseCode HTTP response code

@@ -613,7 +613,21 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // and the maintenance single-claimer (two claimers of one queued job yield
     // one winner, zero double-drain); both compose `use UsesScratchDatabase;`.
     // Measured from the phpunit red (93), not predicted.
-    private const EXPECTED_ADOPTERS = 93;
+    // 93→96 by S-server-plugins-10 r1 (2026-12-03, this commit), split
+    // attribution as the S431 silence-law demands. +1 is THIS step:
+    // tests/Integration/Webhooks/WebhookDeliveryBatchIdSequenceRealDbTest.php
+    // — the real-MySQL guard for insertDeliveryBatch()'s lastInsertId()+offset
+    // claim (round-1 MAJOR-1: a docblock had cited a phantom test; this file is
+    // the real one); it composes `use UsesScratchDatabase;`. +2 is PRE-EXISTING
+    // foreign drift ALREADY red at the round-0 base (the battery recorded
+    // 95-vs-93 before any of this step's files existed): S-server-auth-19
+    // (f8100b97 — tests/Integration/Auth/DbLoginRateLimitStoreRealDbTest.php)
+    // and S-server-auth-23 (0aa72654 — tests/Integration/Session/SyncPlay/
+    // SyncPlaySnapshotRevCasRealDbTest.php) each landed a scratch-DB adopter
+    // without rotating this pin; their adding commits are pushed and
+    // rewrite-forbidden, so the rotation rides the first lawful carrier and
+    // each owes its own ledger row. Measured from the phpunit red (96).
+    private const EXPECTED_ADOPTERS = 96;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

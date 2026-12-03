@@ -1648,7 +1648,19 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Unit/Server/Http/Controllers/Admin/AdminWebhooksDeleteSubscriptionTest.php
     // added later in the same lane for the -032 wire-truth acceptance leg. No
     // foreign drift in this delta; the probe matches the pin byte-for-byte.
-    private const EXPECTED_PHP_FILES = 2276;
+    // S-server-plugins-10 r1 (2026-12-03) +2 2276->2278, split attribution as
+    // the S431 silence-law demands. +1 is THIS step: tests/Integration/
+    // Webhooks/WebhookDeliveryBatchIdSequenceRealDbTest.php, the real-MySQL
+    // batch-id guard the round-1 review demanded for MAJOR-1 (a docblock had
+    // cited a nonexistent test). +1 is PRE-EXISTING foreign origin drift
+    // ALREADY red at tip 9c91c97d (git ls-tree probe measured 2277 vs the 2276
+    // pin before any file of this round existed): S-server-metadata-08
+    // (5eeab5b4 — tests/Unit/Media/Metadata/
+    // LibraryMetadataMatcherFanOutWidthTest.php) landed without rotating this
+    // pin; its adding commit is pushed and rewrite-forbidden, so the rotation
+    // rides the first lawful carrier and it owes its own ledger row. Measured
+    // from the phpunit red (2278), not predicted.
+    private const EXPECTED_PHP_FILES = 2278;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

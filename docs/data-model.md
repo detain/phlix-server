@@ -36,7 +36,52 @@ equivalence, exit codes and the closed idempotent-error list) lives in
   also blind to `migrations/080_backfill_missing_profiles.php` — despite its
   migration-style ordinal it is a retained manual diagnostic (see its own
   header), never applied by `migrate`. The ordinal law means nothing for files
-  the glob cannot see.
+  the glob cannot see. S-platform-18 adjudicated: the three operator scripts
+  (`080_backfill_missing_profiles.php`, `cleanup_072.php`, `cleanup_090.php`)
+  STAY in `migrations/` — relocating them to `scripts/` would drag hand-run
+  diagnostics into the phpstan/psalm `[src, scripts]` corpus and hollow out
+  the S-platform-25 `php -l` lint-corpus design. The discovery guard test
+  pins the non-`.sql` resident set to exactly these three files.
+
+### The glob is the chain
+
+`MigrationRunner::discoverMigrationFiles()` (`glob('*.sql') + sort()`) is the
+ONE chain-membership rule: a file without a `.sql` basename can never be
+applied by `migrate`, whatever ordinal it wears. Both operator paths
+(`scripts/run-migrations.php`, `bin/phlix migrate`) delegate to that runner —
+there is exactly one implementation of the rule, and the guard test pins that
+neither of them re-globs. Application order is **lexicographic over the full
+filename**: ordinals group files but never separate them, and a reused prefix
+resolves by description text (today's three intra-pairs are asserted by name
+and content anchor in the guard test; `012_audiobook_progress` lands before
+`012a_livetv_recordings` on the ASCII `_`-before-`a` fact). Reusing a prefix
+is legal but registered: adding to a pair rotates the guard's expected order
+in the same commit that ships the file, and renaming one member out of a
+pinned pair — the swap that re-labels two descriptions — reddens the pin
+against the fixture copy.
+
+### The tracking table exists — headers claiming otherwise are legacy
+
+`schema_migrations` (created by `076_schema_migrations.sql`) is the ledger:
+every applied file is recorded by basename with a checksum. `migrate` then
+- **recorded + matching checksum** → the file is skipped silently (counted in
+  `skipped_count`) and never re-run;
+- **recorded + diverged checksum** → loud warning, the file re-applies in
+  full, and the ledger checksum refreshes — which is why the DDL below must
+  stay replay-idempotent (`IF NOT EXISTS`, the duplicate-error downgrade);
+- **never recorded** (fresh database, or a failed earlier run) → applied.
+
+`MigrationRunner::checksum()` hashes SQL lines only: full-line `--`/`#`
+comments are dropped and surviving lines are right-trimmed before the md5, so
+prose edits inside a shipped migration's comment block are checksum-neutral
+and cannot trigger a divergence replay; an inline `--` trailing a code line,
+and any change to the SQL itself, do change it. Three headers written before
+the ledger described the old design as "applies all migrations every time
+(no tracking table)" — untrue since 076. `085_rate_limit_buckets.sql`'s was
+reworded to the ledger truth (S-platform-18; the reword is checksum-neutral
+by the rule above), while `029_imdb_titles.sql` and
+`082_imdb_title_akas.sql` still carry the stale phrase as legacy text. The
+convention is this page and the code, not those headers.
 
 ## Forward-only law: recovery is restore-from-backup
 

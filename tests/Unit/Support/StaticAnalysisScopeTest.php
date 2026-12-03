@@ -1551,4 +1551,77 @@ final class StaticAnalysisScopeTest extends TestCase
             . 'body-equality carries',
         );
     }
+
+    // ------------------------------------------------------------------
+    // S-platform-18 — migration discovery-set pins beside the lint corpus.
+    // The chain-membership/ordering law itself lives in
+    // tests/Unit/Database/MigrationDiscoveryOrderTest.php; what belongs in
+    // THIS class is the coupling to the lint corpus: the set `php -l` walks
+    // must stay exactly the set the runner refuses to walk. If the two ever
+    // disagree, some file is neither linted NOR applied — the blind spot
+    // platform-054 was filed for.
+    // ------------------------------------------------------------------
+
+    /**
+     * The `.php` residents of migrations/ — linted as a *file set* by the
+     * S-platform-25 step but never discovered by the runner's `*.sql` glob.
+     * The order test pins the same enumeration; keeping it here too (rather
+     * than importing across classes) preserves this file's self-contained
+     * allow-list discipline — no cross-test helper can widen both silently.
+     */
+    private const MIGRATION_OPERATOR_SCRIPTS = [
+        '080_backfill_missing_profiles.php',
+        'cleanup_072.php',
+        'cleanup_090.php',
+    ];
+
+    public function testTheLintedMigrationsPhpSetIsExactlyTheUnappliedOperatorSet(): void
+    {
+        $dir = self::REPO . '/migrations';
+        $php = array_values(array_filter(
+            scandir($dir) ?: [],
+            static fn (string $n): bool => !str_starts_with($n, '.') && str_ends_with($n, '.php')
+        ));
+        sort($php);
+        $expected = self::MIGRATION_OPERATOR_SCRIPTS;
+        sort($expected);
+
+        self::assertSame(
+            $expected,
+            $php,
+            'the migrations/*.php corpus changed — rotate this enumeration AND '
+            . 'MigrationDiscoveryOrderTest::OPERATOR_PHP_SCRIPTS AND the '
+            . 'workflow comment naming them in the same commit; every entry '
+            . 'must be lint-parsed (this step) AND runner-invisible (*.sql '
+            . 'glob), never one without the other'
+        );
+
+        // The applied set and the .php set must partition the directory:
+        // zero files here are neither.
+        $sql = array_values(array_filter(
+            scandir($dir) ?: [],
+            static fn (string $n): bool => !str_starts_with($n, '.') && str_ends_with($n, '.sql')
+        ));
+        $other = array_values(array_filter(
+            scandir($dir) ?: [],
+            static fn (string $n): bool => !str_starts_with($n, '.')
+                && !str_ends_with($n, '.php')
+                && !str_ends_with($n, '.sql')
+        ));
+        self::assertCount(
+            133,
+            $sql,
+            'the applied chain left the recorded 133-file size — rotating this '
+            . 'floor in the commit that ships (or recovers) a migration is the '
+            . 'same duty as the corpus floors above; DOWN means replay breaks '
+            . 'for fresh databases, re-derive from git history'
+        );
+        self::assertSame(
+            [],
+            $other,
+            'a migration-dir resident that is neither .sql (applied) nor .php '
+            . '(linted) exists: a dead file, a mis-suffix, or a README — '
+            . 'none belong in the chain directory'
+        );
+    }
 }

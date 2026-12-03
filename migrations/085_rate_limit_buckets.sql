@@ -23,9 +23,14 @@
 --   - reset_at:   Unix timestamp when the window expires
 --   - created_at: Unix timestamp when the bucket row was first created
 --
--- Uses CREATE TABLE IF NOT EXISTS so it is safe to re-run: the MigrationRunner
--- applies all migrations every time (no tracking table) and downgrades
--- duplicate-table/column/key errors to idempotent notes.
+-- Uses CREATE TABLE IF NOT EXISTS so a replay stays harmless: the ledger in
+-- schema_migrations (SV-4.9, migration 076) normally SKIPS this file outright
+-- — a recorded file whose checksum matches is not re-applied at all — and it
+-- re-applies the file only when never recorded or checksum-diverged, where
+-- the IF NOT EXISTS form plus the runner's downgrade of duplicate-table/
+-- column/key errors to idempotent notes is what keeps that replay safe.
+-- (The "(no tracking table)" claim this header once carried was false — the
+-- ledger predates it; see the numbering law in docs/data-model.md.)
 
 CREATE TABLE IF NOT EXISTS rate_limit_buckets (
     rate_key   VARCHAR(191) NOT NULL,

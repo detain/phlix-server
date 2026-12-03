@@ -591,8 +591,15 @@ final class MigrationRunner
      * string — the result depends on emulated prepares) admits it. The
      * timeout is {@see LOCK_TIMEOUT_SECONDS} (0 — never wait).
      *
-     * @return null when the lock is held by THIS session; otherwise the
-     *         refusal message to report through the run() errors[] channel.
+     * @return ?string null when the lock is held by THIS session; otherwise
+     *                 the refusal message to report through the run()
+     *                 errors[] channel. (S-platform-18: the previous
+     *                 prose-first tag — a bare `null` as the first token
+     *                 followed by sentences — was parsed by Psalm as a
+     *                 literal `null` return type overriding the native
+     *                 `?string` signature: five InvalidReturn* errors on
+     *                 master, blame 87dc2045 S-platform-15. Type-first form
+     *                 keeps the same law readable and the gate green.)
      */
     private function acquireMigrationLock(Connection $connection): ?string
     {
@@ -1034,6 +1041,17 @@ final class MigrationRunner
      * Mirrors the script's `glob() + sort()`. `glob()` can return `false`
      * (e.g. an unreadable directory); that is normalised to an empty list so
      * an empty/absent migrations directory yields no work rather than a fatal.
+     *
+     * S-platform-18 — this glob pattern IS the chain-membership law: only
+     * `.sql` basenames can ever be applied by `migrate`. The `.php` operator
+     * scripts that sit beside the chain (`080_backfill_missing_profiles.php`,
+     * `cleanup_072.php`, `cleanup_090.php`; findings M-SERVER-17 /
+     * phlix-server-platform-054) are hand-run diagnostics, invisible here by
+     * design and parsed by their own CI `php -l` gate instead. Application
+     * order is lexicographic over FULL filenames, which equals numeric order
+     * only while every ordinal stays a zero-padded three digits — the
+     * convention recorded in docs/data-model.md and enforced by
+     * tests/Unit/Database/MigrationDiscoveryOrderTest.php.
      *
      * @return list<string>
      */

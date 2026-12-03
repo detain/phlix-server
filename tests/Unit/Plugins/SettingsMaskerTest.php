@@ -364,8 +364,12 @@ final class SettingsMaskerTest extends TestCase
      * marker the first plain read hands the credential to the browser; with it
      * the key stays masked for as long as it holds a value.
      *
-     * Mutation-verified: removing the `isset($markers[$key])` leg from
-     * isSecretSetting() fails the mask() and secretStatus() asserts here.
+     * NOT the exclusive mutation catcher for the region leg: the marked key
+     * here is `api_key`, which also matches SECRET_NAME_FRAGMENTS, so the
+     * heuristic leg shadows the marker check — removing the
+     * `isset($markers[$key])` leg from isSecretSetting() leaves this test
+     * green (review R1 probe). The fixture that actually convicts the region
+     * leg is test_region_marker_alone_convicts_non_secret_looking_keys below.
      */
     public function test_renamed_secret_stays_masked_through_the_region_marker(): void
     {
@@ -405,6 +409,92 @@ final class SettingsMaskerTest extends TestCase
         foreach ($rows as $row) {
             $this->assertNotSame(SettingsMasker::EVER_SECRET_KEY, $row['key']);
         }
+    }
+
+    /**
+     * Exclusive coverage of the region leg (review R1 of finding
+     * phlix-server-plugins-037): the marked keys' NAMES are clean of
+     * SECRET_NAME_FRAGMENTS (premise pinned below), so every verdict here
+     * can only come from `isset($markers[$key])` — the declared key
+     * `report_label` covers the isSecretSetting() leg (SettingsMasker.php
+     * :270, reached by mask()/secretStatus() loop 1/schema()/view()) and the
+     * UNDECLARED key `feed_digest` covers the secretStatus() extra loop
+     * (:474), which nothing else with a clean name reaches.
+     *
+     * Mutation-verified: removing the `isset($markers[$key])` leg at :270
+     * fails the mask() asserts here; removing the region leg at :474 fails
+     * the secretStatus() assert for `feed_digest`; removing both (the review
+     * probe) fails both groups.
+     */
+    public function test_region_marker_alone_convicts_non_secret_looking_keys(): void
+    {
+        // Fixture premise: neither key trips the name heuristic, so a green
+        // run below can never be the safety net doing the work.
+        $this->assertFalse(
+            SettingsMasker::looksSecretName('report_label'),
+            'report_label must not trip the heuristic — it is the rename shape.'
+        );
+        $this->assertFalse(
+            SettingsMasker::looksSecretName('feed_digest'),
+            'feed_digest must not trip the heuristic — same shape, undeclared leg.'
+        );
+
+        $plugin = $this->plugin(
+            [
+                'report_label' => 'topsecret',   // declared, no secret flag, remembered
+                'feed_digest'  => 'alsosecret',  // not declared at all, remembered
+                SettingsMasker::EVER_SECRET_KEY => ['report_label' => true, 'feed_digest' => true],
+            ],
+            [
+                // Current manifest declares report_label WITHOUT any secret flag.
+                'report_label' => ['type' => 'string'],
+            ],
+        );
+
+        $masked = SettingsMasker::mask($plugin);
+        $this->assertSame(
+            SettingsMasker::MASK,
+            $masked['report_label'],
+            'A marker on a non-secret-looking declared name must mask the value (:270 leg alone).'
+        );
+        $this->assertSame(
+            SettingsMasker::MASK,
+            $masked['feed_digest'],
+            'A marker on a non-secret-looking undeclared name must mask the value (:270 leg alone).'
+        );
+        $this->assertArrayNotHasKey(SettingsMasker::EVER_SECRET_KEY, $masked);
+
+        $status = SettingsMasker::secretStatus($plugin);
+        $this->assertArrayHasKey(
+            'report_label',
+            $status,
+            'secretStatus must report the marked declared key (loop 1 via :270).'
+        );
+        $this->assertTrue($status['report_label']['set']);
+        $this->assertSame(['set'], array_keys($status['report_label']));
+        $this->assertArrayHasKey(
+            'feed_digest',
+            $status,
+            'secretStatus must report the marked UNdeclared key (:474 extra loop alone).'
+        );
+        $this->assertTrue($status['feed_digest']['set']);
+        $this->assertSame(['set'], array_keys($status['feed_digest']));
+        $this->assertArrayNotHasKey(SettingsMasker::EVER_SECRET_KEY, $status);
+
+        // Form doors: the configure form renders the key as a secret field.
+        $schema = SettingsMasker::schema($plugin);
+        $this->assertTrue(
+            $schema['report_label']['secret'],
+            'schema() must carry the monotonic secret verdict on the region marker alone.'
+        );
+
+        $rows = SettingsMasker::view($plugin);
+        $byKey = [];
+        foreach ($rows as $row) {
+            $byKey[$row['key']] = $row;
+        }
+        $this->assertTrue($byKey['report_label']['secret']);
+        $this->assertSame(SettingsMasker::MASK, $byKey['report_label']['value']);
     }
 
     /**

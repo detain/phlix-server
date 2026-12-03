@@ -512,4 +512,254 @@ final class PluginUpdateServiceTest extends TestCase
         self::assertStringContainsString('plugins.ERROR: Plugin catalog source refused', $log);
         self::assertStringContainsString('local or unsupported scheme: file', $log);
     }
+
+    // ------------------------------------------------------------------
+    // phlix-server-plugins-006 teeth: version parity between the check and the
+    // install for catalog-PINNED entries. The historic check compared the repo
+    // HEAD's plugin.json while the install ran at the pinned ref, so a repo
+    // whose HEAD moved past the pin produced (a) a permanent phantom "update
+    // available" that never cleared, (b) a same-bytes reinstall on every poll,
+    // and (c) an updateAll row recording a version no install ever produced.
+    // The fix: a pinned entry is checked against the version the catalog
+    // declares at that ref (no fetch at all); 'to' comes from the manifest
+    // install() returned; an equal pin short-circuits to zero reinstall.
+    // ------------------------------------------------------------------
+
+    /** Pin the check-leg and the install-leg must agree on (pinFor semantics). */
+    private const PIN_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    private const PIN_REF = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    /**
+     * Catalog body whose anidb entry is PINNED (ref + artifactSha256) and
+     * declares $declaredVersion at that ref. Pass null to omit the version key
+     * entirely — the honest pin-without-declared-version shape.
+     */
+    private function pinnedCatalogBody(?string $declaredVersion): string
+    {
+        $entry = [
+            'name' => 'phlix-plugin-anidb',
+            'repo' => self::ANIDB_REPO,
+            'ref' => self::PIN_REF,
+            'artifactSha256' => self::PIN_SHA,
+        ];
+        if ($declaredVersion !== null) {
+            $entry['version'] = $declaredVersion;
+        }
+        return json_encode(['name' => 'Official', 'plugins' => [$entry]], JSON_THROW_ON_ERROR);
+    }
+
+    private function manifestNamed(string $version): Manifest
+    {
+        return Manifest::fromArray([
+            'name' => 'phlix-plugin-anidb',
+            'version' => $version,
+            'phlix_min_server_version' => '0.10.0',
+            'type' => 'metadata-provider',
+            'entry' => 'Demo\\Plugin',
+        ]);
+    }
+
+    /**
+     * Update service over a PINNED catalog declaring $declaredVersion. The
+     * manifest fetcher defaults to one that THROWS — a pinned check must never
+     * touch the network, and every test that needs to witness a HEAD call
+     * passes its own recording fetcher.
+     */
+    private function pinnedService(
+        PluginLoader $loader,
+        ?string $declaredVersion,
+        ?callable $fetcher = null,
+    ): PluginUpdateService {
+        $settings = $this->createMock(SettingsRepository::class);
+        $settings->method('getEffective')->willReturnCallback(
+            fn (string $key): mixed => $key === PluginCatalogService::KEY_DEFAULT_SOURCE ? self::DEFAULT_SOURCE : null,
+        );
+        $body = $this->pinnedCatalogBody($declaredVersion);
+        $catalog = new PluginCatalogService(
+            $settings,
+            fn (string $url, int $t): string => $url === self::CATALOG_RAW
+                ? $body
+                : throw new \RuntimeException("unexpected catalog fetch: $url"),
+        );
+
+        return new PluginUpdateService(
+            $loader,
+            $catalog,
+            $fetcher ?? static function (string $url, int $t): string {
+                throw new \RuntimeException("pinned entries must never fetch a manifest: $url");
+            },
+        );
+    }
+
+    public function test_pinned_entry_check_uses_the_declared_version_and_never_fetches_head(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+
+        // The catalog pins 0.2.0; repo HEAD has already moved to 0.3.0. The
+        // advertised version must be the PIN's 0.2.0 — an update installs the
+        // pin, never HEAD — and no manifest fetch may run at all.
+        $headFetches = [];
+        $svc = $this->pinnedService($loader, '0.2.0', function (string $url, int $t) use (&$headFetches): string {
+            $headFetches[] = $url;
+
+            return json_encode(['version' => '0.3.0'], JSON_THROW_ON_ERROR);
+        });
+
+        $result = $svc->checkUpdates();
+        $row = $result['updates'][0];
+
+        self::assertSame([], $headFetches, 'a pinned entry is checked against the catalog pin, never a HEAD fetch');
+        self::assertTrue($row['checkable']);
+        self::assertSame('0.2.0', $row['latest_version']);
+        self::assertTrue($row['update_available']);
+        self::assertSame(1, $result['available']);
+        self::assertNull($row['error']);
+    }
+
+    public function test_pinned_entry_at_the_pinned_version_is_not_phantom_outdated(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        // Installed AT the pin while HEAD drifted to 0.3.0: the historic check
+        // reported an update forever; the parity law says the install target
+        // (the pin) already equals what is installed.
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.2.0')]);
+
+        $svc = $this->pinnedService($loader, '0.2.0', static function (string $u, int $t): string {
+            throw new \RuntimeException('no fetch');
+        });
+
+        $result = $svc->checkUpdates();
+        $row = $result['updates'][0];
+
+        self::assertSame(0, $result['available']);
+        self::assertFalse($row['update_available']);
+        self::assertSame('0.2.0', $row['latest_version']);
+    }
+
+    public function test_phantom_update_clears_after_one_update(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+
+        $state = [$this->installed('phlix-plugin-anidb', '0.1.0')];
+        $this->expect($loader, 'listInstalled')->andReturnUsing(static function () use (&$state): array {
+            return $state;
+        });
+        $this->expect($loader, 'install')->once()
+            ->with(self::ANIDB_REPO, self::PIN_SHA, self::PIN_REF, true)
+            ->andReturnUsing(function () use (&$state): Manifest {
+                $state = [$this->installed('phlix-plugin-anidb', '0.2.0')];
+
+                return $this->manifestNamed('0.2.0');
+            });
+
+        // HEAD is at 0.3.0 — unreachable by a pinned update by construction.
+        $svc = $this->pinnedService($loader, '0.2.0', static function (string $u, int $t): string {
+            throw new \RuntimeException('no fetch');
+        });
+
+        $before = $svc->checkUpdates();
+        self::assertSame(1, $before['available']);
+        self::assertTrue($before['updates'][0]['update_available']);
+
+        $result = $svc->updateAll();
+        self::assertSame(
+            [['name' => 'phlix-plugin-anidb', 'from' => '0.1.0', 'to' => '0.2.0']],
+            $result['updated'],
+        );
+        self::assertSame([], $result['failed']);
+
+        $after = $svc->checkUpdates();
+        self::assertSame(0, $after['available'], 'the update-available flag must clear once the pin is installed');
+        self::assertFalse($after['updates'][0]['update_available']);
+        self::assertNull($after['updates'][0]['error']);
+    }
+
+    public function test_updated_row_records_the_actually_installed_version(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+        // The catalog DECLARES 0.2.0 at the pin but the bytes that install
+        // report 0.2.1: the audit row must carry what landed, never what the
+        // check merely advertised (the historic row echoed latest_version).
+        $this->expect($loader, 'install')->once()
+            ->with(self::ANIDB_REPO, self::PIN_SHA, self::PIN_REF, true)
+            ->andReturn($this->manifestNamed('0.2.1'));
+
+        $result = $this->pinnedService($loader, '0.2.0')->updateAll();
+
+        self::assertSame('0.2.1', $result['updated'][0]['to']);
+        self::assertSame('0.1.0', $result['updated'][0]['from']);
+        self::assertSame([], $result['failed']);
+    }
+
+    public function test_equal_pinned_version_short_circuits_to_zero_reinstall(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.2.0')]);
+        // The acceptance clause: an equal pinned version reinstalls NOTHING —
+        // neither via updateAll (check finds nothing) nor via a direct update()
+        // (the pinned artifact is digest-immutable, so it can bring no change).
+        $loader->shouldNotReceive('install');
+
+        $svc = $this->pinnedService($loader, '0.2.0');
+
+        self::assertSame(0, $svc->checkUpdates()['available']);
+
+        $all = $svc->updateAll();
+        self::assertSame([], $all['updated']);
+        self::assertSame([], $all['failed']);
+
+        $manifest = $svc->update('phlix-plugin-anidb');
+        self::assertSame('0.2.0', $manifest->version);
+    }
+
+    public function test_unpinned_entry_never_short_circuits_an_explicit_update(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.2.0')]);
+        // Un-pinned entries install a MOVING HEAD: equal version strings do not
+        // short-circuit an operator-requested refresh (the churn the fix
+        // removes is the PINNED same-bytes reinstall, not deliberate refresh).
+        $this->expect($loader, 'install')->once()
+            ->with(self::ANIDB_REPO, null, null, true)
+            ->andReturn($this->manifestNamed('0.2.0'));
+
+        $svc = $this->service($loader, [
+            self::ANIDB_MANIFEST_RAW => json_encode(['version' => '0.2.0'], JSON_THROW_ON_ERROR),
+        ]);
+
+        self::assertSame(0, $svc->checkUpdates()['available']);
+        self::assertSame('0.2.0', $svc->update('phlix-plugin-anidb')->version);
+    }
+
+    public function test_pinned_entry_without_a_declared_version_reports_the_gap_honestly(): void
+    {
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+
+        // Catalog omits the version at the pin: no honest comparison exists, so
+        // the row ERRORS the check — it never falls back to a HEAD lie, and it
+        // never flags an update the install could not satisfy.
+        $svc = $this->pinnedService($loader, null);
+
+        $result = $svc->checkUpdates();
+        $row = $result['updates'][0];
+
+        self::assertTrue($row['checkable']);
+        self::assertNull($row['latest_version']);
+        self::assertFalse($row['update_available']);
+        self::assertSame(0, $result['available']);
+        self::assertSame(
+            'Could not read the latest version: the catalog pins this plugin to a ref but declares no version for it.',
+            $row['error'],
+        );
+    }
 }

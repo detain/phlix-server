@@ -14,22 +14,42 @@ namespace Phlix\Plugins\Catalog;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Net\SsrfGuard;
+use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\PluginLoader;
 
 /**
  * Checks installed plugins for newer versions and applies updates.
  *
- * An installed plugin's "latest available" version is read from its source
- * repository's own `plugin.json` manifest (default branch). The repository is
- * resolved by matching the installed plugin's name against the configured
- * plugin {@see PluginCatalogService catalogs} — so any catalog plugin can be
- * update-checked without persisting an install URL. A plugin not present in any
- * catalog is reported as "not checkable" rather than erroring the whole sweep.
+ * Version parity law (phlix-server-plugins-006): what the check advertises is
+ * what the update installs — never repo HEAD while the install runs at a pin.
+ * The repository is resolved by matching the installed plugin's name against
+ * the configured plugin {@see PluginCatalogService catalogs} — so any catalog
+ * plugin can be update-checked without persisting an install URL. A plugin not
+ * present in any catalog is reported as "not checkable" rather than erroring
+ * the whole sweep.
+ *
+ *  - A catalog entry carrying a pin (schemaVersion 2: `ref` + `artifactSha256`
+ *    — the same pin {@see PluginCatalogService::pinFor()} threads into the
+ *    install) is checked against the version the catalog declares AT THAT REF
+ *    (`entry->version`), with no manifest fetch at all: the pinned bytes are
+ *    immutable, so the declared version is the honest answer. Comparing repo
+ *    HEAD against a pinned install produced permanent phantom "update
+ *    available" rows and a reinstall of the same bytes on every poll.
+ *  - An un-pinned entry (schemaVersion 1 / third-party) installs exactly what
+ *    the repository's default branch carries, so its check reads the source
+ *    repository's own `plugin.json` manifest at HEAD — check and install
+ *    resolve the same ref by construction.
+ *
+ * The reported `'to'` of an applied update is the version of the manifest
+ * `install()` actually returned — the bytes that landed — never the version
+ * the check merely advertised.
  *
  * Updating re-runs the normal install from the resolved repo URL, which the
  * installer performs in place (it replaces `var/plugins/<name>/`), so an update
- * is just a fresh install of the latest tarball.
+ * is just a fresh install of the latest tarball — except when the pinned
+ * version already equals the installed one, which short-circuits to zero
+ * reinstall ({@see update()}).
  *
  * The network fetch is injectable for offline tests.
  *
@@ -88,14 +108,14 @@ final class PluginUpdateService
      */
     public function checkUpdates(): array
     {
-        $repoByName = $this->repoByName();
+        $index = $this->catalogIndex();
         $updates = [];
         $available = 0;
 
         foreach ($this->loader->listInstalled() as $plugin) {
             $name = $plugin->manifest->name;
             $installed = $plugin->manifest->version;
-            $repo = $repoByName[$name] ?? null;
+            $repo = $index['byName'][$name] ?? null;
 
             $row = [
                 'name' => $name,
@@ -109,6 +129,31 @@ final class PluginUpdateService
 
             if ($repo === null) {
                 $row['error'] = 'Not found in any configured catalog — cannot check for updates.';
+                $updates[] = $row;
+                continue;
+            }
+
+            $pin = $index['pins'][$repo] ?? null;
+            if ($pin !== null) {
+                // phlix-server-plugins-006: the install leg runs at this entry's
+                // pinned ref (the same first-verified entry
+                // PluginCatalogService::pinFor() resolves), so the advertised
+                // version is the one the catalog declares at that ref — the
+                // pinned bytes are immutable (artifactSha256-verified), so a
+                // HEAD fetch could only LIE about what an update would bring.
+                // No network leg runs on this path at all.
+                $declared = trim($pin->version);
+                if ($declared === '') {
+                    $row['error'] = 'Could not read the latest version: the catalog pins this '
+                        . 'plugin to a ref but declares no version for it.';
+                    $updates[] = $row;
+                    continue;
+                }
+                $row['latest_version'] = $declared;
+                $row['update_available'] = version_compare($declared, $installed, '>');
+                if ($row['update_available']) {
+                    $available++;
+                }
                 $updates[] = $row;
                 continue;
             }
@@ -137,7 +182,9 @@ final class PluginUpdateService
      *
      * @param string $name The installed plugin's manifest name.
      *
-     * @return Manifest The freshly-installed manifest.
+     * @return Manifest The freshly-installed manifest — or the already-installed
+     *         manifest untouched when the catalog pin already equals the
+     *         installed version (zero-reinstall short-circuit, see below).
      *
      * @throws \RuntimeException When the plugin is not in any catalog (no repo
      *         to update from). Install failures propagate from the loader.
@@ -146,7 +193,8 @@ final class PluginUpdateService
      */
     public function update(string $name): Manifest
     {
-        $repo = $this->repoByName()[$name] ?? null;
+        $index = $this->catalogIndex();
+        $repo = $index['byName'][$name] ?? null;
         if ($repo === null) {
             throw new \RuntimeException(sprintf(
                 'Plugin "%s" is not in any configured catalog, so it has no source to update from.',
@@ -158,6 +206,28 @@ final class PluginUpdateService
         // un-pinned (schemaVersion 1 / third-party) entry yields [null, null]
         // and stays on the default-deny path unchanged.
         [$sha, $ref] = $this->catalog->pinFor($repo);
+        // phlix-server-plugins-006 (zero-reinstall short-circuit): when the
+        // entry is pinned AND the installed version already equals the version
+        // the catalog declares at that ref, an update can bring no newer bytes
+        // — the pinned artifact is digest-immutable. Reinstalling the same
+        // bytes on every poll was the churn half of the phantom-update bug
+        // (it amplifies the plugins-026/027 row-loss and destination-delete
+        // windows). Return the installed manifest as the honest "already at the
+        // offered version" answer. Un-pinned entries never short-circuit: their
+        // install target is a MOVING HEAD, so an explicit update() is a genuine
+        // operator refresh even when the version string happens to match.
+        if ($ref !== null) {
+            $pin = $index['pins'][$repo] ?? null;
+            $installedPlugin = $this->installedPlugin($name);
+            if (
+                $pin !== null
+                && $installedPlugin !== null
+                && trim($pin->version) !== ''
+                && version_compare($installedPlugin->manifest->version, trim($pin->version), '==')
+            ) {
+                return $installedPlugin->manifest;
+            }
+        }
         // phlix-server-plugins-002/036: this source URL is catalog content, so
         // the install runs under the catalog-sourced posture — the loader and
         // installer refuse local schemes outright and every http(s) leg faces
@@ -168,8 +238,13 @@ final class PluginUpdateService
     /**
      * Update every installed plugin that has a newer version available.
      *
+     * The reported `'to'` is the version of the manifest `install()` returned —
+     * the bytes that actually landed (phlix-server-plugins-006). It is never
+     * the version the check merely advertised: under the old HEAD-vs-pin drift
+     * the audit row recorded a version no install ever produced.
+     *
      * @return array{
-     *     updated: list<array{name: string, from: string, to: ?string}>,
+     *     updated: list<array{name: string, from: string, to: string}>,
      *     failed: list<array{name: string, error: string}>
      * }
      *
@@ -185,11 +260,13 @@ final class PluginUpdateService
                 continue;
             }
             try {
-                $this->update($row['name']);
+                // plugins-006: 'to' comes from the manifest that landed, not
+                // from the row the check advertised.
+                $manifest = $this->update($row['name']);
                 $updated[] = [
                     'name' => $row['name'],
                     'from' => $row['installed_version'],
-                    'to' => $row['latest_version'],
+                    'to' => $manifest->version,
                 ];
             } catch (\Throwable $e) {
                 $failed[] = ['name' => $row['name'], 'error' => $e->getMessage()];
@@ -200,22 +277,51 @@ final class PluginUpdateService
     }
 
     /**
-     * Build a `name => repo URL` map from every configured catalog. The first
-     * catalog that lists a name wins (matching the catalog browse de-dup).
+     * Resolve every configured catalog in ONE aggregate pass into the two
+     * lookup maps the service needs:
      *
-     * @return array<string, string>
+     *  - `byName`: installed-plugin manifest name → repo URL. The first
+     *    catalog that lists a name wins (matching the catalog browse de-dup),
+     *    exactly as the historic {@see repoByName()} law this replaces.
+     *  - `pins`: repo URL → the first catalog entry for that repo that
+     *    {@see CatalogEntry::verified()} (carries ref + artifactSha256). This
+     *    mirrors {@see PluginCatalogService::pinFor()}'s selection for a repo
+     *    needle (same aggregate iteration order, same verified-only gate), so
+     *    the entry whose `version` the check compares against is the SAME
+     *    entry whose pin the install leg threads — check and install can never
+     *    disagree (phlix-server-plugins-006).
+     *
+     * @return array{byName: array<string, string>, pins: array<string, CatalogEntry>}
      */
-    private function repoByName(): array
+    private function catalogIndex(): array
     {
-        $map = [];
+        $byName = [];
+        $pins = [];
         foreach ($this->catalog->aggregate()['catalogs'] as $catalog) {
             foreach ($catalog['plugins'] as $entry) {
-                if (!isset($map[$entry->name]) && $entry->repo !== '') {
-                    $map[$entry->name] = $entry->repo;
+                if (!isset($byName[$entry->name]) && $entry->repo !== '') {
+                    $byName[$entry->name] = $entry->repo;
+                }
+                if ($entry->repo !== '' && $entry->verified() && !isset($pins[$entry->repo])) {
+                    $pins[$entry->repo] = $entry;
                 }
             }
         }
-        return $map;
+        return ['byName' => $byName, 'pins' => $pins];
+    }
+
+    /**
+     * The installed plugin registered under `$name`, or null when it is not
+     * installed (update() then proceeds to a plain install).
+     */
+    private function installedPlugin(string $name): ?InstalledPlugin
+    {
+        foreach ($this->loader->listInstalled() as $plugin) {
+            if ($plugin->manifest->name === $name) {
+                return $plugin;
+            }
+        }
+        return null;
     }
 
     /**

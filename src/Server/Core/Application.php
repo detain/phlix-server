@@ -3506,6 +3506,12 @@ class Application
     /**
      * Register the backup timer with Workerman.
      *
+     * The check closure's WHOLE body runs under one try/catch: a failure of
+     * the schedule query (a dropped or errored DB connection at decision time)
+     * is logged and swallowed so it can never escape the timer callback and
+     * take the worker down — the same rule the sibling storage-snapshot timer
+     * obeys (see {@see self::recordStorageSnapshots()}).
+     *
      * @param \Phlix\Admin\BackupManager $backupManager Backup manager instance
      * @param int $intervalDays Backup interval in days
      *
@@ -3516,31 +3522,37 @@ class Application
         $logger = \Phlix\Common\Logger\LoggerFactory::get(\Phlix\Common\Logger\LogChannels::APPLICATION);
 
         $check = function () use ($backupManager, $intervalDays, $logger): void {
-            $nextBackup = $backupManager->getNextScheduledBackup();
+            try {
+                $nextBackup = $backupManager->getNextScheduledBackup();
 
-            if ($nextBackup === null) {
-                return;
-            }
-
-            $now = time();
-
-            // If we're past the scheduled time, create a backup
-            if ($now >= $nextBackup) {
-                $logger->info('Scheduled backup timer triggered', [
-                    'interval_days' => $intervalDays,
-                ]);
-
-                try {
-                    $result = $backupManager->createBackup('auto');
-                    $logger->info('Scheduled backup created', [
-                        'backup_id' => $result['backup_id'],
-                        'size_bytes' => $result['size_bytes'],
-                    ]);
-                } catch (\Throwable $e) {
-                    $logger->error('Scheduled backup failed', [
-                        'error' => $e->getMessage(),
-                    ]);
+                if ($nextBackup === null) {
+                    return;
                 }
+
+                $now = time();
+
+                // If we're past the scheduled time, create a backup
+                if ($now >= $nextBackup) {
+                    $logger->info('Scheduled backup timer triggered', [
+                        'interval_days' => $intervalDays,
+                    ]);
+
+                    try {
+                        $result = $backupManager->createBackup('auto');
+                        $logger->info('Scheduled backup created', [
+                            'backup_id' => $result['backup_id'],
+                            'size_bytes' => $result['size_bytes'],
+                        ]);
+                    } catch (\Throwable $e) {
+                        $logger->error('Scheduled backup failed', [
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+                }
+            } catch (\Throwable $e) {
+                $logger->error('Backup check failed', [
+                    'error' => $e->getMessage(),
+                ]);
             }
         };
 

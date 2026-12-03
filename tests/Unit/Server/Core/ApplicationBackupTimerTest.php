@@ -221,4 +221,37 @@ class ApplicationBackupTimerTest extends TestCase
         );
         self::assertSame(86400, $longDelay, 'The steady-state check should stay daily.');
     }
+
+    /**
+     * CONSEQUENCE: a failing schedule query cannot take the worker down.
+     *
+     * The check closure opens with `getNextScheduledBackup()` — a DB read — on
+     * every tick, and the steady-state arm repeats it daily for the life of the
+     * worker. Only `createBackup()` sat inside a try/catch, so a dropped or
+     * errored connection at decision time escaped the Workerman timer callback
+     * and crashed the process. The sibling storage-snapshot timer already
+     * swallows whole-run failures (see `recordStorageSnapshots()`); this pin
+     * makes the backup check obey the same rule.
+     *
+     * Mutation-verified: calling `getNextScheduledBackup()` OUTSIDE the wrapping
+     * try/catch lets the exception escape both armed closures and errors this
+     * test; it is red for exactly that escape.
+     */
+    public function test_a_throwing_schedule_query_does_not_escape_the_check_closure(): void
+    {
+        $manager = $this->createMock(BackupManager::class);
+        $manager->method('getNextScheduledBackup')
+            ->willThrowException(new \RuntimeException('mysql is down'));
+        // The failure happens before any decision, so no backup may be attempted.
+        $manager->expects($this->never())->method('createBackup');
+
+        $tasks = $this->armAndCollect($manager);
+
+        foreach ($tasks as $task) {
+            ($task['run'])();
+        }
+
+        // Reaching this line is the assertion: neither closure rethrew.
+        $this->addToAssertionCount(1);
+    }
 }

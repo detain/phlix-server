@@ -13,22 +13,34 @@
  * polls with a {@see \Workerman\Timer} (NEVER a blocking `sleep`) and runs the
  * existing {@see \Phlix\Media\Library\LibraryManager} scan per claimed job.
  *
- * ⚠ **NEVER RUN THIS ALONGSIDE THE `start.php`-EMBEDDED WORKER (corrected
- * 2026-07-25, S96(c)).** This header used to say doing so was "safe" because
- * `ScanJobRepository::claimNext()` is an atomic conditional UPDATE. That is true of
- * CLAIMING and false of the startup reaper: `LibraryScanWorker::start()` — called at
- * line ~92 below, once per fork — calls `ScanJobRepository::reapStaleJobs()`, which
- * fails EVERY `running` row in `library_scan_jobs` with no age guard and no
- * `library_id` filter. That is correct only while nothing else is draining this
- * queue (it is how a job orphaned by a crash stops spinning the scan UI forever).
- * Boot a second consumer and it stamps the FIRST consumer's in-flight job
- * `failed` with `error = 'Interrupted by server restart'` — a message that is a lie
- * in that scenario — while that scan carries on unaware, because nothing re-reads the
- * job row mid-scan. Same defect for `library-scan`'s `count`, which this script also
- * honours: it MUST stay 1. Either run this script with the managed entry disabled in
- * `config/process.php`, or run the managed worker and not this script — never both.
- * See `config/process.php` and `LibraryScanWorker::start()` for the full invariant
- * and for why an age guard was rejected rather than added.
+ * ⚠ **ONE DRAINING CONSUMER — `count` MUST STAY 1 (liveness-bounded reaper
+ * restated 2026-12-03, S-server-library-19; the S96(c)/S150 note this replaces
+ * is superseded history).** This header used to forbid running this script
+ * alongside the `start.php`-EMBEDDED worker because `LibraryScanWorker::start()`
+ * — called once per fork from the `onWorkerStart` hook below — calls
+ * `ScanJobRepository::reapStaleJobs()`, which PRE-S-19 failed EVERY `running`
+ * row in `library_scan_jobs` with no age guard and no `library_id` filter, so a
+ * second consumer booting stamped the FIRST consumer's in-flight job `failed`
+ * with `error = 'Interrupted by server restart'` while that scan carried on
+ * unaware. That blind reaper is gone: migration 138 added `owner_token`,
+ * `claimNext()` and `startRunning()` stamp each `running` row with its owning
+ * process (`v1:<kind>:<boot-id>:<instance>:<host>:<pid>:<start-ticks>`), and
+ * `reapStaleJobs()` is now LIVENESS-BOUNDED — a boot pass leaves every row whose
+ * owner is still alive on this machine and boot generation `running`, and fails
+ * only orphans: a dead or PID-recycled owner, a different boot generation, a
+ * foreign host, or a legacy NULL stamp. Co-running this script with the managed
+ * worker is therefore shipped, tested behaviour for BOTH claiming (the atomic
+ * conditional UPDATE) and reaping, provided reaper and owner share a machine —
+ * a stamp written on ANOTHER host cannot be probed here and stays reapable (the
+ * conservative direction of /proc-based liveness, documented on the reaper).
+ * What remains forbidden is two simultaneously DRAINING consumers: the
+ * `library-scan` `count` this script honours MUST stay 1, because concurrent
+ * forks double-run claimed work even though the boot reap is now owner-safe.
+ * The execution plan listed this file "verify, not edit"; the contradiction the
+ * plan could not foresee is that S-19's own landing made the verify-target
+ * false, so this is that plan-ordered comment-only correction — no behaviour
+ * here changed. See `config/process.php` and the
+ * `ScanJobRepository::reapStaleJobs()` docblock for the full invariant.
  *
  * Usage:
  *   php scripts/run-library-scan-worker.php start          # foreground
@@ -103,9 +115,14 @@ $worker->onWorkerStart = static function (Worker $w) use ($config, $pollSeconds)
     $container = ContainerFactory::create($config);
     /** @var LibraryScanWorker $scanWorker */
     $scanWorker = $container->get(LibraryScanWorker::class);
-    // ⚠ start() reaps EVERY `running` scan job before it begins draining (see the
-    // header warning). If the managed worker in config/process.php is also up, this
-    // line fails ITS live job. One consumer only, count:1.
+    // ⚠ start() runs the LIVENESS-BOUNDED boot reap before it begins draining
+    // (see the header; owner_token + Detached probe since S-19/migration 138):
+    // rows stamped by a process still alive on this machine are spared, and
+    // only orphans — dead/recycled pid, different boot, foreign host, or a
+    // legacy NULL stamp — are failed. If the managed worker in
+    // config/process.php is also up on this machine, its live job survives this
+    // pass. One DRAINING consumer only, count:1: two forks draining at once
+    // double-run claimed work even though the reap itself is now owner-safe.
     $scanWorker->start($pollSeconds);
 };
 

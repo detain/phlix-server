@@ -17,19 +17,27 @@
  *   - `scripts/run-library-scan-worker.php` — the standalone alternative for
  *     operators who run the scan worker as its own isolated service.
  *
- * ⚠ **DO NOT RUN BOTH PATHS AT ONCE, AND DO NOT RAISE `library-scan`'s `count`
- * (corrected 2026-07-25, S96(c)).** This paragraph used to say running both was
- * "SAFE" because `ScanJobRepository::claimNext()` is an atomic conditional UPDATE.
- * That is true of CLAIMING and false of the startup reaper:
- * `LibraryScanWorker::start()` calls `ScanJobRepository::reapStaleJobs()`, which
- * fails EVERY `running` row in the table with no age guard and no `library_id`
- * filter — correct only while nothing else is draining this queue, since it is how
- * a job orphaned by a crash stops spinning the UI forever. A second concurrent
- * consumer (the standalone script alongside the managed worker, or a `count > 1`
- * fork whose siblings each call `start()`) therefore fails the OTHER consumer's
- * in-flight job the moment it boots, while that scan keeps running unaware —
- * nothing re-reads the job row mid-scan. See `LibraryScanWorker::start()` for the
- * full invariant and for why an age guard was rejected rather than added.
+ * ⚠ **DO NOT RAISE `library-scan`'s `count`, AND DO NOT RUN TWO DRAINING
+ * CONSUMERS (liveness-bounded reaper restated 2026-12-03, S-server-library-19;
+ * the S96(c) note this replaces is superseded history).** This paragraph used to
+ * forbid running both paths at once because `LibraryScanWorker::start()` calls
+ * `ScanJobRepository::reapStaleJobs()`, which PRE-S-19 failed EVERY `running`
+ * row in the table with no age guard and no `library_id` filter — correct only
+ * while nothing else was draining this queue, since it is how a job orphaned by
+ * a crash stops spinning the UI forever. Migration 138 gave every `running` row
+ * an `owner_token` stamp (`claimNext()` stamps the worker kind,
+ * `startRunning()`/`startRunningIfIdle()` the cli kind), and the reap is now
+ * LIVENESS-BOUNDED: a boot pass leaves every row whose owner is still alive on
+ * this machine and boot generation `running`, and fails only orphans — a dead
+ * or PID-recycled owner, a different boot generation, a foreign host, or a
+ * legacy NULL stamp. The standalone script and the managed worker may therefore
+ * coexist on ONE machine for claiming AND reaping; a row stamped on ANOTHER
+ * host cannot be probed here and stays reapable (the documented conservative
+ * limit of /proc-based liveness). What stays forbidden is two simultaneously
+ * DRAINING consumers: `count` MUST stay 1, because concurrent forks double-run
+ * claimed work no matter how atomic the claim is. See
+ * `LibraryScanWorker::start()` and the `ScanJobRepository::reapStaleJobs()`
+ * docblock for the full invariant.
  *
  * Each entry:
  *   - `enabled`      bool — when false, `start.php` does not spawn the worker.
@@ -44,8 +52,9 @@
 declare(strict_types=1);
 
 return [
-    // ⚠ `count` MUST remain 1: LibraryScanWorker::start()'s stale-job reaper is
-    // unscoped, so a second consumer fails the first one's live job (S96(c)).
+    // ⚠ `count` MUST remain 1: two draining forks double-run claimed work.
+    // (Since S-19/migration 138 the boot reaper is liveness-bounded via
+    // owner_token, so the invariant is about DRAINING, not about reaping.)
     'library-scan' => [
         'enabled'      => true,
         'count'        => 1,

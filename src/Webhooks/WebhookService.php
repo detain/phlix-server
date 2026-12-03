@@ -17,6 +17,7 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
+use Phlix\Common\Time\StampClock;
 use Phlix\Common\Util\RowMap;
 use Phlix\Shared\Database\WriteResult;
 use Throwable;
@@ -308,7 +309,10 @@ class WebhookService
         );
 
         $baseId = (int) $this->db->lastInsertId();
-        $now = new DateTimeImmutable();
+        // S-server-plugins-25: materialization of rows whose created_at the
+        // DB just stamped NOW(6) (UTC) — mint on the same axis, not the host
+        // clock, so the in-memory DTO and the stored column can't disagree.
+        $now = StampClock::now();
 
         $deliveries = [];
         foreach ($webhookUrls as $offset => $url) {
@@ -570,9 +574,20 @@ class WebhookService
             // retry Timer below, so they can never drift apart (each call to
             // calculateNextRetryDelaySeconds()/calculateNextRetryAt() draws a
             // fresh random jitter).
+            //
+            // S-server-plugins-25 (finding phlix-server-plugins-045) moves the
+            // persisted half onto the same MySQL clock that already owns this
+            // row's created_at/delivered_at: the ONE $delaySeconds integer is
+            // bound into DATE_ADD(NOW(6), INTERVAL ? SECOND) instead of a
+            // PHP-minted timestamp string. Single-source becomes structural —
+            // column and Timer consume literally the same integer — and a NULL
+            // delay propagates to a NULL column exactly as the old `= ?`
+            // binding did (DATE_ADD(NULL interval) IS NULL, measured on
+            // MySQL 8.0.46). The in-memory $nextRetryAt stays on the
+            // StampClock (UTC) axis so it matches the stored value it mirrors.
             $delaySeconds = $delivery->calculateNextRetryDelaySeconds();
             $nextRetryAt = $delaySeconds !== null
-                ? $delivery->calculateNextRetryAt(null, $delaySeconds)
+                ? $delivery->calculateNextRetryAt(StampClock::now(), $delaySeconds)
                 : null;
 
             // S-server-plugins-14 (finding phlix-server-plugins-009): the
@@ -584,13 +599,14 @@ class WebhookService
 
             $this->db->query(
                 "UPDATE webhook_deliveries SET attempt = ?, response_code = ?, response_body = ?, " .
-                "next_retry_at = ?, status = '" . WebhookDeliveryRecord::STATUS_PENDING . "' " .
+                "next_retry_at = DATE_ADD(NOW(6), INTERVAL ? SECOND), " .
+                "status = '" . WebhookDeliveryRecord::STATUS_PENDING . "' " .
                 "WHERE id = ? AND status = '" . self::STATUS_PROCESSING . "'",
                 [
                     $nextAttempt,
                     $httpResponse['response_code'],
                     $storedBody,
-                    $nextRetryAt?->format('Y-m-d H:i:s.u'),
+                    $delaySeconds,
                     $delivery->id,
                 ]
             );

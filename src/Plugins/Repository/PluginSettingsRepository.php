@@ -11,7 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Plugins\Repository;
 
-use DateTimeImmutable;
+use Phlix\Common\Time\StampClock;
 use Phlix\Plugins\SettingsMasker;
 use Phlix\Shared\Database\UpsertSyntax;
 use Phlix\Shared\Database\WriteResult;
@@ -177,7 +177,7 @@ class PluginSettingsRepository implements PluginSettingsStore
      */
     public function save(string $pluginName, array $settings): void
     {
-        $now = (new DateTimeImmutable('now'))->format('Y-m-d H:i:s');
+        $now = StampClock::stamp(); // S-server-plugins-25: ONE php-mint stamp idiom (UTC axis).
 
         $this->db->query(
             UpsertSyntax::adapt('INSERT INTO plugin_settings (plugin_name, settings_json, updated_at) '
@@ -204,7 +204,7 @@ class PluginSettingsRepository implements PluginSettingsStore
      *
      * @param string $pluginName Bundled-plugin key.
      *
-     * @return string|null The `updated_at` stamp in `Y-m-d H:i:s` form, or null
+     * @return string|null The `updated_at` stamp in StampClock grammar (UTC axis), or null
      *                     when there is no row (or the column shape is
      *                     unrecognisable — never guessed at).
      */
@@ -268,7 +268,7 @@ class PluginSettingsRepository implements PluginSettingsStore
         array $settings,
         ?string $expectedRevision
     ): PluginSettingsSaveVerdict {
-        $now = (new DateTimeImmutable('now'))->format('Y-m-d H:i:s');
+        $now = StampClock::stamp(); // S-server-plugins-25: ONE php-mint stamp idiom (UTC axis).
         $json = (string) json_encode($this->preservedDocument($pluginName, $settings));
 
         if ($expectedRevision === null) {

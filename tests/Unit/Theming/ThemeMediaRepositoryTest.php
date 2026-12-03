@@ -28,7 +28,10 @@ class ThemeMediaRepositoryTest extends TestCase
             libraryId: 'lib-123',
             audio: $audio,
             video: null,
-            scannedAt: new \DateTimeImmutable('2026-01-15 10:30:00')
+            // S-server-plugins-25: explicit-UTC instant — the stored stamp is
+            // the UTC axis of this instant, so the expected bytes below hold
+            // on any host timezone (repo law: tests never rely on the default).
+            scannedAt: new \DateTimeImmutable('2026-01-15 10:30:00', new \DateTimeZone('UTC'))
         );
 
         $db->expects($this->once())
@@ -65,7 +68,10 @@ class ThemeMediaRepositoryTest extends TestCase
             libraryId: 'lib-123',
             audio: null,
             video: $video,
-            scannedAt: new \DateTimeImmutable('2026-01-15 10:30:00')
+            // S-server-plugins-25: explicit-UTC instant — the stored stamp is
+            // the UTC axis of this instant, so the expected bytes below hold
+            // on any host timezone (repo law: tests never rely on the default).
+            scannedAt: new \DateTimeImmutable('2026-01-15 10:30:00', new \DateTimeZone('UTC'))
         );
 
         $db->expects($this->once())

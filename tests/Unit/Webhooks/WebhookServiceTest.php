@@ -608,7 +608,6 @@ class WebhookServiceTest extends TestCase
         mt_srand(20260713);
 
         $timerIdBefore = $this->currentTimerId();
-        $before = new DateTimeImmutable();
 
         $this->invokeHandleFailedDelivery($service, $delivery, [
             'response_code' => 500,
@@ -637,9 +636,15 @@ class WebhookServiceTest extends TestCase
         // SV-4.4 so next_retry_at and the Timer each draw their own jitter makes
         // these two diverge (drift bug) — and this assertion goes RED.
         $this->assertIsArray($capturedParams);
-        $nextRetryAtRaw = $capturedParams[3];
-        $this->assertIsString($nextRetryAtRaw);
-        $nextRetryAt = new DateTimeImmutable($nextRetryAtRaw);
+        $this->assertStringContainsString(
+            'next_retry_at = DATE_ADD(NOW(6), INTERVAL ? SECOND)',
+            (string) $capturedSql,
+            'S-server-plugins-25 (finding -045): the retry arm must stamp next_retry_at '
+            . 'from the SAME MySQL clock that owns created_at/delivered_at on this table — '
+            . 'never from a PHP-minted timestamp string',
+        );
+        $boundDelay = $capturedParams[3];
+        $this->assertIsInt($boundDelay);
 
         $scheduledInterval = $this->scheduledIntervalFor($timerIdAfter);
         $this->assertNotNull(
@@ -647,18 +652,19 @@ class WebhookServiceTest extends TestCase
             "the retry timer's interval must be registered in Workerman's task table",
         );
 
-        // Delay implied by the persisted next_retry_at, at microsecond precision:
-        // next_retry_at = <base captured inside the call> + $delaySeconds, and
-        // $before was captured just before the call, so the difference is that
-        // delay plus a sub-millisecond capture gap.
-        $impliedDelay = (float) $nextRetryAt->format('U.u') - (float) $before->format('U.u');
-
+        // Since S-server-plugins-25 the one-draw law is STRUCTURAL: the integer
+        // bound into DATE_ADD(NOW(6), INTERVAL ? SECOND) is literally the value
+        // handed to Timer::add, so the persisted timestamp and the scheduled
+        // retry cannot be different draws. Reverting SV-4.4 to two independent
+        // jitter draws makes the bound param and the timer interval differ —
+        // and this equality goes RED (deterministically, under the fixed seed).
         $this->assertEqualsWithDelta(
             $scheduledInterval,
-            $impliedDelay,
-            0.5,
-            'next_retry_at and the scheduled retry Timer must derive from the ONE computed '
-            . 'delay — the persisted timestamp and the actual retry must never drift apart',
+            (float) $boundDelay,
+            0.0,
+            'the interval bound into DATE_ADD(NOW(6), ...) and the scheduled retry Timer '
+            . 'must be the ONE computed delay — the persisted timestamp and the actual '
+            . 'retry must never drift apart',
         );
 
         // That single shared delay is the attempt-1 rung (RETRY_DELAYS[1]=30s,

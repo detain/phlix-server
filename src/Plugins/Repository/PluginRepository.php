@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Plugins\Repository;
 
+use Phlix\Common\Time\StampClock;
 use Phlix\Common\Util\RowMap;
 use DateTimeImmutable;
 use Phlix\Common\Uuid;
@@ -95,7 +96,8 @@ class PluginRepository
                 $manifest->type,
                 $manifest->entry,
                 $enabled ? 1 : 0,
-                (new DateTimeImmutable('now'))->format('Y-m-d H:i:s'),
+                // S-server-plugins-25: the ONE php-mint stamp idiom (UTC axis).
+                StampClock::stamp(),
                 (string) json_encode($settings),
                 (string) json_encode($manifest->toArray()),
             ],

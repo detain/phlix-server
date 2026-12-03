@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Theming;
 
+use Phlix\Common\Time\StampClock;
 use Phlix\Common\Util\RowMap;
 use Phlix\Shared\Database\UpsertSyntax;
 use Workerman\MySQL\Connection;
@@ -97,7 +98,9 @@ class ThemeMediaRepository
                 $videoWidth,
                 $videoHeight,
                 $videoFormat,
-                $themeMedia->scannedAt->format('Y-m-d H:i:s'),
+                // S-server-plugins-25: the caller-minted instant is kept, its
+                // axis normalized to the ONE php-mint stamp grammar (UTC).
+                StampClock::stamp($themeMedia->scannedAt),
             ]
         );
     }
@@ -185,11 +188,17 @@ class ThemeMediaRepository
             );
         }
 
-        // T1H half-fold: missing/NULL/non-string default to 'now'; a garbage
-        // string still throws from the ctor — exactly like the pre-fold block
-        // (a nullableDateTime here would NULL-on-garbage ≠ legacy throw).
-        $scannedAtStr = RowMap::str($row, 'scanned_at', 'now');
-        $scannedAt = new \DateTimeImmutable($scannedAtStr);
+        // T1H half-fold: missing/NULL/non-string default to now — since
+        // S-server-plugins-25 that default is StampClock::now() (the ONE PHP
+        // clock idiom, UTC) rather than a host-clocked ctor parse of the
+        // sentinel; '' (empty string) keeps its legacy now-like reading the
+        // same way. A garbage string still throws from the ctor — exactly like
+        // the pre-fold block (a nullableDateTime here would NULL-on-garbage
+        // ≠ legacy throw).
+        $scannedAtStr = RowMap::str($row, 'scanned_at', '');
+        $scannedAt = $scannedAtStr === ''
+            ? StampClock::now()
+            : new \DateTimeImmutable($scannedAtStr);
 
         $libraryId = RowMap::str($row, 'library_id', '');
 

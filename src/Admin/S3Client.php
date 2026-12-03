@@ -333,7 +333,11 @@ class S3Client
      * truncated. Failure is all-or-nothing — any page that errors or answers
      * non-200 returns [] (the method has no partial-result channel), and a page
      * that claims truncation without a token stops with what it collected
-     * rather than looping on an empty token.
+     * rather than looping on an empty token. A token this walk has ALREADY
+     * requested — replayed or cycled by a spec-violating endpoint (broken
+     * MinIO builds serve IsTruncated=true with the same token forever) — stops
+     * the same way, so the ladder can never hammer ~60s page fetches without
+     * bound or grow the result set unboundedly.
      *
      * @param string $bucket S3 bucket name
      * @param string $prefix Filter objects by prefix
@@ -348,6 +352,8 @@ class S3Client
 
         $objects = [];
         $continuationToken = null;
+        /** @var list<string> $visitedTokens */
+        $visitedTokens = [];
 
         do {
             $queryParams = $baseParams;
@@ -393,6 +399,17 @@ class S3Client
             $continuationToken = strtolower(trim((string) $xml->IsTruncated)) === 'true' && $token !== ''
                 ? $token
                 : null;
+
+            if ($continuationToken !== null) {
+                if (in_array($continuationToken, $visitedTokens, true)) {
+                    // Replayed or cyclic token from a misbehaving endpoint: stop
+                    // with what was collected (same shape as the empty-token
+                    // stop above) instead of paginating forever (platform-019).
+                    $continuationToken = null;
+                } else {
+                    $visitedTokens[] = $continuationToken;
+                }
+            }
         } while ($continuationToken !== null);
 
         return $objects;

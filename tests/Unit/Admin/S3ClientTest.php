@@ -675,6 +675,43 @@ class S3ClientTest extends TestCase
     }
 
     /**
+     * platform-019: a spec-violating endpoint that replays the SAME continuation
+     * token forever must not trap the walk in unbounded ~60s page fetches —
+     * a token already requested stops the ladder with everything collected.
+     */
+    public function testListObjectsStopsWhenTheEndpointReplaysAContinuationToken(): void
+    {
+        $stuck = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ListBucketResult>'
+            . '<Contents><Key>a/1</Key><Size>1</Size>'
+            . '<LastModified>2026-05-24T00:00:00.000Z</LastModified><ETag>"e1"</ETag></Contents>'
+            . '<IsTruncated>true</IsTruncated><NextContinuationToken>STUCK</NextContinuationToken>'
+            . '</ListBucketResult>';
+
+        $attempts = 0;
+        $captured = [];
+        // A third scripted page exists ONLY to be reached when the guard fails;
+        // with the guard the walk stops after two requests.
+        $client = new S3ClientQuietRetry(
+            'us-east-1',
+            'test-access-key',
+            'test-secret-key',
+            'https://minio.example.com:9000',
+            transport: $this->scriptTransport($captured, [
+                new Response(200, [], $stuck),
+                new Response(200, [], $stuck),
+                new Response(200, [], $stuck),
+            ], $attempts)
+        );
+
+        $objects = $client->listObjects('test-bucket');
+
+        $this->assertSame(2, $attempts, 'A replayed token must stop the walk on the second page.');
+        $this->assertCount(2, $objects, 'Pages collected before the replay stop are kept.');
+        $this->assertStringContainsString('continuation-token=STUCK', $captured[1]['url']);
+    }
+
+    /**
      * platform-018: raw header lines from the cURL leg fold into a PSR-shaped
      * carrier — status lines and garbage skipped, repeated names collected
      * into lists so nothing silently overwrites, e.g., a multi-value header.

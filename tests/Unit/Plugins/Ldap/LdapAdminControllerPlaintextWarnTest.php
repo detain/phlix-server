@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Plugins\Ldap;
 
+use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Plugins\Ldap\Controller\LdapAdminController;
 use Phlix\Plugins\Ldap\Plugin;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Tests\Unit\Plugins\Github\InMemoryPluginSettingsRepository;
-use PHPUnit\Framework\TestCase;
 
 /**
  * minors M-SERVER-78 (W-min108) — the LDAP admin save surface must speak its
@@ -17,12 +18,18 @@ use PHPUnit\Framework\TestCase;
  * unencrypted (start_tls in this stack is diagnostic-only — the review's own
  * premise), yet the save answered a bare success with zero operator feedback.
  * The ask's stated minimum — 'or at minimum warn on save' — is exactly what is
- * shipped: a server-side error_log warning on the SUCCESS path. The response
- * envelope stays byte-ident and no connection semantics change (auto-TLS was
- * the ask's ALTERNATIVE and is consumer-visible; deliberately unshipped).
+ * shipped: a server-side warning on the SUCCESS path. The response envelope
+ * stays byte-ident and no connection semantics change (auto-TLS was the ask's
+ * ALTERNATIVE and is consumer-visible; deliberately unshipped).
  *
- * Harness mirrors GithubAdminControllerTest: real controller + real Plugin over
- * the in-memory settings store, error_log redirected to a temp file.
+ * phlix-server-auth-038 moved that warning off the bare error_log sink onto
+ * the AUTH log channel with structured context, so the capture here is the
+ * estate's captured-logger idiom (temp logger.php + LoggerFactory::init/
+ * reset — AdminUpdatesRoutesTest lineage) and every warn pin additionally
+ * proves the record landed as auth.WARNING.
+ *
+ * Harness mirrors GithubAdminControllerTest: real controller + real Plugin
+ * over the in-memory settings store.
  */
 final class LdapAdminControllerPlaintextWarnTest extends TestCase
 {
@@ -30,22 +37,45 @@ final class LdapAdminControllerPlaintextWarnTest extends TestCase
 
     private InMemoryPluginSettingsRepository $store;
     private LdapAdminController $controller;
-    private string $logFile = '';
-    private string $oldLog = '';
+    private string $tempDir = '';
+    private string $logPath = '';
 
     protected function setUp(): void
     {
+        parent::setUp();
+
         $this->store = new InMemoryPluginSettingsRepository();
         $this->controller = new LdapAdminController(new Plugin($this->store));
-        $this->logFile = (string) tempnam(sys_get_temp_dir(), 'phlix_ldap_s78_');
-        $this->oldLog = (string) (ini_get('error_log') ?: '');
-        ini_set('error_log', $this->logFile);
+
+        LoggerFactory::reset();
+        $this->tempDir = sys_get_temp_dir() . '/phlix_ldap_s78_' . uniqid('', true);
+        mkdir($this->tempDir, 0775, true);
+        $this->logPath = $this->tempDir . '/app.log';
+        file_put_contents(
+            $this->tempDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($this->logPath, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::init($this->tempDir . '/logger.php');
     }
 
     protected function tearDown(): void
     {
-        ini_set('error_log', $this->oldLog);
-        @unlink($this->logFile);
+        LoggerFactory::reset();
+        foreach (glob($this->tempDir . '/*') ?: [] as $file) {
+            @unlink($file);
+        }
+        @rmdir($this->tempDir);
+
+        parent::tearDown();
     }
 
     /** @param array<string, mixed> $body */
@@ -68,7 +98,21 @@ final class LdapAdminControllerPlaintextWarnTest extends TestCase
 
     private function loggedText(): string
     {
-        return (string) @file_get_contents($this->logFile);
+        return (string) @file_get_contents($this->logPath);
+    }
+
+    /**
+     * Empties the capture WITHOUT unlinking: the stream handler holds the file
+     * open in append mode, so a truncate keeps subsequent writes observable
+     * (unlink+touch would silently deafen the capture).
+     */
+    private function clearLogged(): void
+    {
+        $handle = @fopen($this->logPath, 'a');
+        if ($handle !== false) {
+            ftruncate($handle, 0);
+            fclose($handle);
+        }
     }
 
     public function testPlaintextSaveWarnsServerSideAndKeepsTheEnvelopeByteIdentical(): void
@@ -81,8 +125,11 @@ final class LdapAdminControllerPlaintextWarnTest extends TestCase
 
         self::assertSame(200, $response->statusCode);
         self::assertSame('Settings updated', $this->decoded($response)['message'] ?? null);
-        self::assertStringContainsString(self::WARNING_NEEDLE, $this->loggedText());
-        self::assertStringContainsString('port=389', $this->loggedText());
+        $logged = $this->loggedText();
+        self::assertStringContainsString('auth.WARNING', $logged);
+        self::assertStringContainsString(self::WARNING_NEEDLE, $logged);
+        // auth-038: the port rides the structured context, not the message.
+        self::assertStringContainsString('"port":389', $logged);
     }
 
     public function testExplicitlyAbsentSslIsTheSamePlaintextPostureAndAlsoWarns(): void
@@ -96,7 +143,9 @@ final class LdapAdminControllerPlaintextWarnTest extends TestCase
         ]);
 
         self::assertSame(200, $response->statusCode);
-        self::assertStringContainsString(self::WARNING_NEEDLE, $this->loggedText());
+        $logged = $this->loggedText();
+        self::assertStringContainsString('auth.WARNING', $logged);
+        self::assertStringContainsString(self::WARNING_NEEDLE, $logged);
     }
 
     public function testEncryptedSaveIsSilent(): void
@@ -120,8 +169,7 @@ final class LdapAdminControllerPlaintextWarnTest extends TestCase
             'port' => 636,
             'ssl' => true,
         ]);
-        @unlink($this->logFile);
-        touch($this->logFile);
+        $this->clearLogged();
 
         // S117: ssl absent from THIS body preserves the stored true — the merge,
         // not the warning, owns that law, and the preserved-encrypted save must

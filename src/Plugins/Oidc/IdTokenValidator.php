@@ -21,6 +21,8 @@ use Jose\Component\Signature\JWSTokenSupport;
 use Jose\Component\Signature\JWSVerifier;
 use Jose\Component\Signature\Serializer\CompactSerializer;
 use Jose\Component\Signature\Serializer\JWSSerializerManager;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use RuntimeException;
 
 /**
@@ -93,6 +95,14 @@ final class IdTokenValidator
             throw $e;
         } catch (RuntimeException $e) {
             throw new OidcValidationException('Token validation failed: ' . $e->getMessage(), 0, $e);
+        } catch (\Throwable $e) {
+            // phlix-server-auth-031: a structurally malformed id_token makes the
+            // web-token serializer throw LogicException-family errors, which
+            // escaped the two arms above and contradicted the declared contract
+            // (the sole caller's catch(\Throwable) masked it into a generic 500).
+            // Everything non-Oidc now surfaces as OidcValidationException with
+            // the vendor cause preserved for logs — never as a vendor type.
+            throw new OidcValidationException('Token validation failed: ' . $e->getMessage(), 0, $e);
         }
     }
 
@@ -147,7 +157,12 @@ final class IdTokenValidator
                     $this->jwkSet = $fresh;
                 }
             } catch (\Throwable $e) {
-                error_log('oidc: kid-miss JWKS refetch failed: ' . $e->getMessage());
+                // phlix-server-auth-038: AUTH channel with structured context
+                // (was a bare error_log line on the unsuffixed sink).
+                LoggerFactory::get(LogChannels::AUTH)->warning('oidc: kid-miss JWKS refetch failed', [
+                    'exception' => $e::class,
+                    'message' => $e->getMessage(),
+                ]);
             }
         }
 

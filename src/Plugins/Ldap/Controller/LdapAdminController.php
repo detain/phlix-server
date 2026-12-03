@@ -181,10 +181,15 @@ final class LdapAdminController
         // is consumer-visible breaking, so it is deliberately unshipped.
         $savedPort = $settings['port'] ?? 0;
         if (($settings['ssl'] ?? false) === false) {
-            error_log('ldap: settings saved with an UNENCRYPTED bind posture'
-                . ' (ssl=false, port=' . (is_numeric($savedPort) ? (int) $savedPort : 0) . ')'
-                . ' — enable ldaps (ssl=true, typically port 636) or confirm'
-                . ' the network is trusted (minors M-SERVER-78)');
+            // phlix-server-auth-038: the warning rides the AUTH log channel
+            // with structured context (was a bare error_log line). The needle
+            // copy stays operator-readable; ssl/port are queryable fields.
+            LoggerFactory::get(LogChannels::AUTH)->warning(
+                'ldap: settings saved with an UNENCRYPTED bind posture — enable ldaps'
+                . ' (ssl=true, typically port 636) or confirm the network is trusted'
+                . ' (minors M-SERVER-78)',
+                ['ssl' => false, 'port' => is_numeric($savedPort) ? (int) $savedPort : 0],
+            );
         }
 
         return (new Response())->json([

@@ -6,10 +6,14 @@ namespace Phlix\Tests\Unit\Plugins\Oidc;
 
 use Jose\Component\Core\JWKSet;
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Plugins\Oidc\DiscoveryDocument;
 use Phlix\Plugins\Oidc\IdTokenValidator;
+use Phlix\Plugins\Oidc\OidcHttpClient;
 use Phlix\Plugins\Oidc\OidcValidationException;
 use Phlix\Plugins\Util\RecursiveDelete;
+use Psr\Http\Message\ResponseInterface;
+use Workerman\Http\Response as WorkermanResponse;
 
 final class IdTokenValidatorTest extends TestCase
 {
@@ -138,6 +142,150 @@ final class IdTokenValidatorTest extends TestCase
         $this->expectException(OidcValidationException::class);
         $this->expectExceptionMessage('Token header rejected');
         $validator->validate($token, 'client');
+    }
+
+    /**
+     * phlix-server-auth-031: the declared @throws OidcValidationException is the
+     * ONLY escape from validate(). A structurally malformed id_token makes the
+     * web-token serializer throw an InvalidArgumentException (LogicException
+     * family), which historically slipped past the OidcValidationException/
+     * RuntimeException catch arms and reached callers as a vendor type the
+     * contract never promised (the sole production caller's catch(\Throwable)
+     * masked it into a generic 500 instead of the OIDC failure envelope).
+     */
+    public function test_structurally_malformed_id_token_surfaces_as_oidc_validation_exception(): void
+    {
+        $providerUrl = 'https://malformed-id-token.test';
+        $validator = new IdTokenValidator(new DiscoveryDocument($providerUrl, $this->cacheDir), new JWKSet([]));
+
+        try {
+            $validator->validate('this-is-not-a-jws', 'client');
+            self::fail('Expected OidcValidationException for a malformed id_token');
+        } catch (OidcValidationException $e) {
+            self::assertStringStartsWith('Token validation failed', $e->getMessage());
+            // The wrap keeps the vendor cause visible for logs, never the type.
+            self::assertInstanceOf(\InvalidArgumentException::class, $e->getPrevious());
+        }
+    }
+
+    /**
+     * phlix-server-auth-038: the kid-miss JWKS refetch failure must land on the
+     * AUTH log channel with structured context, not on the bare error_log sink.
+     * Harness (IdTokenValidatorKidRefetchTest lineage): a client double that
+     * serves discovery normally but answers the forced jwks fetch with an
+     * unparseable body — fetchJwks() throws inside the refetch arm and the
+     * catch logs. The validation itself still ends on the historical generic
+     * copy (a garbage signature never verifies).
+     */
+    public function test_kid_miss_refetch_failure_is_logged_on_the_auth_channel(): void
+    {
+        $loggerDir = sys_get_temp_dir() . '/phlix_idtok_logger_' . uniqid('', true);
+        mkdir($loggerDir, 0775, true);
+        $logPath = $loggerDir . '/app.log';
+        // Captured-logger idiom (AdminUpdatesRoutesTest lineage).
+        file_put_contents(
+            $loggerDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($logPath, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($loggerDir . '/logger.php');
+
+        try {
+            $providerUrl = 'https://rotation-channel.test';
+            $client = $this->failingJwksClient($providerUrl);
+            $discovery = new DiscoveryDocument($providerUrl, $this->cacheDir, $client);
+
+            // One-key starting set (an empty set makes the vendor verifier
+            // throw before the signature-false copy — see KidRefetchTest).
+            $starting = JWKSet::createFromKeyData(['keys' => [$this->rsaPublicJwk('r-1')]]);
+            $validator = new IdTokenValidator($discovery, $starting, $client);
+
+            $token = $this->compactJws(
+                ['alg' => 'RS256', 'kid' => 'r-2', 'typ' => 'JWT'],
+                ['iss' => $providerUrl, 'aud' => 'client', 'exp' => time() + 3600],
+            );
+
+            try {
+                $validator->validate($token, 'client');
+                self::fail('Expected the signature gate to reject a garbage signature');
+            } catch (OidcValidationException $e) {
+                self::assertSame('Token signature verification failed', $e->getMessage());
+            }
+
+            $logged = (string) @file_get_contents($logPath);
+            self::assertStringContainsString('auth.WARNING', $logged);
+            self::assertStringContainsString('oidc: kid-miss JWKS refetch failed', $logged);
+        } finally {
+            LoggerFactory::reset();
+            foreach (glob($loggerDir . '/*') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($loggerDir);
+        }
+    }
+
+    /**
+     * Client double: discovery serves normally, the jwks endpoint answers with
+     * an unparseable body so the forced refetch throws inside fetchJwks().
+     */
+    private function failingJwksClient(string $providerUrl): OidcHttpClient
+    {
+        $discoveryJson = (string) json_encode([
+            'issuer' => $providerUrl,
+            'authorization_endpoint' => $providerUrl . '/authorize',
+            'token_endpoint' => $providerUrl . '/token',
+            'jwks_uri' => $providerUrl . '/jwks',
+        ]);
+
+        $client = $this->createMock(OidcHttpClient::class);
+        $client->method('get')->willReturnCallback(
+            static function (string $url) use ($discoveryJson): ResponseInterface {
+                if (str_contains($url, 'openid-configuration')) {
+                    return new WorkermanResponse(200, [], $discoveryJson);
+                }
+
+                return new WorkermanResponse(200, [], 'not-json');
+            }
+        );
+
+        return $client;
+    }
+
+    /**
+     * Real RSA public JWK (the vendor verifier needs a usable key to return
+     * false instead of throwing). Mirrors IdTokenValidatorKidRefetchTest.
+     *
+     * @return array<string, string>
+     */
+    private function rsaPublicJwk(string $kid): array
+    {
+        $key = openssl_pkey_new([
+            'private_key_bits' => 2048,
+            'private_key_type' => OPENSSL_KEYTYPE_RSA,
+        ]);
+        self::assertNotFalse($key);
+        $details = openssl_pkey_get_details($key);
+        self::assertNotFalse($details);
+
+        $b64 = static fn (string $raw): string => rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+
+        return [
+            'kty' => 'RSA',
+            'use' => 'sig',
+            'alg' => 'RS256',
+            'kid' => $kid,
+            'n' => $b64($details['rsa']['n']),
+            'e' => $b64($details['rsa']['e']),
+        ];
     }
 
     /**

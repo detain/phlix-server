@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Controllers\Webhooks;
 
 use Phlix\Common\Net\SsrfGuard;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Middleware\AdminMiddleware;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -81,7 +82,7 @@ class WebhookAdminController
         $userId = $request->userId;
         if ($userId === null || $userId === '') {
             return (new Response())->status(401)->json([
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code' => 'auth.required',
             ]);
         }
@@ -109,7 +110,7 @@ class WebhookAdminController
         $status = $this->adminMiddleware->checkAccess($request);
         if ($status !== null) {
             return (new Response())->status($status)->json([
-                'error' => $status === 401 ? 'Unauthorized' : 'Forbidden',
+                'error' => $status === 401 ? ControllerCopy::UNAUTHENTICATED_LABEL : 'Forbidden',
                 'code' => $status === 401 ? 'auth.required' : 'auth.not_admin',
             ]);
         }

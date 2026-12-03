@@ -633,7 +633,7 @@ final class CollectionController
     private function unauthorized(): Response
     {
         return (new Response())->status(401)->json([
-            'error' => 'Unauthorized',
+            'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
             'code' => 'auth.required',
         ]);
     }

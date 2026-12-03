@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Server\WebPortal;
 
 use Phlix\Common\Util\RowMap;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Server\Http\Middleware\AuthMiddleware;
@@ -1817,7 +1818,7 @@ class WebPortalRouter
 
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $typeStr = $request->queryString('type');
@@ -2023,7 +2024,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $items = $this->playbackController->getContinueWatching($userId);
@@ -2071,7 +2072,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->watchHistory === null) {
@@ -2132,7 +2133,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $items = $this->playbackController->getRecentlyWatched($userId);
@@ -2185,7 +2186,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->watchHistory === null) {
@@ -2288,7 +2289,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->watchHistory === null) {
@@ -2335,7 +2336,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->watchHistory === null) {
@@ -2968,7 +2969,7 @@ class WebPortalRouter
 
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         // SECURITY: single shared clamp policy (PageLimit); an over-large limit
@@ -3011,7 +3012,7 @@ class WebPortalRouter
 
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $mediaItemId = $params['mediaItemId'] ?? '';
@@ -3094,7 +3095,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         // Load server config defaults
@@ -3162,7 +3163,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->userRepository === null) {
@@ -3250,7 +3251,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         // Sensible defaults applied when a user has never saved settings (or when
@@ -3338,7 +3339,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $settings = $this->extractSettingsPayload($request);
@@ -3382,7 +3383,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->avatarStorage === null || $this->userAvatarController === null) {
@@ -3411,7 +3412,7 @@ class WebPortalRouter
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->avatarStorage === null || $this->userAvatarController === null) {

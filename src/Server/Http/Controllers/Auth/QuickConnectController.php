@@ -22,6 +22,7 @@ use Phlix\Auth\RateLimitException;
 use Phlix\Common\Http\PageLimit;
 use Phlix\Common\RateLimit\RateLimiterInterface;
 use Phlix\Plugins\OAuth2\CallbackUrl;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Stats\ClientHeartbeatStore;
@@ -246,7 +247,7 @@ final class QuickConnectController
         if ($userId === null || $userId === '') {
             // Belt to AuthMiddleware's braces: a session-less request must never
             // approve, not even if route wiring regressed.
-            return (new Response())->error(401, 'unauthorized', 'Unauthorized');
+            return (new Response())->error(401, 'unauthorized', ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $this->enforceRateLimit($this->approveLimiter, 'qc-approve:' . $userId);

@@ -423,7 +423,7 @@ class BookController
         $userId = is_string($request->userId) && $request->userId !== '' ? $request->userId : null;
 
         if ($userId === null) {
-            return (new Response())->errorPlain(401, 'Authentication required');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->progressStore === null) {
@@ -466,7 +466,7 @@ class BookController
         $userId = is_string($request->userId) && $request->userId !== '' ? $request->userId : null;
 
         if ($userId === null) {
-            return (new Response())->errorPlain(401, 'Authentication required');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if ($this->progressStore === null) {

@@ -232,7 +232,7 @@ final class WebAuthnController
     {
         $userId = $request->userId ?? null;
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         // F7: enrolment is part of the sign-in METHOD, so the toggle refuses
@@ -268,7 +268,7 @@ final class WebAuthnController
     {
         $userId = $request->userId ?? null;
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         // F7: same enrolment gate as startRegistration — a ceremony cannot
@@ -416,7 +416,7 @@ final class WebAuthnController
     {
         $userId = $request->userId ?? null;
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         try {
@@ -442,7 +442,7 @@ final class WebAuthnController
     {
         $userId = $request->userId ?? null;
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $credentialId = $params['id'] ?? null;

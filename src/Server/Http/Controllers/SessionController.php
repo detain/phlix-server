@@ -81,7 +81,7 @@ class SessionController
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Authentication required']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $sessions = $this->sessionManager->getUserSessions($userId);
@@ -108,7 +108,7 @@ class SessionController
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Authentication required']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $data = $request->body;
@@ -399,7 +399,7 @@ class SessionController
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Authentication required']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $items = $this->playbackController->getContinueWatching($userId);
@@ -419,7 +419,7 @@ class SessionController
     {
         $userId = $request->userId ?? '';
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Authentication required']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $items = $this->playbackController->getRecentlyWatched($userId);

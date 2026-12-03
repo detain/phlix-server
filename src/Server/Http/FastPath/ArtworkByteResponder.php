@@ -14,6 +14,7 @@ namespace Phlix\Server\Http\FastPath;
 use Phlix\Auth\SignedUrl;
 use Phlix\Common\Time\HttpDate;
 use Phlix\Media\Storage\ArtworkStorage;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 
@@ -112,7 +113,7 @@ final class ArtworkByteResponder
             return null;
         }
 
-        return (new Response())->status(401)->text('Unauthorized');
+        return (new Response())->status(401)->text(ControllerCopy::UNAUTHENTICATED_LABEL);
     }
 
     /**

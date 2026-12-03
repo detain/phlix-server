@@ -568,7 +568,7 @@ final class AccountLinkController
 
     private function unauthorized(): Response
     {
-        return (new Response())->error(401, 'auth.required', 'Unauthorized');
+        return (new Response())->error(401, 'auth.required', ControllerCopy::UNAUTHENTICATED_LABEL);
     }
 
     private function providerUnavailable(): Response

@@ -233,7 +233,7 @@ class AudiobookController
         $userId = is_string($request->userId) && $request->userId !== '' ? $request->userId : null;
 
         if ($userId === null) {
-            return (new Response())->errorPlain(401, 'Authentication required');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $progress = $this->libraryManager->getProgress($userId, $audiobookId);
@@ -272,7 +272,7 @@ class AudiobookController
         $userId = is_string($request->userId) && $request->userId !== '' ? $request->userId : null;
 
         if ($userId === null) {
-            return (new Response())->errorPlain(401, 'Authentication required');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         // M-6: $request->body is the canonical parsed JSON body (Request::$body);

@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Middleware;
 
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Server\Http\Response;
@@ -59,7 +60,7 @@ final class AuthMiddleware
     {
         $userId = $request->userId;
         if ($userId === null || $userId === '') {
-            return (new Response())->error(401, 'auth.required', 'Unauthorized');
+            return (new Response())->error(401, 'auth.required', ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         RequestContext::setUserId($userId);

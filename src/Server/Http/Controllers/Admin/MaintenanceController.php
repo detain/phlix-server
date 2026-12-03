@@ -16,6 +16,7 @@ use Phlix\Admin\Maintenance\MaintenanceTask;
 use Phlix\Admin\Maintenance\MaintenanceTaskRunner;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Middleware\AdminMiddleware;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -338,7 +339,7 @@ class MaintenanceController
         if ($userId === null || $userId === '') {
             return (new Response())->status(401)->json([
                 'success' => false,
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code' => 'auth.required',
             ]);
         }
@@ -350,7 +351,7 @@ class MaintenanceController
 
         return (new Response())->status($status)->json([
             'success' => false,
-            'error' => $status === 401 ? 'Unauthorized' : 'Forbidden',
+            'error' => $status === 401 ? ControllerCopy::UNAUTHENTICATED_LABEL : 'Forbidden',
             'code' => $status === 401 ? 'auth.required' : 'auth.not_admin',
         ]);
     }

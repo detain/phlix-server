@@ -16,14 +16,16 @@ namespace Phlix\Server\Http\Controllers;
  * server__copywriter#13: "copy duplicated as literals is copy that will
  * drift — one named constant per user-visible outcome").
  *
- * Two families join here, both previously byte-duplicated across files:
+ * Three families join here, previously byte-duplicated across files:
  *  - the segment-failure tokens, emitted verbatim by the HLS and DASH
  *    segment rails (six arms after the playback-lag era added the
  *    build-refused pair; both rails must keep answering identically,
  *    and {@see \Phlix\Tests\Unit\Server\Http\Controllers\ControllerCopySweepTest}
  *    pins the pair);
  *  - the hub-enrolment sentence, carried by three admin surfaces
- *    (HealthController, AccountLinkController, HubTokenController).
+ *    (HealthController, AccountLinkController, HubTokenController);
+ *  - the 401 gate label, now one constant spoken by every controller,
+ *    middleware, fast path and web-portal gate arm (server__http#040).
  *
  * House voice, stated at last so lanes stop re-deciding it (SH-041,
  * server__copywriter#12's "write it down"): second person, contractions
@@ -69,6 +71,20 @@ final class ControllerCopy
      * it is a legacy consumer-pinned token (phlix-ui playerErrors, mobile).
      */
     public const STREAM_LIMIT_MESSAGE = 'This member profile is already streaming on the maximum number of devices.';
+
+    /**
+     * The 401 gate label, spoken by every authentication-refusal arm across
+     * the HTTP gate (controllers, middleware, fast path, web-portal router;
+     * review server__http#040). Before this constant the gate answered with
+     * two divergent families — the majority bare `Unauthorized` and the
+     * `Authentication required` wording on the Session/MediaMarker/Book/
+     * Audiobook rails; both now converge on this single byte string, so the
+     * majority value is wire-unchanged where most surfaces already said it.
+     * The HTTP status REASON phrase in Response's status-text table is
+     * deliberately NOT this constant: it is RFC protocol metadata, pinned
+     * separately by the sweep test.
+     */
+    public const UNAUTHENTICATED_LABEL = 'Unauthorized';
 
     /** Single home; every constant above is referenced, never instantiated. */
     private function __construct()

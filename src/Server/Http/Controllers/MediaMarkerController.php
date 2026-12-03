@@ -80,7 +80,7 @@ final readonly class MediaMarkerController
         // P3-S1: Associate marker with the authenticated user
         $userId = RequestContext::getUserId();
         if ($userId === null) {
-            return (new Response())->status(401)->json(['error' => 'Authentication required']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         // 2026-11-03 review server__srphp CRITICAL (second, independent bug): the
@@ -149,7 +149,7 @@ final readonly class MediaMarkerController
         // Verify authenticated user context exists
         $userId = RequestContext::getUserId();
         if ($userId === null) {
-            return (new Response())->status(401)->json(['error' => 'Authentication required']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         // Verify the marker exists for this media item and check ownership

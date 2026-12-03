@@ -18,6 +18,7 @@ use Phlix\Server\Integrations\Lastfm\LastfmApi;
 use Phlix\Server\Integrations\Lastfm\LastfmConfig;
 use Phlix\Server\Integrations\Lastfm\LastfmOAuthStateStore;
 use Phlix\Server\Integrations\Lastfm\LastfmSessionRepository;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Plugins\OAuth2\CallbackUrl;
@@ -333,7 +334,7 @@ final class LastfmController
         $userId = $request->userId ?? '';
         if ($userId === '') {
             return (new Response())->status(401)->json([
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code'  => 'auth.required',
             ]);
         }
@@ -361,7 +362,7 @@ final class LastfmController
         $userId = $request->userId ?? '';
         if ($userId === '') {
             return (new Response())->status(401)->json([
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code'  => 'auth.required',
             ]);
         }

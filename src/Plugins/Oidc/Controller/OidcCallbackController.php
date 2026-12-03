@@ -17,6 +17,7 @@ use Phlix\Plugins\Oidc\DbOidcStateStore;
 use Phlix\Plugins\Oidc\OidcProvider;
 use Phlix\Plugins\Oidc\OidcStateStore;
 use Phlix\Plugins\Oidc\Plugin as OidcPlugin;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
 use Phlix\Server\Http\Controllers\AuthController;
@@ -247,7 +248,7 @@ final class OidcCallbackController
         $userId = $request->userId;
         if (!is_string($userId) || $userId === '') {
             return (new Response())->status(401)->json([
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code' => 'auth.required',
             ]);
         }

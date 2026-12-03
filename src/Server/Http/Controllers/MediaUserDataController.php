@@ -323,7 +323,7 @@ class MediaUserDataController
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         // SECURITY: single shared clamp policy (PageLimit).
@@ -442,7 +442,7 @@ class MediaUserDataController
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $itemId = $params['id'] ?? '';

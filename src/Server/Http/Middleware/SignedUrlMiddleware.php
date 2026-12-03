@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Middleware;
 
 use Phlix\Auth\SignedUrl;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Server\Http\Response;
@@ -141,10 +142,10 @@ final class SignedUrlMiddleware
             // Prompt the reader to (re)send credentials.
             return (new Response())
                 ->header('WWW-Authenticate', 'Basic realm="' . $this->realm . '", charset="UTF-8"')
-                ->error(401, 'auth.required', 'Unauthorized');
+                ->error(401, 'auth.required', ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
-        return (new Response())->error(401, 'auth.required', 'Unauthorized');
+        return (new Response())->error(401, 'auth.required', ControllerCopy::UNAUTHENTICATED_LABEL);
     }
 
     /**

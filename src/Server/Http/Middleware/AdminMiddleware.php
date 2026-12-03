@@ -13,6 +13,7 @@ namespace Phlix\Server\Http\Middleware;
 
 use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\AuditLogger;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Server\Http\Response;
@@ -96,7 +97,7 @@ final class AdminMiddleware
             return null;
         }
         if ($status === 401) {
-            return (new Response())->error(401, 'auth.required', 'Unauthorized');
+            return (new Response())->error(401, 'auth.required', ControllerCopy::UNAUTHENTICATED_LABEL);
         }
         return (new Response())->error(403, 'auth.not_admin', 'Forbidden');
     }

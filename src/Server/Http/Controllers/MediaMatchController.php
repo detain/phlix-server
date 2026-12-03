@@ -419,7 +419,7 @@ class MediaMatchController
         $userId = $request->userId;
         if ($userId === null || $userId === '') {
             return (new Response())->status(401)->json([
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code' => 'auth.required',
             ]);
         }
@@ -428,7 +428,7 @@ class MediaMatchController
         $status = $this->adminMiddleware->checkAccess($request);
         if ($status !== null) {
             return (new Response())->status($status)->json([
-                'error' => $status === 401 ? 'Unauthorized' : 'Forbidden',
+                'error' => $status === 401 ? ControllerCopy::UNAUTHENTICATED_LABEL : 'Forbidden',
                 'code' => $status === 401 ? 'auth.required' : 'auth.not_admin',
             ]);
         }

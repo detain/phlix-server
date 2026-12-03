@@ -549,7 +549,7 @@ class AuthController
     {
         $userId = $request->userId ?? null;
         if (!$userId) {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $user = $this->authManager->getUser($userId);

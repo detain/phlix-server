@@ -95,7 +95,7 @@ final class ProfilesController
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         return (new Response())->json([
@@ -120,7 +120,7 @@ final class ProfilesController
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         $data = is_array($request->body) ? $request->body : [];
@@ -444,7 +444,7 @@ final class ProfilesController
 
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->errorPlain(401, 'Unauthorized');
+            return (new Response())->errorPlain(401, ControllerCopy::UNAUTHENTICATED_LABEL);
         }
 
         if (!$this->profiles->switchProfile($userId, $profileId)) {

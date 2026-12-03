@@ -70,7 +70,7 @@ class UserAvatarController
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $files = $request->files;
@@ -138,7 +138,7 @@ class UserAvatarController
     {
         $userId = $request->userId ?? '';
         if ($userId === '') {
-            return (new Response())->status(401)->json(['error' => 'Unauthorized']);
+            return (new Response())->status(401)->json(['error' => ControllerCopy::UNAUTHENTICATED_LABEL]);
         }
 
         $this->avatarStorage->delete($userId);

@@ -32,7 +32,10 @@ use RecursiveIteratorIterator;
  *  - #5 outcomes: the profiles pair speaks `successfully` once;
  *  - #6 spelling: prose writes ID and characters in full;
  *  - the SRV-m43 pointer family (`must be a string` arms in this scope)
- *    is swept, which is what that register asked a sibling row to do.
+ *    is swept, which is what that register asked a sibling row to do;
+ *  - server__http#040: the 401 gate label has ONE home across the whole
+ *    HTTP gate — controllers, middleware, fast path and the web-portal
+ *    router all speak ControllerCopy::UNAUTHENTICATED_LABEL.
  *
  * @package Phlix\Tests\Unit\Server\Http\Controllers
  */
@@ -66,6 +69,7 @@ final class ControllerCopySweepTest extends TestCase
         self::assertSame('segment cache full', ControllerCopy::SEGMENT_CACHE_FULL);
         self::assertSame('segment build refused', ControllerCopy::SEGMENT_BUILD_REFUSED);
         self::assertSame('segment unavailable', ControllerCopy::SEGMENT_UNAVAILABLE);
+        self::assertSame('Unauthorized', ControllerCopy::UNAUTHENTICATED_LABEL);
         self::assertSame(
             "This server isn't enrolled with a Phlix Hub yet. Go to Admin > Hub to enroll it.",
             ControllerCopy::HUB_NOT_ENROLLED
@@ -233,6 +237,59 @@ final class ControllerCopySweepTest extends TestCase
         );
     }
 
+    public function test_the_401_gate_label_has_one_home_across_the_gate(): void
+    {
+        // server__http#040: every authentication refusal inside the HTTP gate
+        // answers with one label. The census walks the whole src/Server/Http
+        // tree (controllers, middleware, fast path) plus the web-portal router
+        // family; a new quoting file must join the constant, not the prose.
+        $httpDir = dirname(self::CONTROLLER_DIR);
+        self::assertSame(
+            [
+                'src/Server/Http/Controllers/ControllerCopy.php',
+                'src/Server/Http/Response.php',
+            ],
+            self::phpFilesUnderContaining($httpDir, "'Unauthorized'"),
+            "the 401 gate label lives in ControllerCopy only (plus Response's RFC reason-phrase table, pinned below); a new quoting file must join the constant (server__http#040)."
+        );
+
+        self::assertSame(
+            [],
+            self::phpFilesUnderContaining($httpDir, "'Authentication required'"),
+            'the divergent 401 copy family is retired — every gate arm converged on ControllerCopy::UNAUTHENTICATED_LABEL (server__http#040).'
+        );
+
+        self::assertSame(
+            [],
+            self::phpFilesUnderContaining(dirname($httpDir) . '/WebPortal', "'Unauthorized'"),
+            'the web-portal router family speaks the constant, not an inline 401 label (server__http#040).'
+        );
+
+        // The exemption is protocol metadata, not gate copy: the status-text
+        // table keeps exactly one bare 401 reason phrase and nothing else in
+        // Response may quote the label.
+        $response = self::source($httpDir . '/Response.php');
+        self::assertSame(
+            1,
+            substr_count($response, "401 => 'Unauthorized',"),
+            'the RFC reason-phrase table keeps exactly one 401 entry.'
+        );
+        self::assertSame(
+            1,
+            substr_count($response, "'Unauthorized'"),
+            'no other 401 gate copy may hide inside Response behind the protocol-table exemption.'
+        );
+
+        self::assertGreaterThanOrEqual(
+            15,
+            substr_count(
+                self::source(dirname($httpDir) . '/WebPortal/WebPortalRouter.php'),
+                'ControllerCopy::UNAUTHENTICATED_LABEL'
+            ),
+            'the router family must still answer its 401 arms through the constant.'
+        );
+    }
+
     public function test_single_line_message_prose_in_the_swept_controllers_ends_with_a_period(): void
     {
         // SRV-4/6/21-24: a `message` is a sentence and ends with a period; an
@@ -298,6 +355,24 @@ final class ControllerCopySweepTest extends TestCase
             }
             if (strpos((string) file_get_contents($file->getPathname()), $needle) !== false) {
                 $hits[] = (string) str_replace($srcDir, 'src/', $file->getPathname());
+            }
+        }
+        sort($hits);
+        return $hits;
+    }
+
+    /** @return list<string> repo-relative php files under $absDir whose raw source contains $needle */
+    private static function phpFilesUnderContaining(string $absDir, string $needle): array
+    {
+        $repoRoot = dirname(self::CONTROLLER_DIR, 4) . '/';
+        $hits = [];
+        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($absDir));
+        foreach ($iterator as $file) {
+            if (!$file->isFile() || $file->getExtension() !== 'php') {
+                continue;
+            }
+            if (strpos((string) file_get_contents($file->getPathname()), $needle) !== false) {
+                $hits[] = (string) str_replace($repoRoot, '', $file->getPathname());
             }
         }
         sort($hits);

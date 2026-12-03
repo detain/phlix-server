@@ -32,6 +32,7 @@ use Phlix\Plugins\OAuth2\InMemoryOAuth2StateStore;
 use Phlix\Plugins\OAuth2\OAuth2StateStore;
 use Phlix\Plugins\OAuth2\Pkce;
 use Phlix\Plugins\OAuth2\StateCorrelation;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Controllers\AuthController;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -256,7 +257,7 @@ final class GithubCallbackController
         $userId = $request->userId;
         if (!is_string($userId) || $userId === '') {
             return (new Response())->status(401)->json([
-                'error' => 'Unauthorized',
+                'error' => ControllerCopy::UNAUTHENTICATED_LABEL,
                 'code' => 'auth.required',
             ]);
         }

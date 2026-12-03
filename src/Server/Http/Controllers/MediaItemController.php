@@ -1077,8 +1077,10 @@ class MediaItemController
      * oversized payloads are refused with 400. The allowlist guards this endpoint
      * ONLY: internal writers (MediaScanner, LibraryMetadataMatcher,
      * MediaPosterController, TranscodeManager) keep writing the full provider
-     * vocabulary straight through ItemRepository::update(), which stays
-     * intentionally permissive.
+     * vocabulary through ItemRepository::update(), which admits exactly the
+     * table's real writable columns (its UPDATABLE_COLUMNS allowlist) and
+     * ignores anything else. The wire's `title` field maps to the `name`
+     * column here, at the boundary — media_items has no `title` column.
      *
      * @param Request $request Current request with JSON body
      * @param array<string, string> $params Path parameters with 'id'
@@ -1100,7 +1102,7 @@ class MediaItemController
         $updateData = [];
 
         if (isset($body['title']) && is_string($body['title'])) {
-            $updateData['title'] = trim($body['title']);
+            $updateData['name'] = trim($body['title']);
         }
 
         if (isset($body['summary']) && is_string($body['summary'])) {

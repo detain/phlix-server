@@ -342,14 +342,21 @@ class MediaItemControllerMetadataMergeTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         $update = $this->capturedUpdate;
         $this->assertIsArray($update);
-        $this->assertStringContainsString('title = ?', $update['sql']);
+        $this->assertStringContainsString('name = ?', $update['sql']);
+        $this->assertStringContainsString(
+            'sort_title = ?',
+            $update['sql'],
+            'the title patch maps to the name column and its derived sort_title'
+        );
         $this->assertStringNotContainsString('metadata_json = ?', $update['sql']);
     }
 
     public function testInternalWritersKeepTheFullProviderVocabulary(): void
     {
-        // The allowlist is the HTTP boundary ONLY. ItemRepository::update() stays
-        // permissive — scanner/matcher/poster paths write the full blob directly.
+        // The metadata-patch allowlist is the HTTP boundary ONLY. The provider
+        // vocabulary lives inside the metadata_json BLOB, which any internal
+        // writer (scanner/matcher/poster paths) may pass whole — the column
+        // allowlist in ItemRepository::update() admits the blob column itself.
         $captured = null;
         $db = $this->createMock(Connection::class);
         $db->method('query')->willReturnCallback(

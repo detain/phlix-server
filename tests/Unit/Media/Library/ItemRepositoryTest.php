@@ -3143,7 +3143,7 @@ class ItemRepositoryTest extends TestCase
         $db->expects($this->exactly(2))
             ->method('query')
             ->with(
-                $this->stringContains('CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, "$.year")) AS SIGNED) >= ?'),
+                $this->stringContains('year_sort >= ?'),
                 $this->callback(function ($params) {
                     return is_array($params) && in_array(2010, $params, true) && in_array(2020, $params, true);
                 })
@@ -4903,5 +4903,421 @@ class ItemRepositoryTest extends TestCase
             static fn(mixed $sql): array => is_string($sql) && str_contains($sql, $discriminator) ? $rows : []
         );
         return $db;
+    }
+
+    /**
+     * Finding phlix-server-library-006: buildSearchBindings() bound the RAW
+     * search string into MATCH ... AGAINST(... IN BOOLEAN MODE), so an
+     * operator-laden term ('C++', '+', '>', '~') reached MySQL's boolean-mode
+     * parser and could abort the query (the browse path has no fallback of its
+     * own around buildFilters). The leg must bind the SAME sanitized string
+     * search() uses.
+     */
+    public function testSearchFilterBindsSanitizedFullTextTermNotRawOperators(): void
+    {
+        $captured = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$captured): array {
+                if (str_contains($sql, 'MATCH(name) AGAINST')) {
+                    $captured = $params;
+                    return [['count' => 0]];
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->query(['search' => 'C++']);
+
+        $this->assertIsArray($captured);
+        $this->assertContains('C+', $captured, 'the BOOLEAN MODE param must be the sanitized term');
+        $this->assertNotContains('C++', $captured, 'the raw operator-laden term must never be bound');
+    }
+
+    /**
+     * A search whose every character is a full-text operator sanitizes to the
+     * empty string: the full-text leg must be dropped entirely (an empty
+     * AGAINST('') is at best noise) and the filter degrades to the LIKE leg.
+     */
+    public function testSearchFilterOfPureOperatorsDropsTheFullTextLeg(): void
+    {
+        $statements = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$statements): array {
+                $statements[] = $sql;
+                return str_contains($sql, 'COUNT(*)') ? [['count' => 0]] : [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->query(['search' => '@@@']);
+
+        $joined = implode("\n", $statements);
+        $this->assertStringNotContainsString('AGAINST', $joined);
+        $this->assertStringContainsString('(name LIKE ?)', $joined);
+    }
+
+    /**
+     * Finding phlix-server-library-022: the year range predicates must ride the
+     * indexed materialized year_sort column (migration 121), not a per-row
+     * CAST(JSON_EXTRACT(...)) which could not use an index.
+     */
+    public function testYearRangePredicatesUseMaterializedColumnOnBothSides(): void
+    {
+        $statements = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$statements): array {
+                $statements[] = $sql;
+                return str_contains($sql, 'COUNT(*)') ? [['count' => 0]] : [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->query(['yearFrom' => 2010, 'yearTo' => 2020]);
+
+        $joined = implode("\n", $statements);
+        $this->assertStringContainsString('year_sort >= ?', $joined);
+        $this->assertStringContainsString('year_sort <= ?', $joined);
+        $this->assertStringNotContainsString('JSON_EXTRACT(metadata_json, "$.year")', $joined);
+    }
+
+    /**
+     * Finding phlix-server-library-024: update() must admit only real writable
+     * columns; an unknown key is dropped instead of reaching the SQL (which
+     * would 1054 at best and let a caller write any column at worst).
+     */
+    public function testUpdateDropsColumnsOutsideTheAllowList(): void
+    {
+        $captured = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$captured): array {
+                if (str_starts_with($sql, 'UPDATE media_items SET')) {
+                    $captured = ['sql' => $sql, 'params' => $params];
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['evil_col' => 'boom', 'name' => 'Keeper']);
+
+        $this->assertIsArray($captured);
+        $this->assertStringNotContainsString('evil_col', (string) $captured['sql']);
+        $this->assertStringContainsString('name = ?', (string) $captured['sql']);
+        $this->assertStringContainsString('sort_title = ?', (string) $captured['sql']);
+    }
+
+    public function testUpdateOfOnlyForeignColumnsWritesNothing(): void
+    {
+        $called = 0;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$called): array {
+                if (str_starts_with($sql, 'UPDATE media_items SET')) {
+                    $called++;
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['id' => 'other', 'library_id' => 'other-lib']);
+
+        $this->assertSame(0, $called, 'a foreign-key-only patch must not issue an UPDATE');
+    }
+
+    /**
+     * `title` is not a media_items column; the repository-level alias maps it to
+     * name (and thus materializes sort_title) so callers using the wire
+     * vocabulary land on the real column instead of erroring.
+     */
+    public function testUpdateAliasesTitleOntoTheNameColumn(): void
+    {
+        $captured = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$captured): array {
+                if (str_starts_with($sql, 'UPDATE media_items SET')) {
+                    $captured = ['sql' => $sql, 'params' => $params];
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['title' => 'Renamed']);
+
+        $this->assertIsArray($captured);
+        $this->assertStringContainsString('name = ?', (string) $captured['sql']);
+        $this->assertStringNotContainsString('SET title', (string) $captured['sql']);
+    }
+
+    /**
+     * Finding phlix-server-library-026: deleteByLibrary must delete in bounded
+     * primary-key batches instead of one unbounded statement.
+     */
+    public function testDeleteByLibraryClearsInBatches(): void
+    {
+        $batch = 500;
+        $deletes = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$deletes, $batch): array {
+                if (str_starts_with($sql, 'SELECT id FROM media_items')) {
+                    // First round reports a full page, second a partial page,
+                    // third empty — only the empty read ends the loop.
+                    if ($deletes === []) {
+                        return array_map(
+                            static fn(int $n): array => ['id' => sprintf('item-%04d', $n)],
+                            range(1, $batch)
+                        );
+                    }
+                    if (count($deletes) === 1) {
+                        return [['id' => 'item-9001'], ['id' => 'item-9002']];
+                    }
+                    return [];
+                }
+
+                if (str_starts_with($sql, 'DELETE FROM media_items')) {
+                    $deletes[] = $params;
+                }
+                return [];
+            }
+        );
+
+        (new ItemRepository($db))->deleteByLibrary('lib-9');
+
+        $this->assertCount(2, $deletes);
+        $this->assertCount($batch, $deletes[0]);
+        $this->assertSame(['item-9001', 'item-9002'], $deletes[1]);
+    }
+
+    /**
+     * Finding phlix-server-library-049: the genre-row DELETE+INSERT must be
+     * transactional (BEGIN → DELETE → INSERT → COMMIT in that order) so a
+     * mid-sync failure cannot leave an item with no genres.
+     */
+    public function testGenreSyncRunsInsideATransaction(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('beginTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'begin';
+                return true;
+            }
+        );
+        $db->method('commitTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'commit';
+                return true;
+            }
+        );
+        $db->method('rollBackTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'rollback';
+                return true;
+            }
+        );
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$calls): array {
+                if (str_starts_with($sql, 'UPDATE media_items SET')) {
+                    $calls[] = 'update';
+                } elseif (str_starts_with($sql, 'DELETE FROM media_item_genres')) {
+                    $calls[] = 'genre-delete';
+                } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_genres')) {
+                    $calls[] = 'genre-insert';
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
+
+        $this->assertSame(
+            ['update', 'begin', 'genre-delete', 'genre-insert', 'commit'],
+            $calls,
+            'sync must bracket DELETE+INSERT in one transaction'
+        );
+    }
+
+    public function testGenreSyncRollsBackAndRethrowsWhenTheInsertLegFails(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('beginTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'begin';
+                return true;
+            }
+        );
+        $db->method('rollBackTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'rollback';
+                return true;
+            }
+        );
+        $db->method('commitTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'commit';
+                return true;
+            }
+        );
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$calls): array {
+                if (str_starts_with($sql, 'INSERT IGNORE INTO media_item_genres')) {
+                    $calls[] = 'genre-insert';
+                    throw new \RuntimeException('insert exploded');
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        try {
+            $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
+            $this->fail('the genre failure must surface to the caller');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('insert exploded', $e->getMessage());
+        }
+
+        $this->assertContains('rollback', $calls);
+        $this->assertNotContains('commit', $calls);
+    }
+
+    /**
+     * Transactions do not nest (PhlixMySQLConnection::beginTrans law, mirrored
+     * by the vendor Connection::beginTrans docblock): a nested BEGIN is REFUSED
+     * by returning FALSE, never by throwing. When an outer writer (SeriesMerger)
+     * already holds the transaction, the sync must JOIN it — participate without
+     * begin, never commit or roll back someone else's transaction.
+     */
+    public function testGenreSyncJoinsAnOuterTransactionWithoutCommittingIt(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('beginTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'begin-refused';
+                return false;
+            }
+        );
+        $db->method('commitTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'commit';
+                return true;
+            }
+        );
+        $db->method('rollBackTrans')->willReturnCallback(
+            static function () use (&$calls): bool {
+                $calls[] = 'rollback';
+                return true;
+            }
+        );
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$calls): array {
+                if (str_starts_with($sql, 'DELETE FROM media_item_genres')) {
+                    $calls[] = 'genre-delete';
+                } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_genres')) {
+                    $calls[] = 'genre-insert';
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
+
+        $this->assertSame(
+            ['begin-refused', 'genre-delete', 'genre-insert'],
+            $calls,
+            'joined sync writes but never ends the outer transaction'
+        );
+    }
+
+    /**
+     * Finding phlix-server-library-025: addExternalSubtitleStream's
+     * SELECT MAX+1-then-INSERT race is made detectable by migration 136's
+     * unique key and recoverable by a bounded retry that recomputes the index.
+     */
+    public function testExternalSubtitleAddRetriesOnceOnDuplicateIndex(): void
+    {
+        $inserts = [];
+        $failNext = true;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$inserts, &$failNext): array {
+                if (str_starts_with($sql, 'SELECT COALESCE(MAX(stream_index)')) {
+                    // A racing writer landed index 3 between our reads.
+                    return [['next_index' => count($inserts) === 0 ? 3 : 4]];
+                }
+                if (str_starts_with($sql, 'INSERT INTO media_streams')) {
+                    $inserts[] = $params;
+                    if ($failNext) {
+                        $failNext = false;
+                        throw new \PDOException(
+                            'SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry',
+                            '23000'
+                        );
+                    }
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        $id = $repo->addExternalSubtitleStream('item-1', [
+            'codec' => 'webvtt',
+            'language' => 'eng',
+            'title' => 'English',
+            'source' => 'external',
+            'storage_path' => '/s/en.vtt',
+        ]);
+
+        $this->assertCount(2, $inserts, 'the twin-index INSERT retries once with a recomputed index');
+        $this->assertSame(3, $inserts[0][2]);
+        $this->assertSame(4, $inserts[1][2]);
+    }
+
+    public function testExternalSubtitleAddGivesUpAfterTheBoundedRetries(): void
+    {
+        $attempts = 0;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, array $params = []) use (&$attempts): array {
+                if (str_starts_with($sql, 'SELECT COALESCE(MAX(stream_index)')) {
+                    return [['next_index' => 7]];
+                }
+                if (str_starts_with($sql, 'INSERT INTO media_streams')) {
+                    $attempts++;
+                    throw new \PDOException(
+                        'SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry',
+                        '23000'
+                    );
+                }
+                return [];
+            }
+        );
+
+        $repo = new ItemRepository($db);
+        try {
+            $repo->addExternalSubtitleStream('item-1', [
+                'codec' => 'webvtt',
+                'language' => 'eng',
+                'title' => 'English',
+                'source' => 'external',
+                'storage_path' => '/s/en.vtt',
+            ]);
+            $this->fail('persistent duplicate-key pressure must surface, not spin forever');
+        } catch (\PDOException $e) {
+            $this->assertStringContainsString('1062', $e->getMessage());
+        }
+
+        $this->assertSame(3, $attempts, 'bounded by EXTERNAL_SUBTITLE_INDEX_RETRIES');
     }
 }

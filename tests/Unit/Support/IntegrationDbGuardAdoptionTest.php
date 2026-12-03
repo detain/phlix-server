@@ -627,7 +627,21 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // without rotating this pin; their adding commits are pushed and
     // rewrite-forbidden, so the rotation rides the first lawful carrier and
     // each owes its own ledger row. Measured from the phpunit red (96).
-    private const EXPECTED_ADOPTERS = 96;
+    // 96→98 by S-server-library-12 (2026-12-03, this commit), split attribution
+    // as the S431 silence-law demands. +1 is THIS step:
+    // tests/Integration/Media/StreamsItemIndexUniquePresentTest.php
+    // — the real-MySQL proof for migration 136's UNIQUE (media_item_id,
+    // stream_index): index present, twin insert rejected by name, sequential
+    // addExternalSubtitleStream calls land distinct indexes, and the year_sort
+    // range filter's EXPLAIN lists idx_media_items_library_year. +1 is
+    // PRE-EXISTING foreign drift ALREADY red at this step's base (measured
+    // 97-vs-96 on pristine 1d101567 before any of this step's files existed):
+    // S-server-plugins-15 (ba27e842 — tests/Integration/Webhooks/
+    // WebhookSubscriptionSecretMigration135RealDbTest.php) landed a scratch-DB
+    // adopter without rotating this pin; its commit is pushed and
+    // rewrite-forbidden, so the rotation rides the first lawful carrier and
+    // owes its own ledger row. Measured from the phpunit red (98).
+    private const EXPECTED_ADOPTERS = 98;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

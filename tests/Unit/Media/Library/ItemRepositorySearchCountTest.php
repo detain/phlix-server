@@ -237,4 +237,157 @@ final class ItemRepositorySearchCountTest extends TestCase
         }
         $this->assertSame('like', $mode);
     }
+
+    /**
+     * Finding phlix-server-library-023: a broken fulltext index (or any other
+     * recurring MATCH failure) previously re-probed the failing statement on
+     * EVERY request — the LIKE fallback made each request look healthy, so
+     * nothing bounded or reported the outage. search()/searchCount() now share
+     * one worker-local breaker: after FULLTEXT_BREAKER_THRESHOLD consecutive
+     * primary-leg failures the fulltext attempt is skipped for
+     * FULLTEXT_BREAKER_COOLDOWN_MS, the transition is logged exactly once, and
+     * a success resets the streak.
+     *
+     * @param array<string,mixed> $state  shared fake state (seen, failFulltext)
+     */
+    private function breakerRepository(array &$state): ItemRepository
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')
+            ->willReturnCallback(static function (string $sql, array $args = []) use (&$state): array {
+                $state['seen'][] = $sql;
+
+                if (preg_match('/JOIN music_(artists|albums)/', $sql) === 1) {
+                    return [['count' => '0']];
+                }
+
+                if (str_contains($sql, 'IN BOOLEAN MODE')) {
+                    if (!empty($state['failFulltext'])) {
+                        throw new RuntimeException('fulltext index is down');
+                    }
+                    return [['count' => '5']];
+                }
+
+                return [['count' => '4']];
+            });
+
+        return new ItemRepository($db);
+    }
+
+    public function test_the_breaker_opens_after_five_consecutive_fulltext_failures(): void
+    {
+        $state = ['seen' => [], 'failFulltext' => true];
+        $repo = $this->breakerRepository($state);
+
+        for ($i = 0; $i < 5; $i++) {
+            // Each call still answers — via the LIKE leg — while its fulltext
+            // attempt counts toward the streak.
+            $this->assertSame(4, $repo->searchCount('dune'));
+        }
+
+        $state['seen'] = [];
+        $this->assertSame(4, $repo->searchCount('dune'), 'the opened breaker keeps answering on LIKE');
+        /** @var list<string> $seen */
+        $seen = $state['seen'];
+        foreach ($seen as $sql) {
+            $this->assertStringNotContainsString(
+                'AGAINST',
+                $sql,
+                'while open, no fulltext statement may be issued at all'
+            );
+        }
+        $this->assertNotEmpty($state['seen']);
+    }
+
+    public function test_a_fulltext_success_resets_the_failure_streak(): void
+    {
+        $state = ['seen' => [], 'failFulltext' => true];
+        $repo = $this->breakerRepository($state);
+
+        for ($i = 0; $i < 3; $i++) {
+            $repo->searchCount('dune');
+        }
+
+        $state['failFulltext'] = false;
+        $this->assertSame(5, $repo->searchCount('dune'), 'fulltext result is used again once it works');
+
+        $state['failFulltext'] = true;
+        for ($i = 0; $i < 4; $i++) {
+            $state['seen'] = [];
+            $repo->searchCount('dune');
+            $attempted = false;
+            /** @var list<string> $seen */
+            $seen = $state['seen'];
+            foreach ($seen as $sql) {
+                if (str_contains($sql, 'AGAINST')) {
+                    $attempted = true;
+                }
+            }
+            // A failed attempt also falls back to the LIKE legs inside the same
+            // call, so assert the fulltext was TRIED at all, not that every
+            // statement in the call was fulltext-shaped.
+            $this->assertTrue(
+                $attempted,
+                'post-reset failures restart the count — four in a row must stay under the threshold'
+            );
+        }
+    }
+
+    public function test_the_breaker_probes_again_when_the_cooldown_expires(): void
+    {
+        $state = ['seen' => [], 'failFulltext' => true];
+        $repo = $this->breakerRepository($state);
+
+        for ($i = 0; $i < 5; $i++) {
+            $repo->searchCount('dune');
+        }
+
+        $state['seen'] = [];
+        $repo->searchCount('dune');
+        /** @var list<string> $seen */
+        $seen = $state['seen'];
+        foreach ($seen as $sql) {
+            $this->assertStringNotContainsString('AGAINST', $sql, 'open breaker stays closed while cooling down');
+        }
+
+        // Expire the cooldown without waiting 60 seconds in a unit test.
+        $property = (new \ReflectionClass(ItemRepository::class))->getProperty('fulltextBreakerOpenUntilMs');
+        $property->setAccessible(true);
+        $property->setValue($repo, 0);
+
+        $state['failFulltext'] = false;
+        $this->assertSame(5, $repo->searchCount('dune'), 'half-open probe goes fulltext again');
+    }
+
+    public function test_the_breaker_also_gates_the_page_search_fulltext_leg(): void
+    {
+        $state = ['seen' => [], 'failFulltext' => true];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')
+            ->willReturnCallback(static function (string $sql, array $args = []) use (&$state): array {
+                $state['seen'][] = $sql;
+                if (str_contains($sql, 'IN BOOLEAN MODE')) {
+                    throw new RuntimeException('fulltext index is down');
+                }
+                return [];
+            });
+        $repo = new ItemRepository($db);
+
+        for ($i = 0; $i < 5; $i++) {
+            $repo->search('dune', 20);
+        }
+
+        $state['seen'] = [];
+        $repo->search('dune', 20);
+        /** @var list<string> $seen */
+        $seen = $state['seen'];
+        foreach ($seen as $sql) {
+            $this->assertStringNotContainsString(
+                'AGAINST',
+                $sql,
+                'search() shares the breaker so a broken index is probed once per cooldown across all callers'
+            );
+        }
+        $this->assertNotEmpty($state['seen'], 'LIKE fallback still answers while the breaker is open');
+    }
 }

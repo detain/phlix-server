@@ -174,6 +174,95 @@ class ItemRepository
     private const VALUE_BUCKETS_CACHE_MAX = 256;
 
     /**
+     * Consecutive FULLTEXT leg failures that trip the worker-local search
+     * breaker (finding library-023). While the breaker is open, search() and
+     * searchCount() go straight to their LIKE-shaped statements instead of
+     * re-issuing a failing `MATCH … AGAINST` on every request.
+     */
+    private const FULLTEXT_BREAKER_THRESHOLD = 5;
+
+    /** @var int How long (ms) a tripped breaker stays fully open before one half-open probe is allowed. */
+    private const FULLTEXT_BREAKER_COOLDOWN_MS = 60_000;
+
+    /**
+     * Rows deleted per statement by {@see deleteByLibrary()} (finding
+     * library-026). Each batch is its own autocommit transaction, so clearing a
+     * huge library no longer holds one unbounded DELETE — and its
+     * `media_streams`/`media_item_genres` cascade — open for the whole sweep.
+     */
+    private const LIBRARY_CLEAR_BATCH_SIZE = 500;
+
+    /**
+     * How many times {@see addExternalSubtitleStream()} re-derives
+     * `MAX(stream_index) + 1` after losing the race to a concurrent insert
+     * (finding library-025). Migration 136's `UNIQUE (media_item_id,
+     * stream_index)` is what makes the collision detectable; this bound keeps a
+     * pathologically contended item from spinning forever.
+     */
+    private const EXTERNAL_SUBTITLE_INDEX_RETRIES = 3;
+
+    /**
+     * The writable-column allowlist for {@see update()} (finding library-024).
+     *
+     * Every generated/identity/machinery column is deliberately absent:
+     * `id`/`library_id` (identity — re-pointing an item is a different
+     * operation), `created_at`/`updated_at` (maintained by MySQL defaults),
+     * `path_hash` and `year_sort` (GENERATED — writing them is error 3105),
+     * and `parent_id`-less structural keys are simply not here. The list is the
+     * union of the physical columns migrations gave `media_items`
+     * (001/003/024/031/043/050/054/067/071) minus the rows above; a caller key
+     * outside it is DROPPED, never interpolated into the SET list.
+     *
+     * The `title` client vocabulary is translated to `name` at the loop head
+     * (it was never a column — the column is `name`, migration 001).
+     *
+     * @var list<string>
+     */
+    private const UPDATABLE_COLUMNS = [
+        'parent_id',
+        'name',
+        'type',
+        'path',
+        'metadata_json',
+        'intro_start_seconds',
+        'intro_end_seconds',
+        'outro_start_seconds',
+        'outro_end_seconds',
+        'chapters_json',
+        'intro_confidence',
+        'outro_confidence',
+        'metadata_refreshed_at',
+        'canonical_key',
+        'sort_title',
+        'content_rating',
+        'trickplay_sprite_path',
+        'trickplay_timeline_path',
+        'rating_score',
+        'rating_votes',
+        'streams_probed_at',
+    ];
+
+    /**
+     * Streak of consecutive FULLTEXT-leg failures observed by THIS worker
+     * (finding library-023). Reset by any fulltext success; a reset never has
+     * to be cross-process accurate — the breaker is a per-process circuit
+     * breaker, matching the per-worker posture of every other cache here.
+     *
+     * @var int
+     */
+    private int $fulltextFailureStreak = 0;
+
+    /**
+     * Monotonic-ms instant until which the search breaker stays fully open
+     * (0 = closed). After it passes, the next search issues exactly one
+     * half-open probe: success closes the breaker, failure re-opens it for
+     * another cooldown.
+     *
+     * @var int
+     */
+    private int $fulltextBreakerOpenUntilMs = 0;
+
+    /**
      * Constructor for ItemRepository.
      *
      * @param Connection $db Database connection for media item persistence
@@ -1198,8 +1287,13 @@ class ItemRepository
         // Sanitize the query to handle C++, email addresses, etc.
         $sanitizedQuery = $this->sanitizeFulltextQuery($query);
 
-        // If sanitization removed everything, fall back to LIKE immediately
-        if ($sanitizedQuery === '') {
+        // If sanitization removed everything, fall back to LIKE immediately.
+        // finding phlix-server-library-023: while the fulltext breaker is open
+        // (repeated MATCH failures on this worker — a missing/broken index or a
+        // overloaded FT engine), every search rides the LIKE path instead of
+        // throwing at MATCH and paying the try/catch on each request; the
+        // breaker closes itself after the cooldown and the next call probes.
+        if ($sanitizedQuery === '' || !$this->fulltextBreakerAllows()) {
             return $this->searchFuzzy($query, $limit);
         }
 
@@ -1216,12 +1310,16 @@ class ItemRepository
                 [$sanitizedQuery, min(max(1, $limit), self::ABSOLUTE_ROW_CEILING)]
             );
 
+            $this->noteFulltextSuccess();
+
             return $this->mergeSearchResults(
                 $this->hydrateRows($results),
                 $this->searchMusicContainers($query, $limit),
                 $limit
             );
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            $this->noteFulltextFailure($e);
+
             return $this->searchFuzzy($query, $limit);
         }
     }
@@ -1361,16 +1459,27 @@ class ItemRepository
     {
         $sanitized = $this->sanitizeFulltextQuery($query);
 
-        if ($sanitized !== '') {
+        // finding phlix-server-library-023: same breaker as search() — an open
+        // breaker sends the count straight to the LIKE shape instead of paying a
+        // throwing MATCH leg on every page. The sanitized string computed ONCE
+        // here is what the container exclusion receives too (it used to
+        // re-sanitize internally), so primary and exclusion legs always share
+        // one sanitized value exactly as the page's two legs do.
+        if ($sanitized !== '' && $this->fulltextBreakerAllows()) {
             try {
-                return $this->countPrimaryFulltext($sanitized) + $this->countMusicContainers($query, true);
-            } catch (\Throwable) {
+                $count = $this->countPrimaryFulltext($sanitized) + $this->countMusicContainers($query, $sanitized);
+
+                $this->noteFulltextSuccess();
+
+                return $count;
+            } catch (\Throwable $e) {
                 // Container legs swallow internally, so only a primary-leg
                 // throw can land here — exactly the page's fallback trigger.
+                $this->noteFulltextFailure($e);
             }
         }
 
-        return $this->countPrimaryLike($query) + $this->countMusicContainers($query, false);
+        return $this->countPrimaryLike($query) + $this->countMusicContainers($query, null);
     }
 
     /**
@@ -1406,18 +1515,22 @@ class ItemRepository
      * contribute, with the primary leg's id-set subtracted so the sum equals
      * the merged union size instead of double-counting mirror matches.
      *
-     * `$fulltextPrimary` selects the exclusion SHAPE: after the page falls
-     * back to fuzzy, the primary rows that got merged were LIKE-matched, and
-     * excluding a FULLTEXT set that never ran would undercount.
+     * `$sanitizedPrimary` selects the exclusion SHAPE and carries its VALUE:
+     * non-null means the page (or the count) ran the FULLTEXT primary leg and
+     * the string is the SAME sanitized query that leg bound — passed in rather
+     * than re-derived here (finding phlix-server-library-023: the recompute was
+     * a second sanitize of the same input for no gain and a drift hazard
+     * waiting to happen). Null means the primary leg is the LIKE shape, so the
+     * exclusion must mirror LIKE — excluding a FULLTEXT set that never ran
+     * would undercount.
      */
-    private function countMusicContainers(string $query, bool $fulltextPrimary): int
+    private function countMusicContainers(string $query, ?string $sanitizedPrimary): int
     {
         $escapedQuery = '%' . addcslashes($query, '%_') . '%';
 
-        if ($fulltextPrimary) {
-            $sanitized = $this->sanitizeFulltextQuery($query);
+        if ($sanitizedPrimary !== null) {
             $exclusion = "NOT (mi.type NOT IN ('artist', 'album') AND MATCH(mi.name) AGAINST(? IN BOOLEAN MODE))";
-            $exclusionArgs = [$sanitized];
+            $exclusionArgs = [$sanitizedPrimary];
         } else {
             $exclusion = "NOT (mi.type NOT IN ('artist', 'album') AND mi.name LIKE ?)";
             $exclusionArgs = [$escapedQuery];
@@ -1836,20 +1949,61 @@ class ItemRepository
      * there, one extra query per created item for no effect (Reviewer
      * finding, S7b fix round).
      *
-     * NOT wrapped in a transaction: the brief window between the DELETE and the
-     * INSERT is a pre-existing-shape tradeoff flagged by the Reviewer as an
-     * Info-level note (this repo has no transaction precedent elsewhere in
-     * `src/Media/`); left as-is per that review, see the S7b Fixer worklog
-     * entry for the full rationale.
+     * Wrapped in a transaction (finding phlix-server-library-049): the DELETE
+     * and the re-INSERT commit as one unit, so a crash between them can never
+     * strand the item with an empty join-table slice while its metadata blob
+     * still lists genres. The in-file precedents are this class's own create()
+     * and replaceStreams() — the older note here claiming `src/Media/` had no
+     * transaction precedent went stale the day those landed. Unlike
+     * replaceStreams()' strict MUST-NOT-nest contract, this scope JOINS an
+     * already-open caller transaction instead of demanding its own (SeriesMerger
+     * runs update() inside its merge transaction): transactions do not nest on
+     * either connection class, and a nested beginTrans() returns FALSE without
+     * touching the outer scope, so we simply participate — commit/rollback then
+     * belong to the owner.
+     * Same-item concurrent syncs are serialised by the DELETE's primary-key
+     * range locks inside the transaction, so the cross-INSERT interleaving the
+     * INSERT IGNORE below still belts against is limited to create()-vs-
+     * syncGenreRows races on one id and legacy rows — both harmless with IGNORE
+     * in place.
+     *
+     * Cache coherence note (finding phlix-server-library-050): the genre facet
+     * cache this invalidates is per-worker (in-process array, TTL is the only
+     * cross-worker coherence mechanism — Redis is deliberately not in this
+     * estate); other workers can serve stale facets until their TTL lapses,
+     * which is an accepted read-model tradeoff, not row corruption.
      *
      * @param string        $itemId The media item whose genre rows to sync.
      * @param list<string>  $genres The item's current genre set (may be empty).
      */
     private function syncGenreRows(string $itemId, array $genres): void
     {
-        $this->db->query('DELETE FROM media_item_genres WHERE media_item_id = ?', [$itemId]);
+        // Transactions do NOT nest on either connection class:
+        // PhlixMySQLConnection::beginTrans() refuses when one is already open
+        // by returning FALSE (it never throws), and the vendor Workerman
+        // Connection::beginTrans() documents the same non-reentrant boolean
+        // contract. Some callers legitimately run update() inside their own
+        // transaction (SeriesMerger's metadata backfill leg), so a false BEGIN
+        // is read as "the caller already owns the scope": we join the outer
+        // transaction and leave commit/rollback to its owner — committing here
+        // would end theirs mid-loop. A true BEGIN means the scope is ours.
+        $ownsTransaction = $this->db->beginTrans();
 
-        $this->insertGenreRows($itemId, $genres);
+        try {
+            $this->db->query('DELETE FROM media_item_genres WHERE media_item_id = ?', [$itemId]);
+
+            $this->insertGenreRows($itemId, $genres);
+
+            if ($ownsTransaction) {
+                $this->db->commitTrans();
+            }
+        } catch (Throwable $e) {
+            if ($ownsTransaction) {
+                $this->db->rollBackTrans();
+            }
+
+            throw $e;
+        }
     }
 
     /**
@@ -1899,12 +2053,13 @@ class ItemRepository
             $values[] = $genre;
         }
 
-        // INSERT IGNORE (not a bare INSERT): the matcher processes items
-        // concurrently and syncGenreRows()' DELETE-then-INSERT is not atomic, so
-        // two concurrent syncs of the SAME item can interleave and the second
-        // INSERT would otherwise 1062-collide on a row the first already wrote —
-        // aborting the whole item match. IGNORE makes the re-insert a no-op
-        // instead of a fatal error; the join table is idempotently re-synced.
+        // INSERT IGNORE (not a bare INSERT): belt against duplicate-key probes.
+        // syncGenreRows() now runs DELETE+INSERT inside one transaction, so two
+        // same-item syncs serialise on the DELETE's row locks and the historical
+        // interleave window is closed; IGNORE still covers the create()-vs-
+        // syncGenreRows cross-path on one id and legacy interleavings, where a
+        // bare INSERT would 1062 and abort the whole item match. IGNORE makes the
+        // re-insert a no-op instead; the join table stays idempotently re-synced.
         $this->db->query(
             "INSERT IGNORE INTO media_item_genres (media_item_id, genre) VALUES {$placeholders}",
             $values
@@ -1913,6 +2068,14 @@ class ItemRepository
 
     /**
      * Updates an existing media item's properties.
+     *
+     * Column allowlist (finding phlix-server-library-024): only keys listed in
+     * {@see UPDATABLE_COLUMNS} are rendered into the SET clause; unknown keys are
+     * dropped. `title` is aliased to `name` before the check for HTTP-layer
+     * compatibility. The derived materialized columns (`canonical_key`,
+     * `content_rating`, `sort_title`) are written automatically alongside the
+     * blob/name rewrites they mirror, and an explicit caller-supplied value for
+     * any of them wins over the derived leg.
      *
      * When `$data` includes `metadata_json` (the only field genres live under),
      * this flushes the entire cached genre facet set via
@@ -1935,7 +2098,26 @@ class ItemRepository
         // skipped entirely (an empty array() is a legitimate "clear all genres").
         $genresToSync = null;
 
+        // Documented compatibility alias: `title` is the public metadata
+        // vocabulary the HTTP layer receives; the storage column is `name`.
+        // Aliased here (not at every caller) so the allowlist below never has to
+        // carry a phantom `title` column — pre-finding-library-024 this key was
+        // rendered straight into SQL and died as error 1054 on media_items.
+        if (array_key_exists('title', $data) && !array_key_exists('name', $data)) {
+            $data['name'] = $data['title'];
+        }
+
         foreach ($data as $key => $value) {
+            // finding phlix-server-library-024: render only known-writable
+            // columns. An arbitrary caller key used to reach `"$key = ?"`
+            // verbatim — SQL error 1054 at best, an injection-shaped surface at
+            // worst. Same posture as updateMarkers(): unknown keys are skipped,
+            // never silently trusted. (The derived canonical_key/content_rating/
+            // sort_title legs below are themselves allowlist members.)
+            if (!in_array($key, self::UPDATABLE_COLUMNS, true)) {
+                continue;
+            }
+
             if ($key === 'metadata_json') {
                 $genresToSync = self::extractGenres($value);
             }
@@ -2052,6 +2234,19 @@ class ItemRepository
     /**
      * Deletes all media items belonging to a specific library.
      *
+     * finding phlix-server-library-026: the clear is LIMIT-batched rather than
+     * one unbounded DELETE. A single statement over a huge library holds row
+     * locks (and FK cascade work) across the whole table slice for the duration
+     * of one autocommit transaction — long enough to starve the scanner's
+     * concurrent writes and inflate the undo log. Batching by primary key keeps
+     * each statement's lock footprint bounded; FK cascades (media_streams etc.)
+     * fire per batch exactly as they did in the monolithic form. A failure
+     * mid-loop leaves the library PARTIALLY cleared — the same recoverable
+     * shape as a crash mid-statement used to leave, and a re-run of the clear
+     * finishes the job, so the trade is accepted and documented rather than
+     * transaction-wrapped (one transaction over all batches would restore the
+     * unbounded lock span the finding is about).
+     *
      * Also invalidates that library's cached genre facet set and the
      * all-libraries scope (clearing a library shrinks the global genre set
      * too) via {@see invalidateGenreFacets()}.
@@ -2061,7 +2256,40 @@ class ItemRepository
      */
     public function deleteByLibrary(string $libraryId): void
     {
-        $this->db->query("DELETE FROM media_items WHERE library_id = ?", [$libraryId]);
+        // Each batch: read up to LIBRARY_CLEAR_BATCH_SIZE ids, delete exactly
+        // those by primary key, repeat until the library reads empty. The
+        // deletes shrink the candidate set every round, so no offset paging is
+        // needed (and offset paging would be wrong under concurrent inserts).
+        while (true) {
+            $rows = $this->db->query(
+                "SELECT id FROM media_items WHERE library_id = ? ORDER BY id LIMIT " . self::LIBRARY_CLEAR_BATCH_SIZE,
+                [$libraryId]
+            );
+
+            $ids = [];
+            if (is_array($rows)) {
+                foreach ($rows as $row) {
+                    if (!is_array($row)) {
+                        continue;
+                    }
+
+                    $id = $row['id'] ?? null;
+                    if (is_string($id) && $id !== '') {
+                        $ids[] = $id;
+                    }
+                }
+            }
+
+            if ($ids === []) {
+                break;
+            }
+
+            $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+            $this->db->query(
+                "DELETE FROM media_items WHERE id IN ($placeholders)",
+                $ids
+            );
+        }
 
         // One aggregate change row rather than one per deleted item — bulk
         // library clears would otherwise flood stats_library_changes.
@@ -2443,6 +2671,17 @@ class ItemRepository
      * (`MAX(stream_index) + 1`) so external rows never collide with the
      * container's `0:s:N` selector space.
      *
+     * finding phlix-server-library-025: the SELECT-then-INSERT is a textbook
+     * race — two concurrent attaches on one item used to compute the same index
+     * and BOTH insert (the table had no unique key). Migration 136 adds
+     * UNIQUE(media_item_id, stream_index), which converts the silent twin into a
+     * duplicate-key error — and this method retries that error a bounded number
+     * of times, recomputing MAX+1 each round, so concurrent attaches converge on
+     * distinct indexes instead of 500-ing. A non-duplicate failure propagates
+     * immediately; exhaustion rethrows the last 1062 (the index space is only
+     * contended by genuinely concurrent writers, so three rounds bound the worst
+     * realistic burst and a persistent loser is worth surfacing).
+     *
      * @param string $itemId The media item's unique identifier.
      * @param array{
      *     language?: string|null,
@@ -2459,35 +2698,45 @@ class ItemRepository
     {
         $id = $this->generateUuid();
 
-        $maxRows = $this->db->query(
-            "SELECT COALESCE(MAX(stream_index), -1) + 1 AS next_index
-             FROM media_streams WHERE media_item_id = ?",
-            [$itemId]
-        );
-        $nextIndex = 0;
-        if (is_array($maxRows) && is_array($maxRows[0] ?? null) && is_numeric($maxRows[0]['next_index'] ?? null)) {
-            $nextIndex = (int) $maxRows[0]['next_index'];
+        $attempt = 0;
+        while (true) {
+            $maxRows = $this->db->query(
+                "SELECT COALESCE(MAX(stream_index), -1) + 1 AS next_index
+                 FROM media_streams WHERE media_item_id = ?",
+                [$itemId]
+            );
+            $nextIndex = 0;
+            if (is_array($maxRows) && is_array($maxRows[0] ?? null) && is_numeric($maxRows[0]['next_index'] ?? null)) {
+                $nextIndex = (int) $maxRows[0]['next_index'];
+            }
+
+            try {
+                $this->db->query(
+                    "INSERT INTO media_streams
+                        (id, media_item_id, stream_index, stream_type, codec, language,
+                         title, is_default, source, storage_path, hearing_impaired)
+                     VALUES (?, ?, ?, 'subtitle', ?, ?, ?, 0, ?, ?, ?)",
+                    [
+                        $id,
+                        $itemId,
+                        $nextIndex,
+                        is_string($data['codec'] ?? null) ? $data['codec'] : 'webvtt',
+                        $data['language'] ?? null,
+                        $data['title'] ?? null,
+                        $data['source'],
+                        $data['storage_path'],
+                        ($data['hearing_impaired'] ?? false) ? 1 : 0,
+                    ]
+                );
+
+                return $id;
+            } catch (Throwable $e) {
+                $attempt++;
+                if (!self::isDuplicateKeyError($e) || $attempt >= self::EXTERNAL_SUBTITLE_INDEX_RETRIES) {
+                    throw $e;
+                }
+            }
         }
-
-        $this->db->query(
-            "INSERT INTO media_streams
-                (id, media_item_id, stream_index, stream_type, codec, language,
-                 title, is_default, source, storage_path, hearing_impaired)
-             VALUES (?, ?, ?, 'subtitle', ?, ?, ?, 0, ?, ?, ?)",
-            [
-                $id,
-                $itemId,
-                $nextIndex,
-                is_string($data['codec'] ?? null) ? $data['codec'] : 'webvtt',
-                $data['language'] ?? null,
-                $data['title'] ?? null,
-                $data['source'],
-                $data['storage_path'],
-                ($data['hearing_impaired'] ?? false) ? 1 : 0,
-            ]
-        );
-
-        return $id;
     }
 
     /**
@@ -2495,8 +2744,11 @@ class ItemRepository
      *
      * Lets the scanner make stream persistence idempotent: on rescan the item's
      * existing stream rows are cleared and re-inserted from a fresh probe rather
-     * than duplicated (the table has no unique key on media_item_id +
-     * stream_index). No-op when the item has no streams.
+     * than duplicated. (The unique key on media_item_id + stream_index only
+     * exists since migration 136, and delete-first stays correct regardless: a
+     * fresh probe renumbers from 0 and can legitimately re-use indexes the old
+     * container rows held, which an INSERT without DELETE would 1062 on.) No-op
+     * when the item has no streams.
      *
      * @param string $itemId The media item's unique identifier
      * @return void
@@ -2510,8 +2762,10 @@ class ItemRepository
      * ATOMICALLY replace a media item's `media_streams` rows with `$streams`.
      *
      * The delete-then-reinsert replacement is the only way to make stream
-     * persistence idempotent (the table has no unique key on
-     * `media_item_id + stream_index`), but issued as bare autocommit statements
+     * persistence idempotent for a re-probe — a probe renumbers from 0 and may
+     * re-use indexes the previous container rows held, which migration 136's
+     * unique key on `media_item_id + stream_index` would otherwise reject — but
+     * issued as bare autocommit statements
      * — {@see deleteStreamsByItem()} followed by N {@see addStream()} calls — it
      * has two failure modes this method closes by wrapping the whole sequence in
      * ONE explicit transaction:
@@ -3708,13 +3962,20 @@ class ItemRepository
             }
         }
 
+        // Year filters run on the indexed, materialized `year_sort` column
+        // (migration 121) instead of a per-row JSON extraction (finding
+        // library-022). The value contract is deliberately identical: NULL when
+        // `$.year` is absent/null, 0 for non-numeric years (what CAST of a
+        // non-numeric string produced), clamped to the SMALLINT range. This is
+        // the same column buildOrderClause() sorts on and valueBuckets() groups
+        // on, so filter, sort and bucket can never disagree about an item's year.
         if ($yearFrom !== null) {
-            $wheres[] = 'CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, "$.year")) AS SIGNED) >= ?';
+            $wheres[] = 'year_sort >= ?';
             $bindings[] = $yearFrom;
         }
 
         if ($yearTo !== null) {
-            $wheres[] = 'CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, "$.year")) AS SIGNED) <= ?';
+            $wheres[] = 'year_sort <= ?';
             $bindings[] = $yearTo;
         }
 
@@ -4063,12 +4324,70 @@ class ItemRepository
     }
 
     /**
-     * Monotonic millisecond clock for the genre-facet cache TTL — immune to
-     * wall-clock jumps (NTP / DST), per the repo's `hrtime(true)` convention.
+     * Monotonic millisecond clock — immune to wall-clock jumps (NTP / DST), per
+     * the repo's `hrtime(true)` convention. Used by the genre-facet cache TTL
+     * and the fulltext breaker cooldown.
      */
     private function monotonicMs(): int
     {
         return (int) (hrtime(true) / 1_000_000);
+    }
+
+    /**
+     * Fulltext breaker — is the MATCH leg allowed to be attempted?
+     *
+     * finding phlix-server-library-023 (worker-local half of the fuzzy-fallback
+     * note): after FULLTEXT_BREAKER_THRESHOLD consecutive primary-leg failures
+     * this worker stops attempting MATCH for FULLTEXT_BREAKER_COOLDOWN_MS and
+     * rides the LIKE path, so a persistently broken fulltext surface (missing
+     * FT index after a partial restore, overloaded FT engine) degrades to
+     * substring search instead of paying a throw per request. Deliberately
+     * worker-local like every other in-process cache in this class (Redis is
+     * not in this estate): 14 HTTP workers each converge on their own verdict,
+     * and the LIKE fallback is always correct — just slower/wider.
+     */
+    private function fulltextBreakerAllows(): bool
+    {
+        return $this->monotonicMs() >= $this->fulltextBreakerOpenUntilMs;
+    }
+
+    /**
+     * Record a primary fulltext failure; open the breaker (once — logged) when
+     * the streak crosses the threshold.
+     */
+    private function noteFulltextFailure(Throwable $error): void
+    {
+        if (!$this->fulltextBreakerAllows()) {
+            // A failure during an open window (an in-flight leg that started
+            // before the cooldown): the window already governs, no re-count.
+            return;
+        }
+
+        $this->fulltextFailureStreak++;
+
+        if ($this->fulltextFailureStreak >= self::FULLTEXT_BREAKER_THRESHOLD) {
+            $this->fulltextBreakerOpenUntilMs = $this->monotonicMs() + self::FULLTEXT_BREAKER_COOLDOWN_MS;
+            $this->fulltextFailureStreak = 0;
+
+            // House no-logger idiom (error_log), fired only on the OPEN
+            // transition — a per-request warning would flood the log exactly
+            // while the database is least able to take the extra write.
+            error_log(sprintf(
+                'fulltext search breaker open for %d ms after %d consecutive failures: %s',
+                self::FULLTEXT_BREAKER_COOLDOWN_MS,
+                self::FULLTEXT_BREAKER_THRESHOLD,
+                $error->getMessage()
+            ));
+        }
+    }
+
+    /**
+     * A successful MATCH leg proves the surface is alive: clear the streak so
+     * isolated old failures can never accumulate into an open breaker.
+     */
+    private function noteFulltextSuccess(): void
+    {
+        $this->fulltextFailureStreak = 0;
     }
 
     /**
@@ -4164,8 +4483,14 @@ class ItemRepository
     /**
      * Builds the WHERE clause and bindings for a search parameter.
      *
-     * Uses MySQL FULLTEXT search with boolean mode, falling back to a LIKE-based
-     * scan when FULLTEXT raises a syntax error (e.g. operator-only queries).
+     * Uses MySQL FULLTEXT search with boolean mode — but the MATCH operand is
+     * the SAME sanitized form {@see search()} uses (finding library-006), never
+     * raw user input. Boolean mode treats `+ - > < ( ) ~ * " @` as operators, so
+     * a raw query like `C++` made this browse leg raise "syntax error in
+     * fulltext search expression" and 500 the whole listing — the OR-ed LIKE
+     * leg cannot rescue it because the error aborts statement preparation. When
+     * sanitization removes everything (operator-only input), the clause degrades
+     * to the LIKE scan alone instead of issuing a doomed MATCH.
      *
      * @param string $search Search query
      * @return array{where: string, params: array<string>}
@@ -4173,10 +4498,18 @@ class ItemRepository
     private function buildSearchBindings(string $search): array
     {
         $escapedSearch = addcslashes($search, '%_');
+        $sanitized = $this->sanitizeFulltextQuery($search);
+
+        if ($sanitized === '') {
+            return [
+                'where' => '(name LIKE ?)',
+                'params' => ['%' . $escapedSearch . '%'],
+            ];
+        }
 
         return [
             'where' => '(MATCH(name) AGAINST(? IN BOOLEAN MODE) OR name LIKE ?)',
-            'params' => [$search, '%' . $escapedSearch . '%'],
+            'params' => [$sanitized, '%' . $escapedSearch . '%'],
         ];
     }
 

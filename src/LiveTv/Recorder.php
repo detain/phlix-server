@@ -148,6 +148,34 @@ class Recorder
     public const STATUS_CANCELLED = 'cancelled';
 
     /**
+     * A persisted pid whose /proc cmdline still carries this recording's
+     * output file — verifiably our capture (S-server-stream-03).
+     *
+     * @var string
+     */
+    private const PROCESS_IDENTITY_VERIFIED = 'verified';
+
+    /**
+     * The pid is alive but /proc gives no readable cmdline (no /proc, or a
+     * permission blind spot). Mirrors SegmentProcessRegistry's "unchecked"
+     * posture: legacy behavior applies — re-attach/kill proceeds on plain
+     * liveness, since a missing reading is never evidence of a foreign
+     * process (S-server-stream-03).
+     *
+     * @var string
+     */
+    private const PROCESS_IDENTITY_UNCHECKED = 'unchecked';
+
+    /**
+     * The pid is alive but its cmdline does NOT reference this recording's
+     * output file — the number was recycled after a reboot/wrap. Never
+     * re-attach, never signal (S-server-stream-022).
+     *
+     * @var string
+     */
+    private const PROCESS_IDENTITY_MISMATCH = 'mismatch';
+
+    /**
      * Low recording priority.
      *
      * @var int
@@ -641,7 +669,9 @@ class Recorder
         }
 
         // Persist the real child PID so resumeActiveRecordings() can distinguish
-        // "process died after restart" from "ffmpeg still running".
+        // "process died after restart" from "ffmpeg still running" — and, since
+        // S-server-stream-03, so the identity gate can refuse a recycled pid:
+        // the bare number is cross-checked against /proc cmdline at resume time.
         $this->db->query(
             "UPDATE livetv_recordings
              SET status = ?, pid = ?, error_message = NULL, updated_at = NOW()
@@ -730,7 +760,25 @@ class Recorder
             $startTime = self::asInt($recording['start_time'] ?? 0);
             $pid = self::asPid($row['pid'] ?? null);
 
+            // S-server-stream-03 (phlix-server-stream-022): plain liveness is
+            // not identity. After a reboot or pid wrap the stored number may
+            // belong to an unrelated process; re-attaching it would let the
+            // next stop/cancel/delete signal a foreign victim. Re-attach only
+            // when the /proc cmdline fingerprint still names THIS capture's
+            // output file — or when /proc is unreadable entirely (unchecked:
+            // the SegmentProcessRegistry blind-spot law, a missing reading is
+            // never evidence of a foreign process).
+            $identity = null;
             if ($pid !== null && $pid > 0 && $this->isPidAlive($pid)) {
+                $identity = $this->storedProcessIdentity($pid, $recordingId);
+            }
+
+            $reattachable = in_array(
+                $identity,
+                [self::PROCESS_IDENTITY_VERIFIED, self::PROCESS_IDENTITY_UNCHECKED],
+                true
+            );
+            if ($reattachable) {
                 // ffmpeg child still alive after restart - re-attach in memory.
                 $this->activeRecordings[$recordingId] = [
                     'id' => $recordingId,
@@ -745,16 +793,22 @@ class Recorder
                 $this->logger->info('Recording recovered (pid alive)', [
                     'recording_id' => $recordingId,
                     'pid' => $pid,
+                    'identity' => $identity,
                 ]);
 
                 continue;
             }
 
-            // pid dead or never recorded - the ffmpeg child is gone.
+            // pid dead, never recorded, or recycled by an unrelated process —
+            // in every case our ffmpeg child is gone. A mismatched pid is NOT
+            // signalled: it belongs to somebody else.
+            $failedReason = $identity === self::PROCESS_IDENTITY_MISMATCH
+                ? 'pid identity mismatch'
+                : 'process restart';
             $this->updateRecordingStatus(
                 $recordingId,
                 self::STATUS_FAILED,
-                'process restart'
+                $failedReason
             );
             $this->fireOnCompleteCallbacks(
                 $recordingId,
@@ -762,11 +816,18 @@ class Recorder
             );
             $stats['failed']++;
 
-            $this->logger->warning('Recording marked failed after restart', [
-                'recording_id' => $recordingId,
-                'stored_pid' => $pid,
-                'reason' => 'process restart',
-            ]);
+            if ($identity === self::PROCESS_IDENTITY_MISMATCH) {
+                $this->logger->warning('Stored recording pid does not belong to this capture; re-attach refused', [
+                    'recording_id' => $recordingId,
+                    'stored_pid' => $pid,
+                ]);
+            } else {
+                $this->logger->warning('Recording marked failed after restart', [
+                    'recording_id' => $recordingId,
+                    'stored_pid' => $pid,
+                    'reason' => 'process restart',
+                ]);
+            }
         }
 
         // 3: re-arm scheduled-and-due recordings.
@@ -803,8 +864,10 @@ class Recorder
      * @return bool True if the OS reports the pid is alive.
      *
      * @since Wave 2 (post-O.7)
+     * @since S-server-stream-03 Protected as a process-truth test seam
+     *        (same law as launchDetached()); behavior unchanged.
      */
-    private function isPidAlive(int $pid): bool
+    protected function isPidAlive(int $pid): bool
     {
         if ($pid <= 0) {
             return false;
@@ -820,6 +883,107 @@ class Recorder
         }
 
         return false;
+    }
+
+    /**
+     * Read the raw /proc cmdline entry (NUL-separated argv) for a pid.
+     *
+     * Test seam (protected like {@see launchDetached()}): unit tests supply
+     * fake /proc contents without touching the real filesystem. Returns null
+     * when the entry is unreadable — no /proc, permission blind spot, or the
+     * process vanished between the liveness probe and this read. A zombie
+     * reads as an EMPTY string (not null): argv are gone, which the identity
+     * check below treats as evidence the capture did not survive.
+     *
+     * @param int $pid Process identifier to read.
+     * @return string|null Raw cmdline, '' when the kernel exposes no argv
+     *                     (zombie), or null when /proc cannot be consulted.
+     *
+     * @since S-server-stream-03
+     */
+    protected function readProcessCmdline(int $pid): ?string
+    {
+        if ($pid <= 0) {
+            return null;
+        }
+
+        $contents = @file_get_contents('/proc/' . $pid . '/cmdline');
+
+        return $contents === false ? null : $contents;
+    }
+
+    /**
+     * Decide whether a live persisted pid is still THIS recording's capture.
+     *
+     * The Recorder persists only the bare launch pid (no starttime column —
+     * the plan for S-server-stream-03 rules out a schema migration), so the
+     * identity witness is read LIVE from /proc instead of stored: the spawn
+     * grammar ({@see spawnRecording()}) embeds the recording's output path
+     * <recording_id>.ts in the command line, and every process in the setsid
+     * tree (timeout wrapper, sh, ffmpeg) inherits it in argv. A recycled pid
+     * cannot forge that name — recording ids are unique per row.
+     *
+     * Mirrors SegmentProcessRegistry's verified/unchecked posture: an
+     * unreadable /proc is UNCHECKED (blind spot falls back to legacy
+     * behavior), never a guess.
+     *
+     * @return self::PROCESS_IDENTITY_* constant.
+     *
+     * @since S-server-stream-03 (phlix-server-stream-021/022)
+     */
+    private function storedProcessIdentity(int $pid, string $recordingId): string
+    {
+        $cmdline = $this->readProcessCmdline($pid);
+        if ($cmdline === null) {
+            return self::PROCESS_IDENTITY_UNCHECKED;
+        }
+
+        $needle = $recordingId . '.ts';
+        foreach (explode("\0", $cmdline) as $arg) {
+            if ($arg !== '' && str_contains($arg, $needle)) {
+                return self::PROCESS_IDENTITY_VERIFIED;
+            }
+        }
+
+        return self::PROCESS_IDENTITY_MISMATCH;
+    }
+
+    /**
+     * Kill a stored pid taken from a database row — under the identity gate.
+     *
+     * Shared by the three terminal paths that run WITHOUT an in-memory
+     * handle (endRecording's reconcile, cancelRecording, deleteRecording):
+     * a row's `pid` column is only ours to signal if /proc still names this
+     * capture (VERIFIED) or gives no witness at all (UNCHECKED — the
+     * pre-stream-03 legacy posture, kept so /proc-less hosts still reap
+     * their captures). A MISMATCH means the number was recycled: refuse to
+     * signal, log, and let the caller continue finalising the row.
+     *
+     * @param array<string, mixed> $recording Row map from getRecording()/resume.
+     * @return bool True when a terminate sequence was issued.
+     *
+     * @since S-server-stream-03 (phlix-server-stream-021/022)
+     */
+    private function terminateStoredRecordingProcess(string $recordingId, array $recording): bool
+    {
+        $pid = self::asPid($recording['pid'] ?? null);
+        if ($pid === null || $pid <= 0 || !$this->isPidAlive($pid)) {
+            return false;
+        }
+
+        $identity = $this->storedProcessIdentity($pid, $recordingId);
+        if ($identity === self::PROCESS_IDENTITY_MISMATCH) {
+            $this->logger->warning('Stored recording pid does not belong to this capture; refusing to signal it', [
+                'recording_id' => $recordingId,
+                'stored_pid' => $pid,
+            ]);
+
+            return false;
+        }
+
+        $this->terminateRecording($pid);
+
+        return true;
     }
 
     /**
@@ -958,13 +1122,11 @@ class Recorder
         }
 
         // Safety-net reconcile: still `recording` in the DB but no in-memory
-        // handle on this worker. Kill any stored pid still alive and finalise the
-        // row so the scan does not loop on it.
+        // handle on this worker. Kill any stored pid still alive — under the
+        // S-server-stream-03 identity gate, so a recycled pid is never
+        // signalled — and finalise the row so the scan does not loop on it.
         if ($recording['status'] === self::STATUS_RECORDING) {
-            $pid = self::asPid($recording['pid'] ?? null);
-            if ($pid !== null && $this->isPidAlive($pid)) {
-                $this->terminateRecording($pid);
-            }
+            $this->terminateStoredRecordingProcess($recordingId, $recording);
 
             $filePath = $this->getRecordingPath($recordingId);
             $fileSize = file_exists($filePath) ? filesize($filePath) : 0;
@@ -1449,8 +1611,10 @@ class Recorder
      * @return void
      *
      * @since S-server-stream-01
+     * @since S-server-stream-03 Protected as a signalling test seam (never
+     *        fire real signals at unit-test pids); behavior unchanged.
      */
-    private function signalRecording(int $pid, int $signal, string $shellKill): void
+    protected function signalRecording(int $pid, int $signal, string $shellKill): void
     {
         $target = Detached::isGroupLeader($pid) ? -$pid : $pid;
 
@@ -1605,7 +1769,15 @@ class Recorder
         // timer is still cancelled and activeStopTimerCount() returns to baseline.
         $wasActive = isset($this->activeRecordings[$recordingId]);
         if ($recording['status'] === self::STATUS_RECORDING) {
-            $this->stopRecording($recordingId);
+            if ($wasActive) {
+                $this->stopRecording($recordingId);
+            } else {
+                // phlix-server-stream-021 class: stopRecording() is a no-op for
+                // a row not live here, so a pid persisted by another worker was
+                // silently abandoned. Cancel is terminal too — kill before the
+                // status flip (identity-gated).
+                $this->terminateStoredRecordingProcess($recordingId, $recording);
+            }
         }
 
         $this->updateRecordingStatus($recordingId, self::STATUS_CANCELLED);
@@ -1621,6 +1793,13 @@ class Recorder
 
     /**
      * Delete a recording and its associated file.
+     *
+     * A live capture is stopped before anything is removed. When the row is
+     * `recording` but not live in THIS worker's memory (worker restart / other
+     * worker owns it), the stored pid is terminated — identity-gated per
+     * S-server-stream-03 / phlix-server-stream-021 — BEFORE the output file is
+     * unlinked and the row deleted: unlinking under a running ffmpeg left an
+     * orphan appending to an unlinked inode and pinning its tuner forever.
      *
      * @param string $recordingId The recording to delete
      * @return bool True if deleted, false if not found
@@ -1638,6 +1817,11 @@ class Recorder
         $wasActive = isset($this->activeRecordings[$recordingId]);
         if ($wasActive) {
             $this->stopRecording($recordingId);
+        } elseif ($recording['status'] === self::STATUS_RECORDING) {
+            // phlix-server-stream-021: kill-before-delete. The capture may be
+            // running under a pid persisted by a previous worker; stop it
+            // first so nothing keeps writing the file we are about to unlink.
+            $this->terminateStoredRecordingProcess($recordingId, $recording);
         }
 
         $filePath = $this->getRecordingPath($recordingId);

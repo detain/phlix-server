@@ -164,11 +164,29 @@ final class RecorderRecoveryTest extends TestCase
         $this->assertSame(0, $stats['resumed']);
     }
 
+    /**
+     * S-server-stream-03: re-attach now demands an identity witness — the
+     * fake /proc cmdline must still name THIS capture's output file
+     * (<id>.ts), exactly like the real spawn grammar embeds it in argv.
+     */
     public function testLiveProcessPidPreservesRecording(): void
     {
         $db     = $this->createMock(Connection::class);
         $logger = $this->createMock(StructuredLogger::class);
-        $recorder = new Recorder($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger);
+        $recorder = new class ($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger) extends Recorder {
+            public ?string $fakeCmdline = null;
+
+            protected function readProcessCmdline(int $pid): ?string
+            {
+                return $this->fakeCmdline;
+            }
+        };
+        $recorder->fakeCmdline = implode("\0", [
+            'timeout', '-k', '10', '-s', 'TERM', '7200',
+            'sh', '-c',
+            '/usr/bin/ffmpeg -y -i http://tuner/live -c copy -f mpegts /tmp/recordings/rec-1.ts',
+            '',
+        ]);
 
         // The current PHP pid is guaranteed alive.
         $livePid = getmypid();
@@ -268,5 +286,91 @@ final class RecorderRecoveryTest extends TestCase
             $updates[0]['params'],
             'must never persist a fake getmypid() PID'
         );
+    }
+
+    /**
+     * phlix-server-stream-022 acceptance: after a reboot/pid wrap the stored
+     * number may belong to an unrelated process. A live pid whose /proc
+     * cmdline does NOT name this capture's output file must NEVER be
+     * re-attached — the row is failed instead (and nothing is signalled).
+     */
+    public function testReattachRefusedWhenStoredPidIdentityMismatched(): void
+    {
+        $db     = $this->createMock(Connection::class);
+        $logger = $this->createMock(StructuredLogger::class);
+        $recorder = new class ($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger) extends Recorder {
+            protected function readProcessCmdline(int $pid): string
+            {
+                // A recycled number held by a foreign daemon.
+                return implode("\0", ['/usr/sbin/sshd', '-D', '']);
+            }
+        };
+
+        // A definitely-alive pid (this very process) wearing a foreign cmdline.
+        $livePid = getmypid();
+        $this->assertIsInt($livePid);
+
+        $row = $this->recordingRow(['pid' => $livePid]);
+
+        $updates = [];
+        $db->method('query')->willReturnCallback(
+            /** @param list<mixed> $params */
+            function (string $sql, array $params = []) use (&$updates, $row) {
+                if (stripos($sql, 'UPDATE') === 0) {
+                    $updates[] = $params;
+                    return null;
+                }
+                if (stripos($sql, 'status = ? AND start_time') !== false) {
+                    return $this->fakeResult([]); // scheduled re-arm scan: empty
+                }
+                return $this->fakeResult([$row]); // status='recording' scan
+            }
+        );
+
+        $fired = [];
+        $recorder->onComplete(function (string $id, string $path) use (&$fired): void {
+            $fired[] = $id;
+        });
+
+        $stats = $recorder->resumeActiveRecordings();
+
+        $this->assertSame(0, $stats['resumed'], 'a foreign pid must never be re-attached');
+        $this->assertSame(1, $stats['failed']);
+        $this->assertSame(0, $recorder->getActiveRecordingCount());
+        $this->assertCount(1, $fired, 'failed recovery still fires onComplete');
+        $this->assertNotEmpty($updates, 'row must be flipped to failed');
+        $this->assertContains('pid identity mismatch', $updates[0], 'honest failure reason');
+    }
+
+    /**
+     * S-server-stream-03 blind-spot law (mirrors SegmentProcessRegistry):
+     * when /proc cannot be consulted at all there is NO evidence of a
+     * foreign process, so the legacy "alive => re-attach" posture stands.
+     */
+    public function testReattachAllowedWhenProcUnreadable(): void
+    {
+        $db     = $this->createMock(Connection::class);
+        $logger = $this->createMock(StructuredLogger::class);
+        $recorder = new class ($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger) extends Recorder {
+            protected function readProcessCmdline(int $pid): ?string
+            {
+                return null; // unreadable /proc
+            }
+        };
+
+        $livePid = getmypid();
+        $this->assertIsInt($livePid);
+        $row = $this->recordingRow(['pid' => $livePid]);
+
+        $db->method('query')->willReturnOnConsecutiveCalls(
+            $this->fakeResult([$row]),
+            $this->fakeResult([]),
+        );
+
+        $stats = $recorder->resumeActiveRecordings();
+
+        $this->assertSame(1, $stats['resumed'], 'blind spot falls back to legacy re-attach');
+        $this->assertSame(0, $stats['failed']);
+        $this->assertSame(1, $recorder->getActiveRecordingCount());
     }
 }

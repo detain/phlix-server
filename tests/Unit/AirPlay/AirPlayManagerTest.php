@@ -45,7 +45,7 @@ class AirPlayManagerTest extends TestCase
         $this->assertSame('device-2', $result[1]->deviceId);
     }
 
-    public function test_start_session_creates_and_starts_stream(): void
+    public function test_start_session_does_not_claim_streaming_without_transport_ack(): void
     {
         $device = new AirPlayDevice(
             deviceId: 'device-123',
@@ -69,7 +69,10 @@ class AirPlayManagerTest extends TestCase
         );
 
         $this->assertInstanceOf(AirPlaySession::class, $session);
-        $this->assertSame('streaming', $session->getState());
+        // Device-002: the manager wires a REAL RaopClient, and no device is
+        // there to ack — the session must honestly report idle, never a
+        // phantom `streaming` state for bytes that left no process.
+        $this->assertSame(AirPlaySession::STATE_IDLE, $session->getState());
     }
 
     public function test_start_session_returns_null_for_unknown_device(): void

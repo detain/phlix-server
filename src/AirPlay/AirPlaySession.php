@@ -19,10 +19,11 @@ use Phlix\Common\Logger\StructuredLogger;
  * Active AirPlay session for streaming audio to a device.
  *
  * Manages the full lifecycle of an AirPlay session:
- * - Connects to the device via RAOP
- * - Sends ANNOUNCE to set up the stream
- * - Sends RECORD to start streaming
- * - Supports pause/resume via FLUSH and new RECORD
+ * - Drives ANNOUNCE then RECORD through {@see RaopClient} and only claims
+ *   STATE_STREAMING once the device acked BOTH with RTSP 200 — an un-acked
+ *   transport yields an explicit `unsupported` state, never a phantom stream
+ *   (Device-002)
+ * - Supports pause via FLUSH and resume via a fresh acked RECORD
  * - Cleans up with TEARDOWN on stop
  *
  * @since 0.12.0
@@ -127,12 +128,18 @@ class AirPlaySession
         ]);
 
         try {
-            // Build and send ANNOUNCE
+            // Build and send ANNOUNCE — real bytes must reach the device.
             $announcePayload = $this->raopClient->buildAnnouncePayload($audioUrl, $contentType, $duration);
-            $this->sendCommand($announcePayload);
+            $announceAck = $this->raopClient->announce($announcePayload);
+            if (!$announceAck['acked']) {
+                return $this->refuseUnverifiedStream('raop_announce_not_acked');
+            }
 
-            // Send RECORD to start streaming
-            $recordResponse = $this->sendRecord();
+            // RECORD begins the stream; only a device ack justifies claiming it.
+            $recordAck = $this->raopClient->record();
+            if (!$recordAck['acked']) {
+                return $this->refuseUnverifiedStream('raop_record_not_acked');
+            }
 
             $this->state = self::STATE_STREAMING;
 
@@ -145,7 +152,6 @@ class AirPlaySession
                 'session_id' => $this->sessionId,
                 'device_id' => $this->device->deviceId,
                 'latency_ms' => $this->raopClient->getLatency(),
-                'record_response' => $recordResponse,
             ];
         } catch (\Throwable $e) {
             $this->logger->error('AirPlay: Failed to start stream', [
@@ -206,7 +212,23 @@ class AirPlaySession
         ]);
 
         try {
-            $recordResponse = $this->sendRecord();
+            $recordAck = $this->raopClient->record();
+            if (!$recordAck['acked']) {
+                // Stay paused: an un-acked RECORD did not resume anything, and
+                // claiming streaming from it is the Device-002 lie.
+                $this->logger->warning('AirPlay: Resume refused - RAOP RECORD not acked', [
+                    'session_id' => $this->sessionId,
+                    'device_id' => $this->device->deviceId,
+                ]);
+
+                return [
+                    'status' => 'unsupported',
+                    'session_id' => $this->sessionId,
+                    'device_id' => $this->device->deviceId,
+                    'reason' => 'raop_record_not_acked',
+                ];
+            }
+
             $this->state = self::STATE_STREAMING;
 
             $this->logger->info('AirPlay: Resumed', [
@@ -216,7 +238,7 @@ class AirPlaySession
             return [
                 'status' => 'streaming',
                 'session_id' => $this->sessionId,
-                'record_response' => $recordResponse,
+                'device_id' => $this->device->deviceId,
             ];
         } catch (\Throwable $e) {
             $this->logger->error('AirPlay: Failed to resume', [
@@ -328,16 +350,20 @@ class AirPlaySession
     }
 
     /**
-     * Re-attach constructor (Device-M1): rebuild a session object around a
+     * Re-attach constructor (Device-M1/Device-002): rebuild a session object around a
      * stored row WITHOUT re-issuing ANNOUNCE/RECORD.
      *
-     * AirPlay needs no special re-attach permission here — this is the simplest
-     * class in the family: {@see RaopClient} opens a FRESH `fsockopen` per
-     * command and closes it again, and the session object holds no live socket
-     * and no poll timer at all, so a second worker can reconstruct the exact
-     * same control surface from host/port alone. Restoring the media context
-     * and the streaming state lets a cross-worker status/pause/stop/RESUME hit
-     * behave as if the start had landed on this worker.
+     * {@see RaopClient} opens a FRESH `fsockopen` per command and closes it
+     * again, and the session object holds no live socket and no poll timer at
+     * all, so a second worker can reconstruct the same control SURFACE from
+     * host/port alone. What it cannot reconstruct is evidence that the stream
+     * is still live: the device was never asked. Restoring the media context
+     * and then claiming STATE_STREAMING here used to make every cross-worker
+     * status/pause/stop/resume answer as if the start had landed locally —
+     * exactly the Device-002 lie (worse than an error). The state is now
+     * deliberately left untouched; only a verified transport round-trip (an
+     * acked RECORD via resume(), or the re-verification arm of the full RAOP
+     * transport, owner-funded) may promote a re-attached session to streaming.
      *
      * @param string $mediaUrl Audio stream URL the session casts
      * @param string $contentType MIME type of that stream
@@ -350,55 +376,72 @@ class AirPlaySession
     {
         $this->mediaUrl = $mediaUrl;
         $this->contentType = $contentType;
-        $this->state = self::STATE_STREAMING;
+        // State deliberately NOT promoted: re-attach without re-verification
+        // must never claim streaming (Device-002 acceptance pin).
     }
 
     /**
-     * Send ANNOUNCE command via RAOP.
+     * Fail-loud half of Device-002: the RAOP transport did not confirm the
+     * stream, so the session rolls back to idle and reports an explicit
+     * `unsupported` state instead of claiming a stream that never left the
+     * process. (A full RTSP RAOP transport — session-id capture, encryption,
+     * the RTP pump itself — is a separate owner-funded feature; until it
+     * lands, honest refusal is the shipped behavior.)
      *
-     * @param string $payload ANNOUNCE payload
+     * @param string $reason Machine-readable refusal reason
      *
-     * @return array<string, mixed> Response data
+     * @return array<string, mixed> Response data with status
      */
-    private function sendCommand(string $payload): array
+    private function refuseUnverifiedStream(string $reason): array
     {
-        // RAOP uses HTTP-like RTSP over the control port
-        // This is a simplified implementation
-        return [
-            'command' => 'ANNOUNCE',
-            'device' => $this->device->getAddress(),
-            'session_id' => $this->sessionId,
-        ];
-    }
+        $this->state = self::STATE_IDLE;
 
-    /**
-     * Send RECORD command to start streaming.
-     *
-     * @return array<string, mixed> Response data
-     */
-    private function sendRecord(): array
-    {
-        // Send RTSP RECORD command
-        return [
-            'command' => 'RECORD',
-            'device' => $this->device->getAddress(),
+        $this->logger->warning('AirPlay: Stream refused - RAOP transport did not ack', [
             'session_id' => $this->sessionId,
-            'latency_ms' => $this->raopClient->getLatency(),
+            'device_id' => $this->device->deviceId,
+            'reason' => $reason,
+        ]);
+
+        return [
+            'status' => 'unsupported',
+            'session_id' => $this->sessionId,
+            'device_id' => $this->device->deviceId,
+            'reason' => $reason,
         ];
     }
 
     /**
      * Send TEARDOWN command to close the session.
      *
+     * Device-002 law: the wire exchange is driven only when this worker ever
+     * claimed a live stream (streaming/paused after an acked setup — or a
+     * re-attached context the device still answers). A session whose start
+     * was refused never put anything on the device, so there is nothing to
+     * tear down and no byte is sent; the response says so honestly instead of
+     * staging a byte-less TEARDOWN ceremony.
+     *
      * @return array<string, mixed> Response data
      */
     private function sendTeardown(): array
     {
-        // Send RTSP TEARDOWN command
+        if (!in_array($this->state, [self::STATE_STREAMING, self::STATE_PAUSED], true)) {
+            return [
+                'command' => 'TEARDOWN',
+                'device' => $this->device->getAddress(),
+                'session_id' => $this->sessionId,
+                'acked' => false,
+                'skipped' => 'no live stream was claimed on this worker',
+            ];
+        }
+
+        $teardownAck = $this->raopClient->teardown();
+
         return [
             'command' => 'TEARDOWN',
             'device' => $this->device->getAddress(),
             'session_id' => $this->sessionId,
+            'acked' => $teardownAck['acked'],
+            'status' => $teardownAck['status'],
         ];
     }
 }

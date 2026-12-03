@@ -93,6 +93,110 @@ class RaopClient
     }
 
     /**
+     * Drive a real RTSP ANNOUNCE exchange with the device.
+     *
+     * Takes the request produced by {@see buildAnnouncePayload()}, completes
+     * its header block with the mandatory RTSP fields (CSeq, optional
+     * Session, Content-Length) and writes it to the device's RAOP control
+     * port through `sendRaw()`. The caller may treat a stream as live ONLY
+     * when this reports an HTTP-success ack; the session fails loud with an
+     * explicit `unsupported` state otherwise (Device-002 — claiming
+     * `streaming` after a byte-less stub was worse than an error).
+     *
+     * @param string $request Full ANNOUNCE request (request line, headers, blank line, SDP body)
+     *
+     * @return array{acked: bool, status: int} `status` is the RTSP reply code, 0 when no status line arrived
+     *
+     * @since 1.5.0
+     */
+    public function announce(string $request): array
+    {
+        $cseq = $this->getNextCSeq();
+        $sessionId = $this->getSessionId();
+
+        $headerEnd = strpos($request, "\r\n\r\n");
+        $head = $headerEnd === false ? rtrim($request) : substr($request, 0, $headerEnd);
+        $body = $headerEnd === false ? '' : substr($request, $headerEnd + 4);
+
+        $complete = $head . "\r\n" . "CSeq: {$cseq}\r\n";
+
+        if ($sessionId !== '') {
+            $complete .= "Session: {$sessionId}\r\n";
+        }
+
+        $complete .= 'Content-Length: ' . (string)strlen($body) . "\r\n\r\n" . $body;
+
+        $status = $this->parseRtspStatus($this->sendRaw($complete));
+
+        return ['acked' => $status === 200, 'status' => $status];
+    }
+
+    /**
+     * Drive a real RTSP RECORD exchange with the device.
+     *
+     * Sends `RECORD * RTSP/1.0` (with the same header set the other control
+     * commands carry) over the RAOP control port and reports whether the
+     * device acked it with 200. Like {@see announce()}, a stream may be
+     * claimed streaming only on an ack (Device-002).
+     *
+     * @return array{acked: bool, status: int} `status` is the RTSP reply code, 0 when no status line arrived
+     *
+     * @since 1.5.0
+     */
+    public function record(): array
+    {
+        $cseq = $this->getNextCSeq();
+        $sessionId = $this->getSessionId();
+
+        $request = "RECORD * RTSP/1.0\r\n" .
+            "CSeq: {$cseq}\r\n" .
+            "Apple-Challenge: " . base64_encode($this->buildAppleChallenge()) . "\r\n" .
+            "Client-Info: <php>\r\n";
+
+        if ($sessionId !== '') {
+            $request .= "Session: {$sessionId}\r\n";
+        }
+
+        $request .= "\r\n";
+
+        $status = $this->parseRtspStatus($this->sendRaw($request));
+
+        return ['acked' => $status === 200, 'status' => $status];
+    }
+
+    /**
+     * Drive a real RTSP TEARDOWN exchange with the device.
+     *
+     * Closes the RAOP session on a device that acked a stream setup. Like the
+     * other control exchanges the verdict is the device's RTSP status line:
+     * `acked` is true only on a 200 (Device-002 — no byte-less ceremony).
+     *
+     * @return array{acked: bool, status: int} `status` is the RTSP reply code, 0 when no status line arrived
+     *
+     * @since 1.5.0
+     */
+    public function teardown(): array
+    {
+        $cseq = $this->getNextCSeq();
+        $sessionId = $this->getSessionId();
+
+        $request = "TEARDOWN * RTSP/1.0\r\n" .
+            "CSeq: {$cseq}\r\n" .
+            "Apple-Challenge: " . base64_encode($this->buildAppleChallenge()) . "\r\n" .
+            "Client-Info: <php>\r\n";
+
+        if ($sessionId !== '') {
+            $request .= "Session: {$sessionId}\r\n";
+        }
+
+        $request .= "\r\n";
+
+        $status = $this->parseRtspStatus($this->sendRaw($request));
+
+        return ['acked' => $status === 200, 'status' => $status];
+    }
+
+    /**
      * Send FLUSH command to reset playback position.
      *
      * @param int $rtpTime RTP timestamp to flush to (0 = beginning)
@@ -185,11 +289,15 @@ class RaopClient
     /**
      * Send raw data to the device.
      *
+     * Protected (not private) so mock-first unit tests can replace the socket
+     * with a capturing double instead of dialing a real device
+     * (S-server-devices-03).
+     *
      * @param string $data Raw request data
      *
      * @return string Response data
      */
-    private function sendRaw(string $data): string
+    protected function sendRaw(string $data): string
     {
         $host = $this->deviceHost;
         $port = $this->deviceRaopPort;
@@ -296,6 +404,28 @@ class RaopClient
         if (preg_match('/CSeq:\s*(\d+)/i', $response, $matches)) {
             return (int)$matches[1];
         }
+        return 0;
+    }
+
+    /**
+     * Parse the RTSP status code from a response's status line.
+     *
+     * The RTSP status line shares HTTP's shape (`RTSP/1.0 <code> <reason>`).
+     * A missing or unparsable status line means the device never gave a
+     * verdict — represented as 0 so callers treat it as NOT an ack.
+     *
+     * @param string $response RTSP response text
+     *
+     * @return int Three-digit status code, 0 when no status line arrived
+     *
+     * @since 1.5.0
+     */
+    private function parseRtspStatus(string $response): int
+    {
+        if (preg_match('#^RTSP/\d\.\d[ \t]+(\d{3})#', $response, $matches) === 1) {
+            return (int)$matches[1];
+        }
+
         return 0;
     }
 }

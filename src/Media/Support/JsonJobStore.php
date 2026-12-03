@@ -105,6 +105,13 @@ use Psr\Log\LoggerInterface;
  *
  * Payload file modes are the file_put_contents default (the family never
  * chmods; no 0600 exists in this lineage — grep-verified at fold time).
+ *
+ * Requeue ladder (finding -013): a FAILED run calls failAndRequeue(), which
+ * re-queues the claimed entry at the tail with a fresh stamp up to
+ * MAX_FAILED_ATTEMPTS consecutive failures (counted in a dot-named per-item
+ * sidecar) and then preserves the bytes as a {pending-basename}.deadletter
+ * file. Neither file kind matches any queue glob; complete() resets the
+ * counter; clear() sweeps the residue.
  */
 abstract class JsonJobStore
 {
@@ -144,6 +151,28 @@ abstract class JsonJobStore
 
     /** An in-flight entry name: group 1 the original pending basename, group 2 the claim stamp */
     private const IN_FLIGHT_RE = '/^(.+)\.inflight\.(\d{20})$/';
+
+    /**
+     * Failed runs a job is granted before it is dead-lettered (finding
+     * -013). Matches StreamProbeJob::MAX_ATTEMPTS so every ladder in the
+     * file-queue family holds the same bound.
+     */
+    private const MAX_FAILED_ATTEMPTS = 3;
+
+    /**
+     * Dot-named per-item attempts sidecar suffix; invisible to every
+     * `/*`-prefixed glob because glob does not match dot files with a
+     * non-dot pattern (same invisibility law as the temps).
+     */
+    private const ATTEMPTS_EXT = '.attempts';
+
+    /**
+     * Suffix of a dead-lettered entry — the pending basename plus this
+     * extension. It ends neither `.job.json` nor `.inflight.{20 digits}`,
+     * so it is invisible to every queue glob; it is deliberate audit
+     * residue, swept only by clear().
+     */
+    private const DEADLETTER_EXT = '.deadletter';
 
     /** @var string Queue directory path */
     protected string $queueDir;
@@ -311,6 +340,15 @@ abstract class JsonJobStore
      */
     public function complete(string $itemId): void
     {
+        // A run that SUCCEEDED resets the ladder: the counter counts
+        // consecutive failures, not lifetime failures (finding -013).
+        // is_file() first: a warning from unlinking a never-created sidecar
+        // must not surface inside a Swoole coroutine (PHPUnit event crash).
+        $sidecar = $this->attemptsPath($itemId);
+        if (is_file($sidecar)) {
+            @unlink($sidecar);
+        }
+
         if (isset($this->inFlightTokens[$itemId]) && $this->inFlightTokens[$itemId] !== []) {
             $claimed = array_shift($this->inFlightTokens[$itemId]);
             if ($this->inFlightTokens[$itemId] === []) {
@@ -325,6 +363,147 @@ abstract class JsonJobStore
         foreach ($this->pendingFilesForId($itemId) as $file) {
             @unlink($file);
         }
+    }
+
+    /**
+     * Record a failed run and advance the requeue ladder (finding -013).
+     *
+     * The old worker law was `complete()` on any throwable — "don't spin
+     * forever" — which turned one transient DB/IO hiccup into permanent work
+     * loss. The ladder instead re-queues the claimed entry at the TAIL
+     * (fresh stamp, stream-probe semantics) up to
+     * {@see self::MAX_FAILED_ATTEMPTS} consecutive failures, then preserves
+     * the payload bytes as a dead-letter file and logs it loudly. The retry
+     * bound lives in a dot-named per-item sidecar, so a requeued entry
+     * carries its counter across process restarts; a successful
+     * {@see self::complete()} resets it.
+     *
+     * With no in-flight token for the id (the claim belongs to another
+     * process or to the reap), NOTHING is touched: a blind sweep here would
+     * resurrect the -019 collision the token law exists to prevent. The
+     * owner's failAndRequeue call in that state is a bug in the caller, and
+     * it is logged as one.
+     *
+     * @param string $itemId The media item ID of the failed job
+     */
+    public function failAndRequeue(string $itemId): void
+    {
+        if (!isset($this->inFlightTokens[$itemId]) || $this->inFlightTokens[$itemId] === []) {
+            $this->log()->warning('JsonJobQueue: fail without an in-flight claim — entry left to its owner', [
+                'item_id' => $itemId,
+            ]);
+
+            return;
+        }
+
+        $claimed = array_shift($this->inFlightTokens[$itemId]);
+        if ($this->inFlightTokens[$itemId] === []) {
+            unset($this->inFlightTokens[$itemId]);
+        }
+
+        $attempts = $this->bumpAttempts($itemId);
+
+        if ($attempts >= self::MAX_FAILED_ATTEMPTS) {
+            $this->deadLetter($claimed, $itemId, $attempts);
+
+            return;
+        }
+
+        $pending = $this->queueDir . '/' . self::padded(self::stampNow())
+            . '-' . self::sanitizeId($itemId) . self::JOB_EXT;
+        if (@rename($claimed, $pending)) {
+            // Tail-of-queue requeue: the fresh stamp orders the retry behind
+            // everything enqueued before it, so a hot loop is paced by the
+            // queue depth, not by the poll tick.
+            $this->log()->warning('JsonJobQueue: job failed, re-queued', [
+                'item_id' => $itemId,
+                'attempts' => $attempts,
+            ]);
+
+            return;
+        }
+
+        // Rename failed (read-only fs, disk full): leave the entry in flight.
+        // The boot reap re-queues it once the claim ages out, and the
+        // counter already counted this run, so the ladder stays bounded on
+        // the recovery path too.
+        $this->log()->error('JsonJobQueue: re-queue rename failed — entry left in flight for the reap', [
+            'item_id' => $itemId,
+            'entry' => $claimed,
+        ]);
+    }
+
+    /**
+     * Path of the dot-named attempts sidecar for an item.
+     */
+    private function attemptsPath(string $itemId): string
+    {
+        return $this->queueDir . '/.' . self::sanitizeId($itemId) . self::ATTEMPTS_EXT;
+    }
+
+    /**
+     * Read, increment and write back the attempts counter; returns the new
+     * value (1 on the first failure).
+     */
+    private function bumpAttempts(string $itemId): int
+    {
+        $sidecar = $this->attemptsPath($itemId);
+
+        $current = 0;
+        if (is_file($sidecar)) {
+            $bytes = @file_get_contents($sidecar);
+            if (is_string($bytes) && preg_match('/^\d+/', $bytes, $match) === 1) {
+                $current = (int) $match[0];
+            }
+        }
+
+        $next = $current + 1;
+        if (@file_put_contents($sidecar, (string) $next, LOCK_EX) === false) {
+            // The write is best-effort: losing the counter only under-bounds
+            // the ladder on the conservative (requeue) side, never over-bounds
+            // it into a spin, because each run still has to succeed to clear.
+            $this->log()->warning('JsonJobQueue: attempts counter write failed', [
+                'item_id' => $itemId,
+            ]);
+        }
+
+        return $next;
+    }
+
+    /**
+     * Preserve a finally-failed entry as a dead-letter file and delete its
+     * sidecar. Never deletes the payload: the bytes stay on disk for audit
+     * until an operator (or clear()) sweeps them.
+     */
+    private function deadLetter(string $claimed, string $itemId, int $attempts): void
+    {
+        $name = basename($claimed);
+        $pendingBasename = preg_match(self::IN_FLIGHT_RE, $name, $match) === 1 ? $match[1] : $name;
+        $dead = $this->queueDir . '/' . $pendingBasename . self::DEADLETTER_EXT;
+
+        if (!@rename($claimed, $dead)) {
+            // Could not preserve the bytes either — leave the claim in place
+            // for the reap. The counter is KEPT at the bound, so the next
+            // failed run dead-letters again: the loud direction, never the
+            // silent-drop direction.
+            $this->log()->error('JsonJobQueue: dead-letter rename failed — entry left in flight', [
+                'item_id' => $itemId,
+                'entry' => $claimed,
+            ]);
+
+            return;
+        }
+
+        $sidecar = $this->attemptsPath($itemId);
+        if (is_file($sidecar)) {
+            @unlink($sidecar);
+        }
+
+        $this->log()->error('JsonJobQueue: job dead-lettered after failed attempts', [
+            'item_id' => $itemId,
+            'attempts' => $attempts,
+            'dead_letter' => $dead,
+        ]);
     }
 
     /**
@@ -355,11 +534,40 @@ abstract class JsonJobStore
      */
     public function clear(): void
     {
-        foreach (array_merge($this->pendingFiles(), $this->inFlightFiles(), $this->tempFiles()) as $file) {
+        $files = array_merge(
+            $this->pendingFiles(),
+            $this->inFlightFiles(),
+            $this->tempFiles(),
+            $this->ladderFiles()
+        );
+        foreach ($files as $file) {
             @unlink($file);
         }
 
         $this->inFlightTokens = [];
+    }
+
+    /**
+     * Ladder residue in the queue dir: every dead-letter entry and every
+     * attempts sidecar. Swept only by clear() — dead-letters are audit
+     * residue by design and sidecars are per-item counters the queue
+     * globs must never see.
+     *
+     * @return list<string>
+     */
+    private function ladderFiles(): array
+    {
+        if (!is_dir($this->queueDir)) {
+            return [];
+        }
+
+        $dead = glob($this->queueDir . '/*' . self::DEADLETTER_EXT);
+        $sidecars = glob($this->queueDir . '/.' . '*' . self::ATTEMPTS_EXT);
+
+        return array_values(array_filter(
+            array_merge($dead === false ? [] : $dead, $sidecars === false ? [] : $sidecars),
+            'is_file',
+        ));
     }
 
     /**

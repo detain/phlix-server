@@ -124,7 +124,11 @@ class BackgroundDetectorWorker
             $this->logger->error('BackgroundDetectorWorker::runOnce FAILED [showId=' . $showId . '] [duration='
                 . round($durationMs, 2) . 'ms] [error=' . $e->getMessage() . ']');
 
-            $this->store->completeShow($showId);
+            // Bounded ladder: re-queue the show for another attempt instead
+            // of dropping detection on a transient hiccup (finding -013);
+            // the dead-letter bound keeps a poison show from spinning
+            // forever. The tick still advances, so other shows drain.
+            $this->store->failAndRequeue($showId);
 
             return true;
         }
@@ -205,6 +209,17 @@ class BackgroundDetectorWorker
             'poll_interval' => $pollSeconds,
         ]);
 
-        Timer::add($pollSeconds, fn (): bool => $this->runOnce());
+        // Timer barrier: a throw from store/DB I/O before the per-show try
+        // (dequeue glob and rename) must not escape the tick (finding -029).
+        Timer::add($pollSeconds, function (): bool {
+            try {
+                return $this->runOnce();
+            } catch (\Throwable $e) {
+                $this->logger->error('BackgroundDetectorWorker: poll tick failed', [
+                    'error' => $e->getMessage(),
+                ]);
+                return false;
+            }
+        });
     }
 }

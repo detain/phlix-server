@@ -11,15 +11,19 @@ use Phlix\Media\CollectionWorker;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Metadata\TmdbProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Workerman\MySQL\Connection;
+use Workerman\Timer;
+use Workerman\Worker;
 
 /**
  * S215: the CollectionWorker is the CONSUMER that drains the file-based
  * collection queue the scanner enqueues into. These tests assert a queued job
  * is drained and results in a real collection sync (the membership INSERT the
  * service writes), that the sync hits TMDB `/collection/{id}` at most ONCE per
- * collection (AC3), and that a failing job is drained rather than retried
- * forever. Mirrors SimilarityWorkerTest.
+ * collection (AC3), and that a failing job rides the store's bounded requeue
+ * ladder — dead-lettered after three consecutive failed runs — instead of
+ * being dropped or spun forever. Mirrors SimilarityWorkerTest.
  */
 final class CollectionWorkerTest extends TestCase
 {
@@ -39,7 +43,7 @@ final class CollectionWorkerTest extends TestCase
     {
         foreach ($this->tmpQueues as $dir) {
             if (is_dir($dir)) {
-                foreach ((array) glob($dir . '/*') as $file) {
+                foreach (array_merge((array) glob($dir . '/*'), (array) glob($dir . '/.*')) as $file) {
                     if (is_string($file) && is_file($file)) {
                         @unlink($file);
                     }
@@ -119,9 +123,10 @@ final class CollectionWorkerTest extends TestCase
         );
     }
 
-    public function testFailingJobIsDrainedNotRetriedForever(): void
+    public function testFailingJobRidesTheBoundedRequeueLadder(): void
     {
         $store = $this->makeStore();
+        $dir = $store->getQueueDir();
         $store->enqueue(new CollectionJob('broken-item'));
 
         $callsUnused = [];
@@ -143,12 +148,75 @@ final class CollectionWorkerTest extends TestCase
 
         $processed = $worker->runOnce();
 
-        $this->assertSame(1, $processed, 'A failing job still counts as processed (it was drained).');
-        $this->assertSame(
-            0,
-            $store->queueSize(),
-            'A failing job must be completed anyway — the worker must not spin on it forever.'
-        );
+        // S-server-library-08 (finding -013): a transient provider hiccup
+        // must NOT drop the work; the failed run re-queues at the tail and
+        // the dead-letter bound keeps a poison item from spinning forever.
+        $this->assertSame(1, $processed, 'A failing job still counts as processed.');
+        $this->assertSame(1, $store->queueSize(), 'A failed job requeues for another attempt.');
+        $this->assertStringEqualsFile($dir . '/.broken-item.attempts', '1');
+
+        $worker->runOnce();
+        $this->assertSame(1, $store->queueSize());
+        $this->assertStringEqualsFile($dir . '/.broken-item.attempts', '2');
+
+        $worker->runOnce();
+        $this->assertSame(0, $store->queueSize(), 'The ladder is bounded: the poison item dead-letters.');
+        $dead = (array) glob($dir . '/*.job.json.deadletter');
+        $this->assertCount(1, $dead);
+        $this->assertMatchesRegularExpression('/^\d{20}-broken-item\.job\.json\.deadletter$/', basename($dead[0]));
+        $this->assertFileDoesNotExist($dir . '/.broken-item.attempts');
+    }
+
+    public function testPollTickLogsAndSwallowsClaimFailure(): void
+    {
+        // S-server-library-08 (finding -029): store/DB I/O BEFORE the
+        // per-job try (dequeue glob and rename) must not escape the timer
+        // tick. A poison pending file whose payload makes the hydrate throw
+        // inside dequeue() reproduces the exact leak shape.
+        $store = $this->makeStore();
+        $dir = $store->getQueueDir();
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        file_put_contents($dir . '/' . sprintf('%020d', 1) . '-poison.job.json', "{\"item_id\":\"\"}\n");
+
+        $workersProperty = new \ReflectionProperty(Worker::class, 'workers');
+        $saved = $workersProperty->getValue();
+        $stub = new Worker();
+        $workersProperty->setValue(null, [spl_object_id($stub) => $stub]);
+        Timer::delAll();
+
+        try {
+            $logger = $this->createMock(LoggerInterface::class);
+            $logger->expects($this->once())
+                ->method('error')
+                ->with(
+                    $this->stringContains('CollectionWorker: poll tick failed'),
+                    $this->arrayHasKey('error')
+                );
+
+            $callsUnused = [];
+            $db = $this->recordingDb($callsUnused);
+            $itemRepo = $this->createMock(ItemRepository::class);
+            $tmdb = $this->createMock(TmdbProvider::class);
+            $service = new CollectionService($db, $itemRepo, $tmdb);
+            $worker = new CollectionWorker($store, $service, $logger, 1);
+
+            $worker->start(5);
+
+            $tasksProperty = new \ReflectionProperty(Timer::class, 'tasks');
+            $tasks = $tasksProperty->getValue();
+            $this->assertNotEmpty($tasks, 'start() must have armed the poll timer.');
+            $byId = is_array($tasks) ? reset($tasks) : null;
+            $task = is_array($byId) ? reset($byId) : null;
+            $callback = is_array($task) ? ($task[0] ?? null) : null;
+            $this->assertIsCallable($callback);
+
+            $this->assertFalse($callback(), 'The barrier swallows the throw and reports an idle tick.');
+        } finally {
+            Timer::delAll();
+            $workersProperty->setValue(null, $saved);
+        }
     }
 
     public function testRunOnceOnEmptyQueueIsANoOp(): void

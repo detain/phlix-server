@@ -11,7 +11,10 @@ use Phlix\Media\Markers\Detection\IntroDetectionResult;
 use Phlix\Media\Markers\Detection\IntroMarkerCandidate;
 use Phlix\Media\Markers\Detection\MarkerCandidateRepository;
 use Phlix\Media\Markers\Detection\MarkerCandidateStore;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Workerman\Timer;
+use Workerman\Worker;
 
 /**
  * SV-0.7: enqueue → drain smoke coverage for the marker/intro-detection worker.
@@ -149,14 +152,66 @@ final class BackgroundDetectorWorkerTest extends TestCase
 
         $worker = $this->makeWorker($job, $repo);
 
-        // The throw is caught: the job still counts as "processed" (true) and the
-        // failed show is removed so it does not wedge the loop.
+        // The throw is caught: the tick still advances (true) and the
+        // failed show RIDES THE LADDER (S-server-library-08, finding -013):
+        // re-queued for another attempt, not dropped on a transient hiccup.
         $this->assertTrue($worker->runOnce(), 'a thrown detection must be caught, not wedge the worker.');
-        $this->assertSame(0, $worker->getPendingCount(), 'the failed show must be drained, not left stuck.');
+        $this->assertSame(1, $worker->getPendingCount(), 'the failed show must requeue, not be dropped.');
+        $this->assertTrue($worker->runOnce());
+        $this->assertSame(1, $worker->getPendingCount(), 'the ladder requeues the second failure too.');
+        $this->assertTrue($worker->runOnce());
+        $this->assertSame(0, $worker->getPendingCount(), 'the ladder is bounded: the poison show dead-letters.');
 
         // The loop keeps working: a subsequently enqueued show still drains.
         $this->store->enqueueShow('good-show');
         $this->assertTrue($worker->runOnce());
         $this->assertSame(0, $worker->getPendingCount());
+    }
+
+    public function testPollTickLogsAndSwallowsClaimFailure(): void
+    {
+        // S-server-library-08 (finding -029): store/DB I/O BEFORE the
+        // per-show try (dequeueShow glob and rename) must not escape the
+        // timer tick. The overridden runOnce reproduces that leak shape.
+        $workersProperty = new \ReflectionProperty(Worker::class, 'workers');
+        $saved = $workersProperty->getValue();
+        $stub = new Worker();
+        $workersProperty->setValue(null, [spl_object_id($stub) => $stub]);
+        Timer::delAll();
+
+        try {
+            $job = $this->createMock(IntroDetectionJob::class);
+            $repo = $this->createMock(MarkerCandidateRepository::class);
+
+            $logger = $this->createMock(LoggerInterface::class);
+            $logger->expects($this->once())
+                ->method('error')
+                ->with(
+                    $this->stringContains('BackgroundDetectorWorker: poll tick failed'),
+                    $this->arrayHasKey('error')
+                );
+
+            $worker = new class ($job, $this->store, $repo, $logger) extends BackgroundDetectorWorker {
+                public function runOnce(): bool
+                {
+                    throw new \RuntimeException('claim hiccup');
+                }
+            };
+
+            $worker->start(5);
+
+            $tasksProperty = new \ReflectionProperty(Timer::class, 'tasks');
+            $tasks = $tasksProperty->getValue();
+            $this->assertNotEmpty($tasks, 'start() must have armed the poll timer.');
+            $byId = is_array($tasks) ? reset($tasks) : null;
+            $task = is_array($byId) ? reset($byId) : null;
+            $callback = is_array($task) ? ($task[0] ?? null) : null;
+            $this->assertIsCallable($callback);
+
+            $this->assertFalse($callback(), 'the barrier swallows the throw and reports an idle tick.');
+        } finally {
+            Timer::delAll();
+            $workersProperty->setValue(null, $saved);
+        }
     }
 }

@@ -6,11 +6,15 @@ namespace Phlix\Tests\Unit\Media;
 
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\SimilarityJob;
+use Phlix\Media\Support\JsonJobStore;
 use Phlix\Media\SimilarityJobStore;
 use Phlix\Media\SimilarityService;
 use Phlix\Media\SimilarityWorker;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Workerman\MySQL\Connection;
+use Workerman\Timer;
+use Workerman\Worker;
 
 /**
  * SV-2.9: the SimilarityWorker is the CONSUMER that drains the file-based
@@ -18,7 +22,8 @@ use Workerman\MySQL\Connection;
  * is drained and results in a real similarity update (an INSERT into
  * item_similar), that the candidate scan is bounded to the job's library (not
  * the O(N²) full-table scan the original finding flagged), and that a failing
- * job is drained rather than retried forever.
+ * job rides the store's bounded requeue ladder — dead-lettered after three
+ * consecutive failed runs — instead of being dropped or spun forever.
  */
 final class SimilarityWorkerTest extends TestCase
 {
@@ -29,7 +34,7 @@ final class SimilarityWorkerTest extends TestCase
     {
         foreach ($this->tmpQueues as $dir) {
             if (is_dir($dir)) {
-                foreach ((array) glob($dir . '/*') as $file) {
+                foreach (array_merge((array) glob($dir . '/*'), (array) glob($dir . '/.*')) as $file) {
                     if (is_string($file) && is_file($file)) {
                         @unlink($file);
                     }
@@ -134,9 +139,10 @@ final class SimilarityWorkerTest extends TestCase
         $this->assertSame(0, $worker->runOnce(), 'An empty queue processes nothing.');
     }
 
-    public function test_failing_job_is_drained_not_retried(): void
+    public function test_failing_job_rides_the_bounded_requeue_ladder(): void
     {
         $store = $this->makeStore();
+        $dir = $this->dirOf($store);
         $store->enqueue(new SimilarityJob('item-boom', 'lib-1'));
 
         $itemRepo = $this->createMock(ItemRepository::class);
@@ -150,12 +156,76 @@ final class SimilarityWorkerTest extends TestCase
 
         $processed = $worker->runOnce();
 
+        // S-server-library-08 (finding -013): a transient hiccup must NOT
+        // drop the work; the failed run re-queues at the tail and the
+        // dead-letter bound keeps a poison item from spinning forever.
         $this->assertSame(1, $processed, 'A failing job still counts as processed.');
-        $this->assertSame(
-            0,
-            $store->queueSize(),
-            'A failing job must be drained, not left to spin forever.'
-        );
+        $this->assertSame(1, $store->queueSize(), 'A failed job requeues for another attempt.');
+        $this->assertSame([], array_filter((array) glob($dir . '/*.inflight.*'), 'is_file'));
+        $this->assertStringEqualsFile($dir . '/.item-boom.attempts', '1');
+
+        $worker->runOnce();
+        $this->assertSame(1, $store->queueSize());
+        $this->assertStringEqualsFile($dir . '/.item-boom.attempts', '2');
+
+        $worker->runOnce();
+        $this->assertSame(0, $store->queueSize(), 'The ladder is bounded: the poison item dead-letters.');
+        $this->assertCount(1, (array) glob($dir . '/*.job.json.deadletter'));
+        $this->assertFileDoesNotExist($dir . '/.item-boom.attempts');
+    }
+
+    public function test_poll_tick_logs_and_swallows_claim_failure(): void
+    {
+        // S-server-library-08 (finding -029): store/DB I/O BEFORE the
+        // per-job try (dequeue glob and rename) must not escape the timer
+        // tick. A poison pending file whose payload makes the hydrate
+        // throw inside dequeue() reproduces the exact leak shape.
+        $store = $this->makeStore();
+        $dir = $this->dirOf($store);
+        file_put_contents($dir . '/' . sprintf('%020d', 1) . '-poison.job.json', "{\"item_id\":\"poison\"}\n");
+
+        $workersProperty = new \ReflectionProperty(Worker::class, 'workers');
+        $saved = $workersProperty->getValue();
+        $stub = new Worker();
+        $workersProperty->setValue(null, [spl_object_id($stub) => $stub]);
+        Timer::delAll();
+
+        try {
+            $logger = $this->createMock(LoggerInterface::class);
+            $logger->expects($this->once())
+                ->method('error')
+                ->with(
+                    $this->stringContains('SimilarityWorker: poll tick failed'),
+                    $this->arrayHasKey('error')
+                );
+
+            $db = $this->createMock(Connection::class);
+            $itemRepo = $this->createMock(ItemRepository::class);
+            $service = new SimilarityService($db, $itemRepo);
+            $worker = new SimilarityWorker($store, $service, $logger, 1);
+
+            $worker->start(5);
+
+            $tasksProperty = new \ReflectionProperty(Timer::class, 'tasks');
+            $tasks = $tasksProperty->getValue();
+            $this->assertNotEmpty($tasks, 'start() must have armed the poll timer.');
+            $byId = is_array($tasks) ? reset($tasks) : null;
+            $task = is_array($byId) ? reset($byId) : null;
+            $callback = is_array($task) ? ($task[0] ?? null) : null;
+            $this->assertIsCallable($callback);
+
+            $this->assertFalse($callback(), 'The barrier swallows the throw and reports an idle tick.');
+        } finally {
+            Timer::delAll();
+            $workersProperty->setValue(null, $saved);
+        }
+    }
+
+    private function dirOf(SimilarityJobStore $store): string
+    {
+        $property = new \ReflectionProperty(JsonJobStore::class, 'queueDir');
+
+        return (string) $property->getValue($store);
     }
 
     public function test_get_pending_count_reflects_queue(): void

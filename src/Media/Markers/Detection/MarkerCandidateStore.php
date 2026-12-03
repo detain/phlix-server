@@ -40,6 +40,13 @@ use Psr\Log\LoggerInterface;
  *                  reading (digit tail: no pending glob matches it);
  *                  unreadable entries are LEFT (fail-closed),
  *                  corrupt ones are logged, dropped and end the call.
+ *   ladder       : a failed run calls failAndRequeue() — the claimed entry
+ *                  re-queues at the tail with a fresh stamp up to
+ *                  MAX_FAILED_ATTEMPTS consecutive failures (counted in a
+ *                  dot-named per-show sidecar), then is preserved as a
+ *                  {pending-basename}.deadletter file; neither kind matches
+ *                  any queue glob, completeShow() resets the counter, and
+ *                  clear() sweeps the residue (finding -013).
  *
  * DORMANT QUEUE (phlix-server-library-003): no production code calls
  * enqueueShow() today — the queue is fed only by manual seeding and
@@ -82,6 +89,28 @@ final class MarkerCandidateStore
 
     /** An in-flight entry name: group 1 the original pending basename, group 2 the claim stamp */
     private const IN_FLIGHT_RE = '/^(.+)\.inflight\.(\d{20})$/';
+
+    /**
+     * Failed runs a show is granted before its entry is dead-lettered
+     * (finding -013). Matches the engine bound: {@see
+     * \Phlix\Media\Support\JsonJobStore} and StreamProbeJob::MAX_ATTEMPTS.
+     */
+    private const MAX_FAILED_ATTEMPTS = 3;
+
+    /**
+     * Dot-named per-show attempts sidecar suffix; invisible to every
+     * `/*`-prefixed glob because glob does not match dot files with a
+     * non-dot pattern (same invisibility law as the temps).
+     */
+    private const ATTEMPTS_EXT = '.attempts';
+
+    /**
+     * Suffix of a dead-lettered entry — the pending basename plus this
+     * extension. It ends neither `.lock` nor `.inflight.{20 digits}`, so it
+     * is invisible to every queue glob; it is deliberate audit residue,
+     * swept only by clear().
+     */
+    private const DEADLETTER_EXT = '.deadletter';
 
     /** @var string Queue directory path */
     private string $queueDir;
@@ -223,6 +252,15 @@ final class MarkerCandidateStore
      */
     public function completeShow(string $showId): void
     {
+        // A run that SUCCEEDED resets the ladder: the counter counts
+        // consecutive failures, not lifetime failures (finding -013).
+        // is_file() first: a warning from unlinking a never-created sidecar
+        // must not surface inside a Swoole coroutine (PHPUnit event crash).
+        $sidecar = $this->attemptsPath($showId);
+        if (is_file($sidecar)) {
+            @unlink($sidecar);
+        }
+
         if (isset($this->inFlightTokens[$showId]) && $this->inFlightTokens[$showId] !== []) {
             $claimed = array_shift($this->inFlightTokens[$showId]);
             if ($this->inFlightTokens[$showId] === []) {
@@ -237,6 +275,169 @@ final class MarkerCandidateStore
         foreach ($this->pendingFilesForId($showId) as $file) {
             @unlink($file);
         }
+    }
+
+    /**
+     * Record a failed run and advance the requeue ladder (finding -013) —
+     * the show-queue mirror of the engine's {@see
+     * \Phlix\Media\Support\JsonJobStore::failAndRequeue()}, written against
+     * this class's own `.lock` grammar.
+     *
+     * The old worker law was `completeShow()` on any throwable — "don't
+     * spin forever" — which turned one transient DB hiccup into permanent
+     * detection loss for the show. The ladder instead re-queues the claimed
+     * entry at the TAIL (fresh stamp) up to {@see self::MAX_FAILED_ATTEMPTS}
+     * consecutive failures, then preserves the payload bytes as a
+     * dead-letter file and logs it loudly. The retry bound lives in a
+     * dot-named per-show sidecar, so a requeued entry carries its counter
+     * across process restarts; a successful {@see self::completeShow()}
+     * resets it.
+     *
+     * With no in-flight token for the id (the claim belongs to another
+     * process or to the reap), NOTHING is touched: a blind sweep here would
+     * resurrect the -019 collision the token law exists to prevent.
+     *
+     * @param string $showId The show ID of the failed detection run
+     */
+    public function failAndRequeue(string $showId): void
+    {
+        if (!isset($this->inFlightTokens[$showId]) || $this->inFlightTokens[$showId] === []) {
+            $this->log()->warning('MarkerCandidateStore: fail without a claim — entry left to its owner', [
+                'show_id' => $showId,
+            ]);
+
+            return;
+        }
+
+        $claimed = array_shift($this->inFlightTokens[$showId]);
+        if ($this->inFlightTokens[$showId] === []) {
+            unset($this->inFlightTokens[$showId]);
+        }
+
+        $attempts = $this->bumpAttempts($showId);
+
+        if ($attempts >= self::MAX_FAILED_ATTEMPTS) {
+            $this->deadLetter($claimed, $showId, $attempts);
+
+            return;
+        }
+
+        $pending = $this->queueDir . '/' . self::padded(self::stampNow())
+            . '-' . self::sanitizeId($showId) . self::LOCK_EXT;
+        if (@rename($claimed, $pending)) {
+            // Tail-of-queue requeue: the fresh stamp orders the retry behind
+            // everything enqueued before it, so a hot loop is paced by the
+            // queue depth, not by the poll tick.
+            $this->log()->warning('MarkerCandidateStore: show failed, re-queued', [
+                'show_id' => $showId,
+                'attempts' => $attempts,
+            ]);
+
+            return;
+        }
+
+        // Rename failed (read-only fs, disk full): leave the entry in flight.
+        // The boot reap re-queues it once the claim ages out, and the
+        // counter already counted this run, so the ladder stays bounded on
+        // the recovery path too.
+        $this->log()->error('MarkerCandidateStore: re-queue rename failed — entry left in flight for the reap', [
+            'show_id' => $showId,
+            'entry' => $claimed,
+        ]);
+    }
+
+    /**
+     * Path of the dot-named attempts sidecar for a show.
+     */
+    private function attemptsPath(string $showId): string
+    {
+        return $this->queueDir . '/.' . self::sanitizeId($showId) . self::ATTEMPTS_EXT;
+    }
+
+    /**
+     * Read, increment and write back the attempts counter; returns the new
+     * value (1 on the first failure).
+     */
+    private function bumpAttempts(string $showId): int
+    {
+        $sidecar = $this->attemptsPath($showId);
+
+        $current = 0;
+        if (is_file($sidecar)) {
+            $bytes = @file_get_contents($sidecar);
+            if (is_string($bytes) && preg_match('/^\d+/', $bytes, $match) === 1) {
+                $current = (int) $match[0];
+            }
+        }
+
+        $next = $current + 1;
+        if (@file_put_contents($sidecar, (string) $next, LOCK_EX) === false) {
+            // The write is best-effort: losing the counter only under-bounds
+            // the ladder on the conservative (requeue) side, never over-bounds
+            // it into a spin, because each run still has to succeed to clear.
+            $this->log()->warning('MarkerCandidateStore: attempts counter write failed', [
+                'show_id' => $showId,
+            ]);
+        }
+
+        return $next;
+    }
+
+    /**
+     * Preserve a finally-failed entry as a dead-letter file and delete its
+     * sidecar. Never deletes the payload: the bytes stay on disk for audit
+     * until an operator (or clear()) sweeps them.
+     */
+    private function deadLetter(string $claimed, string $showId, int $attempts): void
+    {
+        $name = basename($claimed);
+        $pendingBasename = preg_match(self::IN_FLIGHT_RE, $name, $match) === 1 ? $match[1] : $name;
+        $dead = $this->queueDir . '/' . $pendingBasename . self::DEADLETTER_EXT;
+
+        if (!@rename($claimed, $dead)) {
+            // Could not preserve the bytes either — leave the claim in place
+            // for the reap. The counter is KEPT at the bound, so the next
+            // failed run dead-letters again: the loud direction, never the
+            // silent-drop direction.
+            $this->log()->error('MarkerCandidateStore: dead-letter rename failed — entry left in flight', [
+                'show_id' => $showId,
+                'entry' => $claimed,
+            ]);
+
+            return;
+        }
+
+        $sidecar = $this->attemptsPath($showId);
+        if (is_file($sidecar)) {
+            @unlink($sidecar);
+        }
+
+        $this->log()->error('MarkerCandidateStore: show dead-lettered after failed attempts', [
+            'show_id' => $showId,
+            'attempts' => $attempts,
+            'dead_letter' => $dead,
+        ]);
+    }
+
+    /**
+     * Ladder residue in the queue dir: every dead-letter entry and every
+     * attempts sidecar. Swept only by clear().
+     *
+     * @return list<string>
+     */
+    private function ladderFiles(): array
+    {
+        if (!is_dir($this->queueDir)) {
+            return [];
+        }
+
+        $dead = glob($this->queueDir . '/*' . self::DEADLETTER_EXT);
+        $sidecars = glob($this->queueDir . '/.' . '*' . self::ATTEMPTS_EXT);
+
+        return array_values(array_filter(
+            array_merge($dead === false ? [] : $dead, $sidecars === false ? [] : $sidecars),
+            'is_file',
+        ));
     }
 
     /**
@@ -302,7 +503,8 @@ final class MarkerCandidateStore
      */
     public function clear(): void
     {
-        foreach (array_merge($this->pendingFiles(), $this->inFlightFiles(), $this->tempFiles()) as $file) {
+        $files = array_merge($this->pendingFiles(), $this->inFlightFiles(), $this->tempFiles(), $this->ladderFiles());
+        foreach ($files as $file) {
             @unlink($file);
         }
 

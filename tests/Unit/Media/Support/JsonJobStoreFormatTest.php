@@ -59,6 +59,13 @@ use PHPUnit\Framework\TestCase;
  *                drain-order victim (legacy bucket first, then lowest stamp —
  *                never the lexicographically-first newcomer-adjacent name)
  *                BEFORE the newcomer is written and LOGS the dropped id (-020).
+ *   ladder     : a failed run calls failAndRequeue() — the claimed entry
+ *                re-queues at the tail with a fresh stamp up to
+ *                MAX_FAILED_ATTEMPTS (3) consecutive failures counted in a
+ *                dot-named `.{id}.attempts` sidecar, then is preserved as a
+ *                `{pending-basename}.deadletter` file; neither kind matches
+ *                any queue glob, complete() resets the counter, clear()
+ *                sweeps the residue (finding -013).
  *
  * The legacy-bytes legs write with a verbatim copy of the pre-fold clone
  * writer, never through store code: a file written by the old generation must
@@ -308,7 +315,37 @@ final class JsonJobStoreFormatTest extends TestCase
                 $store->getReflectionConstant('MAX_QUEUE_SIZE'),
                 $class . ' must not re-declare the queue bound'
             );
+            $this->assertFalse(
+                $store->getReflectionConstant('MAX_FAILED_ATTEMPTS'),
+                $class . ' must not re-declare the ladder bound'
+            );
+            $this->assertFalse(
+                $store->getReflectionConstant('ATTEMPTS_EXT'),
+                $class . ' must not re-declare the attempts sidecar suffix'
+            );
+            $this->assertFalse(
+                $store->getReflectionConstant('DEADLETTER_EXT'),
+                $class . ' must not re-declare the dead-letter suffix'
+            );
         }
+
+        // S-server-library-08: the requeue ladder is engine law — its
+        // constants live on the base alone, same invisibility proof.
+        $bound = $base->getReflectionConstant('MAX_FAILED_ATTEMPTS');
+        $sidecar = $base->getReflectionConstant('ATTEMPTS_EXT');
+        $dead = $base->getReflectionConstant('DEADLETTER_EXT');
+        $this->assertNotFalse($bound);
+        $this->assertNotFalse($sidecar);
+        $this->assertNotFalse($dead);
+        $this->assertSame(3, $bound->getValue(), 'the ladder bound matches StreamProbeJob::MAX_ATTEMPTS');
+        $this->assertSame('.attempts', $sidecar->getValue());
+        $this->assertSame('.deadletter', $dead->getValue());
+        $this->assertTrue($bound->isPrivate());
+        $this->assertTrue($sidecar->isPrivate());
+        $this->assertTrue($dead->isPrivate());
+        $this->assertSame(JsonJobStore::class, $bound->getDeclaringClass()->getName());
+        $this->assertSame(JsonJobStore::class, $sidecar->getDeclaringClass()->getName());
+        $this->assertSame(JsonJobStore::class, $dead->getDeclaringClass()->getName());
     }
 
     #[DataProvider('storeClassProvider')]

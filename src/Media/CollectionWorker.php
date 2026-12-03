@@ -159,7 +159,18 @@ final class CollectionWorker
         $this->logger->info('CollectionWorker::start [poll_interval=' .
             $pollSeconds . '] [max_concurrent=' . $this->maxConcurrent . ']');
 
-        Timer::add($pollSeconds, fn (): bool => $this->runOnce() > 0);
+        // Timer barrier: a throw from store/DB I/O before the per-job try
+        // (dequeue glob and rename) must not escape the tick (finding -029).
+        Timer::add($pollSeconds, function (): bool {
+            try {
+                return $this->runOnce() > 0;
+            } catch (\Throwable $e) {
+                $this->logger->error('CollectionWorker: poll tick failed', [
+                    'error' => $e->getMessage(),
+                ]);
+                return false;
+            }
+        });
     }
 
     /**
@@ -251,8 +262,10 @@ final class CollectionWorker
             $durationMs = (hrtime(true) - $startTime) / 1_000_000.0;
             $this->logger->error('CollectionWorker::processOneJob FAILED [itemId=' . $job->itemId . '] [duration='
                 . round($durationMs, 2) . 'ms] [error=' . $e->getMessage() . ']');
-            // Mark complete anyway so we don't spin forever on a failing item.
-            $this->store->complete($job->itemId);
+            // Bounded ladder: re-queue for another attempt instead of
+            // dropping the work on a transient hiccup (finding -013); the
+            // dead-letter bound keeps a poison item from spinning forever.
+            $this->store->failAndRequeue($job->itemId);
         }
     }
 

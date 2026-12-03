@@ -66,8 +66,9 @@ use Psr\Log\LoggerInterface;
  * stat-sort, no comparator reads, no global clearstatcache — finding -008),
  * rename-atomic writes, in-flight claims with a boot reap (-012/-019), a
  * count bound whose victim is the oldest in drain order and is logged
- * (-020/-021), and the injective percent-encoding sanitizer on every name
- * the class writes, chapter and stream alike (-042).
+ * (-020/-021), the bounded requeue ladder up to a dead-letter file on
+ * failed runs (-013), and the injective percent-encoding sanitizer on
+ * every name the class writes, chapter and stream alike (-042).
  *
  * @since 0.36.0
  */
@@ -162,6 +163,28 @@ final class MediaAssetJobStore
 
     /** A chapter in-flight name: group 1 the original pending basename, group 2 the claim stamp */
     private const CHAPTER_IN_FLIGHT_RE = '/^(.+\.job\.json)\.inflight\.(\d{20})$/';
+
+    /**
+     * Failed runs a chapter job is granted before it is dead-lettered
+     * (finding -013). Matches the engine bound: {@see
+     * \Phlix\Media\Support\JsonJobStore} and StreamProbeJob::MAX_ATTEMPTS.
+     */
+    private const MAX_FAILED_ATTEMPTS = 3;
+
+    /**
+     * Dot-named per-item attempts sidecar suffix; invisible to every
+     * `/*`-prefixed glob because glob does not match dot files with a
+     * non-dot pattern (same invisibility law as the temps).
+     */
+    private const ATTEMPTS_EXT = '.attempts';
+
+    /**
+     * Suffix of a dead-lettered chapter entry — the pending basename plus
+     * this extension. It ends neither `.job.json` nor `.inflight.{20
+     * digits}`, so it is invisible to every queue glob; it is deliberate
+     * audit residue, swept only by clear().
+     */
+    private const DEADLETTER_EXT = '.deadletter';
 
     /** @var string Queue directory path */
     private string $queueDir;
@@ -456,6 +479,15 @@ final class MediaAssetJobStore
      */
     public function complete(string $itemId): void
     {
+        // A run that SUCCEEDED resets the ladder: the counter counts
+        // consecutive failures, not lifetime failures (finding -013).
+        // is_file() first: a warning from unlinking a never-created sidecar
+        // must not surface inside a Swoole coroutine (PHPUnit event crash).
+        $sidecar = $this->attemptsPath($itemId);
+        if (is_file($sidecar)) {
+            @unlink($sidecar);
+        }
+
         if (isset($this->chapterInFlightTokens[$itemId]) && $this->chapterInFlightTokens[$itemId] !== []) {
             $claimed = array_shift($this->chapterInFlightTokens[$itemId]);
             if ($this->chapterInFlightTokens[$itemId] === []) {
@@ -470,6 +502,176 @@ final class MediaAssetJobStore
         foreach ($this->chapterFilesForId($itemId) as $file) {
             @unlink($file);
         }
+    }
+
+    /**
+     * Record a failed chapter run and advance the requeue ladder (finding
+     * -013) — the chapter-kind mirror of the engine's
+     * {@see \Phlix\Media\Support\JsonJobStore::failAndRequeue()}, written
+     * against this class's own two-kind directory.
+     *
+     * The old worker law was `complete()` on any throwable — "don't spin
+     * forever" — which turned one transient DB/IO hiccup into permanent work
+     * loss. The ladder instead re-queues the claimed entry at the TAIL
+     * (fresh enqueue stamp) up to {@see self::MAX_FAILED_ATTEMPTS}
+     * consecutive failures, then preserves the payload bytes as a
+     * dead-letter file and logs it loudly. The retry bound lives in a
+     * dot-named per-item sidecar, so a requeued entry carries its counter
+     * across process restarts; a successful {@see self::complete()} resets
+     * it. Stream-kind jobs keep their own ladder (the attempts field in the
+     * payload, advanced by MediaAssetWorker::processOneStreamJob) — this
+     * method only ever runs for the chapter kind.
+     *
+     * With no in-flight token for the id (the claim belongs to another
+     * process or to the reap), NOTHING is touched: a blind sweep here would
+     * resurrect the -019 collision the token law exists to prevent.
+     *
+     * @param string $itemId The media item ID of the failed chapter job
+     */
+    public function failAndRequeue(string $itemId): void
+    {
+        if (!isset($this->chapterInFlightTokens[$itemId]) || $this->chapterInFlightTokens[$itemId] === []) {
+            $this->log()->warning('MediaAsset chapter queue: fail without a claim — entry left to its owner', [
+                'item_id' => $itemId,
+            ]);
+
+            return;
+        }
+
+        $claimed = array_shift($this->chapterInFlightTokens[$itemId]);
+        if ($this->chapterInFlightTokens[$itemId] === []) {
+            unset($this->chapterInFlightTokens[$itemId]);
+        }
+
+        $attempts = $this->bumpAttempts($itemId);
+
+        if ($attempts >= self::MAX_FAILED_ATTEMPTS) {
+            $this->deadLetter($claimed, $itemId, $attempts);
+
+            return;
+        }
+
+        $pending = sprintf(
+            '%s/%020d-%s%s',
+            $this->queueDir,
+            $this->enqueueStamp(),
+            $this->sanitizeId($itemId),
+            self::JOB_EXT,
+        );
+        if (@rename($claimed, $pending)) {
+            // Tail-of-queue requeue: the fresh stamp orders the retry behind
+            // everything enqueued before it, so a hot loop is paced by the
+            // queue depth, not by the poll tick.
+            $this->log()->warning('MediaAsset chapter queue: job failed, re-queued', [
+                'item_id' => $itemId,
+                'attempts' => $attempts,
+            ]);
+
+            return;
+        }
+
+        // Rename failed (read-only fs, disk full): leave the entry in flight.
+        // The boot reap re-queues it once the claim ages out, and the
+        // counter already counted this run, so the ladder stays bounded on
+        // the recovery path too.
+        $this->log()->error('MediaAsset chapter queue: re-queue rename failed — entry left in flight for the reap', [
+            'item_id' => $itemId,
+            'entry' => $claimed,
+        ]);
+    }
+
+    /**
+     * Path of the dot-named attempts sidecar for an item (chapter kind).
+     */
+    private function attemptsPath(string $itemId): string
+    {
+        return $this->queueDir . '/.' . $this->sanitizeId($itemId) . self::ATTEMPTS_EXT;
+    }
+
+    /**
+     * Read, increment and write back the attempts counter; returns the new
+     * value (1 on the first failure).
+     */
+    private function bumpAttempts(string $itemId): int
+    {
+        $sidecar = $this->attemptsPath($itemId);
+
+        $current = 0;
+        if (is_file($sidecar)) {
+            $bytes = @file_get_contents($sidecar);
+            if (is_string($bytes) && preg_match('/^\d+/', $bytes, $match) === 1) {
+                $current = (int) $match[0];
+            }
+        }
+
+        $next = $current + 1;
+        if (@file_put_contents($sidecar, (string) $next, LOCK_EX) === false) {
+            // The write is best-effort: losing the counter only under-bounds
+            // the ladder on the conservative (requeue) side, never over-bounds
+            // it into a spin, because each run still has to succeed to clear.
+            $this->log()->warning('MediaAsset chapter queue: attempts counter write failed', [
+                'item_id' => $itemId,
+            ]);
+        }
+
+        return $next;
+    }
+
+    /**
+     * Preserve a finally-failed chapter entry as a dead-letter file and
+     * delete its sidecar. Never deletes the payload: the bytes stay on disk
+     * for audit until an operator (or clear()) sweeps them.
+     */
+    private function deadLetter(string $claimed, string $itemId, int $attempts): void
+    {
+        $name = basename($claimed);
+        $pendingBasename = preg_match(self::CHAPTER_IN_FLIGHT_RE, $name, $match) === 1 ? $match[1] : $name;
+        $dead = $this->queueDir . '/' . $pendingBasename . self::DEADLETTER_EXT;
+
+        if (!@rename($claimed, $dead)) {
+            // Could not preserve the bytes either — leave the claim in place
+            // for the reap. The counter is KEPT at the bound, so the next
+            // failed run dead-letters again: the loud direction, never the
+            // silent-drop direction.
+            $this->log()->error('MediaAsset chapter queue: dead-letter rename failed — entry left in flight', [
+                'item_id' => $itemId,
+                'entry' => $claimed,
+            ]);
+
+            return;
+        }
+
+        $sidecar = $this->attemptsPath($itemId);
+        if (is_file($sidecar)) {
+            @unlink($sidecar);
+        }
+
+        $this->log()->error('MediaAsset chapter queue: job dead-lettered after failed attempts', [
+            'item_id' => $itemId,
+            'attempts' => $attempts,
+            'dead_letter' => $dead,
+        ]);
+    }
+
+    /**
+     * Chapter-kind ladder residue in the queue dir: every dead-letter entry
+     * and every attempts sidecar. Swept only by clear().
+     *
+     * @return list<string>
+     */
+    private function ladderFiles(): array
+    {
+        if (!is_dir($this->queueDir)) {
+            return [];
+        }
+
+        $dead = glob($this->queueDir . '/*' . self::DEADLETTER_EXT);
+        $sidecars = glob($this->queueDir . '/.' . '*' . self::ATTEMPTS_EXT);
+
+        return array_values(array_filter(
+            array_merge($dead === false ? [] : $dead, $sidecars === false ? [] : $sidecars),
+            'is_file',
+        ));
     }
 
     /**
@@ -705,14 +907,22 @@ final class MediaAssetJobStore
     }
 
     /**
-     * Clear the entire queue, both kinds, and every pending sentinel.
+     * Clear the entire queue, both kinds, every pending sentinel, and the
+     * chapter ladder residue (dead-letters and attempts sidecars).
      */
     public function clear(): void
     {
         $sentinels = glob($this->queueDir . '/' . self::SENTINEL_PREFIX . '*' . self::SENTINEL_EXT) ?: [];
         $inFlights = glob($this->queueDir . '/*' . self::IN_FLIGHT_MARK . str_repeat('?', self::STAMP_WIDTH)) ?: [];
         $temps = glob($this->queueDir . '/.' . str_repeat('?', 16) . self::STREAM_TMP_EXT) ?: [];
-        $files = array_merge($this->getJobFiles(), $this->listStreamJobFiles(), $sentinels, $inFlights, $temps);
+        $files = array_merge(
+            $this->getJobFiles(),
+            $this->listStreamJobFiles(),
+            $sentinels,
+            $inFlights,
+            $temps,
+            $this->ladderFiles(),
+        );
 
         foreach ($files as $file) {
             @unlink($file);

@@ -194,7 +194,18 @@ class MediaAssetWorker
         $this->logger->info('MediaAssetWorker::start [poll_interval=' .
             $pollSeconds . '] [max_concurrent=' . $this->maxConcurrent . ']');
 
-        Timer::add($pollSeconds, fn (): bool => $this->runOnce() > 0);
+        // Timer barrier: a throw from store/DB I/O before the per-job try
+        // (dequeue glob and rename) must not escape the tick (finding -029).
+        Timer::add($pollSeconds, function (): bool {
+            try {
+                return $this->runOnce() > 0;
+            } catch (\Throwable $e) {
+                $this->logger->error('MediaAssetWorker: poll tick failed', [
+                    'error' => $e->getMessage(),
+                ]);
+                return false;
+            }
+        });
     }
 
     /**
@@ -291,8 +302,11 @@ class MediaAssetWorker
             $durationMs = (hrtime(true) - $startTime) / 1_000_000.0;
             $this->logger->error('MediaAssetWorker::processOneJob FAILED [itemId=' . $job->itemId . '] [duration='
                 . round($durationMs, 2) . 'ms] [error=' . $e->getMessage() . ']');
-            // Mark complete anyway so we don't spin forever on a failing item
-            $this->store->complete($job->itemId);
+            // Bounded ladder: re-queue for another attempt instead of
+            // dropping the work on a transient hiccup (finding -013); the
+            // dead-letter bound keeps a poison chapter job from spinning
+            // forever. (Stream-probe jobs already carry their own ladder.)
+            $this->store->failAndRequeue($job->itemId);
         }
     }
 

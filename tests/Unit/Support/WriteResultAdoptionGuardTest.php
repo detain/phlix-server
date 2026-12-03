@@ -72,16 +72,18 @@ use RecursiveIteratorIterator;
  * client has no silent failure return).
 *
  * The denominator the guard prints is the exact count it examined:
- * **103 `INSERT`/`REPLACE` `->query()` call tokens** (literal-first calls and
+ * **105 `INSERT`/`REPLACE` `->query()` call tokens** (literal-first calls and
  * `$sql`-variable statements alike — including the try/catch retry arms of the
  * two ScanJobRepository sites, of the Device-M1 casting_sessions register and
- * of MusicLibraryScanner's upsertTrack pair), of which **22 consume the
- * result** (18 logical sites; four of the 22 tokens are try/retry arms sharing
+ * of MusicLibraryScanner's upsertTrack pair), of which **23 consume the
+ * result** (19 logical sites; four of the 23 tokens are try/retry arms sharing
  * one consumption verdict — S331's `ensurePlaceholderArtist()` contributed one
  * logical site, and the device-M1 lane's 2026-10-02 reading of 20 consumed
  * (18 logical sites) was overtaken by the deferred-#54 re-pin 20→21, the
- * CP-029 total re-pin 101→103 and the S-server-auth-21 registerStream
- * conditional-INSERT re-pin 21→22, each measured from its phpunit red). The plan
+ * CP-029 total re-pin 101→103, the S-server-auth-21 registerStream
+ * conditional-INSERT re-pin 21→22 and the S-server-plugins-06 re-pin 22→23
+ * (total 103→105, exposing DbRateLimiter::hit's consumed read token), each
+ * measured from its phpunit red). The plan
  * recorded 86/11; this scan is what a faithful token walk of the tree actually
  * finds, and it is pinned below so a change to the landscape reddens here
  * rather than silently drifting the inventory.
@@ -222,12 +224,13 @@ final class WriteResultAdoptionGuardTest extends TestCase
     private const EXPECTED_TOTAL_INSERT_CALLS = 105;
 
     /**
-     * The denominator, part 2: how many of those 103 consume their result.
-     * 22 tokens = 18 logical sites (four sites — the two ScanJobRepository
+     * The denominator, part 2: how many of those 105 consume their result.
+     * 23 tokens = 19 logical sites (four sites — the two ScanJobRepository
      * sites, CastingSessionStore's register and MusicLibraryScanner's
      * upsertTrack — each contribute a try arm and a retry arm; both arms feed
-     * one consumption). All 22 must be consumed through
-     * `WriteResult::wroteNothing()` / `statementWroteNothing()`.
+     * one consumption; the 19th logical site is DbRateLimiter::hit, exposed to
+     * the scan by the 22→23 re-pin recorded below). All 23 must be consumed
+     * through `WriteResult::wroteNothing()` / `statementWroteNothing()`.
      * Re-pinned 15→17 by S518: both new sites above consume their result through
      * `WriteResult::wroteNothing()` — measured 17 from the phpunit red.
      * Re-pinned 17→18 by the auth-security lane: `WebAuthnChallengeStore::issue()`
@@ -252,7 +255,7 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * stays 103: the statement is one INSERT token before and after.
      * Measured from the phpunit red (22 of 103), not predicted.
      *
-     * Re-pinned 22→23 by S-server-plugins-06 (2026-12-06): the repo-wide
+     * Re-pinned 22→23 by S-server-plugins-06 (2026-12-02): the repo-wide
      * suite-fatal cure (AdminRoutesTest FakePluginLoader signature) EXPOSED
      * a pre-existing sibling drift — DbRateLimiter::hit's consumed ODKU read
      * token (src/Common/RateLimit/DbRateLimiter.php:183) — and this lane's

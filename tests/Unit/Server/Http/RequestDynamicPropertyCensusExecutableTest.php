@@ -1604,7 +1604,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (origin/master was red at 2a758be0 before this commit). The adding commit is
     // pushed and rewrite-forbidden, so the rotation rides the first lawful carrier.
     // This r2 commit itself adds and removes no PHP file.
-    // S-server-plugins-06 (2026-12-06) +4 2255->2259: measured-from-red rotation —
+    // S-server-plugins-06 (2026-12-02) +4 2255->2259: measured-from-red rotation —
     // this commit adds src/Plugins/Catalog/PluginInstallJobRepository.php,
     // src/Plugins/Installer/InstallExecutionSeat.php and their two unit tests
     // (PluginInstallJobRepositoryTest, InstallExecutionSeatTest).
@@ -1808,7 +1808,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // commit (+1 new pin file, see census 1); the WRITES leg moved with it too
     // (+6, see that staircase); the undeclared/dynamic posture legs passed
     // unmodified in the confirming run.
-    // S-server-plugins-06 (2026-12-06) 526->527: measured-from-red at the rebased
+    // S-server-plugins-06 (2026-12-02) 526->527: measured-from-red at the rebased
     // tip; the +1 read arrived with the post-base origin chain (http-03 trickplay
     // gate era) and could not self-pin while the suite was repo-fatally broken.
     private const EXPECTED_DECLARED_READS = 527;
@@ -2243,7 +2243,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // helper (path/query) and HttpHandlerWiringTest's two sharedUi-memo dispatch
     // requests (path/query ×2). The src change itself writes no Request root.
     // The undeclared/dynamic posture legs passed unmodified in the confirming run.
-    // S-server-plugins-06 (2026-12-06) 1413->1417: measured-from-red at the
+    // S-server-plugins-06 (2026-12-02) 1413->1417: measured-from-red at the
     // rebased tip; the +4 writes arrived with the post-base origin chain
     // (metadata-10/http-03 era) and could not self-pin while the suite was
     // repo-fatally broken at origin tip — this lane's cure exposed the drift.

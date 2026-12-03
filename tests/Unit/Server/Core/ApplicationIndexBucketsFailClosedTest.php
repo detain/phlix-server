@@ -10,15 +10,19 @@ use Phlix\Auth\UserProfileManager;
 use Phlix\Common\Container\ContainerFactory;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Server\Core\Application;
+use Phlix\Server\Http\Controllers\MediaItemController;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Server\Http\Response;
 use Phlix\Server\Http\Router;
+use Psr\Container\NotFoundExceptionInterface;
 use ReflectionClass;
+use ReflectionProperty;
 use Workerman\MySQL\Connection;
 
 use function DI\factory;
@@ -223,19 +227,35 @@ final class ApplicationIndexBucketsFailClosedTest extends TestCase
         };
     }
 
-    /** @param callable(): RatingGate $gateFactory */
-    private function application(callable $gateFactory): Application
+    /**
+     * @param callable(): RatingGate $gateFactory
+     * @param array<string, mixed>   $extraDefinitions  additional (winning)
+     *                                                  container definitions
+     *                                                  merged into the LAST
+     *                                                  provider — S-server-once-23
+     *                                                  fix1 uses these to pin the
+     *                                                  AuditLogger recorder and,
+     *                                                  in one arm, an unbuildable
+     *                                                  UserProfileManager.
+     */
+    private function application(callable $gateFactory, array $extraDefinitions = []): Application
     {
         $connection = $this->createMock(Connection::class);
         $itemsMock = $this->captureItemRepository();
 
         $providers = ContainerFactory::defaultProviders();
         // LAST provider wins: replace the media doubles for this route only.
-        $providers[] = new class ($connection, $itemsMock, $gateFactory) implements ServiceProviderInterface {
+        $providers[] = new class (
+            $connection,
+            $itemsMock,
+            $gateFactory,
+            $extraDefinitions,
+        ) implements ServiceProviderInterface {
             public function __construct(
                 private Connection $connection,
                 private ItemRepository $items,
                 private $gateFactory,
+                private array $extraDefinitions,
             ) {
             }
 
@@ -248,6 +268,8 @@ final class ApplicationIndexBucketsFailClosedTest extends TestCase
                     Connection::class => factory(static fn (): Connection => $connection),
                     ItemRepository::class => factory(static fn (): ItemRepository => $items),
                     RatingGate::class => factory(static fn (): RatingGate => $gateFactory()),
+                    // Spread AFTER the base defs: extras override by key.
+                    ...$this->extraDefinitions,
                 ]);
             }
         };
@@ -297,5 +319,133 @@ final class ApplicationIndexBucketsFailClosedTest extends TestCase
         }
 
         $this->fail(self::INDEX_PATH . ' is not registered on the production router.');
+    }
+
+    /**
+     * Pull the eagerly-constructed MediaItemController out of the production
+     * router (S-server-once-23 fix1): Application builds it at boot
+     * (getMediaItemController at :709) and registers array callables
+     * [$controller, 'method'], so the route table is the controller's own
+     * witness — the same reflection walk {@see self::indexHandler()} uses.
+     * Fails loudly if no item route carries the controller (anti-vacuity).
+     */
+    private function itemControllerOf(Application $app): MediaItemController
+    {
+        $property = (new ReflectionClass(Application::class))->getProperty('router');
+        $router = $property->getValue($app);
+        $this->assertInstanceOf(Router::class, $router, 'ANTI-VACUITY: production router missing');
+
+        foreach ($router->getRoutes()['GET'] ?? [] as $entry) {
+            $handler = $entry['handler'] ?? null;
+            if (is_array($handler) && $handler[0] instanceof MediaItemController) {
+                return $handler[0];
+            }
+        }
+
+        $this->fail('no media item route is registered with a MediaItemController handler.');
+    }
+
+    /**
+     * An AuditLogger double recording every permission-denied posture as a
+     * [userId, resource, action] triple (S-server-once-23 fix1). Unconstrained
+     * on purpose: one boot fires several catch arms (eager + wrapped route
+     * groups), so assertions must check recorded SETS, not counts.
+     *
+     * @param list<array{0: string, 1: string, 2: string}> $events
+     */
+    private function auditRecorder(array &$events): AuditLogger
+    {
+        $audit = $this->createMock(AuditLogger::class);
+        $audit->method('logPermissionDenied')
+            ->willReturnCallback(
+                function (string $userId, string $resource, string $action) use (&$events): void {
+                    $events[] = [$userId, $resource, $action];
+                }
+            );
+
+        return $audit;
+    }
+
+    /**
+     * S-server-once-23 fix1 (reviewer MINOR-1): with a planted NON-NotFound
+     * gate failure, the boot arms must REBUILD the fallback gate — the cached
+     * item controller must carry a real RatingGate, never the worker-lifetime
+     * null the old error_log arm baked — and the substitution must be audited
+     * as rebuild_fallback_gate. Mutation-proven: forcing rebuildParentalGate()
+     * to always-null reddens the gate assertion below.
+     */
+    public function testBrokenGateBootsWithRebuiltFallbackGateAndAuditsIt(): void
+    {
+        $events = [];
+        $audit = $this->auditRecorder($events);
+
+        $app = $this->application($this->gateThatThrows(), [
+            AuditLogger::class => factory(static fn (): AuditLogger => $audit),
+        ]);
+
+        $property = new ReflectionProperty(MediaItemController::class, 'ratingGate');
+        $gate = $property->getValue($this->itemControllerOf($app));
+
+        self::assertInstanceOf(
+            RatingGate::class,
+            $gate,
+            'S-server-once-23: an unbuildable shared gate definition must be replaced by the '
+            . 'rebuilt fallback gate, not cached as a null (ungated-for-lifetime) one.'
+        );
+        self::assertContains(
+            ['system', 'media-item-routes', 'rebuild_fallback_gate'],
+            $events,
+            'The boot-time substitution must be auditable, not just logged.'
+        );
+    }
+
+    /**
+     * The audited last resort (serve_ungated) branch of rebuildParentalGate is
+     * NOT pinned here on purpose: making the rebuild impossible requires
+     * poisoning the UserProfileManager/ItemRepository container entries, and
+     * those entries are shared hard dependencies of other eager boot services
+     * (AuthManager autowires UserProfileManager before the item controller is
+     * built), so no boot-preserving harness lever exists to reach that arm.
+     * It stays the code's guarded `return null` fallback (instanceof checks +
+     * swallowed throws) with the audited posture asserted only for the arms
+     * the harness can construct. Reviewer r1 marked this arm optional.
+     */
+
+    /**
+     * Absence is a choice, not a fault (S-server-once-23 fix1): a
+     * NotFoundExceptionInterface means the gate was never wired, so the
+     * controller keeps the documented ungated no-op WITHOUT any degradation
+     * audit event — pinning the arm the warnUnlessAbsent + type-split law
+     * keeps permissive. (The sibling pre-split law lives in
+     * PreRouterFastPathsRatingGateTest::testNeverWiredGateStaysUngatedByDesign;
+     * this is the boot-time counterpart.)
+     */
+    public function testNeverWiredGateBootsUngatedWithoutAudit(): void
+    {
+        $events = [];
+        $audit = $this->auditRecorder($events);
+        $absent = new class extends \RuntimeException implements NotFoundExceptionInterface {
+        };
+
+        $app = $this->application(
+            static function () use ($absent): RatingGate {
+                throw $absent;
+            },
+            [AuditLogger::class => factory(static fn (): AuditLogger => $audit)]
+        );
+
+        $property = new ReflectionProperty(MediaItemController::class, 'ratingGate');
+
+        self::assertNull(
+            $property->getValue($this->itemControllerOf($app)),
+            'A never-wired gate must stay the documented null — no rebuild from absence.'
+        );
+        foreach ($events as $event) {
+            self::assertNotSame(
+                'media-item-routes',
+                $event[1],
+                'Never-wired is absence by design: it must not emit a degradation audit at all.'
+            );
+        }
     }
 }

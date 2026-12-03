@@ -324,6 +324,48 @@ final class WsHandshakeLivenessParityTest extends TestCase
     }
 
     /**
+     * MINOR-1 (r1 verdict): the fail-closed catch arm of revalidateConnection
+     * has teeth. A seam that THROWS mid-tick — a dependency error, not a
+     * revocation verdict — must be treated as refusal (false) so the server
+     * reaps the socket, and must never unwind the caller's timer callback (an
+     * escaping exception takes the whole :8097 worker down with it).
+     *
+     * The credential is stashed by a genuinely admitted handshake (the
+     * auth-025 set path), so revalidation has something to re-ask about; the
+     * revalidation seam is then a double whose validateAccessToken throws.
+     * Mutation proof for M1: flipping the catch arm to return true (fail-OPEN)
+     * reddens this test.
+     */
+    public function testRevalidationFailsClosedWhenTheAuthSeamThrows(): void
+    {
+        // Precondition: a live handshake through the real seam admits the
+        // socket and stashes its credential for the tick.
+        $connection = $this->wrap();
+        $admitting = new SyncPlayAuthMiddleware(
+            self::SECRET,
+            true,
+            $this->manager(['status' => 'active', 'tokensNotValidAfter' => 0]),
+        );
+        self::assertTrue(
+            $admitting->authenticateConnection($connection, $this->jwt()->createAccessToken('user-m35')),
+            'precondition: the handshake must admit (and stash) before the throwing tick is meaningful',
+        );
+
+        // Mid-tick: the seam itself blows up (DB gone, crypto dependency error
+        // — anything throwing), which is NOT a live verdict.
+        $throwing = $this->createMock(AuthManager::class);
+        $throwing->method('validateAccessToken')
+            ->willThrowException(new \RuntimeException('seam exploded under the tick'));
+
+        $middleware = new SyncPlayAuthMiddleware(self::SECRET, true, $throwing);
+
+        self::assertFalse(
+            $middleware->revalidateConnection($connection),
+            'a throwing revalidation seam must fail closed (refusal), never fail open',
+        );
+    }
+
+    /**
      * The full tick law end-to-end: a live identity rides the tick (pinged,
      * group intact); a revoked identity is force-closed on the next tick WITH
      * the standard reaper teardown — pool removal + socket close + SyncPlay

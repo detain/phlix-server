@@ -198,6 +198,31 @@ What changed:
   the bound, the guards, and the "which cURL option is the bound" note all
   describe the shipped shape.
 
+### 2026-12-03 data-plane re-cost — the whole-library metadata match sweep (S-server-metadata-08, finding phlix-server-metadata-004)
+
+The Site row above lists `MetadataHttpClient` among the fallback holders, and
+the Cost row justified the door as a **control-plane** trade. That framing was
+incomplete: the whole-library match sweep is bulk **data-plane** use of the same
+door. `LibraryMetadataMatcher::matchBatchConcurrently()` runs admin-triggered on
+the 14 HTTP workers (LibraryController / MediaMatchController), and with the
+canonical provider bases https-only (TMDB `api.themoviedb.org`, TVDB
+`api.thetvdb.com`), **every** fetch in the sweep takes the blocking arm on a
+Swoole-shaped loop. A 50-item batch is therefore up to 50 serialized stalls
+(each ≤10 s per fetch, ≤30 s per item with the S-server-metadata-01 retry-wall
+budget above) — the fan-out's advertised 8-way overlap was zero on this shape.
+
+Disposition (option (c) of the finding's menu; option (b) stays blocked on
+S-server-metadata-02, which has not landed): `LibraryMetadataMatcher` now
+derives its fan-out width from this entry's own predicate via
+`effectiveFanOutWidth()` — serialized (1) on a loop that routes https to the
+blocking cURL arm, the 8-wide SV-3.5 ceiling only on async-live loop shapes.
+The register's cost for the sweep is accordingly the honest serialized sum, not
+an overlapped one. `tests/Unit/Common/Http/EventLoopTlsTest.php` and
+`tests/Unit/Media/Metadata/LibraryMetadataMatcherFanOutWidthTest.php` pin the
+loop-shape × provider-host matrix and the width decision. **If
+S-server-metadata-02 ever exempts the metadata hosts on the async path, the
+sweep regains real overlap and this row re-opens for re-cost.**
+
 ---
 
 ## Exception 3 — SyncPlay write-through bridge publish (unix socket, S445)

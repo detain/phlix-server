@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Common\Http;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Http\EventLoopTls;
 use Workerman\Events\Select;
@@ -65,5 +66,66 @@ final class EventLoopTlsTest extends TestCase
         // here would misroute plain-http URLs onto the cURL path forever.
         $this->assertFalse(EventLoopTls::requiresBlockingCurl('http://proxy.example.com/?to=https://idp'));
         $this->assertFalse(EventLoopTls::requiresBlockingCurl(''));
+    }
+
+    /**
+     * S-server-metadata-08 (finding phlix-server-metadata-004) decision table:
+     * loop shape × provider host.
+     *
+     * The canonical metadata provider hosts below ship as https-only bases
+     * (TMDB `https://api.themoviedb.org/3`, TVDB `https://api.thetvdb.com`), so
+     * the blocking arm's reach under a Swoole loop IS the reach of a whole
+     * library match sweep. Downstream decisions key off this predicate —
+     * {@see \Phlix\Media\Metadata\LibraryMetadataMatcher} sizes its fan-out
+     * from it — and must rest on a tested surface. The http mirror rows are the
+     * hypothetical self-hosted-mirror shape and must stay async on every loop.
+     *
+     * @return array<string, array{0: class-string|null, 1: string, 2: bool}>
+     */
+    public static function loopShapeProviderHostMatrix(): array
+    {
+        return [
+            'swoole loop x tmdb canonical https base' => [
+                Swoole::class,
+                'https://api.themoviedb.org/3/search/movie',
+                true,
+            ],
+            'swoole loop x tvdb canonical https base' => [
+                Swoole::class,
+                'https://api.thetvdb.com/search/tv/query',
+                true,
+            ],
+            'swoole loop x http mirror host' => [
+                Swoole::class,
+                'http://metadata-mirror.lan/3/search/movie',
+                false,
+            ],
+            'select loop x tmdb canonical https base' => [
+                Select::class,
+                'https://api.themoviedb.org/3/search/movie',
+                false,
+            ],
+            'select loop x tvdb canonical https base' => [
+                Select::class,
+                'https://api.thetvdb.com/search/tv/query',
+                false,
+            ],
+            'default (unset) loop x tmdb canonical https base' => [
+                null,
+                'https://api.themoviedb.org/3/search/movie',
+                false,
+            ],
+        ];
+    }
+
+    #[DataProvider('loopShapeProviderHostMatrix')]
+    public function test_loop_shape_by_provider_host_decision_table(
+        ?string $loopClass,
+        string $url,
+        bool $requiresCurl,
+    ): void {
+        Worker::$eventLoopClass = $loopClass;
+
+        $this->assertSame($requiresCurl, EventLoopTls::requiresBlockingCurl($url));
     }
 }

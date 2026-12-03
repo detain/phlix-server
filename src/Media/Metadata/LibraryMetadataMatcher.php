@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Metadata;
 
+use Phlix\Common\Http\EventLoopTls;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
@@ -75,14 +76,27 @@ class LibraryMetadataMatcher
     private const PAGE_SIZE = 100;
 
     /**
-     * SV-3.5: Maximum concurrent metadata-match operations when inside a Swoole
-     * coroutine. Bounded fan-out prevents overwhelming the TMDB/TVDB API with
-     * hundreds of simultaneous requests during a large-library match pass.
-     * Coroutine-based I/O (HTTP calls) overlaps the per-item wait time so this
-     * does not slow down individual matches — it just prevents thundering-herd
-     * on the provider's rate-limiter. Outside a coroutine (PHPUnit CLI, plain
-     * CLI scan scripts) this degrades to exact sequential behaviour so nothing
-     * regresses for non-coroutine callers.
+     * SV-3.5: CEILING on concurrent metadata-match operations when inside a
+     * Swoole coroutine. Bounded fan-out prevents overwhelming the TMDB/TVDB
+     * API with hundreds of simultaneous requests during a large-library match
+     * pass.
+     *
+     * S-server-metadata-08 (finding phlix-server-metadata-004) corrects the
+     * overlap story this docblock previously claimed unconditionally. HTTP
+     * overlap is REAL only while the async client arm is live for the sweep's
+     * provider fetches. The canonical provider bases are https-only
+     * (TMDB `https://api.themoviedb.org/3`, TVDB `https://api.thetvdb.com`)
+     * and under a `Workerman\Events\Swoole` loop {@see EventLoopTls} routes
+     * every https fetch through the bounded blocking cURL arm
+     * (docs/dev/BLOCKING_IO_EXCEPTIONS.md Exception 2): the matches do NOT
+     * overlap — they queue behind one frozen worker loop, so an 8-wide
+     * fan-out buys zero latency and only multiplies the loop-freeze population
+     * on provider failure. The EFFECTIVE width on that loop shape is 1; see
+     * {@see self::effectiveFanOutWidth()}. 8 remains the ceiling for loop
+     * shapes where async is live (a non-Swoole event loop, or the
+     * S-server-metadata-02 exempted shape if it ever lands). Outside a
+     * coroutine (PHPUnit CLI, plain CLI scan scripts) this degrades to exact
+     * sequential behaviour so nothing regresses for non-coroutine callers.
      *
      * @var int
      */
@@ -3003,6 +3017,29 @@ class LibraryMetadataMatcher
     }
 
     /**
+     * S-server-metadata-08 (finding phlix-server-metadata-004): the fan-out
+     * width actually worth paying for on the current loop shape.
+     *
+     * {@see EventLoopTls::requiresBlockingCurl()} is the single decision the
+     * HTTP client makes per fetch; probing it with a canonical https provider
+     * base asks "would THIS sweep's requests overlap?". When the loop routes
+     * https through the bounded blocking cURL arm (Swoole-shaped loop), width
+     * beyond 1 cannot overlap anything — every coroutine in the fan-out would
+     * stall the same single worker loop in turn — so the sweep dispatches
+     * serialized, honestly: each item is still visited inside its own
+     * coroutine, but no phantom 8-way concurrency is claimed while the door is
+     * blocking. On loop shapes where async is live (non-Swoole event loop; the
+     * S-server-metadata-02 exempted shape if it lands), the SV-3.5 ceiling
+     * {@see self::MAX_CONCURRENT_MATCHES} applies unchanged.
+     */
+    private static function effectiveFanOutWidth(): int
+    {
+        return EventLoopTls::requiresBlockingCurl('https://api.themoviedb.org/3')
+            ? 1
+            : self::MAX_CONCURRENT_MATCHES;
+    }
+
+    /**
      * SV-3.5: Process a batch of items for metadata matching with bounded
      * concurrency using the Channel-as-semaphore idiom from
      * {@see MediaScanner::probeManyConcurrently()}.
@@ -3010,6 +3047,11 @@ class LibraryMetadataMatcher
      * When not inside a coroutine, falls back to sequential per-item processing
      * so behaviour is identical to the pre-SV-3.5 path in all non-coroutine
      * contexts (PHPUnit CLI, plain CLI scan scripts).
+     *
+     * S-server-metadata-08: the bound is decided by
+     * {@see self::effectiveFanOutWidth()} — on a loop whose https provider
+     * fetches take the blocking cURL arm, the fan-out is serialized (width 1);
+     * every item is still visited, with or without overlap available.
      *
      * @param array<int, array<string, mixed>> $batch Page of items from getByLibrary().
      * @param PriorityConfig|null $effective Effective per-library priority config.
@@ -3103,10 +3145,13 @@ class LibraryMetadataMatcher
             return ['matched' => $matched, 'processed' => $processed];
         }
 
-        // Inside a coroutine: bounded-concurrency fan-out.
+        // Inside a coroutine: bounded-concurrency fan-out. The bound is the
+        // width the loop shape can actually overlap (S-server-metadata-08):
+        // serialized (1) where provider fetches take the blocking cURL arm,
+        // the SV-3.5 ceiling where async is live.
         $matched = 0;
         $processed = 0;
-        $semaphore = new \Swoole\Coroutine\Channel(max(1, self::MAX_CONCURRENT_MATCHES));
+        $semaphore = new \Swoole\Coroutine\Channel(self::effectiveFanOutWidth());
         $done = new \Swoole\Coroutine\Channel(count($matchable));
 
         foreach ($matchable as $entry) {

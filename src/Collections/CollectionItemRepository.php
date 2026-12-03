@@ -37,6 +37,14 @@ class CollectionItemRepository
     /** IDs per hydration `IN (...)` chunk (see CollectionManager::getCollectionWithItems()). */
     public const HYDRATE_CHUNK = 500;
 
+    /**
+     * Members per statement when {@see applyMemberDiff()} batches a smart
+     * refresh: adds ride multi-row INSERT chunks of this size and removes
+     * ride `media_item_id IN (...)` DELETE chunks (phlix-server-library-027).
+     * Mirrors the {@see HYDRATE_CHUNK} precedent.
+     */
+    public const MEMBER_DIFF_CHUNK = 500;
+
     public function __construct(
         private readonly Connection $db,
     ) {
@@ -127,7 +135,8 @@ class CollectionItemRepository
      * Get all media item IDs for a collection.
      *
      * @param string $collectionId Collection UUID
-     * @param int|null $limit Optional row cap (clamped to 1..DETAIL_ROW_CEILING + 1);
+     * @param int|null $limit Optional row cap (clamped to 1..DETAIL_ROW_CEILING + 1,
+     *                        bound as a `LIMIT ?` parameter);
      *                        null = unbounded (smart-refresh diff needs full membership)
      * @return array<int, string> Array of media item UUIDs in sort order
      *
@@ -137,11 +146,13 @@ class CollectionItemRepository
     {
         $sql = "SELECT media_item_id FROM collection_items
              WHERE collection_id = ? ORDER BY sort_order, added_at";
+        $bindings = [$collectionId];
         if ($limit !== null) {
             $limit = max(1, min($limit, self::DETAIL_ROW_CEILING + 1));
-            $sql .= " LIMIT " . $limit;
+            $sql .= " LIMIT ?";
+            $bindings[] = $limit;
         }
-        $results = $this->db->query($sql, [$collectionId]);
+        $results = $this->db->query($sql, $bindings);
 
         if (!is_array($results)) {
             return [];
@@ -331,10 +342,17 @@ class CollectionItemRepository
      * {@see \Phlix\Server\Integrations\Trakt\DbTraktOAuthStateStore::fetchAndDelete()}
      * (begin → work → commit, rollback on every early exit or Throwable). The
      * failure path RETHROWS: a refresh caller must hear about a rolled-back
-     * diff rather than receive a silent no-op. The per-row {@see insert()} is
-     * itself duplicate-idempotent (M-SERVER-07 ODKU no-op), so a member the
-     * diff-compute raced against lands as a position-preserving no-op instead
-     * of a 1062 that would have rolled the whole diff back.
+     * diff rather than receive a silent no-op.
+     *
+     * The work is BATCHED (phlix-server-library-027): a post-scan diff of a
+     * linked collection once meant one statement per member — thousands of
+     * round-trips per refresh — so adds now ride the multi-row
+     * {@see batchInsert()} and removes a chunked `media_item_id IN (...)`
+     * DELETE, each side at MEMBER_DIFF_CHUNK members per statement. The
+     * batched insert carries the same M-SERVER-07 ODKU no-op arm as the
+     * per-row {@see insert()}, so a member the diff-compute raced against
+     * lands as a position-preserving no-op instead of a 1062 that would have
+     * rolled the whole diff back. An empty side is never emitted (no `IN ()`).
      *
      * @param string $collectionId   Collection UUID
      * @param list<string> $toAdd     Media item UUIDs to append, in order
@@ -353,14 +371,25 @@ class CollectionItemRepository
 
         $this->db->beginTrans();
         try {
-            $sortOrder = $startSortOrder;
-            foreach ($toAdd as $mediaItemId) {
-                $this->insert($collectionId, $mediaItemId, $sortOrder);
-                $sortOrder++;
+            if ($toAdd !== []) {
+                $items = [];
+                $sortOrder = $startSortOrder;
+                foreach ($toAdd as $mediaItemId) {
+                    $items[] = ['mediaItemId' => $mediaItemId, 'sortOrder' => $sortOrder];
+                    $sortOrder++;
+                }
+                foreach (array_chunk($items, self::MEMBER_DIFF_CHUNK) as $chunk) {
+                    $this->batchInsert($collectionId, $chunk);
+                }
             }
 
-            foreach ($toRemove as $mediaItemId) {
-                $this->delete($collectionId, $mediaItemId);
+            foreach (array_chunk($toRemove, self::MEMBER_DIFF_CHUNK) as $chunk) {
+                $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+                $this->db->query(
+                    "DELETE FROM collection_items
+                     WHERE collection_id = ? AND media_item_id IN ({$placeholders})",
+                    array_merge([$collectionId], $chunk)
+                );
             }
 
             $this->db->commitTrans();

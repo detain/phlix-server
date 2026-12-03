@@ -121,19 +121,33 @@ class CollectionItemRepositoryTest extends TestCase
     {
         $captured = [];
         $db = $this->createMock(Connection::class);
-        $db->method('query')->willReturnCallback(function (string $sql) use (&$captured): array {
-            $captured[] = $sql;
-            return [];
-        });
+        $db->method('query')->willReturnCallback(
+            /** @param list<mixed> $params */
+            function (string $sql, array $params) use (&$captured): array {
+                $captured[] = [$sql, $params];
+                return [];
+            }
+        );
 
         $repo = new CollectionItemRepository($db);
         $repo->findMediaItemIdsForCollection('c', 99999999);
         $repo->findMediaItemIdsForCollection('c', 0);
         $repo->findMediaItemIdsForCollection('c');
 
-        $this->assertStringContainsString('LIMIT ' . (CollectionItemRepository::DETAIL_ROW_CEILING + 1), $captured[0]);
-        $this->assertStringContainsString('LIMIT 1', $captured[1]);
-        $this->assertStringNotContainsString('LIMIT', $captured[2]);
+        // phlix-server-library-051: the clamped cap rides a bound LIMIT ?
+        // placeholder (estate parameterized-query law, precedent: LIMIT ? in
+        // WatchHistoryService/DashboardService), never string concatenation.
+        $this->assertStringContainsString('LIMIT ?', $captured[0][0]);
+        $this->assertStringNotContainsString(
+            'LIMIT ' . (CollectionItemRepository::DETAIL_ROW_CEILING + 1),
+            $captured[0][0]
+        );
+        $this->assertSame(CollectionItemRepository::DETAIL_ROW_CEILING + 1, $captured[0][1][1]);
+        $this->assertStringContainsString('LIMIT ?', $captured[1][0]);
+        $this->assertStringNotContainsString('LIMIT 1', $captured[1][0]);
+        $this->assertSame(1, $captured[1][1][1]);
+        $this->assertStringNotContainsString('LIMIT', $captured[2][0]);
+        $this->assertCount(1, $captured[2][1], 'null limit stays unbounded with no extra placeholder');
     }
 
     public function testFindMediaItemIdsForCollectionReturnsEmptyWhenNoItems(): void
@@ -182,7 +196,7 @@ class CollectionItemRepositoryTest extends TestCase
         $this->assertEquals(10, $result);
     }
 
-    // ---- L5: applyMemberDiff transactional semantics ------------------------
+    // ---- L5 + batching: applyMemberDiff transactional semantics -------------
 
     public function testApplyMemberDiffWrapsAddsAndRemovesInOneTransaction(): void
     {
@@ -191,7 +205,7 @@ class CollectionItemRepositoryTest extends TestCase
         $db->method('query')->willReturnCallback(
             /** @param list<mixed> $params */
             function (string $sql, array $params) use (&$log): array {
-                $log[] = [str_starts_with(trim($sql), 'INSERT') ? 'INSERT' : 'DELETE', $params];
+                $log[] = [str_starts_with(trim($sql), 'INSERT') ? 'INSERT' : 'DELETE', $params, $sql];
                 return [];
             }
         );
@@ -202,14 +216,121 @@ class CollectionItemRepositoryTest extends TestCase
         $repo = new CollectionItemRepository($db);
         $repo->applyMemberDiff('col-1', ['media-2', 'media-3'], ['media-1'], 5);
 
-        $this->assertCount(3, $log);
+        // phlix-server-library-027: the diff rides batch statements — one
+        // multi-row INSERT plus one IN-list DELETE — inside the SAME single
+        // transaction that L5 atomicity always required.
+        $this->assertCount(2, $log, 'one batch insert + one batch delete, not a round-trip per row');
         $this->assertSame('INSERT', $log[0][0]);
-        $this->assertSame('INSERT', $log[1][0]);
-        $this->assertSame('DELETE', $log[2][0]);
+        $this->assertSame('DELETE', $log[1][0]);
+        $this->assertSame(2, substr_count($log[0][2], '(?, ?, ?, ?)'), 'both adds ride one multi-row statement');
         // sort_order offsets from startSortOrder in add order
+        $this->assertSame('media-2', $log[0][1][1]);
         $this->assertSame(5, $log[0][1][2]);
-        $this->assertSame(6, $log[1][1][2]);
-        $this->assertSame('media-1', $log[2][1][1]);
+        $this->assertSame('media-3', $log[0][1][5]);
+        $this->assertSame(6, $log[0][1][6]);
+        // the delete carries the collection first, then the removed ids as IN params
+        $this->assertSame('col-1', $log[1][1][0]);
+        $this->assertSame('media-1', $log[1][1][1]);
+    }
+
+    public function testApplyMemberDiffHundredMemberDiffUsesBatchRoundTrips(): void
+    {
+        $log = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            /** @param list<mixed> $params */
+            function (string $sql, array $params) use (&$log): array {
+                $log[] = [str_starts_with(trim($sql), 'INSERT') ? 'INSERT' : 'DELETE', $params, $sql];
+                return [];
+            }
+        );
+
+        $toAdd = [];
+        $toRemove = [];
+        for ($i = 0; $i < 100; $i++) {
+            $toAdd[] = "add-$i";
+            $toRemove[] = "rem-$i";
+        }
+
+        $repo = new CollectionItemRepository($db);
+        $repo->applyMemberDiff('col-1', $toAdd, $toRemove, 1);
+
+        // Acceptance (-027): a 100-member diff is one multi-row insert +
+        // chunked deletes — 2 round-trips, never 200.
+        $this->assertCount(2, $log);
+        $this->assertSame(['INSERT', 'DELETE'], array_column($log, 0));
+        $this->assertSame(100, substr_count($log[0][2], '(?, ?, ?, ?)'));
+        $this->assertCount(400, $log[0][1], '4 bindings per added row');
+        // add order and the sort_order sequence survive batching
+        foreach ([0, 42, 99] as $i) {
+            $this->assertSame("add-$i", $log[0][1][4 * $i + 1]);
+            $this->assertSame(1 + $i, $log[0][1][4 * $i + 2]);
+        }
+        $this->assertSame(101, substr_count($log[1][2], '?'), 'collection_id + 100 IN placeholders');
+        $this->assertCount(101, $log[1][1]);
+        $this->assertSame('rem-0', $log[1][1][1]);
+        $this->assertSame('rem-99', $log[1][1][100]);
+    }
+
+    public function testApplyMemberDiffChunksRoundTheMemberDiffChunkSize(): void
+    {
+        $log = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            /** @param list<mixed> $params */
+            function (string $sql, array $params) use (&$log): array {
+                $log[] = [str_starts_with(trim($sql), 'INSERT') ? 'INSERT' : 'DELETE', $params, $sql];
+                return [];
+            }
+        );
+
+        // 500 members per statement is the estate chunk precedent
+        // (HYDRATE_CHUNK); the member-diff chunk mirrors it. 600 members
+        // therefore split into full chunk + remainder on each side.
+        $toAdd = [];
+        $toRemove = [];
+        for ($i = 0; $i < 600; $i++) {
+            $toAdd[] = "add-$i";
+            $toRemove[] = "rem-$i";
+        }
+
+        $repo = new CollectionItemRepository($db);
+        $repo->applyMemberDiff('col-1', $toAdd, $toRemove, 1);
+
+        $this->assertCount(4, $log);
+        $this->assertSame(['INSERT', 'INSERT', 'DELETE', 'DELETE'], array_column($log, 0));
+        $this->assertSame(500, substr_count($log[0][2], '(?, ?, ?, ?)'));
+        $this->assertSame(100, substr_count($log[1][2], '(?, ?, ?, ?)'));
+        // sort order continues across the chunk boundary
+        $this->assertSame('add-500', $log[1][1][1]);
+        $this->assertSame(501, $log[1][1][2], 'first row of the second chunk continues at start+500');
+        $this->assertSame(501, substr_count($log[2][2], '?'), 'collection_id + 500 IN placeholders');
+        $this->assertSame(101, substr_count($log[3][2], '?'));
+        $this->assertSame('rem-500', $log[3][1][1]);
+    }
+
+    public function testApplyMemberDiffOneSidedDiffIssuesOnlyItsOwnStatement(): void
+    {
+        $log = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            /** @param list<mixed> $params */
+            function (string $sql, array $params) use (&$log): array {
+                $log[] = [str_starts_with(trim($sql), 'INSERT') ? 'INSERT' : 'DELETE', $params, $sql];
+                return [];
+            }
+        );
+        $db->expects($this->exactly(2))->method('beginTrans');
+        $db->expects($this->exactly(2))->method('commitTrans');
+        $db->expects($this->never())->method('rollBackTrans');
+
+        $repo = new CollectionItemRepository($db);
+        $repo->applyMemberDiff('col-1', ['media-2'], [], 1);
+        $repo->applyMemberDiff('col-1', [], ['media-1'], 1);
+
+        // Shape guard: an empty side must never emit a degenerate empty
+        // batchInsert or an `IN ()` statement.
+        $this->assertSame(['INSERT', 'DELETE'], array_column($log, 0));
     }
 
     public function testApplyMemberDiffRollsBackAndRethrowsOnStatementFailure(): void

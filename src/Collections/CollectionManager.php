@@ -327,7 +327,8 @@ class CollectionManager
 
         // Apply the whole diff as ONE atomic unit (L5): a failure part-way
         // through used to persist a half-rebuilt membership set. Sort order is
-        // computed once up front and offset inside the repository loop.
+        // computed once up front; the repository batches the diff into chunked
+        // multi-row statements inside that single transaction.
         $maxSortOrder = $this->itemRepo->getMaxSortOrder($id);
         $this->itemRepo->applyMemberDiff(
             $id,

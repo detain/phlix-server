@@ -125,6 +125,62 @@ final class PluginCatalogControllerTest extends TestCase
         $this->assertCount(2, $errors);
     }
 
+    /**
+     * S-server-plugins-09 acceptance: a warm admin GET must not touch the
+     * network at all. The aggregate behind index() is now the TTL cache, so
+     * the first GET fans out once per source and every later GET inside the
+     * window is served from cache with byte-identical payloads.
+     */
+    public function test_admin_get_off_the_warm_cache_issues_no_new_fetches(): void
+    {
+        $calls = 0;
+        $body = json_encode([
+            'name' => 'Phlix Official Plugins',
+            'plugins' => [
+                ['name' => 'phlix-plugin-anidb', 'title' => 'AniDB', 'repo' => 'https://github.com/detain/phlix-plugin-anidb'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $settings = $this->createMock(SettingsRepository::class);
+        $settings->method('getEffective')->willReturnCallback(
+            fn (string $key): mixed => $this->store[$key] ?? null,
+        );
+
+        $service = new PluginCatalogService(
+            $settings,
+            static function (string $url, int $timeout) use (&$calls, $body): string {
+                if ($url !== self::DEFAULT_RAW) {
+                    throw new \RuntimeException('HTTP 404');
+                }
+                $calls++;
+
+                return $body;
+            },
+        );
+        $updates = new PluginUpdateService(
+            $this->loader,
+            $service,
+            static function (string $url, int $timeout): string {
+                throw new \RuntimeException('update fetch disabled');
+            },
+        );
+        $controller = new PluginCatalogController($service, $this->loader, $this->audit, $updates, $this->jobs);
+
+        // index() annotates install state per call; nothing else reaches the loader.
+        $this->expect($this->loader, 'listInstalled')->twice()->andReturn([]);
+
+        $first = $controller->index($this->makeRequest('admin-1'), []);
+        $second = $controller->index($this->makeRequest('admin-1'), []);
+
+        self::assertSame(200, $first->statusCode);
+        self::assertSame(200, $second->statusCode);
+        self::assertSame(1, $calls, 'one fan-out per source per TTL window — the second GET must be pure cache');
+        self::assertSame($first->body, $second->body, 'the warm GET serves byte-identical state');
+        $payload = $this->decode($second->body);
+        self::assertCount(1, $payload['catalogs']);
+        self::assertSame([], $payload['errors']);
+    }
+
     public function test_add_source_persists_and_audits(): void
     {
         $this->expect($this->audit, 'logPluginAction')

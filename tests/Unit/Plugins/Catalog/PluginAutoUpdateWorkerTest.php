@@ -471,4 +471,188 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         // the in-leg seat assertion above has been exercised.
         self::assertFalse($worker->runOnce());
     }
+
+    // ------------------------------------------------------------------
+    // S-server-plugins-09: the worker owns the catalog refresh. The sweep
+    // and the update job kinds force ONE fresh fan-out even through a warm
+    // TTL cache; the update legs themselves (repoByName/pinFor) read back
+    // from that same fan-out, so a warm process proves the refresh with
+    // exactly +1 catalog fetch. Install jobs never touch the catalog.
+    // ------------------------------------------------------------------
+
+    /**
+     * A counting catalog double: the fetcher maps CATALOG_RAW → body and
+     * tallies every fan, everything else 404s like the base harness.
+     *
+     * @param array<string,string> $catalogBodies
+     * @param-out int $calls
+     */
+    private function countingCatalog(bool $autoUpdate, array $catalogBodies, int &$calls): PluginCatalogService
+    {
+        $settings = $this->createMock(SettingsRepository::class);
+        $settings->method('getEffective')->willReturnCallback(
+            fn (string $key): mixed => match ($key) {
+                PluginCatalogService::KEY_AUTO_UPDATE => $autoUpdate,
+                PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE,
+                default => null,
+            },
+        );
+
+        return new PluginCatalogService(
+            $settings,
+            static function (string $url, int $t) use (&$calls, $catalogBodies): string {
+                if (!array_key_exists($url, $catalogBodies)) {
+                    throw new \RuntimeException("HTTP 404: $url");
+                }
+                $calls++;
+
+                return $catalogBodies[$url];
+            },
+        );
+    }
+
+    private function anidbCatalogBody(): string
+    {
+        return json_encode([
+            'name' => 'Official',
+            'plugins' => [['name' => 'phlix-plugin-anidb', 'repo' => self::ANIDB_REPO]],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    public function test_the_sweep_refreshes_a_warm_cache_exactly_once(): void
+    {
+        $calls = 0;
+        $catalog = $this->countingCatalog(true, [self::CATALOG_RAW => $this->anidbCatalogBody()], $calls);
+
+        // Warm the cache outside the worker: one fan, then pure cache reads.
+        $catalog->aggregate();
+        self::assertSame(1, $calls);
+        $catalog->aggregate();
+        self::assertSame(1, $calls, 'a warm TTL cache serves without the network');
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+        $manifest = Manifest::fromArray([
+            'name' => 'phlix-plugin-anidb',
+            'version' => '0.2.0',
+            'phlix_min_server_version' => '0.10.0',
+            'type' => 'metadata-provider',
+            'entry' => 'Demo\\Plugin',
+        ]);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null, true)->andReturn($manifest);
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $catalog,
+            static fn (string $u, int $t): string => $u === self::ANIDB_MANIFEST_RAW
+                ? json_encode(['version' => '0.2.0'], JSON_THROW_ON_ERROR)
+                : throw new \RuntimeException("unexpected: $u"),
+        );
+        $worker = new PluginAutoUpdateWorker($catalog, $updates, $this->createMock(StructuredLogger::class));
+
+        self::assertTrue($worker->runOnce());
+        self::assertSame(
+            2,
+            $calls,
+            'the sweep forces exactly ONE refresh fan — every updateAll leg then reads that cache',
+        );
+    }
+
+    public function test_an_update_job_refreshes_a_warm_cache_before_the_legs(): void
+    {
+        $calls = 0;
+        $catalog = $this->countingCatalog(false, [self::CATALOG_RAW => $this->anidbCatalogBody()], $calls);
+        $catalog->aggregate();
+        self::assertSame(1, $calls);
+
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')
+            ->andReturn(
+                $this->queuedJob('j-r9', PluginInstallJobRepository::KIND_UPDATE, ['name' => 'phlix-plugin-anidb']),
+                null,
+            );
+        $this->expect($jobs, 'markDone')
+            ->once()
+            ->with('j-r9', ['plugin' => ['name' => 'phlix-plugin-anidb', 'version' => '0.2.0']]);
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $manifest = Manifest::fromArray([
+            'name' => 'phlix-plugin-anidb',
+            'version' => '0.2.0',
+            'phlix_min_server_version' => '0.10.0',
+            'type' => 'metadata-provider',
+            'entry' => 'Demo\\Plugin',
+        ]);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null, true)->andReturn($manifest);
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $catalog,
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+
+        // Worker and update service SHARE one catalog instance (the container
+        // singleton shape) so the cache arithmetic is meaningful.
+        $worker = new PluginAutoUpdateWorker(
+            $catalog,
+            $updates,
+            $this->createMock(StructuredLogger::class),
+            $jobs,
+            $loader,
+        );
+
+        self::assertSame(1, $worker->drainQueue());
+        self::assertSame(
+            2,
+            $calls,
+            'operator intent = freshness: the job forces ONE refresh fan, the update legs add none',
+        );
+    }
+
+    public function test_an_install_job_never_touches_the_catalog(): void
+    {
+        $calls = 0;
+        $catalog = $this->countingCatalog(false, [self::CATALOG_RAW => $this->anidbCatalogBody()], $calls);
+        $catalog->aggregate();
+        self::assertSame(1, $calls);
+
+        /** @var PluginInstallJobRepository&MockInterface $jobs */
+        $jobs = Mockery::mock(PluginInstallJobRepository::class);
+        $this->expect($jobs, 'claimNext')
+            ->andReturn(
+                $this->queuedJob('j-i9', PluginInstallJobRepository::KIND_INSTALL, [
+                    'url' => 'https://example.invalid/phlix-plugin-demo.tar.gz',
+                    'sha' => 'sha-1',
+                    'ref' => 'main',
+                ]),
+                null,
+            );
+        $this->expect($jobs, 'markDone')->once();
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'install')
+            ->once()
+            ->with('https://example.invalid/phlix-plugin-demo.tar.gz', 'sha-1', 'main')
+            ->andReturn($this->demoManifest());
+
+        $updates = new PluginUpdateService(
+            $loader,
+            $catalog,
+            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+        );
+        $worker = new PluginAutoUpdateWorker(
+            $catalog,
+            $updates,
+            $this->createMock(StructuredLogger::class),
+            $jobs,
+            $loader,
+        );
+
+        self::assertSame(1, $worker->drainQueue());
+        self::assertSame(1, $calls, 'KIND_INSTALL carries an explicit URL — no catalog fan-out is warranted');
+    }
 }

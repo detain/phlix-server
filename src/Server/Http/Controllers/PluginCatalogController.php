@@ -68,6 +68,11 @@ final class PluginCatalogController
      * Aggregated catalog across every configured source, with each entry
      * annotated by whether it is already installed (and enabled).
      *
+     * S-server-plugins-09: aggregate() is the per-source TTL cache, so this
+     * admin GET fans out to the network at most once per source per window
+     * and is served from the cached state in between — a warm request issues
+     * zero outbound fetches.
+     *
      * `GET /api/v1/admin/plugins/catalog` →
      * `200 { default_source, sources: [...], catalogs: [{ source, name,
      *        plugins: [{ ...entry, installed: bool, enabled: bool }] }],

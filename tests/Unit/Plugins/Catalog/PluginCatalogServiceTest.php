@@ -638,7 +638,9 @@ final class PluginCatalogServiceTest extends TestCase
         });
 
         self::assertNull($error, 'async fetch must not error when the success callback fires');
-        self::assertSame('PLUGINS-OK', $body, 'async fetch must return the pushed response body');
+        self::assertIsArray($body, 'asyncFetch now reports the conditional-fetch shape');
+        self::assertSame(200, $body['status']);
+        self::assertSame('PLUGINS-OK', $body['body'], 'async fetch must return the pushed response body');
     }
 
     /**
@@ -1176,7 +1178,8 @@ final class PluginCatalogServiceTest extends TestCase
         });
 
         self::assertNull($error, 'an at-cap declared size must not trip the refusal arm');
-        self::assertSame('PLUGINS-OK', $body);
+        self::assertIsArray($body, 'asyncFetch now reports the conditional-fetch shape');
+        self::assertSame('PLUGINS-OK', $body['body']);
     }
 
     public function test_curl_and_stream_transports_abort_an_oversize_source_on_the_wire(): void
@@ -1269,14 +1272,20 @@ PHP);
 
             // Boundary control: exactly 2 MiB is accepted verbatim on both
             // legs (the cap is exclusive past it) and the small control body
-            // passes through.
+            // passes through. S-server-plugins-09: both legs now report the
+            // status/body/etag array — the at-cap pin asserts the BODY is
+            // byte-exact through the new shape.
             foreach ([['curlFetch', $curlFetch], ['streamFetch', $streamFetch]] as [$leg, $method]) {
+                $atCap = $method->invoke(null, "http://127.0.0.1:{$port}/at-cap", 10);
+                self::assertIsArray($atCap, "{$leg} must return the conditional-fetch shape");
+                self::assertSame(200, $atCap['status'], "{$leg} must report the 200 status");
                 self::assertSame(
                     2097152,
-                    strlen($method->invoke(null, "http://127.0.0.1:{$port}/at-cap", 10)),
+                    strlen($atCap['body']),
                     "{$leg} must accept an at-cap body untouched.",
                 );
-                self::assertSame('PAYLOAD-OK', $method->invoke(null, "http://127.0.0.1:{$port}/ok", 10));
+                $ok = $method->invoke(null, "http://127.0.0.1:{$port}/ok", 10);
+                self::assertSame('PAYLOAD-OK', $ok['body']);
             }
         } finally {
             if (is_resource($proc)) {
@@ -1296,6 +1305,507 @@ PHP);
             }
             RecursiveDelete::remove($root);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // S-server-plugins-09 (phlix-server-plugins-040): per-source TTL cache
+    // with ETag revalidation. The aggregate fan-out used to run on EVERY
+    // admin GET / plugin check from every fork; now a fresh cached copy is
+    // served with ZERO fetcher invocations, an expired copy is revalidated
+    // with If-None-Match (a 304 keeps the last-good parse, never the wire
+    // body), and a failed refresh still serves the last-good copy with a
+    // visible stale-serve suffix on the error row. The cache only ever
+    // holds a successfully parsed 200 (plugins-08 class: 4xx/5xx/3xx
+    // bodies cannot enter it) and the public fetchCatalog() stays the
+    // direct network path.
+    //
+    // The fake-clock seam is the constructor's third parameter; a fetcher
+    // records the If-None-Match values it was handed so the wire
+    // revalidation contract is asserted verbatim.
+    // ------------------------------------------------------------------
+
+    private const OFFICIAL_RAW = 'https://raw.githubusercontent.com/detain/phlix-plugins/'
+        . CatalogSourceResolver::OFFICIAL_PINNED_REF . '/plugins.json';
+
+    private const EXTRA_RAW = 'https://example.com/extra.json';
+
+    /** One-entry catalog body; $slug varies it so freshness changes are visible. */
+    private static function cacheBody(string $slug = 'anidb'): string
+    {
+        return (string) json_encode([
+            'name' => 'Official',
+            'plugins' => [[
+                'name' => 'phlix-plugin-' . $slug,
+                'repo' => 'https://github.com/detain/phlix-plugin-' . $slug,
+            ]],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    public function test_cache_constants_are_pinned_literals(): void
+    {
+        self::assertSame(
+            'plugins.catalog.cache_ttl',
+            PluginCatalogService::KEY_CACHE_TTL,
+            'phlix-server-plugins-040: the cache-ttl settings key is public surface; rename deliberately.',
+        );
+        self::assertSame(900, PluginCatalogService::DEFAULT_CACHE_TTL);
+        self::assertSame(64, PluginCatalogService::MAX_CACHED_SOURCES);
+    }
+
+    /**
+     * ACCEPTANCE (core): two consecutive aggregate() calls inside the TTL
+     * perform ONE fetch per source. The legacy 2-param fetcher is kept on
+     * purpose — the widened call arity must be transparent to it — and the
+     * returned CatalogEntry instances are asserted identical across the two
+     * calls: a cache hit never re-parses.
+     */
+    public function test_two_aggregates_within_the_ttl_fan_out_exactly_once_per_source(): void
+    {
+        $calls = [];
+        $store = [
+            PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE,
+            PluginCatalogService::KEY_SOURCES => [self::EXTRA_RAW],
+        ];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            static function (string $url, int $timeout) use (&$calls): string {
+                $calls[] = $url;
+                if ($url === self::OFFICIAL_RAW) {
+                    return self::cacheBody('anidb');
+                }
+                if ($url === self::EXTRA_RAW) {
+                    return '{"name":"Extra","plugins":[]}';
+                }
+                throw new \RuntimeException('HTTP 404');
+            },
+        );
+
+        $first = $service->aggregate();
+        $second = $service->aggregate();
+
+        self::assertSame([self::OFFICIAL_RAW, self::EXTRA_RAW], $calls, 'the second aggregate must not touch the wire.');
+        self::assertSame($first['catalogs'][0]['plugins'][0], $second['catalogs'][0]['plugins'][0], 'a cache hit serves the same parse.');
+        self::assertSame($first['sources'], $second['sources']);
+        self::assertSame([], $second['errors']);
+    }
+
+    /**
+     * ACCEPTANCE: an expired entry with a stored ETag revalidates with
+     * If-None-Match; a 304 keeps the last-good copy, bumps freshness (a
+     * third aggregate right after stays silent), and the 304's body — junk
+     * here to convict any parse-the-304-body regression — is never parsed.
+     */
+    public function test_expired_entry_revalidates_and_a_304_keeps_the_last_good_copy(): void
+    {
+        $clock = 1000.0;
+        $seenIfNoneMatch = [];
+        $fetcher = static function (string $url, int $timeout, ?string $ifNoneMatch) use (&$seenIfNoneMatch): array {
+            $seenIfNoneMatch[] = $ifNoneMatch;
+            if ($ifNoneMatch !== null) {
+                // Junk on purpose: a 304 must never reach the parser.
+                return ['status' => 304, 'body' => 'GARBAGE-MUST-NEVER-PARSE'];
+            }
+            return ['status' => 200, 'body' => self::cacheBody(), 'etag' => '"v1"'];
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            $fetcher,
+            static function () use (&$clock): float {
+                return $clock;
+            },
+        );
+
+        $first = $service->aggregate();
+        self::assertSame([null], $seenIfNoneMatch, 'the cold fan sends no revalidator.');
+
+        $clock = 1901.0; // TTL is 900s default — expired.
+        $second = $service->aggregate();
+        self::assertSame(['"v1"'], array_slice($seenIfNoneMatch, 1, 1), 'the revalidation must send the stored ETag verbatim.');
+        self::assertSame([], $second['errors'], 'a 304 is a success, not an error.');
+        self::assertSame($first['catalogs'][0]['plugins'][0], $second['catalogs'][0]['plugins'][0], 'a 304 re-serves the same parse.');
+
+        $clock = 1902.0;
+        $countBefore = count($seenIfNoneMatch);
+        $service->aggregate();
+        self::assertCount($countBefore, $seenIfNoneMatch, 'a 304 refreshes freshness — the next aggregate stays silent.');
+    }
+
+    /**
+     * A refresh that FAILS after the entry merely went stale must still
+     * serve the last-good copy and say so on the error row: the page never
+     * blanks, the stale posture never hides.
+     */
+    public function test_a_failed_refresh_serves_the_last_good_copy_with_a_visible_stale_row(): void
+    {
+        $clock = 2000.0;
+        // The failing leg is driven by the REQUEST shape, not captured state:
+        // the post-expiry fan is precisely the one that carries If-None-Match.
+        $fetcher = static function (string $url, int $timeout, ?string $ifNoneMatch): array {
+            if ($ifNoneMatch !== null) {
+                throw new \RuntimeException('HTTP 503');
+            }
+
+            return ['status' => 200, 'body' => self::cacheBody(), 'etag' => '"v1"'];
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            $fetcher,
+            static function () use (&$clock): float {
+                return $clock;
+            },
+        );
+
+        $good = $service->aggregate();
+        self::assertSame([], $good['errors']);
+
+        $clock = 2901.0;
+        $stale = $service->aggregate();
+
+        self::assertSame($good['catalogs'][0]['plugins'][0], $stale['catalogs'][0]['plugins'][0], 'the stale serve keeps the same entries.');
+        self::assertCount(1, $stale['errors']);
+        self::assertSame(
+            'Could not fetch catalog: HTTP 503 (serving the last-good cached copy of this source)',
+            $stale['errors'][0]['error'],
+        );
+    }
+
+    /**
+     * With NO cached copy there is nothing to serve: the row stays the
+     * plain fetch failure (byte-identical to the pre-cache taxonomy) and
+     * nothing is cached as stale — the next aggregate re-fetches.
+     */
+    public function test_failure_with_no_cached_copy_reports_plainly_and_re_fetches(): void
+    {
+        $calls = 0;
+        $fetcher = static function (string $url, int $timeout) use (&$calls): string {
+            $calls++;
+            throw new \RuntimeException('HTTP 404');
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService($this->settings($store), $fetcher);
+
+        $first = $service->aggregate();
+        $second = $service->aggregate();
+
+        self::assertSame(2, $calls, 'a source that never succeeded has no last-good copy — it re-fetches.');
+        self::assertSame([['source' => self::DEFAULT_SOURCE, 'error' => 'Could not fetch catalog: HTTP 404']], $first['errors']);
+        self::assertSame($first['errors'], $second['errors'], 'no suffix may appear without a cached copy.');
+        self::assertSame([], $second['catalogs']);
+    }
+
+    /**
+     * fetchCatalog() is the direct network path: it neither reads nor
+     * writes the aggregate cache, so a warm aggregate never short-circuits
+     * it and one fetch can never seed it.
+     */
+    public function test_fetch_catalog_direct_never_touches_the_aggregate_cache(): void
+    {
+        $calls = 0;
+        $fetcher = static function (string $url, int $timeout) use (&$calls): string {
+            $calls++;
+            return self::cacheBody();
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService($this->settings($store), $fetcher);
+
+        $service->aggregate();
+        self::assertSame(1, $calls);
+
+        $service->fetchCatalog(self::DEFAULT_SOURCE);
+        self::assertSame(2, $calls, 'the direct path always hits the wire.');
+
+        $service->aggregate();
+        self::assertSame(2, $calls, 'the direct fetch must not have fed the cache — the warm entry still answers.');
+    }
+
+    /** A fresh 200 rotates the stored ETag; the next revalidation sends the NEW one. */
+    public function test_etag_rotates_with_each_fresh_response(): void
+    {
+        $clock = 5000.0;
+        $seen = [];
+        $fetcher = static function (string $url, int $timeout, ?string $ifNoneMatch) use (&$seen): array {
+            $seen[] = $ifNoneMatch;
+            if ($ifNoneMatch === '"v1"') {
+                return ['status' => 200, 'body' => self::cacheBody('trakt'), 'etag' => '"v2"'];
+            }
+            return ['status' => 200, 'body' => self::cacheBody('anidb'), 'etag' => '"v1"'];
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            $fetcher,
+            static function () use (&$clock): float {
+                return $clock;
+            },
+        );
+
+        $first = $service->aggregate();
+        self::assertSame('phlix-plugin-anidb', $first['catalogs'][0]['plugins'][0]->name);
+
+        $clock = 5901.0;
+        $second = $service->aggregate();
+        self::assertSame('phlix-plugin-trakt', $second['catalogs'][0]['plugins'][0]->name, 'a 200 replaces the cached copy outright.');
+
+        $clock = 6802.0;
+        $service->aggregate();
+        self::assertSame([null, '"v1"', '"v2"'], $seen, 'the rotated ETag is the one revalidated next.');
+    }
+
+    /**
+     * ETag hygiene: the stored value is always echoed back printable-ASCII
+     * only (header-injection defense), and an oversized one is dropped so
+     * it can never ride into a request header.
+     */
+    public function test_control_characters_and_oversized_etags_never_echo_back(): void
+    {
+        $clock = 7000.0;
+        $seen = [];
+        $fetcher = static function (string $url, int $timeout, ?string $ifNoneMatch) use (&$seen): array {
+            $seen[] = $ifNoneMatch;
+            if ($ifNoneMatch === null) {
+                return ['status' => 200, 'body' => self::cacheBody(), 'etag' => "W/\"x\ry\nz\""];
+            }
+            return ['status' => 304, 'body' => ''];
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService(
+            $this->settings($store),
+            $fetcher,
+            static function () use (&$clock): float {
+                return $clock;
+            },
+        );
+
+        $service->aggregate();
+        $clock = 7901.0;
+        $service->aggregate();
+        self::assertSame('W/"xyz"', $seen[1], 'CR/LF must be stripped before an ETag can ride a header.');
+
+        $bigSeen = [];
+        $oversize = static function (string $url, int $timeout, ?string $ifNoneMatch) use (&$bigSeen): array {
+            $bigSeen[] = $ifNoneMatch;
+            return ['status' => 200, 'body' => self::cacheBody(), 'etag' => str_repeat('v', 600)];
+        };
+        $store2 = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $second = new PluginCatalogService($this->settings($store2), $oversize);
+        $second->aggregate();
+        $second->refresh();
+        self::assertSame([null, null], $bigSeen, 'a >512-char ETag is dropped, never echoed back to the source.');
+    }
+
+    /** TTL 0 disables the cache; an invalid TTL falls back to the 900s default. */
+    public function test_ttl_zero_disables_the_cache_and_invalid_values_fall_back(): void
+    {
+        $calls = 0;
+        $counting = static function (string $url, int $timeout) use (&$calls): string {
+            $calls++;
+            return self::cacheBody();
+        };
+
+        $store = [
+            PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE,
+            PluginCatalogService::KEY_CACHE_TTL => 0,
+        ];
+        $off = new PluginCatalogService($this->settings($store), $counting);
+        $off->aggregate();
+        $off->aggregate();
+        self::assertSame(2, $calls, 'ttl 0 means no cache at all.');
+
+        $store['plugins.catalog.cache_ttl'] = 'not-a-number';
+        $fallback = new PluginCatalogService($this->settings($store), $counting);
+        $fallback->aggregate();
+        $fallback->aggregate();
+        self::assertSame(3, $calls, 'an invalid TTL falls back to the pinned 900s default — the second aggregate stays silent.');
+    }
+
+    /**
+     * refresh() is the worker's freshness instrument: it forces a full fan
+     * through a FRESH cache (and without an ETag — refresh DROPS entries
+     * instead of half-revalidating them, so an update job never installs
+     * from a copy whose freshness it assumed).
+     */
+    public function test_refresh_fans_out_even_through_a_fresh_ttl(): void
+    {
+        $seen = [];
+        $fetcher = static function (string $url, int $timeout, ?string $ifNoneMatch) use (&$seen): array {
+            $seen[] = $ifNoneMatch;
+            return ['status' => 200, 'body' => self::cacheBody(), 'etag' => '"v1"'];
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService($this->settings($store), $fetcher);
+
+        $service->aggregate();
+        self::assertSame([null], $seen);
+
+        $service->aggregate();
+        self::assertSame([null], $seen, 'still fresh.');
+
+        $service->refresh();
+        self::assertSame([null, null], $seen, 'refresh re-fans with a CLEAN slate — the held ETag is dropped, not half-revalidated.');
+    }
+
+    /**
+     * Transport-shape pin: every leg now carries the conditional-fetch
+     * contract — a third nullable If-None-Match parameter and an array
+     * return. The loopback wire test below drives the same contract for
+     * real; this one convicts a signature regression cheaply.
+     */
+    public function test_every_transport_leg_is_etag_aware(): void
+    {
+        foreach (['curlFetch' => 2, 'streamFetch' => 2, 'asyncFetch' => 3] as $leg => $index) {
+            $method = new \ReflectionMethod(PluginCatalogService::class, $leg);
+            $params = $method->getParameters();
+            self::assertCount($index + 1, $params, "{$leg} must keep the trailing ifNoneMatch parameter");
+            self::assertSame('ifNoneMatch', $params[$index]->getName());
+            self::assertTrue($params[$index]->getType()?->allowsNull(), "{$leg} ifNoneMatch must be nullable");
+            self::assertTrue($params[$index]->isDefaultValueAvailable() && $params[$index]->getDefaultValue() === null);
+            self::assertSame('array', (string) $method->getReturnType(), "{$leg} must return the status/body/etag array");
+        }
+    }
+
+    /**
+     * The wire-level contract on the real transports (curl + stream legs,
+     * loopback php -S fixture — no egress): a 200 answers with a stored
+     * ETag, the same URL with If-None-Match answers 304 with no body, and
+     * an UNSOLICITED 304 keeps the legacy redirect-refusal taxonomy on the
+     * default (string-returning) fetcher.
+     */
+    public function test_conditional_fetcher_round_trips_etag_and_304_over_the_wire(): void
+    {
+        if (! \function_exists('proc_open')) {
+            self::markTestSkipped('proc_open required for the loopback fixture server.');
+        }
+
+        $root = sys_get_temp_dir() . '/phlix_catalog_etag_' . uniqid('', true);
+        mkdir($root . '/server', 0775, true);
+        file_put_contents($root . '/server/router.php', <<<'PHP'
+<?php
+$uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?? '';
+if ($uri === '/always304') {
+    http_response_code(304);
+    exit;
+}
+$inm = $_SERVER['HTTP_IF_NONE_MATCH'] ?? null;
+if ($inm === '"v1"') {
+    http_response_code(304);
+    exit;
+}
+header('ETag: "v1"');
+header('Content-Type: application/json');
+echo '{"name":"Official","plugins":[{"name":"phlix-plugin-anidb","repo":"https://github.com/detain/phlix-plugin-anidb"}]}';
+PHP);
+
+        $proc = null;
+        try {
+            $port = $this->fixture_free_port();
+            $cmd = 'exec ' . implode(' ', array_map('escapeshellarg', [
+                PHP_BINARY,
+                '-S',
+                "127.0.0.1:{$port}",
+                $root . '/server/router.php',
+            ]));
+            $proc = proc_open(
+                $cmd,
+                [
+                    0 => ['file', '/dev/null', 'r'],
+                    1 => ['file', $root . '/server.out', 'w'],
+                    2 => ['file', $root . '/server.out', 'a'],
+                ],
+                $pipes,
+            );
+            self::assertIsResource($proc, 'proc_open() refused to start the etag fixture server');
+
+            $deadline = microtime(true) + 10.0;
+            $ready = false;
+            $context = stream_context_create(['http' => ['timeout' => 1.0, 'ignore_errors' => true]]);
+            while (microtime(true) < $deadline) {
+                if (proc_get_status($proc)['running'] === false) {
+                    break;
+                }
+                $probe = @file_get_contents("http://127.0.0.1:{$port}/etagged", false, $context);
+                if (is_string($probe) && str_contains($probe, 'phlix-plugin-anidb')) {
+                    $ready = true;
+                    break;
+                }
+                usleep(100_000);
+            }
+            self::assertTrue($ready, 'the etag fixture server never became ready.');
+
+            $conditional = PluginCatalogService::conditionalFetcher();
+
+            $fresh = $conditional("http://127.0.0.1:{$port}/etagged", 10, null);
+            self::assertSame(200, $fresh['status']);
+            self::assertSame('"v1"', $fresh['etag'], 'the curl leg must capture the response ETag.');
+
+            $revalidated = $conditional("http://127.0.0.1:{$port}/etagged", 10, '"v1"');
+            self::assertSame(304, $revalidated['status'], 'If-None-Match must round-trip to a served 304.');
+            self::assertSame('', $revalidated['body']);
+
+            // Stream leg, driven the same way through the reflective entry
+            // point (the loopback host is chosen independently of curl).
+            $streamFetch = new \ReflectionMethod(PluginCatalogService::class, 'streamFetch');
+            $streamFresh = $streamFetch->invoke(null, "http://127.0.0.1:{$port}/etagged", 10, null);
+            self::assertSame(200, $streamFresh['status']);
+            self::assertSame('"v1"', $streamFresh['etag'], 'the stream leg must capture the response ETag too.');
+            $streamNot = $streamFetch->invoke(null, "http://127.0.0.1:{$port}/etagged", 10, '"v1"');
+            self::assertSame(304, $streamNot['status']);
+
+            // An UNSOLICITED 304 (host misbehaving) stays in the legacy
+            // taxonomy: every 3xx without a request-side If-None-Match is
+            // refused, byte-identically on both synchronous legs.
+            $curlFetch = new \ReflectionMethod(PluginCatalogService::class, 'curlFetch');
+            foreach ([['curlFetch', $curlFetch], ['streamFetch', $streamFetch]] as [$leg, $method]) {
+                try {
+                    $method->invoke(null, "http://127.0.0.1:{$port}/always304", 10, null);
+                    self::fail("{$leg} must keep refusing an unsolicited 304.");
+                } catch (\RuntimeException $exception) {
+                    self::assertSame('HTTP redirect refused (304 not followed)', $exception->getMessage());
+                }
+            }
+        } finally {
+            if (is_resource($proc)) {
+                $status = proc_get_status($proc);
+                if ($status['running'] === true) {
+                    proc_terminate($proc, SIGTERM);
+                    $stop = microtime(true) + 5.0;
+                    while (microtime(true) < $stop && proc_get_status($proc)['running'] === true) {
+                        usleep(50_000);
+                    }
+                    if (proc_get_status($proc)['running'] === true) {
+                        proc_terminate($proc, SIGKILL);
+                        usleep(200_000);
+                    }
+                }
+                proc_close($proc);
+            }
+            RecursiveDelete::remove($root);
+        }
+    }
+
+    /**
+     * The defaultFetcher legacy contract (string body, throw on error) is
+     * what PluginUpdateService and the install legs still consume — prove
+     * the 200 body passes through the new conditional transport untouched.
+     */
+    public function test_legacy_string_fetchers_still_work_through_the_widened_contract(): void
+    {
+        // A plain 2-param closure is the estate-wide legacy shape: it must
+        // serve both fetchCatalog() and the cached aggregate path even
+        // though it is invoked with the third If-None-Match argument.
+        $received = null;
+        $legacy = static function (string $url, int $timeout) use (&$received): string {
+            $received = func_get_args();
+            return self::cacheBody();
+        };
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = new PluginCatalogService($this->settings($store), $legacy);
+
+        self::assertSame('Official', $service->fetchCatalog(self::DEFAULT_SOURCE)['name']);
+        self::assertSame([self::OFFICIAL_RAW, 10, null], $received, 'the widened call carries the null revalidator to legacy fetchers.');
+
+        self::assertSame('Official', $service->aggregate()['catalogs'][0]['name']);
     }
 
     private function fixture_free_port(): int

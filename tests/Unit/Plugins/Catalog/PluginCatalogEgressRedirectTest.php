@@ -296,17 +296,23 @@ PHP;
         );
     }
 
-    /** Control: a plain 200 still returns its body through curlFetch. */
+    /** Control: a plain 200 still delivers its body through curlFetch. */
     public function test_curl_fetch_returns_body_on_plain_200(): void
     {
-        self::assertSame('PAYLOAD-OK', $this->invokePrivateStatic('curlFetch', $this->baseUrl() . '/ok', 10));
+        $response = $this->invokePrivateStatic('curlFetch', $this->baseUrl() . '/ok', 10);
+        self::assertIsArray($response, 'S-server-plugins-09: the legs report the status/body/etag shape');
+        self::assertSame(200, $response['status']);
+        self::assertSame('PAYLOAD-OK', $response['body']);
         self::assertSame(['/ok'], $this->hits());
     }
 
-    /** Control: a plain 200 still returns its body through streamFetch. */
+    /** Control: a plain 200 still delivers its body through streamFetch. */
     public function test_stream_fetch_returns_body_on_plain_200(): void
     {
-        self::assertSame('PAYLOAD-OK', $this->invokePrivateStatic('streamFetch', $this->baseUrl() . '/ok', 10));
+        $response = $this->invokePrivateStatic('streamFetch', $this->baseUrl() . '/ok', 10);
+        self::assertIsArray($response, 'S-server-plugins-09: the legs report the status/body/etag shape');
+        self::assertSame(200, $response['status']);
+        self::assertSame('PAYLOAD-OK', $response['body']);
         self::assertSame(['/ok'], $this->hits());
     }
 
@@ -358,11 +364,12 @@ PHP;
                 }
             );
 
-        $body = $this->runInCoroutine(
+        $response = $this->runInCoroutine(
             fn (): mixed => $this->invokePrivateStaticAsync($fake, 'http://catalog.test/plugins.json')
         );
 
-        self::assertSame('PAYLOAD-OK', $body, 'the 200 arm must still deliver the body');
+        self::assertIsArray($response, 'S-server-plugins-09: the async leg reports the status/body/etag shape');
+        self::assertSame('PAYLOAD-OK', $response['body'], 'the 200 arm must still deliver the body');
         self::assertIsArray($captured);
         self::assertArrayHasKey('allow_redirects', (array) $captured, 'the async request must carry the redirect law');
         self::assertSame(['max' => 0], $captured['allow_redirects'] ?? null);

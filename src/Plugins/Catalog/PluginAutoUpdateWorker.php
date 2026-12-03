@@ -25,10 +25,13 @@ use Workerman\Timer;
  * AND drains the `plugin_install_jobs` queue (S-server-plugins-06).
  *
  * On each auto-update tick, if {@see PluginCatalogService::autoUpdateEnabled()}
- * is true, it runs {@see PluginUpdateService::updateAll()} — re-installing any
+ * is true, it runs {@see PluginCatalogService::refresh()} first and then
+ * {@see PluginUpdateService::updateAll()} — re-installing any
  * plugin a configured catalog reports a newer version for. When the toggle is
  * off the sweep tick is a cheap no-op (one settings read), so the worker can
- * poll on a slow cadence and respond to the toggle without a restart.
+ * poll on a slow cadence and respond to the toggle without a restart. The
+ * refresh keeps the catalog cache fresh in THIS fork; HTTP forks serve their
+ * own TTL cache and never fan out on the request path (S-server-plugins-09).
  *
  * Independently of the toggle, a fast 5-second queue timer claims admin-
  * requested install/update jobs and executes them HERE. This fork (config:
@@ -98,8 +101,16 @@ final class PluginAutoUpdateWorker
     public function runOnce(): bool
     {
         if (!$this->catalog->autoUpdateEnabled()) {
+            // The disabled posture costs exactly one settings read — the
+            // catalog refresh below sits behind the toggle.
             return false;
         }
+
+        // Worker-owned freshness (S-server-plugins-09): the sweep starts by
+        // forcing the catalog sources to revalidate (ETag/If-None-Match where
+        // held), so the update legs run against current pins while HTTP
+        // request paths never fan out — they read this process's cache.
+        $this->catalog->refresh();
 
         $this->logger()->info('PluginAutoUpdateWorker::runOnce Starting update cycle');
         $startTime = hrtime(true);
@@ -321,10 +332,17 @@ final class PluginAutoUpdateWorker
                     if (!is_string($name) || $name === '') {
                         throw new PluginInstallException('Update job payload is missing its "name".');
                     }
+                    // Operator intent = freshness: the queue leg revalidates
+                    // the catalog here (worker seat) before resolving the
+                    // repo/pin, so the update itself reads the cache instead
+                    // of fanning out (S-server-plugins-09).
+                    $this->catalog->refresh();
                     $manifest = $this->updates->update($name);
                     return ['plugin' => ['name' => $manifest->name, 'version' => $manifest->version]];
 
                 case PluginInstallJobRepository::KIND_UPDATE_ALL:
+                    $this->catalog->refresh();
+
                     return $this->updates->updateAll();
 
                 default:

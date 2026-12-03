@@ -291,6 +291,10 @@ final class PluginUpdateService
      *    entry whose pin the install leg threads — check and install can never
      *    disagree (phlix-server-plugins-006).
      *
+     * S-server-plugins-09: aggregate() is now the per-source TTL cache, so
+     * this fan-out (and pinFor()'s through the same door) is served from the
+     * cached state — a warm process performs zero outbound catalog fetches.
+     *
      * @return array{byName: array<string, string>, pins: array<string, CatalogEntry>}
      */
     private function catalogIndex(): array

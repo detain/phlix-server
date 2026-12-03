@@ -121,23 +121,83 @@ final class PluginCatalogService
     public const MAX_CATALOG_ENTRIES = 2000;
 
     /**
-     * @var callable(string, int): string
-     * A fetcher mapping `(url, timeoutSeconds)` to a response body, throwing
-     * {@see \RuntimeException} on transport failure.
+     * Settings key for the per-source catalog fetch cache TTL in seconds
+     * (S-server-plugins-09 / finding phlix-server-plugins-040). `0` disables
+     * the cache (every aggregate fans out, the pre-step behavior).
+     */
+    public const KEY_CACHE_TTL = 'plugins.catalog.cache_ttl';
+
+    /**
+     * Cache TTL used when the setting is absent or malformed. Fifteen minutes
+     * keeps the admin page fresh enough for interactive use while taking the
+     * catalog fan-out off every single request.
+     */
+    public const DEFAULT_CACHE_TTL = 900;
+
+    /**
+     * Hard bound on distinct cached source URLs (channel/source churn over a
+     * long-lived worker process); the oldest entry is evicted past it.
+     */
+    public const MAX_CACHED_SOURCES = 64;
+
+    /**
+     * Maximum accepted length of a stored ETag before it is treated as absent
+     * (entity tags are short validators; anything longer is hostile or broken,
+     * and the value is echoed into a request header).
+     */
+    private const MAX_ETAG_CHARS = 512;
+
+    /**
+     * Row copy appended to an error when a failed refresh falls back to the
+     * cached last-good copy (S-server-plugins-09): the failure stays visible
+     * in the admin error channel while the page keeps its catalog.
+     */
+    private const STALE_SERVE_SUFFIX = ' (serving the last-good cached copy of this source)';
+
+    /**
+     * @var callable(string, int, ?string): (string|array{status?: mixed, body?: mixed, etag?: mixed})
+     * A fetcher mapping `(url, timeoutSeconds, ifNoneMatch)` to a response.
+     * A plain string return is the legacy "this was a 200 body" shape (the
+     * third argument is simply ignored by such fetchers); the array shape
+     * carries `status`/`body`/`etag` for conditional (ETag/304) revalidation.
+     * Throws {@see \RuntimeException} on transport failure.
      */
     private $fetcher;
 
     /**
-     * @param SettingsRepository                  $settings Override/default store.
-     * @param (callable(string, int): string)|null $fetcher  Network fetcher;
-     *        defaults to a `file_get_contents` implementation. Injectable for
-     *        deterministic, offline tests.
+     * Per-source last-good fetch cache (S-server-plugins-09), keyed by the
+     * normalized raw URL (so channel/ref variants are distinct entries).
+     *
+     * @var array<string, array{
+     *     catalog: array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>},
+     *     etag: ?string,
+     *     fetchedAt: float
+     * }>
+     */
+    private array $sourceCache = [];
+
+    /**
+     * @var callable(): float Monotonic clock in seconds (hrtime-based;
+     *        injectable so TTL expiry is testable without sleeping).
+     */
+    private $now;
+
+    /**
+     * @param SettingsRepository $settings Override/default store.
+     * @param (callable(string, int, ?string): (string|array{status?:mixed,body?:mixed,etag?:mixed}))|null $fetcher
+     *        Network fetcher; defaults to {@see conditionalFetcher()}. A
+     *        two-parameter `(url, timeout): string` closure remains valid
+     *        (extra argument is ignored, string body means "200 OK") — the
+     *        legacy test shape. Injectable for deterministic, offline tests.
+     * @param (callable(): float)|null $now Monotonic seconds clock.
      */
     public function __construct(
         private readonly SettingsRepository $settings,
         ?callable $fetcher = null,
+        ?callable $now = null,
     ) {
-        $this->fetcher = $fetcher ?? self::defaultFetcher();
+        $this->fetcher = $fetcher ?? self::conditionalFetcher();
+        $this->now = $now ?? static fn (): float => hrtime(true) / 1_000_000_000.0;
     }
 
     /**
@@ -406,6 +466,9 @@ final class PluginCatalogService
      */
     public function fetchCatalog(string $source): array
     {
+        // S-server-plugins-09: this is the DIRECT network path — it always
+        // fetches and never reads or writes the aggregate cache (a caller who
+        // wants cached-state semantics calls aggregate()/pinFor() instead).
         $source = trim($source);
         if ($source === '') {
             throw new CatalogFetchException($source, 'Catalog source URL is empty.');
@@ -424,11 +487,27 @@ final class PluginCatalogService
         }
 
         try {
-            $body = ($this->fetcher)($url, $this->timeout());
+            $response = $this->fetchRemote($url, null);
         } catch (\Throwable $e) {
             throw new CatalogFetchException($source, 'Could not fetch catalog: ' . $e->getMessage());
         }
 
+        return $this->parseCatalogBody($source, $response['body']);
+    }
+
+    /**
+     * Parse a fetched catalog body into the shaped catalog array — the single
+     * parse path shared by the direct {@see fetchCatalog()} call and the
+     * aggregate cache (S-server-plugins-09). Same messages, same per-entry
+     * fault isolation, same whole-document refusals as before the split.
+     *
+     * @return array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>}
+     *
+     * @throws CatalogFetchException On non-JSON body, a missing `plugins`
+     *         array, or an entry count past the ceiling.
+     */
+    private function parseCatalogBody(string $source, string $body): array
+    {
         /** @var mixed $decoded */
         $decoded = json_decode($body, true);
         if (!is_array($decoded)) {
@@ -486,6 +565,14 @@ final class PluginCatalogService
      * recorded by {@see fetchCatalog()} surface in that same error channel,
      * so a partially-broken catalog is visible instead of silently shortened.
      *
+     * S-server-plugins-09 (finding phlix-server-plugins-040): reads go through
+     * the per-source last-good cache. Inside the TTL no fetcher runs at all —
+     * the same parsed entries (identical object instances) are served, which
+     * is what keeps the admin GET and the pin lookups off the fan-out. A
+     * failed refresh past the TTL serves the cached copy with a visible error
+     * row instead of blanking the page, and a 304 revalidation extends the
+     * cached copy's freshness without re-parsing anything.
+     *
      * @return array{
      *     sources: list<string>,
      *     catalogs: list<array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>}>,
@@ -501,18 +588,244 @@ final class PluginCatalogService
         $errors = [];
 
         foreach ($sources as $source) {
-            try {
-                $catalog = $this->fetchCatalog($source);
-                $catalogs[] = $catalog;
-                foreach ($catalog['skipped'] as $note) {
+            $outcome = $this->fetchCatalogCached($source);
+            if ($outcome['catalog'] !== null) {
+                $catalogs[] = $outcome['catalog'];
+                foreach ($outcome['catalog']['skipped'] as $note) {
                     $errors[] = ['source' => $source, 'error' => 'Skipped catalog entry: ' . $note];
                 }
-            } catch (CatalogFetchException $e) {
-                $errors[] = ['source' => $source, 'error' => $e->getMessage()];
+            }
+            if ($outcome['error'] !== null) {
+                $errors[] = ['source' => $source, 'error' => $outcome['error']];
             }
         }
 
         return ['sources' => $sources, 'catalogs' => $catalogs, 'errors' => $errors];
+    }
+
+    /**
+     * Force the next read to re-fan every source, then return the fresh
+     * aggregate (S-server-plugins-09). The auto-update worker owns this call:
+     * sweeps and update jobs run on the worker seat, where a real fan-out is
+     * affordable and correctness wants current pins — HTTP request paths only
+     * ever read whatever this refreshed.
+     *
+     * @return array{
+     *     sources: list<string>,
+     *     catalogs: list<array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>}>,
+     *     errors: list<array{source: string, error: string}>
+     * }
+     */
+    public function refresh(): array
+    {
+        // Dropping the whole cache is deliberate: a worker refresh wants the
+        // CURRENT catalog, and a held ETag could legally 304 a copy that just
+        // missed the operator's push. Entry eviction bounds the churn cost.
+        $this->sourceCache = [];
+
+        return $this->aggregate();
+    }
+
+    /**
+     * Per-source cache front for {@see aggregate()} — fresh inside the TTL
+     * (zero fetcher calls), revalidated with the stored ETag once past it,
+     * and last-good-served with a visible error row when a refresh dies.
+     *
+     * Only a SUCCESSFUL parse ever enters the cache: a 4xx/5xx body, a
+     * transport failure, or a malformed document can never poison a good
+     * cached copy (the plugins-022 never-mis-ingest law applied one level up).
+     *
+     * @return array{
+     *     catalog: ?array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>},
+     *     error: ?string
+     * }
+     */
+    private function fetchCatalogCached(string $source): array
+    {
+        $source = trim($source);
+        if ($source === '') {
+            return ['catalog' => null, 'error' => 'Catalog source URL is empty.'];
+        }
+
+        $url = $this->normalizeSource($source);
+        $entry = $this->sourceCache[$url] ?? null;
+        $now = ($this->now)();
+        $ttl = $this->cacheTtl();
+
+        if ($entry !== null && ($now - $entry['fetchedAt']) <= $ttl) {
+            // Fresh: serve the cached parse verbatim — no fetcher, no SSRF
+            // re-check needed (no new URL is being contacted).
+            return ['catalog' => $entry['catalog'], 'error' => null];
+        }
+
+        // Stale or cold: same URL-time guards as the direct path before egress.
+        try {
+            SsrfGuard::assertPublicUrl($url);
+        } catch (\InvalidArgumentException $e) {
+            return $this->cachedFailure(
+                $entry,
+                'Catalog URL is not allowed: ' . $e->getMessage(),
+            );
+        }
+
+        $ifNoneMatch = $entry['etag'] ?? null;
+        try {
+            $response = $this->fetchRemote($url, $ifNoneMatch);
+        } catch (\Throwable $e) {
+            return $this->cachedFailure($entry, 'Could not fetch catalog: ' . $e->getMessage());
+        }
+
+        if ($response['status'] === 304 && $entry !== null) {
+            // The source vouches that our copy is current: extend its
+            // freshness, serve the SAME parsed entries, re-parse nothing.
+            $entry['fetchedAt'] = $now;
+            $this->sourceCache[$url] = $entry;
+            return ['catalog' => $entry['catalog'], 'error' => null];
+        }
+
+        try {
+            $catalog = $this->parseCatalogBody($source, $response['body']);
+        } catch (\Throwable $e) {
+            return $this->cachedFailure($entry, $e->getMessage());
+        }
+
+        $this->rememberSource($url, $catalog, $response['etag'], $now);
+
+        return ['catalog' => $catalog, 'error' => null];
+    }
+
+    /**
+     * Last-good serve-or-fail decision shared by the guard, fetch and parse
+     * failure arms of {@see fetchCatalogCached()}: a source that once worked
+     * keeps serving (the page stays rendered) with the failure surfaced as a
+     * visible error row naming the stale copy; a source that never worked
+     * errors exactly as before this step.
+     *
+     * @param ?array{
+     *     catalog: array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>},
+     *     etag: ?string,
+     *     fetchedAt: float
+     * } $entry
+     *
+     * @return array{
+     *     catalog: ?array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>},
+     *     error: string
+     * }
+     */
+    private function cachedFailure(?array $entry, string $message): array
+    {
+        if ($entry !== null) {
+            return ['catalog' => $entry['catalog'], 'error' => $message . self::STALE_SERVE_SUFFIX];
+        }
+
+        return ['catalog' => null, 'error' => $message];
+    }
+
+    /**
+     * Perform one conditional or plain fetch and normalize BOTH fetcher
+     * shapes (legacy string body = 200; array = status/body/etag) onto the
+     * same `{status, body, etag}` vocabulary. Statuses outside 200/304 raise
+     * the same byte-identical transport refusals the legs already speak
+     * ('HTTP N', 'HTTP redirect refused (N not followed)'), so wrapping
+     * callers see one taxonomy no matter which fetcher is injected.
+     *
+     * @return array{status: int, body: string, etag: ?string}
+     *
+     * @throws \RuntimeException On any non-200 response shape.
+     */
+    private function fetchRemote(string $url, ?string $ifNoneMatch): array
+    {
+        /** @var string|array{status?: mixed, body?: mixed, etag?: mixed} $response */
+        $response = ($this->fetcher)($url, $this->timeout(), $ifNoneMatch);
+
+        if (is_string($response)) {
+            // Legacy fetcher contract: whatever comes back IS the 200 body.
+            return ['status' => 200, 'body' => $response, 'etag' => null];
+        }
+
+        if (is_array($response)) {
+            $status = $response['status'] ?? 200;
+            $body = $response['body'] ?? null;
+            if (is_int($status) && is_string($body)) {
+                if ($status === 200) {
+                    return ['status' => 200, 'body' => $body, 'etag' => self::sanitizeEtag($response['etag'] ?? null)];
+                }
+                if ($status === 304 && $ifNoneMatch !== null) {
+                    // A 304 only means anything against a tag we sent; the
+                    // cached copy (not this empty body) is the payload.
+                    return ['status' => 304, 'body' => '', 'etag' => null];
+                }
+                throw new \RuntimeException($status >= 300 && $status < 400
+                    ? 'HTTP redirect refused (' . $status . ' not followed)'
+                    : 'HTTP ' . $status);
+            }
+        }
+
+        throw new \RuntimeException('catalog fetcher returned an unsupported response shape');
+    }
+
+    /**
+     * Store a successful parse as the source's last-good copy, evicting the
+     * oldest entry when the cache is at its source ceiling.
+     *
+     * @param array{source: string, name: string, plugins: list<CatalogEntry>, skipped: list<string>} $catalog
+     */
+    private function rememberSource(string $url, array $catalog, ?string $etag, float $now): void
+    {
+        if (!array_key_exists($url, $this->sourceCache) && count($this->sourceCache) >= self::MAX_CACHED_SOURCES) {
+            $oldestUrl = null;
+            $oldestAt = null;
+            foreach ($this->sourceCache as $cachedUrl => $candidate) {
+                if ($oldestAt === null || $candidate['fetchedAt'] < $oldestAt) {
+                    $oldestUrl = $cachedUrl;
+                    $oldestAt = $candidate['fetchedAt'];
+                }
+            }
+            if ($oldestUrl !== null) {
+                unset($this->sourceCache[$oldestUrl]);
+            }
+        }
+
+        $this->sourceCache[$url] = ['catalog' => $catalog, 'etag' => $etag, 'fetchedAt' => $now];
+    }
+
+    /**
+     * Cache TTL in seconds (KEY_CACHE_TTL): a non-negative int or numeric
+     * string wins; anything else falls back to the pinned default — the same
+     * fail-safe shape as {@see timeout()}, with `0` meaning "no caching".
+     */
+    private function cacheTtl(): int
+    {
+        $raw = $this->settings->getEffective(self::KEY_CACHE_TTL);
+        if (is_int($raw) && $raw >= 0) {
+            return $raw;
+        }
+        if (is_string($raw) && ctype_digit($raw) && (int) $raw >= 0) {
+            return (int) $raw;
+        }
+
+        return self::DEFAULT_CACHE_TTL;
+    }
+
+    /**
+     * A stored ETag is echoed back into a request header, so only printable
+     * ASCII survives — CR/LF or NUL bytes (header-splitting shape) and
+     * over-length values degrade to "no tag" instead of being replayed.
+     *
+     * @param mixed $etag Raw header value from the fetcher.
+     */
+    private static function sanitizeEtag(mixed $etag): ?string
+    {
+        if (!is_string($etag)) {
+            return null;
+        }
+
+        $clean = trim(preg_replace('/[^\x20-\x7E]/', '', $etag) ?? '');
+        if ($clean === '' || strlen($clean) > self::MAX_ETAG_CHARS) {
+            return null;
+        }
+
+        return $clean;
     }
 
     /**
@@ -640,10 +953,42 @@ final class PluginCatalogService
      */
     public static function defaultFetcher(): callable
     {
+        // S-server-plugins-09: the routing/transport machinery moved to
+        // {@see conditionalFetcher()} unchanged; this stays the legacy
+        // `(url, timeout): string` contract (200 body, identical refusals)
+        // for the update-service manifest leg and every existing caller. No
+        // If-None-Match is ever sent here, so a 304 can only arrive from a
+        // misbehaving host — and the transports keep refusing every 3xx
+        // (including 304) when no revalidation was requested.
+        $conditional = self::conditionalFetcher();
+
+        return static function (string $url, int $timeout) use ($conditional): string {
+            $response = $conditional($url, $timeout, null);
+
+            return $response['body'];
+        };
+    }
+
+    /**
+     * Build the ETag-aware catalog fetcher (S-server-plugins-09).
+     *
+     * Same routing, egress, TLS-verification, and byte-bound laws as
+     * {@see defaultFetcher()} (read that docblock — it is the law text),
+     * widened to the conditional shape: `(url, timeoutSeconds, ?ifNoneMatch)`
+     * returning `array{status: int, body: string, etag: ?string}`. When
+     * `$ifNoneMatch` is non-null it is replayed as an `If-None-Match` request
+     * header and a `304 Not Modified` becomes a first-class answer (empty
+     * body, cached copy stays authoritative) instead of a redirect refusal;
+     * a 200's `ETag` response header is surfaced on the way back out.
+     *
+     * @return callable(string, int, ?string): array{status: int, body: string, etag: ?string}
+     */
+    public static function conditionalFetcher(): callable
+    {
         static $asyncClient = null;
-        return static function (string $url, int $timeout) use (&$asyncClient): string {
+        return static function (string $url, int $timeout, ?string $ifNoneMatch = null) use (&$asyncClient): array {
             if (!function_exists('curl_init')) {
-                return self::streamFetch($url, $timeout);
+                return self::streamFetch($url, $timeout, $ifNoneMatch);
             }
 
             // SV-4.11: async routing only when a worker event loop is running
@@ -670,10 +1015,10 @@ final class PluginCatalogService
                         'context' => TlsStreamContext::verified(),
                     ]);
                 }
-                return self::asyncFetch($asyncClient, $url, $timeout);
+                return self::asyncFetch($asyncClient, $url, $timeout, $ifNoneMatch);
             }
 
-            return self::curlFetch($url, $timeout);
+            return self::curlFetch($url, $timeout, $ifNoneMatch);
         };
     }
 
@@ -687,10 +1032,17 @@ final class PluginCatalogService
      * curl. Note: `SWOOLE_HOOK_NATIVE_CURL` is deliberately excluded from the
      * runtime hook mask, so native cURL is NOT hook-safe in this environment.
      *
+     * S-server-plugins-09: optional `If-None-Match` replay makes a 304 a
+     * first-class answer; the response's `ETag` header is surfaced. Without a
+     * requested revalidation every 3xx (304 included) keeps the legacy
+     * redirect refusal, byte for byte.
+     *
+     * @return array{status: int, body: string, etag: ?string}
+     *
      * @throws \RuntimeException On transport failure, an HTTP redirect (3xx)
      *         response, or an HTTP status ≥ 400.
      */
-    private static function curlFetch(string $url, int $timeout): string
+    private static function curlFetch(string $url, int $timeout, ?string $ifNoneMatch = null): array
     {
         if ($url === '') {
             throw new \RuntimeException('URL cannot be empty');
@@ -723,10 +1075,27 @@ final class PluginCatalogService
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeout);
         // Estate egress law (4187ff14 / R20-01 family): never follow redirects.
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        $requestHeaders = [
             'User-Agent: Phlix-PluginCatalog',
             'Accept: application/json',
-        ]);
+        ];
+        if ($ifNoneMatch !== null) {
+            // S-server-plugins-09: replay the stored validator. The value was
+            // sanitized before storage (printable ASCII only), so this can
+            // never carry a header-splitting byte.
+            $requestHeaders[] = 'If-None-Match: ' . $ifNoneMatch;
+        }
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $requestHeaders);
+        // S-server-plugins-09: capture the response ETag (last one wins —
+        // multiple are a malformed host, and the newest is the current one).
+        $etag = null;
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($ch, string $header) use (&$etag): int {
+            if (preg_match('/^ETag:\s*(.*?)\s*$/i', $header, $m) === 1) {
+                $etag = $m[1];
+            }
+
+            return strlen($header);
+        });
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 
@@ -738,10 +1107,19 @@ final class PluginCatalogService
             throw new \RuntimeException('request failed or timed out: ' . ($curlError ?: 'Unknown error'));
         }
 
-        if ($status >= 300 && $status < 400) {
+        if ($status >= 300 && $status < 400 && !($status === 304 && $ifNoneMatch !== null)) {
             // Egress law: the terminal response IS a redirect — refuse it.
-            // Message names no URL (87616b0f disclosure law).
+            // Message names no URL (87616b0f disclosure law). A 304 is NOT a
+            // redirect and is exempted only when we asked for it (S-server-
+            // plugins-09); without a revalidation request it keeps the legacy
+            // refusal below the same 3xx branch.
             throw new \RuntimeException('HTTP redirect refused (' . $status . ' not followed)');
+        }
+
+        if ($status === 304) {
+            // Only reachable when If-None-Match was sent: the caller's cached
+            // copy stays authoritative; a 304 carries no body.
+            return ['status' => 304, 'body' => '', 'etag' => null];
         }
 
         if ($status >= 400) {
@@ -757,7 +1135,7 @@ final class PluginCatalogService
             throw new \RuntimeException(self::catalogBodyTooLarge());
         }
 
-        return $captured;
+        return ['status' => (int) $status, 'body' => $captured, 'etag' => $etag];
     }
 
     /**
@@ -771,32 +1149,51 @@ final class PluginCatalogService
      * {@see curlFetch()}, so every transport leg treats the same error
      * response identically.
      *
+     * S-server-plugins-09: optional `$ifNoneMatch` is sent as `If-None-Match`
+     * and a `304` becomes a first-class answer (empty body, cached copy
+     * stays authoritative); a 200's `ETag` header is surfaced. Without a
+     * requested revalidation every 3xx (304 included) keeps refusing exactly
+     * as before.
+     *
      * @param \Workerman\Http\Client $client Async HTTP client (lazy-initd by caller).
      * @param string                 $url    Full URL to fetch.
      * @param int                    $timeout Seconds to wait before timing out.
      *
-     * @return string Response body.
+     * @return array{status: int, body: string, etag: ?string}
      *
      * @throws \RuntimeException On timeout, connection error, an HTTP redirect
      *         (3xx) response, or an HTTP status >= 400.
      */
-    private static function asyncFetch(\Workerman\Http\Client $client, string $url, int $timeout): string
-    {
+    private static function asyncFetch(
+        \Workerman\Http\Client $client,
+        string $url,
+        int $timeout,
+        ?string $ifNoneMatch = null,
+    ): array {
         $channel = new \Swoole\Coroutine\Channel(1);
-        $state = ['body' => null, 'error' => null, 'status' => null, 'declared' => null];
+        $state = ['body' => null, 'error' => null, 'status' => null, 'declared' => null, 'etag' => null];
+
+        $headers = [
+            'User-Agent' => 'Phlix-PluginCatalog',
+            'Accept'     => 'application/json',
+        ];
+        if ($ifNoneMatch !== null) {
+            // Sanitized before storage (printable ASCII only) — no header
+            // split can ride in through a cached validator.
+            $headers['If-None-Match'] = $ifNoneMatch;
+        }
 
         $client->request($url, [
             'method'  => 'GET',
-            'headers' => [
-                'User-Agent' => 'Phlix-PluginCatalog',
-                'Accept'     => 'application/json',
-            ],
+            'headers' => $headers,
             // Estate egress law (4187ff14 / R20-01 precedent): the vendor
             // default follows up to 5 redirects; refuse them outright like
             // every other egress path in the estate.
             'allow_redirects' => ['max' => 0],
             'success' => static function (\Psr\Http\Message\ResponseInterface $response) use ($channel, &$state): void {
                 $state['status'] = $response->getStatusCode();
+                $etag = $response->getHeaderLine('ETag');
+                $state['etag'] = $etag !== '' ? $etag : null;
                 // S-plugins-03 (finding phlix-server-plugins-012): keep the
                 // declared size — this leg cannot abort mid-transfer (the
                 // vendor buffers the full body before this callback fires),
@@ -820,9 +1217,20 @@ final class PluginCatalogService
             throw new \RuntimeException('async fetch failed: ' . $state['error']);
         }
 
-        if (is_int($state['status']) && $state['status'] >= 300 && $state['status'] < 400) {
-            // Egress law: refuse the redirect. Message names no URL.
+        if (
+            is_int($state['status']) && $state['status'] >= 300 && $state['status'] < 400
+            && !($state['status'] === 304 && $ifNoneMatch !== null)
+        ) {
+            // Egress law: refuse the redirect. Message names no URL. A 304 is
+            // exempted only when we requested the revalidation (S-server-
+            // plugins-09); otherwise it keeps the legacy refusal below.
             throw new \RuntimeException('HTTP redirect refused (' . $state['status'] . ' not followed)');
+        }
+
+        if ($state['status'] === 304 && $ifNoneMatch !== null) {
+            // Only reachable when If-None-Match was sent: the caller's cached
+            // copy stays authoritative; a 304 carries no body.
+            return ['status' => 304, 'body' => '', 'etag' => null];
         }
 
         if ($state['body'] === null) {
@@ -851,7 +1259,13 @@ final class PluginCatalogService
             throw new \RuntimeException(self::catalogBodyTooLarge());
         }
 
-        return $state['body'];
+        $body = is_string($state['body']) ? $state['body'] : '';
+
+        return [
+            'status' => is_int($state['status']) ? $state['status'] : 200,
+            'body' => $body,
+            'etag' => is_string($state['etag']) ? self::sanitizeEtag($state['etag']) : null,
+        ];
     }
 
     /**
@@ -863,12 +1277,20 @@ final class PluginCatalogService
      * honored (the previously hand-rolled pair pinned no bundle and left the
      * vendor's self-signed acceptance semantics to chance).
      *
+     * S-server-plugins-09: same conditional-fetch contract as the other legs
+     * — optional `If-None-Match` replay, `304` as a first-class answer, the
+     * response `ETag` surfaced; without a requested revalidation every 3xx
+     * (304 included) keeps the legacy refusal.
+     *
+     * @return array{status: int, body: string, etag: ?string}
+     *
      * @throws \RuntimeException On transport failure, an HTTP redirect (3xx)
      *         response, or an HTTP status ≥ 400.
      */
-    private static function streamFetch(string $url, int $timeout): string
+    private static function streamFetch(string $url, int $timeout, ?string $ifNoneMatch = null): array
     {
-        $headers = "User-Agent: Phlix-PluginCatalog\r\nAccept: application/json\r\n";
+        $headers = "User-Agent: Phlix-PluginCatalog\r\nAccept: application/json\r\n"
+            . ($ifNoneMatch !== null ? 'If-None-Match: ' . $ifNoneMatch . "\r\n" : '');
         $http = [
             'timeout'        => $timeout,
             // Estate egress law (4187ff14 / R20-02 precedent): follow nothing.
@@ -906,6 +1328,13 @@ final class PluginCatalogService
         }
         $status = self::lastHttpStatus($http_response_header === [] ? null : $http_response_header);
 
+        // A measured 304 opens fine and reads empty; a stack that refuses the
+        // open altogether still knows the terminal status — either way, when
+        // we requested the revalidation it is the cache answer, not a failure.
+        if ($status === 304 && $ifNoneMatch !== null) {
+            return ['status' => 304, 'body' => '', 'etag' => null];
+        }
+
         if ($body === false) {
             throw new \RuntimeException(
                 $status !== null ? 'HTTP ' . $status : 'request failed or timed out',
@@ -916,7 +1345,9 @@ final class PluginCatalogService
         // error (empty body, terminal status in the response headers), so the
         // refusal needs an explicit status check on the success path.
         if ($status !== null && $status >= 300 && $status < 400) {
-            // Egress law: refuse the redirect. Message names no URL.
+            // Egress law: refuse the redirect. Message names no URL. (A 304
+            // requested via If-None-Match was answered above; an unrequested
+            // 304 falls in here and keeps the legacy refusal, byte-identical.)
             throw new \RuntimeException('HTTP redirect refused (' . $status . ' not followed)');
         }
 
@@ -926,7 +1357,13 @@ final class PluginCatalogService
             throw new \RuntimeException(self::catalogBodyTooLarge());
         }
 
-        return $body;
+        return [
+            'status' => $status ?? 200,
+            'body' => $body,
+            'etag' => self::sanitizeEtag(
+                self::lastHeaderLine($http_response_header === [] ? null : $http_response_header, 'ETag'),
+            ),
+        ];
     }
 
     /**
@@ -956,5 +1393,27 @@ final class PluginCatalogService
             }
         }
         return null;
+    }
+
+    /**
+     * Extract a named response header's value from a `$http_response_header`
+     * array, if any (S-server-plugins-09: ETag capture on the stream leg;
+     * last occurrence wins, mirroring the cURL leg).
+     *
+     * @param mixed $headers The magic `$http_response_header` local.
+     */
+    private static function lastHeaderLine(mixed $headers, string $name): ?string
+    {
+        if (!is_array($headers)) {
+            return null;
+        }
+        $found = null;
+        foreach ($headers as $line) {
+            if (is_string($line) && preg_match('/^' . preg_quote($name, '/') . ':\s*(.*?)\s*$/i', $line, $m) === 1) {
+                $found = $m[1];
+            }
+        }
+
+        return $found;
     }
 }

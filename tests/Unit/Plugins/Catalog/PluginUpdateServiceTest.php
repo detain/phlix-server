@@ -309,6 +309,64 @@ final class PluginUpdateServiceTest extends TestCase
         self::assertSame([], $result['failed']);
     }
 
+    /**
+     * S-server-plugins-09: every catalog read of the update service
+     * (checkUpdates, and the update() legs' repoByName + pinFor) fans out
+     * through ONE aggregate fetch per TTL window — the counting fetcher must
+     * see the catalog URL exactly once across three cache-consuming legs,
+     * while the per-repo manifest fetches (a separate transport with no
+     * cache obligation) still run each time.
+     */
+    public function test_catalog_reads_fan_out_once_per_ttl_window(): void
+    {
+        $catalogCalls = 0;
+        $settings = $this->createMock(SettingsRepository::class);
+        $settings->method('getEffective')->willReturnCallback(
+            fn (string $key): mixed => $key === PluginCatalogService::KEY_DEFAULT_SOURCE
+                ? self::DEFAULT_SOURCE
+                : null,
+        );
+        $catalog = new PluginCatalogService(
+            $settings,
+            function (string $url, int $t) use (&$catalogCalls): string {
+                $catalogCalls++;
+
+                return $url === self::CATALOG_RAW
+                    ? $this->catalogBody()
+                    : throw new \RuntimeException("unexpected catalog fetch: $url");
+            },
+        );
+
+        /** @var PluginLoader&MockInterface $loader */
+        $loader = Mockery::mock(PluginLoader::class);
+        $this->expect($loader, 'listInstalled')->andReturn([$this->installed('phlix-plugin-anidb', '0.1.0')]);
+        $manifest = Manifest::fromArray([
+            'name' => 'phlix-plugin-anidb',
+            'version' => '0.2.0',
+            'phlix_min_server_version' => '0.10.0',
+            'type' => 'metadata-provider',
+            'entry' => 'Demo\\Plugin',
+        ]);
+        $this->expect($loader, 'install')->once()->with(self::ANIDB_REPO, null, null, true)->andReturn($manifest);
+
+        $svc = new PluginUpdateService(
+            $loader,
+            $catalog,
+            fn (string $url, int $t): string => $url === self::ANIDB_MANIFEST_RAW
+                ? json_encode(['version' => '0.2.0'], JSON_THROW_ON_ERROR)
+                : throw new \RuntimeException("unexpected manifest fetch: $url"),
+        );
+
+        self::assertSame(1, $svc->checkUpdates()['available']);
+        self::assertSame(1, $catalogCalls, 'the first aggregate is the only fan-out');
+
+        self::assertSame(1, $svc->checkUpdates()['available']);
+        self::assertSame(1, $catalogCalls, 'a second check within the TTL must not re-fan the catalog');
+
+        self::assertSame('0.2.0', $svc->update('phlix-plugin-anidb')->version);
+        self::assertSame(1, $catalogCalls, 'the update legs (repoByName + pinFor) read the cached aggregate too');
+    }
+
     // ------------------------------------------------------------------
     // INFO-SERVER-62 teeth (review server__secaudit / srvtail-R1, 2026-11-04):
     // fetchLatestVersion()'s transport-failure rethrow used to carry
@@ -445,7 +503,7 @@ final class PluginUpdateServiceTest extends TestCase
             function (string $url, int $t) use (&$fetcherInvoked): string {
                 $fetcherInvoked = true;
 
-                return throw new \RuntimeException("must never fetch: $url");
+                throw new \RuntimeException("must never fetch: $url");
             },
         );
 
@@ -498,7 +556,7 @@ final class PluginUpdateServiceTest extends TestCase
             function (string $url, int $t) use (&$fetcherInvoked): string {
                 $fetcherInvoked = true;
 
-                return throw new \RuntimeException("must never fetch: $url");
+                throw new \RuntimeException("must never fetch: $url");
             },
         );
 

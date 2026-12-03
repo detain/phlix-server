@@ -1390,12 +1390,17 @@ box running third-party plugins should set `REQUIRE_SIGNATURE=1` and never clear
 
 #### Read via `$_ENV` only — caveat
 
-`config/playback.php` and `config/port-forward.php` read their knobs through
-`$_ENV[...]`, **not** `getenv()`. With PHP's common `variables_order = "GPCS"`
-(CLI, systemd, most images) `$_ENV` is never populated from the process
-environment, so these take their config-file defaults regardless of what you
-export. They are effective only where `variables_order` includes `E` (or the
-SAPI pre-populates `$_ENV`).
+`config/playback.php` reads its knobs through `$_ENV[...]`, **not** `getenv()`.
+With PHP's common `variables_order = "GPCS"` (CLI, systemd, most images) `$_ENV`
+is never populated from the process environment, so these take their
+config-file defaults regardless of what you export. They are effective only
+where `variables_order` includes `E` (or the SAPI pre-populates `$_ENV`).
+
+`config/port-forward.php` used to share that defect and no longer does: its
+knobs below are read getenv-first (via `EnvConfig`), so exporting them in a
+systemd or container environment works, and the `false`/`no`/`off` spellings in
+the "Disable with" copy are honoured as OFF (true words `1/true/yes/on`,
+case-insensitive — and the old `(bool)` cast had made `=false` read as ON).
 
 | Variable | Config default | Purpose |
 |----------|----------------|---------|

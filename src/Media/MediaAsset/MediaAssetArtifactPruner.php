@@ -165,11 +165,16 @@ final class MediaAssetArtifactPruner
      */
     private static function removeTree(string $path, int $depth): void
     {
-        if (!is_dir($path)) {
-            if (is_link($path)) {
-                @unlink($path);
-            }
+        // [S-server-library-15 fix1] (r1 minor): is_dir() follows links, so a
+        // symlink AT the subtree root would be entered and its target's
+        // contents deleted — unlink the link itself and never descend.
+        if (is_link($path)) {
+            @unlink($path);
 
+            return;
+        }
+
+        if (!is_dir($path)) {
             return;
         }
 

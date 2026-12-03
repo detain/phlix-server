@@ -75,5 +75,10 @@ final class CastPollBudgetTest extends TestCase
         // The register cites the cap as the concurrency bound; a flip to 0
         // would silently disable every poll, so pin it above zero.
         $this->assertGreaterThan(0, CastPollBudget::MAX_ACTIVE_POLLS);
+
+        // [S-server-devices-05 r2] The register's Exception 19 'Bound' row
+        // names CastPollBudget::MAX_ACTIVE_POLLS = 4 as the shipped value;
+        // this pin keeps the doc and the code from drifting apart.
+        $this->assertSame(4, CastPollBudget::MAX_ACTIVE_POLLS);
     }
 }

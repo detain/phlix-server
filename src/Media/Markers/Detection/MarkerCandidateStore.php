@@ -437,8 +437,9 @@ final class MarkerCandidateStore
     }
 
     /**
-     * Every pending file (both name generations; in-flight entries and temps
-     * are dot-named and cannot match the glob).
+     * Every pending file (both name generations; in-flight entries end in
+     * `.inflight.` plus the 20-digit claim stamp, so no pending glob matches
+     * their digit tail; only the temps are dot-named).
      *
      * @return list<string>
      */

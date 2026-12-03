@@ -16,6 +16,7 @@ use Phlix\Auth\AuthManager;
 use Phlix\Auth\JwtHandler;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\LogChannels;
+use Psr\Log\LoggerInterface;
 
 /**
  * SyncPlay Authentication Middleware for WebSocket connections.
@@ -131,11 +132,19 @@ class SyncPlayAuthMiddleware
     private bool $requireAuth;
 
     /**
-     * Logger for authentication events.
-     *
-     * @var \Psr\Log\LoggerInterface|null
+     * Connection session key holding the credential accepted by THIS middleware
+     * at handshake (auth-025: input to the live-revalidation seam). Process-local
+     * session data — never serialized to the wire (Connection::getAll() has zero
+     * callers in the WebSocket stack).
      */
-    private $logger;
+    private const LIVE_CREDENTIAL_KEY = 'syncplay_ws_auth_credential';
+
+    /**
+     * Logger for authentication events (auth-035: typed property replacing the
+     * untyped `private $logger` — the nullability is honored by the logger?->
+     * call sites; LoggerFactory::get() always populates it in the constructor).
+     */
+    private ?LoggerInterface $logger;
 
     /**
      * Whether the legacy `?token=` query carrier may complete a handshake
@@ -276,17 +285,20 @@ class SyncPlayAuthMiddleware
      * - Valid, live access token: marks the connection authenticated with the
      *   derived user id and returns true.
      *
-     * Account-liveness bound (honest, resident-worker law): the check runs at
-     * the HANDSHAKE, mirroring HTTP's per-request re-check as closely as a
-     * long-lived socket allows. A connection accepted while its identity was
-     * live and deactivated afterwards stays open until it disconnects — HTTP
-     * revokes such a token on the very next request; the WS rail has no next
-     * request to gate. Deliberately NOT shipped here: a revocation reaper
-     * sweeping open sockets (out of scope; the per-message probe through the
-     * same cached seam is the cheap follow-up if the window is ever tightened —
-     * see the fixlog rider note). On the unwired direct-construction path
-     * (tests/dev, no container) the seam is absent and the gate keeps only the
-     * crypto + access-type law.
+     * Account-liveness law (auth-025 cure, resident-worker law): the handshake
+     * check runs at {@see AuthManager::validateAccessToken()} — and so does
+     * every 30s ping tick that follows it. A connection accepted while its
+     * identity was live is RE-VALIDATED against the same 5s-cached seam by
+     * {@see revalidateConnection()}, which the server's ping sweep calls for
+     * every authenticated socket; a revoked, disabled, or deleted identity is
+     * force-closed on the next tick (worst-case window: the 30s ping interval
+     * plus the 5s account-state cache) through the standard reaper teardown —
+     * close + pool removal + SyncPlay vacate + final metrics touch. HTTP's
+     * per-request revocation and the WS rail's per-tick revocation consult the
+     * one seam and cannot diverge. On the unwired direct-construction path
+     * (tests/dev, no container) the seam is absent: the handshake keeps only
+     * the crypto + access-type law, and revalidation answers true — there is
+     * nothing to ask.
      *
      * It does NOT read `$_GET` and does NOT stash the user id in a superglobal
      * — it authenticates the {@see Connection} wrapper directly. (The
@@ -371,6 +383,12 @@ class SyncPlayAuthMiddleware
 
             $connection->setAuthenticated(true, $sub);
 
+            // auth-025: stash the credential THIS middleware accepted, so the
+            // server's ping tick can revalidate the live socket through the
+            // same seam (Connection session data is process-local; it is never
+            // serialized to the wire — see the getAll() census).
+            $connection->set(self::LIVE_CREDENTIAL_KEY, $token);
+
             $this->logger?->info('WS connection authenticated', [
                 'user_id' => $sub,
                 'remote_ip' => $remoteIp,
@@ -383,6 +401,63 @@ class SyncPlayAuthMiddleware
             ]);
             return false;
         }
+    }
+
+    /**
+     * Revalidate a live socket's account liveness on the server's ping tick
+     * (auth-025 — authorization is not handshake-frozen on `:8097`).
+     *
+     * Consults the EXACT seam the handshake used
+     * ({@see AuthManager::validateAccessToken()}, 5s-cached account state) with
+     * the credential this middleware accepted at handshake. Answers:
+     *
+     *  - true when the AuthManager seam is not wired (tests/dev direct
+     *    construction — the crypto + access-type handshake law is all this gate
+     *    ever knew; there is nothing to re-ask);
+     *  - true when the connection carries no credential accepted by THIS
+     *    middleware (anonymous/dev wrappers, or a socket admitted through
+     *    another rail — refusing on absence would evict sockets this gate never
+     *    spoke for);
+     *  - otherwise the seam's live verdict: false on a revoked, disabled, or
+     *    deleted identity — the server then reaps through the standard teardown
+     *    (close + pool removal + SyncPlay vacate + final metrics touch).
+     *
+     * A throwing seam is treated as refusal (fail-closed, the auth-050
+     * direction) and must never unwind the caller's timer callback: an
+     * exception escaping here would take the `:8097` worker down with it.
+     */
+    public function revalidateConnection(Connection $connection): bool
+    {
+        if ($this->authManager === null) {
+            return true;
+        }
+
+        $token = $connection->get(self::LIVE_CREDENTIAL_KEY);
+        if (!is_string($token) || $token === '') {
+            return true;
+        }
+
+        try {
+            if ($this->authManager->validateAccessToken($token) !== null) {
+                return true;
+            }
+        } catch (\Throwable $e) {
+            $this->logger?->error('WS live-revalidation error: connection treated as refused', [
+                'remote_ip' => $connection->getConnection()->getRemoteIp(),
+                'user_id' => $connection->getUserId(),
+                'error' => $e->getMessage(),
+            ]);
+            return false;
+        }
+
+        $this->logger?->warning(
+            'WS live-revalidation refused: account no longer live (disabled, deleted, or token revoked)',
+            [
+                'remote_ip' => $connection->getConnection()->getRemoteIp(),
+                'user_id' => $connection->getUserId(),
+            ]
+        );
+        return false;
     }
 
     /**

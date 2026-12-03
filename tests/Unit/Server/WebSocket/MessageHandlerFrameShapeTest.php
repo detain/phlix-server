@@ -291,4 +291,63 @@ class MessageHandlerFrameShapeTest extends TestCase
         $this->assertSame('error', $this->sentMessages[0]['type'] ?? null);
         $this->assertSame('Invalid message format', $this->sentMessages[0]['data']['message'] ?? null);
     }
+
+    /**
+     * auth-053: the protocol-version arm runs on the DECODED ROOT before any
+     * data-unwrap, so a deprecated {type,data} envelope claiming a future
+     * protocol_version is refused exactly like the flat canonical message.
+     * Pre-cure the arm was gated on `!$hasDataKey` — this very shape skipped
+     * the refusal and dispatched.
+     */
+    public function testHandleRejectsFutureProtocolVersionOnDeprecatedEnvelope(): void
+    {
+        $connection = $this->createConnection();
+        $handler = $this->createMessageHandler();
+
+        $dispatched = false;
+        $handler->on('syncplay_group_create', function () use (&$dispatched): void {
+            $dispatched = true;
+        });
+
+        $deprecatedFuture = json_encode([
+            'type' => 'syncplay_group_create',
+            // auth-053: the claim sits on the ROOT while the payload rides the
+            // deprecated data key — the old !hasDataKey condition let it slip.
+            'protocol_version' => 999,
+            'data' => ['member_id' => 'member_1'],
+            'timestamp' => 1234567890,
+        ], JSON_THROW_ON_ERROR);
+
+        $handler->handle($connection, $deprecatedFuture);
+
+        $this->assertFalse($dispatched, 'a version-mismatched deprecated envelope must never dispatch');
+        $this->assertCount(1, $this->sentMessages);
+        $errorMsg = $this->sentMessages[0];
+        $this->assertEquals(Messages::TYPE_ERROR, $errorMsg['type']);
+        $this->assertEquals('PROTOCOL_VERSION_MISMATCH', $errorMsg['error_code'] ?? null);
+    }
+
+    /**
+     * auth-053 coverage of the second early-return path: subscribe_dashboard
+     * returns before the dispatch arm, so the root-level version gate must sit
+     * ABOVE that branch — a bad version claim there is refused, not subscribed.
+     */
+    public function testHandleRejectsFutureProtocolVersionBeforeDashboardSubscribeBranch(): void
+    {
+        $connection = $this->createConnection();
+        $handler = $this->createMessageHandler();
+
+        $message = json_encode([
+            'type' => 'subscribe_dashboard',
+            'protocol_version' => 999,
+            'data' => ['session_id' => 'sess_123'],
+            'timestamp' => 1234567890,
+        ], JSON_THROW_ON_ERROR);
+
+        $handler->handle($connection, $message);
+
+        $this->assertCount(1, $this->sentMessages);
+        $this->assertEquals(Messages::TYPE_ERROR, $this->sentMessages[0]['type']);
+        $this->assertEquals('PROTOCOL_VERSION_MISMATCH', $this->sentMessages[0]['error_code'] ?? null);
+    }
 }

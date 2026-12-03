@@ -12,8 +12,12 @@ use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Server\WebSocket\Connection;
 use Phlix\Server\WebSocket\ConnectionPool;
+use Phlix\Server\WebSocket\MessageHandler;
 use Phlix\Server\WebSocket\SyncPlayAuthMiddleware;
+use Phlix\Server\WebSocket\WebSocketServer;
+use Phlix\Session\SyncPlay\SyncPlayManager;
 use Workerman\Connection\TcpConnection;
+use Workerman\Protocols\Http\Request;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
@@ -37,9 +41,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
  * cannot diverge because the WS rail delegates to the identical AuthManager
  * call the HTTP rail makes ({@see \Phlix\Server\Http\RequestAuthenticator}).
  *
- * Honest bound (pinned by law, not by reaper): a connection accepted while
- * live and deactivated afterwards stays open until disconnect — HTTP re-checks
- * per request, the WS gate checks per handshake. See the middleware docblock.
+ * Honest bound, now with an expiry (auth-025 cure): a connection accepted
+ * while live and deactivated afterwards stays open only until the NEXT PING
+ * TICK — HTTP re-checks per request, the WS gate checks per handshake AND per
+ * tick through the same seam. See the middleware docblock and the
+ * revalidation/tick pins below.
  */
 final class WsHandshakeLivenessParityTest extends TestCase
 {
@@ -257,5 +263,151 @@ final class WsHandshakeLivenessParityTest extends TestCase
         self::assertTrue($middleware->authenticateConnection($connection, $this->jwt()->createAccessToken('user-m35')));
         self::assertTrue($connection->isAuthenticated());
         self::assertSame('user-m35', $connection->getUserId());
+    }
+
+    /**
+     * auth-025 tick pins: the seam answer is not handshake-frozen. A live
+     * socket is re-asked the VERY question the handshake asked
+     * (AuthManager::validateAccessToken, 5s-cached account state) on every
+     * 30s ping tick — the middleware answers through
+     * {@see SyncPlayAuthMiddleware::revalidateConnection()}, and the server's
+     * tick loop enforces the verdict with the standard reaper teardown.
+     *
+     * The identity flip is scripted at the seam (by-ref flag on a mocked
+     * AuthManager): the real 5s account-state cache cannot be observed
+     * expiring inside a unit test; the cache law itself is pinned by the
+     * AuthManager state-cache suite. The handshake's own crypto + access-type
+     * law still runs for real through the middleware's JwtHandler here.
+     */
+    public function testMiddlewareRevalidationRefusesAfterMidSocketRevocation(): void
+    {
+        $revoked = false;
+        $connection = $this->wrap();
+        $middleware = new SyncPlayAuthMiddleware(
+            self::SECRET,
+            true,
+            $this->revocationScriptedManager($revoked),
+        );
+
+        $token = $this->jwt()->createAccessToken('user-m35');
+        self::assertTrue($middleware->authenticateConnection($connection, $token));
+
+        // Still live at the first tick: the same seam that admitted the
+        // handshake answers live, so the socket stays open.
+        self::assertTrue($middleware->revalidateConnection($connection));
+
+        // Mid-socket revocation (watermark bump / disable / delete — every
+        // one lands as null from validateAccessToken): the next tick refuses.
+        $revoked = true;
+        self::assertFalse($middleware->revalidateConnection($connection));
+    }
+
+    /**
+     * revalidateConnection is inert-by-law for sockets it never admitted: a
+     * wrapper authenticated outside this middleware carries no stashed
+     * credential, and an unwired seam (authManager null, the dev/test shape
+     * every sibling suite builds) has nothing to ask. Neither may be closed
+     * by the tick — this is the direct-setAuthenticated path the whole WS
+     * test family relies on.
+     */
+    public function testRevalidationIsInertWithoutAStashedCredentialOrSeam(): void
+    {
+        $revoked = true; // would refuse — IF there were a credential to ask about
+        $connection = $this->wrap();
+        $connection->setAuthenticated(true, 'user-no-credential');
+
+        $withSeam = new SyncPlayAuthMiddleware(self::SECRET, true, $this->revocationScriptedManager($revoked));
+        self::assertTrue($withSeam->revalidateConnection($connection));
+
+        $withoutSeam = new SyncPlayAuthMiddleware(self::SECRET, true, null);
+        self::assertTrue($withoutSeam->revalidateConnection($connection));
+    }
+
+    /**
+     * The full tick law end-to-end: a live identity rides the tick (pinged,
+     * group intact); a revoked identity is force-closed on the next tick WITH
+     * the standard reaper teardown — pool removal + socket close + SyncPlay
+     * vacate (the ghost-member law shared with R16-02) — zero new wire
+     * vocabulary.
+     */
+    public function testMidSocketRevocationClosesOnThePingTickWithStandardTeardown(): void
+    {
+        $revoked = false;
+        $handler = new MessageHandler(ConnectionPool::getInstance());
+        $syncPlay = new SyncPlayManager();
+        $syncPlay->initialize($handler);
+
+        $server = new WebSocketServer(
+            ['host' => '0.0.0.0', 'port' => 8097, 'jwt_secret' => self::SECRET],
+            $handler,
+            null,
+            $this->revocationScriptedManager($revoked),
+        );
+        $server->setSyncPlayManager($syncPlay);
+
+        $closed = false;
+        $tcp = $this->createMock(TcpConnection::class);
+        $tcp->method('getRemoteIp')->willReturn('203.0.113.35');
+        $tcp->method('close')->willReturnCallback(function () use (&$closed): void {
+            $closed = true;
+        });
+
+        $server->onConnect($tcp);
+        $server->onWebSocketConnect($tcp, $this->bearerHandshake($this->jwt()->createAccessToken('user-m35')));
+
+        $pooled = ConnectionPool::getInstance()->all();
+        self::assertCount(1, $pooled);
+        $connection = $pooled[0];
+        self::assertInstanceOf(Connection::class, $connection);
+        self::assertTrue($connection->isAuthenticated(), 'bearer handshake authenticates through the seam');
+
+        $created = $syncPlay->createGroup('Tick Group', null, 'tick_member', 'Host', $connection->getId());
+        self::assertTrue($created['success']);
+
+        // Tick 1 — still live: survives, gets pinged, membership intact.
+        $server->pingConnections(2);
+        self::assertSame(1, ConnectionPool::getInstance()->count());
+        self::assertSame(1, $connection->getPendingPings());
+        self::assertNotNull($syncPlay->getMemberGroup('tick_member'), 'a live identity is not vacated');
+
+        // Tick 2 — revoked since: the auth arm reaps BEFORE any ping is sent.
+        $revoked = true;
+        $server->pingConnections(2);
+
+        self::assertSame(0, ConnectionPool::getInstance()->count(), 'revoked socket must leave the pool on the tick');
+        self::assertTrue($closed, 'revoked socket must be closed');
+        self::assertNull($syncPlay->getMemberGroup('tick_member'), 'standard teardown: the member vacates');
+        self::assertSame([], $syncPlay->listGroups(), 'the emptied group is deleted');
+    }
+
+    /**
+     * Seam scripted at the AuthManager boundary (mock).
+     *
+     * @param bool $revoked by-ref flip: live until the test flips it
+     */
+    private function revocationScriptedManager(bool &$revoked): AuthManager
+    {
+        $manager = $this->createMock(AuthManager::class);
+        $manager->method('validateAccessToken')
+            ->willReturnCallback(static function () use (&$revoked): ?array {
+                return $revoked
+                    ? null
+                    : ['user_id' => 'user-m35', 'expires_at' => time() + 900];
+            });
+
+        return $manager;
+    }
+
+    private function bearerHandshake(string $token): Request
+    {
+        $raw = "GET /syncplay HTTP/1.1\r\n"
+            . "Host: localhost\r\n"
+            . "Upgrade: websocket\r\n"
+            . "Connection: Upgrade\r\n"
+            . "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            . "Sec-WebSocket-Version: 13\r\n"
+            . "Sec-WebSocket-Protocol: bearer, " . $token . "\r\n";
+
+        return new Request($raw . "\r\n");
     }
 }

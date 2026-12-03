@@ -41,6 +41,13 @@ final class WebSocketEvents
     /** @var string Broadcast when an authenticated client disconnects */
     public const CLIENT_DISCONNECTED = 'client_disconnected';
 
+    /**
+     * @var string Sent to an idle peer immediately before the reaper closes
+     *      its socket (auth-036: canonizes the pre-existing client-visible
+     *      wire literal — the bytes were already 'timeout').
+     */
+    public const TIMEOUT = 'timeout';
+
     /*
     |--------------------------------------------------------------------------
     | Authentication Events

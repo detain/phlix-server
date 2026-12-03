@@ -159,7 +159,9 @@ class MessageHandler
             // error frame is reserved for errors raised after the peer committed to
             // the protocol (auth gate, version check, dispatch) — see the handler
             // catch below, which W2 converted.
-            $connection->sendMessage('error', ['message' => 'Invalid message format']);
+            // auth-036: the literal joins the WebSocketEvents constants — the
+            // wire bytes are unchanged (WebSocketEvents::ERROR === 'error').
+            $connection->sendMessage(WebSocketEvents::ERROR, ['message' => 'Invalid message format']);
             return;
         }
 
@@ -176,6 +178,30 @@ class MessageHandler
         if (WebSocketEvents::isPrivileged($event) && !$connection->isAuthenticated()) {
             $connection->send(\Phlix\Session\SyncPlay\Messages::error('NOT_AUTHENTICATED', 'Authentication required'));
             return;
+        }
+
+        // auth-053: the protocol-version arm runs on the DECODED ROOT before any
+        // data-unwrap or dispatch branch — both the flat canonical envelope and
+        // the deprecated {type,data} envelope are refused when the root claims an
+        // unusable protocol_version. Pre-cure the arm was gated on `!$hasDataKey`,
+        // so a deprecated envelope claiming protocol_version:99 skipped the
+        // refusal and dispatched with the payload unwrap. The auth gate keeps
+        // precedence (an unauthenticated privileged attempt still answers
+        // NOT_AUTHENTICATED first, per the frame-shape pins).
+        if (isset($message['protocol_version'])) {
+            $protocolVersion = $message['protocol_version'];
+            // Floor >= 1 (SRV-46): 0/negative are as unsupported as future versions.
+            if (
+                !is_int($protocolVersion)
+                || $protocolVersion < 1
+                || $protocolVersion > \Phlix\Session\SyncPlay\Messages::PROTOCOL_VERSION
+            ) {
+                $connection->send(\Phlix\Session\SyncPlay\Messages::error(
+                    'PROTOCOL_VERSION_MISMATCH',
+                    'Unsupported protocol version'
+                ));
+                return;
+            }
         }
 
         // Handle subscribe_dashboard event - keep BC with deprecated {type,data} envelope
@@ -201,23 +227,6 @@ class MessageHandler
         $payload = $hasDataKey
             ? $message['data']
             : $message;
-
-        // Validate protocol_version for flat canonical messages
-        if (!$hasDataKey && isset($message['protocol_version'])) {
-            $protocolVersion = $message['protocol_version'];
-            // Floor >= 1 (SRV-46): 0/negative are as unsupported as future versions.
-            if (
-                !is_int($protocolVersion)
-                || $protocolVersion < 1
-                || $protocolVersion > \Phlix\Session\SyncPlay\Messages::PROTOCOL_VERSION
-            ) {
-                $connection->send(\Phlix\Session\SyncPlay\Messages::error(
-                    'PROTOCOL_VERSION_MISMATCH',
-                    'Unsupported protocol version'
-                ));
-                return;
-            }
-        }
 
         $this->connections->add($connection);
 

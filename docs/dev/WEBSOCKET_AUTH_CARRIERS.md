@@ -31,6 +31,29 @@ one place that reads carriers).
 5. An empty `?token=` carries no credential and counts as absent.
 6. Neither carrier (and a JWT secret is configured) → rejected, as before.
 
+## Live-socket liveness
+
+Auth-025 closed the handshake-once bound for middleware-admitted sockets. The
+30s ping tick (`websocket.ping_interval`) that already probes liveness now
+re-asks the account-liveness question through the SAME seam the handshake used
+(`AuthManager::validateAccessToken` — 5s-cached account state, so the worst-case
+revocation window on a live socket is the tick interval plus that cache). A
+revoked, disabled, or deleted identity sees its socket force-closed on the next
+tick with the standard reaper teardown — close + pool removal + SyncPlay vacate
++ final metrics touch — and zero new wire codes or event names. Sockets not
+admitted through `SyncPlayAuthMiddleware` (no stashed credential) and the
+dev/anonymous path are untouched. Pinned by the revalidation/tick arms of
+tests/Unit/Server/WebSocket/WsHandshakeLivenessParityTest.php.
+
+Two wire-shape notes ride the same lane: the pre-existing client-visible
+`'timeout'` literal (the idle-reaper notice) is now canonized as
+`WebSocketEvents::TIMEOUT` — bytes unchanged; and the protocol-version refusal
+arm in `MessageHandler::handle()` runs on the decoded root BEFORE any
+data-unwrap, so both the flat canonical envelope and the deprecated
+`{type,data}` envelope are refused when the root claims an unusable
+`protocol_version` (auth-053; acceptance pinned in
+tests/Unit/Server/WebSocket/MessageHandlerFrameShapeTest.php).
+
 ## The 101 echo
 
 A client that **offered** `bearer` and passes the gate gets exactly one response header

@@ -72,4 +72,21 @@ class WebSocketEventsTest extends TestCase
         // handler dispatches it either).
         $this->assertFalse(WebSocketEvents::isPrivileged('some_unknown_event'));
     }
+
+    /**
+     * auth-036: the wire literals used at emit sites are canonized by constants.
+     * The canonized values are the bytes ALREADY on the wire ('connected',
+     * 'error', 'timeout') — the constant swap moves no bytes and invents no
+     * vocabulary; none of the three is privileged (all are server->client
+     * notices or handshake-lifecycle frames).
+     */
+    public function testWireLiteralsAreCanonizedAsConstants(): void
+    {
+        $this->assertSame('connected', WebSocketEvents::CONNECTED);
+        $this->assertSame('error', WebSocketEvents::ERROR);
+        $this->assertSame('timeout', WebSocketEvents::TIMEOUT);
+        $this->assertFalse(WebSocketEvents::isPrivileged(WebSocketEvents::CONNECTED));
+        $this->assertFalse(WebSocketEvents::isPrivileged(WebSocketEvents::ERROR));
+        $this->assertFalse(WebSocketEvents::isPrivileged(WebSocketEvents::TIMEOUT));
+    }
 }

@@ -407,7 +407,10 @@ class WebSocketServer
                 continue;
             }
 
-            $wsConnection->sendMessage('timeout', ['message' => 'Connection timed out']);
+            // auth-036: constant instead of the bare literal — wire bytes
+            // unchanged (WebSocketEvents::TIMEOUT === 'timeout'; the reap
+            // teardown test pins the frame on the wire).
+            $wsConnection->sendMessage(WebSocketEvents::TIMEOUT, ['message' => 'Connection timed out']);
             $this->reapConnection($wsConnection);
         }
     }
@@ -420,6 +423,18 @@ class WebSocketServer
      * half-open socket and closed + removed from the pool; every other
      * connection is pinged (incrementing its outstanding-ping count until a pong
      * resets it via {@see onWebSocketPong()}).
+     *
+     * auth-025 (live revalidation): before a connection is pinged, an
+     * authenticated socket that was admitted through the auth middleware is
+     * re-validated through the SAME seam the handshake uses
+     * ({@see SyncPlayAuthMiddleware::revalidateConnection()} →
+     * AuthManager::validateAccessToken, 5s-cached account state). A revoked,
+     * disabled, or deleted identity sees its socket force-closed on the next
+     * tick (worst case 30s + 5s) with the STANDARD reaper teardown — close +
+     * pool removal + SyncPlay vacate + final metrics touch — via the same
+     * reapConnection() path the half-open sweep uses; no new wire vocabulary.
+     * Sockets not admitted through this middleware (no stashed credential) and
+     * dev/anonymous connections are untouched, exactly as before the cure.
      *
      * @param int $notRespondedLimit Outstanding-ping count at which a connection
      *                               is considered dead and reaped.
@@ -434,6 +449,24 @@ class WebSocketServer
 
             if ($wsConnection->getPendingPings() >= $notRespondedLimit) {
                 // Half-open socket: pings went unanswered past the limit. Reap it.
+                $this->reapConnection($wsConnection);
+                continue;
+            }
+
+            // auth-025: authorization is not handshake-frozen on :8097. The
+            // account-liveness check rides the existing ping tick.
+            if (
+                $this->authMiddleware !== null
+                && $wsConnection->isAuthenticated()
+                && !$this->authMiddleware->revalidateConnection($wsConnection)
+            ) {
+                LoggerFactory::get(LogChannels::WEBSOCKET)->warning(
+                    'WebSocket live-revalidation refused: connection reaped',
+                    [
+                        'connection_id' => $wsConnection->getId(),
+                        'user_id' => $wsConnection->getUserId(),
+                    ]
+                );
                 $this->reapConnection($wsConnection);
                 continue;
             }
@@ -573,7 +606,9 @@ class WebSocketServer
             'user_id' => $wsConnection->getUserId(),
         ]);
 
-        $wsConnection->sendMessage('connected', [
+        // auth-036: constant instead of the bare literal — wire bytes unchanged
+        // (WebSocketEvents::CONNECTED === 'connected').
+        $wsConnection->sendMessage(WebSocketEvents::CONNECTED, [
             'connection_id' => $wsConnection->getId(),
             'timestamp' => time(),
         ]);

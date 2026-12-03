@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Roku;
 
+use Phlix\Casting\CastPollBudget;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
@@ -498,7 +499,19 @@ class RokuSession
      */
     private function pollPlayerStateOnce(): void
     {
-        $state = $this->getPlayerState();
+        // [S-server-devices-05] Admission control: when the process-wide
+        // poll budget is already spent on other sessions' blocking fetches,
+        // skip this beat WITHOUT charging a strike — a local congestion skip
+        // is not a device failure. The next tick retries in POLL_INTERVAL.
+        if (!CastPollBudget::tryBegin()) {
+            return;
+        }
+
+        try {
+            $state = $this->getPlayerState();
+        } finally {
+            CastPollBudget::end();
+        }
 
         if ($state === []) {
             $this->consecutivePollFailures++;

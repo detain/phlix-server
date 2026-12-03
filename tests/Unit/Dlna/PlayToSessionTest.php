@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Dlna;
 
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Phlix\Casting\CastPollBudget;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Dlna\PlayToSession;
 use Phlix\Dlna\RendererControlClient;
@@ -24,6 +25,14 @@ class PlayToSessionTest extends TestCase
         $this->clientMock = $this->createMock(RendererControlClient::class);
         $this->playbackControllerMock = $this->createMock(PlaybackController::class);
         $this->logger = $this->createMock(StructuredLogger::class);
+        CastPollBudget::reset();
+    }
+
+    protected function tearDown(): void
+    {
+        CastPollBudget::reset();
+
+        parent::tearDown();
     }
 
     public function testSetMediaItemUpdatesSessionState(): void
@@ -402,5 +411,62 @@ class PlayToSessionTest extends TestCase
         $session->setMediaItem('item-1', 'http://example.com/media.m3u8', '');
 
         $this->assertEquals(PlayToSession::STATE_IDLE, $session->getState());
+    }
+
+    /**
+     * [S-server-devices-05] Admission control: with the process-wide poll
+     * budget spent on other sessions' blocking fetches, a tick is SKIPPED —
+     * the renderer is never asked, no strike is charged, and no foreign slot
+     * is released. The first tick that gets a slot polls normally, and only
+     * THEN can device failures start counting.
+     */
+    public function testPollBudgetExhaustionSkipsTickWithoutChargingStrike(): void
+    {
+        $session = new PlayToSession(
+            'session-123',
+            'renderer-1',
+            'Living Room TV',
+            $this->clientMock,
+            $this->playbackControllerMock,
+            $this->logger
+        );
+
+        $strike = new \ReflectionProperty(PlayToSession::class, 'consecutivePollFailures');
+        $strike->setAccessible(true);
+
+        for ($i = 0; $i < CastPollBudget::MAX_ACTIVE_POLLS; $i++) {
+            $this->assertTrue(CastPollBudget::tryBegin());
+        }
+
+        // The renderer must be asked EXACTLY once across both ticks: the
+        // skipped tick never reaches the client, the admitted tick does.
+        $this->clientMock->expects($this->once())->method('getPositionInfo')
+            ->willReturn(['error' => 1, 'description' => 'Connection failed']);
+
+        $session->syncFromRenderer();
+
+        $this->assertSame(
+            0,
+            $strike->getValue($session),
+            'a congestion skip must not be charged as a device poll failure'
+        );
+        $this->assertSame(
+            CastPollBudget::MAX_ACTIVE_POLLS,
+            CastPollBudget::inFlight(),
+            'a skipped tick must not release slots it never owned'
+        );
+
+        // Free one slot: the next tick is admitted, polls, and its failure
+        // is a real device strike.
+        CastPollBudget::end();
+
+        $session->syncFromRenderer();
+
+        $this->assertSame(1, $strike->getValue($session));
+        $this->assertSame(
+            CastPollBudget::MAX_ACTIVE_POLLS - 1,
+            CastPollBudget::inFlight(),
+            'an admitted tick must leave the budget balanced (begin paired with end)'
+        );
     }
 }

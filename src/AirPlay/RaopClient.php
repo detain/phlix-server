@@ -26,6 +26,21 @@ use Phlix\Common\Logger\StructuredLogger;
  */
 class RaopClient
 {
+    /**
+     * TCP connect bound for the RTSP control socket (seconds). This bound
+     * existed from the start; it only covers fsockopen() itself.
+     */
+    public const CONNECT_TIMEOUT_SECONDS = 5;
+
+    /**
+     * Post-connect read bound (seconds) [S-server-devices-05]. Before this
+     * existed, fwrite()+fread() after a successful connect could block
+     * forever on a host that accepts and then stalls — the connect timeout
+     * does not apply to reads. Enforced with stream_set_timeout(); the
+     * stall-after-connect regression pin measures it firing.
+     */
+    public const READ_TIMEOUT_SECONDS = 5;
+
     /** @var string Device hostname or IP */
     private string $deviceHost;
 
@@ -35,19 +50,31 @@ class RaopClient
     /** @var StructuredLogger|null Optional logger */
     private ?StructuredLogger $logger;
 
+    /** @var int Post-connect read bound in seconds */
+    private int $readTimeoutSeconds;
+
     /**
      * @param string            $deviceHost   Device hostname or IP
      * @param int               $deviceRaopPort RAOP port (from _raop._tcp.local)
      * @param StructuredLogger|null $logger   Optional logger
+     * @param int|null          $readTimeoutSeconds Optional override of the
+     *        post-connect read bound (null = READ_TIMEOUT_SECONDS). Exposed
+     *        so the stall-after-connect pin can measure a small bound.
      */
     public function __construct(
         string $deviceHost,
         int $deviceRaopPort,
         ?StructuredLogger $logger = null,
+        ?int $readTimeoutSeconds = null,
     ) {
+        if ($readTimeoutSeconds !== null && $readTimeoutSeconds < 1) {
+            throw new \InvalidArgumentException('RAOP read timeout must be at least 1 second');
+        }
+
         $this->deviceHost = $deviceHost;
         $this->deviceRaopPort = $deviceRaopPort;
         $this->logger = $logger;
+        $this->readTimeoutSeconds = $readTimeoutSeconds ?? self::READ_TIMEOUT_SECONDS;
     }
 
     /**
@@ -302,7 +329,7 @@ class RaopClient
         $host = $this->deviceHost;
         $port = $this->deviceRaopPort;
 
-        $socket = @fsockopen($host, $port, $errno, $errstr, 5);
+        $socket = @fsockopen($host, $port, $errno, $errstr, self::CONNECT_TIMEOUT_SECONDS);
         if ($socket === false) {
             $this->logger?->warning('RAOP: Failed to connect', [
                 'host' => $host,
@@ -312,9 +339,27 @@ class RaopClient
             return '';
         }
 
+        // [S-server-devices-05] The connect timeout above never bounds reads:
+        // a device that accepts the TCP connection and then answers nothing
+        // used to pin the worker in fread() indefinitely. Arm a read timeout
+        // on the established socket and treat a timed-out read as 'no
+        // answer' — callers already map an empty response to status 0 /
+        // acked=false, so the fail-loud contract is unchanged.
+        stream_set_timeout($socket, $this->readTimeoutSeconds);
+
         fwrite($socket, $data);
         $response = fread($socket, 4096);
+        $timedOut = stream_get_meta_data($socket)['timed_out'] === true;
         fclose($socket);
+
+        if ($timedOut) {
+            $this->logger?->warning('RAOP: Read timed out after connect', [
+                'host' => $host,
+                'port' => $port,
+                'timeout_seconds' => $this->readTimeoutSeconds,
+            ]);
+            return '';
+        }
 
         return $response ?: '';
     }

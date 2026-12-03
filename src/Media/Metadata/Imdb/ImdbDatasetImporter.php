@@ -21,9 +21,14 @@ use Workerman\MySQL\Connection;
  * Imports IMDb's free daily datasets into the local `imdb_titles` table.
  *
  * The importer downloads `title.basics.tsv.gz`, `title.ratings.tsv.gz` and
- * (optionally) `title.akas.tsv.gz` to a configurable cache directory (with
- * retry/back-off), loads the smaller ratings file into an in-memory map, then
- * streams the (much larger) basics file line by line — filtering to the
+ * (optionally) `title.akas.tsv.gz` to a configurable cache directory (each
+ * download streams to a staging file, is promoted onto its destination only
+ * after the transfer succeeds — and after matching a published SHA-256
+ * companion when one exists — while every failed attempt logs its cause and
+ * retries instead of silently aborting). It then streams the basics file in a
+ * first pass to learn exactly which tconsts the import will keep, loads the
+ * ratings file into an in-memory map holding ONLY those candidates, and
+ * streams the basics file a second time — filtering to the
  * configured movie `titleType`s, joining the matching rating, and UPSERTing rows
  * into `imdb_titles` in multi-row batches (`INSERT ... ON DUPLICATE KEY UPDATE`,
  * ~500 rows per statement). It finally streams the (largest) akas file, keeping
@@ -58,6 +63,24 @@ class ImdbDatasetImporter
 
     /** @var int Columns written per akas row (keep in sync with the akas INSERT). */
     private const AKAS_COLUMNS_PER_ROW = 7;
+
+    /** @var string User-Agent sent with dataset downloads. */
+    private const USER_AGENT = 'Phlix-IMDb-Importer/1.0';
+
+    /** @var int Seconds allowed for the TCP/TLS connect phase of one attempt. */
+    private const CONNECT_TIMEOUT_SECONDS = 10;
+
+    /** @var int Seconds allowed for one whole transfer (the datasets are large). */
+    private const TRANSFER_TIMEOUT_SECONDS = 600;
+
+    /** @var int Redirect ceiling for one download attempt. */
+    private const MAX_REDIRECTS = 5;
+
+    /** @var string Suffix of the staging file each download attempt writes to. */
+    private const STAGING_SUFFIX = '.part';
+
+    /** @var string Suffix of the optional published SHA-256 companion file. */
+    private const COMPANION_SUFFIX = '.sha256';
 
     /** @var Connection Async MySQL connection used for all UPSERTs. */
     private Connection $db;
@@ -145,7 +168,8 @@ class ImdbDatasetImporter
      * @param bool $forceDownload Re-download even if the cached files exist.
      *
      * @return array{titles: int, ratings: int, akas: int} Count of upserted
-     *     titles, of ratings loaded into the join map, and of akas rows upserted.
+     *     titles, of ratings loaded into the join map (import candidates only),
+     *     and of akas rows upserted.
      *
      * @throws RuntimeException When the cache dir is unusable or a download fails.
      *
@@ -209,7 +233,12 @@ class ImdbDatasetImporter
             throw new RuntimeException("IMDb ratings file not found: {$ratingsPath}");
         }
 
-        $ratingsMap = $this->loadRatings($ratingsPath);
+        // metadata-005: stream the basics file once to learn exactly which
+        // tconsts the import will keep, so the ratings join map holds ONLY
+        // those candidates. The full ratings table (~2M rows of arrays) would
+        // otherwise be the largest resident structure in this process.
+        $candidates = $this->collectCandidateTconsts($basicsPath);
+        $ratingsMap = $this->loadRatings($ratingsPath, $candidates);
 
         // Streaming basics both UPSERTs `imdb_titles` and collects the kept
         // movie tconsts (→ their normalized primaryTitle) so the akas pass can
@@ -268,17 +297,128 @@ class ImdbDatasetImporter
     }
 
     /**
-     * Load `title.ratings.tsv.gz` into a tconst→[rating, votes] map.
+     * Stream `title.basics.tsv.gz` once to collect the tconsts the import will
+     * actually keep (metadata-005 memory bounding).
      *
-     * @param string $path Gzipped ratings TSV.
+     * Returns `tconst => true` for every row passing the same titleType /
+     * non-empty filters {@see streamBasics()} applies — the rule lives in the
+     * shared {@see candidateTconst()} helper so the two basics passes can
+     * never disagree about what counts as a candidate. The first line of the
+     * two-pass design; it lets the ratings join map be pruned to exactly the
+     * titles the second pass will UPSERT.
+     *
+     * @param string $path Gzipped basics TSV.
+     *
+     * @return array<string, true> Candidate tconst set.
+     */
+    private function collectCandidateTconsts(string $path): array
+    {
+        $gz = gzopen($path, 'rb');
+        if ($gz === false) {
+            throw new RuntimeException("Unable to open IMDb basics file: {$path}");
+        }
+
+        $idx = $this->basicsHeaderIndexes($gz);
+        if ($idx === null || $idx['tconst'] === null || $idx['titleType'] === null || $idx['primaryTitle'] === null) {
+            gzclose($gz);
+            return [];
+        }
+
+        $typeSet = array_flip($this->titleTypes);
+        $candidates = [];
+
+        while (($line = gzgets($gz)) !== false) {
+            $line = rtrim($line, "\r\n");
+            if ($line === '') {
+                continue;
+            }
+
+            $tconst = $this->candidateTconst(explode("\t", $line), $idx, $typeSet);
+            if ($tconst !== '') {
+                $candidates[$tconst] = true;
+            }
+        }
+
+        gzclose($gz);
+        return $candidates;
+    }
+
+    /**
+     * Read and parse the basics-file header into its column index map.
+     *
+     * @param resource $gz Open gz handle positioned at the header line.
+     *
+     * @return array{tconst: int|null, titleType: int|null, primaryTitle: int|null,
+     *     originalTitle: int|null, startYear: int|null, runtimeMinutes: int|null,
+     *     genres: int|null}|null The index map, or null when there is no header line.
+     */
+    private function basicsHeaderIndexes($gz): ?array
+    {
+        $headerLine = gzgets($gz);
+        if ($headerLine === false) {
+            return null;
+        }
+        $header = array_flip(explode("\t", trim($headerLine)));
+
+        return [
+            'tconst' => $header['tconst'] ?? null,
+            'titleType' => $header['titleType'] ?? null,
+            'primaryTitle' => $header['primaryTitle'] ?? null,
+            'originalTitle' => $header['originalTitle'] ?? null,
+            'startYear' => $header['startYear'] ?? null,
+            'runtimeMinutes' => $header['runtimeMinutes'] ?? null,
+            'genres' => $header['genres'] ?? null,
+        ];
+    }
+
+    /**
+     * The single keep-rule for basics rows, shared by the candidate-collection
+     * pass and the import pass.
+     *
+     * @param list<string>            $fields  Tab-split row fields.
+     * @param array<string, int|null> $idx     Header column indexes.
+     * @param array<string, int>      $typeSet Flipped configured title types.
+     *
+     * @return string The row's tconst when it is an import candidate, '' to skip.
+     */
+    private function candidateTconst(array $fields, array $idx, array $typeSet): string
+    {
+        $titleType = $idx['titleType'] !== null ? ($fields[$idx['titleType']] ?? '') : '';
+        if ($titleType === '' || !isset($typeSet[$titleType])) {
+            return '';
+        }
+
+        $tconst = $idx['tconst'] !== null ? ($fields[$idx['tconst']] ?? '') : '';
+        $primaryTitle = $idx['primaryTitle'] !== null ? ($fields[$idx['primaryTitle']] ?? '') : '';
+        if ($tconst === '' || $primaryTitle === '') {
+            return '';
+        }
+
+        return $tconst;
+    }
+
+    /**
+     * Load `title.ratings.tsv.gz` into a tconst→[rating, votes] map, keeping
+     * only the tconsts present in `$needed` (metadata-005: the map is bounded
+     * to actual import candidates, never the whole ratings table).
+     *
+     * @param string              $path   Gzipped ratings TSV.
+     * @param array<string, true> $needed Candidate tconst set to prune to.
      *
      * @return array<string, array{rating: float|null, votes: int|null}>
      */
-    private function loadRatings(string $path): array
+    private function loadRatings(string $path, array $needed): array
     {
         $gz = gzopen($path, 'rb');
         if ($gz === false) {
             throw new RuntimeException("Unable to open IMDb ratings file: {$path}");
+        }
+
+        if ($needed === []) {
+            // Nothing to join onto: the unreadable-file contract above still
+            // holds, but there is no reason to parse a bounded-empty result.
+            gzclose($gz);
+            return [];
         }
 
         $headerLine = gzgets($gz);
@@ -305,7 +445,7 @@ class ImdbDatasetImporter
             }
             $fields = explode("\t", $line);
             $tconst = $fields[$tconstIdx] ?? '';
-            if ($tconst === '') {
+            if ($tconst === '' || !isset($needed[$tconst])) {
                 continue;
             }
 
@@ -341,24 +481,8 @@ class ImdbDatasetImporter
             throw new RuntimeException("Unable to open IMDb basics file: {$path}");
         }
 
-        $headerLine = gzgets($gz);
-        if ($headerLine === false) {
-            gzclose($gz);
-            return 0;
-        }
-        $header = array_flip(explode("\t", trim($headerLine)));
-
-        $idx = [
-            'tconst' => $header['tconst'] ?? null,
-            'titleType' => $header['titleType'] ?? null,
-            'primaryTitle' => $header['primaryTitle'] ?? null,
-            'originalTitle' => $header['originalTitle'] ?? null,
-            'startYear' => $header['startYear'] ?? null,
-            'runtimeMinutes' => $header['runtimeMinutes'] ?? null,
-            'genres' => $header['genres'] ?? null,
-        ];
-
-        if ($idx['tconst'] === null || $idx['titleType'] === null || $idx['primaryTitle'] === null) {
+        $idx = $this->basicsHeaderIndexes($gz);
+        if ($idx === null || $idx['tconst'] === null || $idx['titleType'] === null || $idx['primaryTitle'] === null) {
             gzclose($gz);
             return 0;
         }
@@ -375,16 +499,15 @@ class ImdbDatasetImporter
             }
             $fields = explode("\t", $line);
 
-            $titleType = $fields[$idx['titleType']] ?? '';
-            if (!isset($typeSet[$titleType])) {
+            // Same keep-rule the candidate-collection pass applied — the two
+            // basics streams can never disagree.
+            $tconst = $this->candidateTconst($fields, $idx, $typeSet);
+            if ($tconst === '') {
                 continue;
             }
 
-            $tconst = $fields[$idx['tconst']] ?? '';
             $primaryTitle = $fields[$idx['primaryTitle']] ?? '';
-            if ($tconst === '' || $primaryTitle === '') {
-                continue;
-            }
+            $titleType = $fields[$idx['titleType']] ?? '';
 
             $originalTitle = $idx['originalTitle'] !== null ? ($fields[$idx['originalTitle']] ?? '') : '';
             $startYearRaw = $idx['startYear'] !== null ? ($fields[$idx['startYear']] ?? '') : '';
@@ -651,6 +774,24 @@ class ImdbDatasetImporter
      * — adding one would bound the on-disk artifact instead, which the
      * importer's whole purpose (downloading these dumps) requires be unbounded.
      *
+     * metadata-035 (transport hardening): the attempt's curl options pin a
+     * connect timeout, a redirect ceiling, and HTTP(S)-only protocol and
+     * redirect-protocol allowlists, so neither the configured URL nor any
+     * redirect chain can steer the file handle into another scheme (file://,
+     * gopher://, ...).
+     *
+     * metadata-036 (staging + integrity + per-attempt logging): every attempt
+     * writes to a staging path (`$destination.part`) and the destination is
+     * only ever replaced by an atomic rename after the transfer succeeded in
+     * full — a failed or truncated attempt can no longer leave half a dataset
+     * sitting where this run, or a later run's cache check, would read it as
+     * complete. When a published SHA-256 companion exists at
+     * `$destination.sha256` the staged bytes must match it (IMDb publishes no
+     * checksums today; the seam lets an operator pin a mirror's without code
+     * changes). Failures at any stage — staging open, transfer, HTTP code,
+     * checksum — are logged with their cause and retried within the budget
+     * instead of aborting the schedule silently.
+     *
      * @param string $url         Source URL.
      * @param string $destination Local destination path.
      * @param int    $maxRetries  Maximum attempts.
@@ -661,43 +802,190 @@ class ImdbDatasetImporter
     {
         $attempt = 0;
         $delay = 1;
+        $stagingPath = $destination . self::STAGING_SUFFIX;
 
         while ($attempt < $maxRetries) {
             $attempt++;
 
+            // Staging sits under the cache dir; a transient open failure (missing
+            // dir, momentary ENOSPC) must never leak a raw PHP stream warning —
+            // the reason is captured and logged with the retry decision instead.
+            $fh = @fopen($stagingPath, 'wb');
+            if ($fh === false) {
+                $this->logger()->warning('IMDb dataset download could not open staging file; retrying', [
+                    'url' => $url,
+                    'staging' => $stagingPath,
+                    'attempt' => $attempt,
+                    'maxRetries' => $maxRetries,
+                ]);
+                if ($attempt < $maxRetries) {
+                    sleep($delay);
+                    $delay *= 2;
+                }
+                continue;
+            }
+
             $ch = curl_init($url);
             if ($ch === false) {
+                fclose($fh);
+                @unlink($stagingPath);
+                $this->logger()->error('IMDb dataset download could not initialize curl', [
+                    'url' => $url,
+                    'attempt' => $attempt,
+                ]);
                 return false;
             }
 
-            $fh = fopen($destination, 'wb');
-            if ($fh === false) {
-                return false;
-            }
-
-            curl_setopt_array($ch, [
-                CURLOPT_FILE => $fh,
-                CURLOPT_FOLLOWLOCATION => true,
-                CURLOPT_TIMEOUT => 600,
-                CURLOPT_USERAGENT => 'Phlix-IMDb-Importer/1.0',
-            ]);
+            curl_setopt_array($ch, self::curlDownloadOptions($fh));
 
             $success = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $curlError = $success === false ? curl_error($ch) : '';
 
+            curl_close($ch);
             fclose($fh);
 
-            if ($success !== false && $httpCode === 200) {
+            if ($success === false || $httpCode !== 200) {
+                $this->logger()->warning('IMDb dataset download attempt failed; retrying', [
+                    'url' => $url,
+                    'attempt' => $attempt,
+                    'maxRetries' => $maxRetries,
+                    'httpCode' => $httpCode,
+                    'error' => $curlError,
+                ]);
+                @unlink($stagingPath);
+                if ($attempt < $maxRetries) {
+                    sleep($delay);
+                    $delay *= 2;
+                }
+                continue;
+            }
+
+            if ($this->promoteStagedFile($stagingPath, $destination, $url) === true) {
                 return true;
             }
 
+            // Promotion refused (checksum mismatch/unusable companion, or the
+            // rename itself failed): the attempt is spent, staging already
+            // cleaned up — retry inside the budget like any other failure.
             if ($attempt < $maxRetries) {
                 sleep($delay);
                 $delay *= 2;
             }
         }
 
+        @unlink($stagingPath);
         return false;
+    }
+
+    /**
+     * The full curl option set for one streaming download attempt
+     * (metadata-035), extracted pure so the matrix is assertable without any
+     * network access.
+     *
+     * @param resource $fh Staging file handle the body streams into.
+     *
+     * @return array<int, mixed>
+     */
+    private static function curlDownloadOptions($fh): array
+    {
+        return [
+            CURLOPT_FILE => $fh,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT_SECONDS,
+            CURLOPT_TIMEOUT => self::TRANSFER_TIMEOUT_SECONDS,
+            CURLOPT_MAXREDIRS => self::MAX_REDIRECTS,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS | CURLPROTO_HTTP,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS | CURLPROTO_HTTP,
+            CURLOPT_USERAGENT => self::USER_AGENT,
+        ];
+    }
+
+    /**
+     * Verify (when a published checksum companion exists) and promote the
+     * staged download onto its real destination (metadata-036).
+     *
+     * The companion is consulted only when present at `$destination.sha256`;
+     * an unreadable, unparsable or mismatching companion refuses the staged
+     * file (fail closed) and the previous destination — if any — survives
+     * untouched. Missing companion means no published checksum exists (the
+     * IMDb posture) and the staged file is promoted as-is.
+     *
+     * @param string $stagingPath  The attempt's staged file.
+     * @param string $destination  The real cache path to promote onto.
+     * @param string $url          Source URL, for log context only.
+     *
+     * @return bool True when the staged file was promoted; false when it was
+     *     refused (staging file removed either way).
+     */
+    private function promoteStagedFile(string $stagingPath, string $destination, string $url): bool
+    {
+        $companionPath = $destination . self::COMPANION_SUFFIX;
+        if (is_file($companionPath)) {
+            $raw = @file_get_contents($companionPath);
+            $expected = $raw === false ? null : self::parsePublishedSha256($raw);
+
+            if ($expected === null) {
+                $this->logger()->error(
+                    'IMDb dataset download has an unusable checksum companion; refusing staged file',
+                    [
+                        'url' => $url,
+                        'companion' => $companionPath,
+                    ]
+                );
+                @unlink($stagingPath);
+                return false;
+            }
+
+            $actual = hash_file('sha256', $stagingPath);
+            if ($actual === false || $actual !== $expected) {
+                $this->logger()->error('IMDb dataset download failed checksum verification; refusing staged file', [
+                    'url' => $url,
+                    'expected' => $expected,
+                    'actual' => $actual === false ? 'hash_file failed' : $actual,
+                ]);
+                @unlink($stagingPath);
+                return false;
+            }
+
+            $this->logger()->info('IMDb dataset download checksum verified', [
+                'url' => $url,
+                'sha256' => $expected,
+            ]);
+        }
+
+        if (@rename($stagingPath, $destination) !== true) {
+            $this->logger()->error('IMDb dataset download could not move staged file into place', [
+                'url' => $url,
+                'staging' => $stagingPath,
+                'destination' => $destination,
+            ]);
+            @unlink($stagingPath);
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Parse the hash token of a published SHA-256 checksum file.
+     *
+     * Accepts the coreutils output formats — `<hex64>`, `<hex64>  <name>`,
+     * and binary-mode `<hex64> *<name>` — in either case, and returns the
+     * lowercase hex string; anything without a 64-hex token leading the file
+     * is null.
+     *
+     * @param string $contents Raw companion file contents.
+     *
+     * @return string|null Lowercase 64-char hex digest, or null.
+     */
+    private static function parsePublishedSha256(string $contents): ?string
+    {
+        if (preg_match('/^\s*([0-9a-fA-F]{64})(?:\s|\z)/', $contents, $matches) !== 1) {
+            return null;
+        }
+
+        return strtolower($matches[1]);
     }
 
     /**

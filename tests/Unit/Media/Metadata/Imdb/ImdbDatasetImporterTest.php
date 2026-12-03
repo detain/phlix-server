@@ -5,15 +5,18 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Media\Metadata\Imdb;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Metadata\Imdb\ImdbDatasetImporter;
+use ReflectionMethod;
 use Workerman\MySQL\Connection;
 
 /**
  * Unit tests for {@see ImdbDatasetImporter}: parse + filter + ratings-join +
  * batched UPSERT, exercised with tiny in-repo fixture `.tsv.gz` files written
  * in setUp via gzencode. No network is touched (importFromFiles + a captured
- * mock Connection).
+ * mock Connection; the download-transport tests drive the private methods with
+ * URLs whose scheme curl rejects locally, so no request ever leaves the box).
  *
  * @since 0.21.0
  */
@@ -23,6 +26,10 @@ class ImdbDatasetImporterTest extends TestCase
     private string $basicsPath;
     private string $ratingsPath;
     private string $akasPath;
+
+    private ?string $captureLogPath = null;
+
+    private ?string $previousLogLevel = null;
 
     protected function setUp(): void
     {
@@ -49,6 +56,8 @@ class ImdbDatasetImporterTest extends TestCase
         $ratings = implode("\t", ['tconst', 'averageRating', 'numVotes']) . "\n";
         $ratings .= "tt0133093\t8.7\t1900000\n";
         $ratings .= "tt0000005\t7.5\t500000\n";
+        // Non-candidate row: a rating for a tvSeries that basics filters out.
+        // The candidate-pruned join map must NOT contain it (metadata-005 pin).
         $ratings .= "tt0903747\t9.5\t2000000\n";
 
         $akas = implode("\t", [
@@ -74,7 +83,24 @@ class ImdbDatasetImporterTest extends TestCase
 
     protected function tearDown(): void
     {
+        // The log-capture tests swap the factory onto a temp stream config;
+        // reset so a stale logger never leaks into unrelated suites, and put
+        // the ambient level-override knob back exactly as we found it.
+        LoggerFactory::reset();
+        if ($this->previousLogLevel !== null) {
+            putenv(LogChannels::LOG_LEVEL_ENV . '=' . $this->previousLogLevel);
+            $this->previousLogLevel = null;
+        }
+
+        $this->captureLogPath = null;
+
         foreach ([$this->basicsPath, $this->ratingsPath, $this->akasPath] as $f) {
+            if (is_file($f)) {
+                unlink($f);
+            }
+        }
+        $leftovers = glob($this->tmpDir . '/*') ?: [];
+        foreach ($leftovers as $f) {
             if (is_file($f)) {
                 unlink($f);
             }
@@ -82,6 +108,54 @@ class ImdbDatasetImporterTest extends TestCase
         if (is_dir($this->tmpDir)) {
             rmdir($this->tmpDir);
         }
+    }
+
+    /**
+     * Point the shared LoggerFactory at a temp stream handler and return the
+     * log file's path, so tests can assert what the importer actually logged.
+     *
+     * The PHLIX_LOG_LEVEL override is suspended for the capture (restored in
+     * tearDown) so the handler floor stays exactly 'debug' no matter what the
+     * ambient environment exports.
+     */
+    private function startLogCapture(): string
+    {
+        $this->captureLogPath = $this->tmpDir . '/capture-' . uniqid('', true) . '.log';
+        $configPath = $this->tmpDir . '/logger-' . uniqid('', true) . '.php';
+        file_put_contents(
+            $configPath,
+            '<?php return ' . var_export([
+                'handlers' => [
+                    'file' => [
+                        'type' => 'stream',
+                        'path' => $this->captureLogPath,
+                        'level' => 'debug',
+                    ],
+                ],
+            ], true) . ';'
+        );
+
+        $previous = getenv(LogChannels::LOG_LEVEL_ENV);
+        if ($previous !== false && $previous !== '') {
+            $this->previousLogLevel = $previous;
+        }
+        putenv(LogChannels::LOG_LEVEL_ENV . '=');
+
+        LoggerFactory::init($configPath);
+
+        return $this->captureLogPath;
+    }
+
+    /**
+     * Everything the capture handler wrote so far ('' when nothing did).
+     */
+    private function capturedLog(): string
+    {
+        if ($this->captureLogPath === null || !is_file($this->captureLogPath)) {
+            return '';
+        }
+
+        return (string) file_get_contents($this->captureLogPath);
     }
 
     /**
@@ -123,9 +197,10 @@ class ImdbDatasetImporterTest extends TestCase
         $result = $importer->importFromFiles($this->basicsPath, $this->ratingsPath);
 
         // 3 movie-type rows kept (Matrix, A Quiet Place tvMovie, Obscure Film);
-        // tvSeries + short filtered out. All 3 ratings loaded.
+        // tvSeries + short filtered out. Only the 2 candidate ratings load —
+        // the ratings map is pruned to import candidates (metadata-005).
         $this->assertSame(3, $result['titles']);
-        $this->assertSame(3, $result['ratings']);
+        $this->assertSame(2, $result['ratings']);
 
         // One batched upsert statement.
         $this->assertCount(1, $captured);
@@ -227,8 +302,9 @@ class ImdbDatasetImporterTest extends TestCase
         // 3 movie titles (as before) + 2 kept akas rows.
         // Kept: tt0133093 'Matrix - Die Vollendung', tt0000005 'Un Lugar Tranquilo'.
         // Skipped: tt0133093 'The Matrix' (dup of primary), tt0903747 (not imported).
+        // Ratings stays candidate-pruned at 2 (metadata-005).
         $this->assertSame(3, $result['titles']);
-        $this->assertSame(3, $result['ratings']);
+        $this->assertSame(2, $result['ratings']);
         $this->assertSame(2, $result['akas']);
 
         // Two batched statements: one for imdb_titles, one for imdb_title_akas.
@@ -266,5 +342,214 @@ class ImdbDatasetImporterTest extends TestCase
         $this->assertSame(0, $result['akas']);
         // Only the imdb_titles upsert — no akas statement.
         $this->assertCount(1, $captured);
+    }
+
+    public function testRatingsMapHoldsOnlyCandidateTconsts(): void
+    {
+        // metadata-005 direct pin: the candidate set is exactly the kept movie
+        // tconsts, and loadRatings drops ratings rows for everything else.
+        $captured = [];
+        $importer = $this->makeImporter($captured);
+
+        $collect = new ReflectionMethod(ImdbDatasetImporter::class, 'collectCandidateTconsts');
+        $load = new ReflectionMethod(ImdbDatasetImporter::class, 'loadRatings');
+
+        $candidates = $collect->invoke($importer, $this->basicsPath);
+        $this->assertSame(
+            ['tt0133093', 'tt0000005', 'tt9999999'],
+            array_keys($candidates),
+            'candidates are exactly the titleType-kept, non-empty basics rows'
+        );
+        $this->assertArrayNotHasKey('tt0903747', $candidates, 'a tvSeries is not an import candidate');
+        $this->assertArrayNotHasKey('tt0000001', $candidates, 'a short is not an import candidate');
+
+        $map = $load->invoke($importer, $this->ratingsPath, $candidates);
+        $this->assertSame(
+            ['tt0133093', 'tt0000005'],
+            array_keys($map),
+            'the ratings row for non-candidate tt0903747 must be pruned out of the join map'
+        );
+        $this->assertSame(8.7, $map['tt0133093']['rating']);
+        $this->assertSame(1900000, $map['tt0133093']['votes']);
+
+        // An empty candidate set loads nothing (but the file contract holds).
+        $this->assertSame([], $load->invoke($importer, $this->ratingsPath, []));
+    }
+
+    public function testCurlDownloadOptionsPinTransportHardeningMatrix(): void
+    {
+        // metadata-035 pin: the FULL setopt matrix, asserted as pure data —
+        // no network, no curl handle required beyond the options array.
+        $options = new ReflectionMethod(ImdbDatasetImporter::class, 'curlDownloadOptions');
+
+        $fh = fopen('php://temp', 'wb');
+        $this->assertIsResource($fh);
+
+        $matrix = $options->invoke(null, $fh);
+
+        $this->assertSame(
+            [
+                CURLOPT_FILE,
+                CURLOPT_FOLLOWLOCATION,
+                CURLOPT_CONNECTTIMEOUT,
+                CURLOPT_TIMEOUT,
+                CURLOPT_MAXREDIRS,
+                CURLOPT_PROTOCOLS,
+                CURLOPT_REDIR_PROTOCOLS,
+                CURLOPT_USERAGENT,
+            ],
+            array_keys($matrix),
+            'the option set is exactly the hardened matrix, in order'
+        );
+        $this->assertSame($fh, $matrix[CURLOPT_FILE], 'the body streams straight to the file handle');
+        $this->assertTrue($matrix[CURLOPT_FOLLOWLOCATION]);
+        $this->assertSame(10, $matrix[CURLOPT_CONNECTTIMEOUT]);
+        $this->assertSame(600, $matrix[CURLOPT_TIMEOUT]);
+        $this->assertSame(5, $matrix[CURLOPT_MAXREDIRS]);
+        $this->assertSame(CURLPROTO_HTTPS | CURLPROTO_HTTP, $matrix[CURLOPT_PROTOCOLS]);
+        $this->assertSame(CURLPROTO_HTTPS | CURLPROTO_HTTP, $matrix[CURLOPT_REDIR_PROTOCOLS]);
+        $this->assertSame('Phlix-IMDb-Importer/1.0', $matrix[CURLOPT_USERAGENT]);
+    }
+
+    public function testParsePublishedSha256AcceptsCoreutilsFormats(): void
+    {
+        // metadata-036 parser pin: hash-leading checksum-file formats in,
+        // garbage out.
+        $parse = new ReflectionMethod(ImdbDatasetImporter::class, 'parsePublishedSha256');
+
+        $hex = hash('sha256', 'payload');
+        $upper = strtoupper($hex);
+
+        $this->assertSame($hex, $parse->invoke(null, $hex . "\n"));
+        $this->assertSame($hex, $parse->invoke(null, $upper));
+        $this->assertSame($hex, $parse->invoke(null, $hex . '  title.basics.tsv.gz' . "\n"));
+        $this->assertSame($hex, $parse->invoke(null, $hex . " *title.basics.tsv.gz\n"), 'binary-mode marker');
+        $this->assertSame($hex, $parse->invoke(null, '  ' . $hex . ' name'));
+
+        $this->assertNull($parse->invoke(null, ''), 'empty file is unusable');
+        $this->assertNull($parse->invoke(null, 'not a hash at all'), 'no hex token');
+        $this->assertNull($parse->invoke(null, substr($hex, 0, 63)), '63 hex chars is not a sha256');
+        $this->assertNull($parse->invoke(null, $hex . 'deadbeef'), 'a longer hex run is not a token');
+    }
+
+    public function testDownloadLogsEachFailedAttemptAndNeverTouchesDestination(): void
+    {
+        // metadata-036 pin (offline: curl rejects the unsupported scheme
+        // locally, zero network): every attempt logs its own cause and the
+        // retry loop runs to the budget — and the destination file is NEVER
+        // created, only staging, which is cleaned up.
+        $this->startLogCapture();
+        $captured = [];
+        $importer = $this->makeImporter($captured);
+        $download = new ReflectionMethod(ImdbDatasetImporter::class, 'downloadWithRetry');
+
+        $destination = $this->tmpDir . '/dl-target-' . uniqid('', true) . '.tsv.gz';
+
+        $ok = $download->invoke(
+            $importer,
+            'notascheme://example.test/title.basics.tsv.gz',
+            $destination,
+            2
+        );
+
+        $this->assertFalse($ok, 'an unsupported protocol must exhaust the retry budget and fail');
+        $this->assertFileDoesNotExist($destination, 'a failed transfer must never touch the destination');
+        $this->assertFileDoesNotExist($destination . '.part', 'the staging file must be cleaned up');
+
+        $log = $this->capturedLog();
+        $this->assertSame(
+            2,
+            substr_count($log, 'IMDb dataset download attempt failed'),
+            'each attempt logs its own failure line (per-attempt logging, no silent abort)'
+        );
+        $this->assertStringContainsString('notascheme', $log, 'the url context names the source');
+        $this->assertStringContainsString('Protocol', $log, 'the curl_error cause must be in the context');
+    }
+
+    public function testTransientStagingOpenFailureIsLoggedAndRetriedNotAborted(): void
+    {
+        // metadata-036 pin: the fopen path that used to `return false` on the
+        // first hiccup now logs and keeps burning the retry budget (the
+        // schedule continues to the next dataset afterwards).
+        $this->startLogCapture();
+        $captured = [];
+        $importer = $this->makeImporter($captured);
+        $download = new ReflectionMethod(ImdbDatasetImporter::class, 'downloadWithRetry');
+
+        // A destination inside a directory that does not exist: staging fopen
+        // fails every attempt deterministically, offline.
+        $destination = $this->tmpDir . '/no-such-dir-' . uniqid('', true) . '/title.tsv.gz';
+
+        $ok = $download->invoke($importer, 'notascheme://example.test/x', $destination, 2);
+
+        $this->assertFalse($ok);
+        $log = $this->capturedLog();
+        $this->assertSame(
+            2,
+            substr_count($log, 'could not open staging file'),
+            'a transient fopen failure must not abort the retry loop'
+        );
+    }
+
+    public function testChecksumCompanionGatesPromotionOfStagedFile(): void
+    {
+        // metadata-036 pin: mismatch/unusable companion refuses the staged
+        // file (destination untouched, staging removed); match promotes via
+        // rename; absent companion (IMDb publishes no checksums) promotes.
+        $this->startLogCapture();
+        $captured = [];
+        $importer = $this->makeImporter($captured);
+        $promote = new ReflectionMethod(ImdbDatasetImporter::class, 'promoteStagedFile');
+
+        $url = 'https://example.test/title.basics.tsv.gz';
+        $stagedBody = 'gzip-ish payload ' . uniqid('', true);
+
+        // --- mismatch: refuse, keep the old destination bytes intact.
+        $dest = $this->tmpDir . '/mismatch-' . uniqid('', true) . '.tsv.gz';
+        $staging = $dest . '.part';
+        $previousGood = 'COMPLETE PREVIOUS DOWNLOAD';
+        file_put_contents($dest, $previousGood);
+        file_put_contents($staging, $stagedBody);
+        file_put_contents($dest . '.sha256', hash('sha256', 'some other bytes') . '  title.basics.tsv.gz');
+
+        $this->assertFalse($promote->invoke($importer, $staging, $dest, $url), 'mismatch must refuse');
+        $this->assertFileDoesNotExist($staging, 'refused staging file is removed');
+        $this->assertSame(
+            $previousGood,
+            file_get_contents($dest),
+            'temp+rename law: a refused download never disturbs the existing destination'
+        );
+        $this->assertStringContainsString('failed checksum verification', $this->capturedLog());
+
+        // --- unparsable companion: fail closed.
+        $dest2 = $this->tmpDir . '/unparsable-' . uniqid('', true) . '.tsv.gz';
+        $staging2 = $dest2 . '.part';
+        file_put_contents($staging2, $stagedBody);
+        file_put_contents($dest2 . '.sha256', 'this is not a checksum file');
+
+        $this->assertFalse($promote->invoke($importer, $staging2, $dest2, $url));
+        $this->assertFileDoesNotExist($staging2);
+        $this->assertFileDoesNotExist($dest2);
+        $this->assertStringContainsString('unusable checksum companion', $this->capturedLog());
+
+        // --- match (binary-mode format): promote atomically.
+        $dest3 = $this->tmpDir . '/match-' . uniqid('', true) . '.tsv.gz';
+        $staging3 = $dest3 . '.part';
+        file_put_contents($staging3, $stagedBody);
+        file_put_contents($dest3 . '.sha256', hash('sha256', $stagedBody) . " *title.basics.tsv.gz\n");
+
+        $this->assertTrue($promote->invoke($importer, $staging3, $dest3, $url));
+        $this->assertFileDoesNotExist($staging3, 'promotion is a rename, not a copy');
+        $this->assertSame($stagedBody, file_get_contents($dest3));
+        $this->assertStringContainsString('checksum verified', $this->capturedLog());
+
+        // --- absent companion: promote unverified (today's IMDb reality).
+        $dest4 = $this->tmpDir . '/absent-' . uniqid('', true) . '.tsv.gz';
+        $staging4 = $dest4 . '.part';
+        file_put_contents($staging4, $stagedBody);
+
+        $this->assertTrue($promote->invoke($importer, $staging4, $dest4, $url));
+        $this->assertFileDoesNotExist($staging4);
+        $this->assertSame($stagedBody, file_get_contents($dest4));
     }
 }

@@ -430,6 +430,43 @@ final class WebhookTestDeliveryTest extends TestCase
     }
 
     /**
+     * S-server-plugins-15 (finding -035): a captured LEGACY-only header from a
+     * real delivery is replay-immortal — identical bytes on every attempt, no
+     * timestamp binding. The reference verifier therefore rejects it by
+     * DEFAULT and admits it only through the explicit opt-in flag.
+     */
+    public function test_captured_legacy_only_header_fails_verification_by_default(): void
+    {
+        /** @var list<array{url: string, headers: array<string, string|null>, body: string}> $calls */
+        $calls = [];
+
+        $event = $this->testEvent();
+
+        $dispatcher = $this->dispatcherWith(
+            $this->fakeDb(),
+            $this->fakeHttpClient($this->httpOk(), $calls)
+        );
+
+        $dispatcher->dispatchToWebhook(self::WEBHOOK_ID, $event);
+
+        self::assertCount(1, $calls);
+
+        $body = $calls[0]['body'];
+        $legacy = $calls[0]['headers'][WebhookEvent::SIGNATURE_HEADER] ?? null;
+        self::assertIsString($legacy);
+
+        self::assertFalse(
+            WebhookEvent::verify(self::WEBHOOK_SECRET, $body, null, $legacy),
+            'A V1-only capture must not verify under the V2-only default.'
+        );
+
+        self::assertTrue(
+            WebhookEvent::verify(self::WEBHOOK_SECRET, $body, null, $legacy, allowLegacy: true),
+            'The documented opt-in still admits the legacy header.'
+        );
+    }
+
+    /**
      * L2 rework: the V2 stamp is REBUILT per attempt — a stamp taken once
      * before the retry loop would ride every redispatch and let the final,
      * successful delivery arrive with a `t=` already outside the receiver's

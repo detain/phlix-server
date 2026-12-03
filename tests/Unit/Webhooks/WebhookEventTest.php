@@ -202,15 +202,54 @@ class WebhookEventTest extends TestCase
         );
     }
 
-    public function testVerifyLegacyHeaderOnlyWhenNoTimestampedHeaderGiven(): void
+    /**
+     * S-server-plugins-15 (finding -035): the legacy header is no longer
+     * trusted by DEFAULT — a V1-only delivery (replay-immortal: identical
+     * bytes on every attempt, no timestamp binding) fails closed unless the
+     * receiver explicitly opts in via $allowLegacy.
+     */
+    public function testVerifyRejectsLegacyHeaderByDefaultAndAcceptsOnlyOnOptIn(): void
     {
         $event = new WebhookEvent('test.event', ['k' => 'v'], new DateTimeImmutable('2024-01-15T10:30:00+00:00'));
         $secret = 's';
         $body = $event->serializedPayload();
         $legacy = $event->getSignature($secret);
 
-        $this->assertTrue(WebhookEvent::verify($secret, $body, null, $legacy));
-        $this->assertFalse(WebhookEvent::verify($secret, $body, null, 'sha256=' . str_repeat('f', 64)));
+        $this->assertFalse(
+            WebhookEvent::verify($secret, $body, null, $legacy),
+            'legacy-only header is rejected by default (V2-only law)',
+        );
+        $this->assertTrue(
+            WebhookEvent::verify($secret, $body, null, $legacy, allowLegacy: true),
+            'explicit opt-in still accepts the legacy header',
+        );
+        $this->assertFalse(
+            WebhookEvent::verify($secret, $body, null, 'sha256=' . str_repeat('f', 64), allowLegacy: true)
+        );
         $this->assertFalse(WebhookEvent::verify($secret, $body, null, null), 'unsigned delivery is never trusted');
+        $this->assertFalse(
+            WebhookEvent::verify($secret, $body, null, null, allowLegacy: true),
+            'opt-in does not invent trust for an unsigned delivery',
+        );
+    }
+
+    /**
+     * Opt-in must never override a PRESENT V2 header: V2 wins and a forged
+     * V2 with a valid legacy twin still fails closed.
+     */
+    public function testVerifyTimestampedHeaderTakesPrecedenceOverOptedInLegacy(): void
+    {
+        $event = new WebhookEvent('test.event', ['k' => 'v'], new DateTimeImmutable('2024-01-15T10:30:00+00:00'));
+        $secret = 's';
+        $body = $event->serializedPayload();
+        $now = 1_700_000_000;
+        $legacy = $event->getSignature($secret);
+
+        $forgedV2 = 't=' . $now . ',v1=' . str_repeat('0', 64);
+
+        $this->assertFalse(
+            WebhookEvent::verify($secret, $body, $forgedV2, $legacy, allowLegacy: true),
+            'a present-but-invalid V2 header is never rescued by the legacy opt-in',
+        );
     }
 }

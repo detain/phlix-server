@@ -17,55 +17,60 @@ use Phlix\Shared\Security\Hmac;
 /**
  * An immutable webhook event plus its delivery signing helpers.
  *
- * ## Which deliveries sign (two subsystems, one of them unsigned)
+ * ## Which deliveries sign (unified: BOTH subsystems sign, since 135)
  *
- * The server runs TWO webhook delivery subsystems, and only ONE of them
- * signs. This class specifies the wire format of the signing one — it is
- * NOT a promise about every webhook POST the server can emit:
+ * The server runs two webhook delivery subsystems and EVERY delivery of
+ * BOTH now stamps the timestamped V2 header below over its exact raw body
+ * bytes. This class is the single wire-format authority for both paths
+ * (findings phlix-server-plugins-033/-035, step S-server-plugins-15):
  *
  *  - {@see WebhookDispatcher} (the `webhooks` table, per-row `secret`,
- *    managed via `/api/v1/admin/webhooks`) IS the signing path: every
- *    delivery it makes carries the dual-scheme headers below, computed
- *    over the raw body with that row's secret. As of the current code its
- *    only live production delivery is the admin
+ *    managed via `/api/v1/admin/webhooks`) is the LEGACY signed-registry
+ *    path: it stamps BOTH the legacy header and the V2 header. As of the
+ *    current code its only live production delivery is the admin
  *    `POST /api/v1/admin/webhooks/{id}/test` button —
  *    {@see WebhookDispatcher::dispatch()} has no domain-event producer;
  *    wiring one (or merging the subsystems) is an open owner decision.
- *  - {@see WebhookService} (the `webhook_subscriptions` table, managed
- *    via `/api/v1/admin/webhooks/subscriptions` and fed by EVERY domain
- *    event through {@see WebhookEventSubscriber}) delivers UNSIGNED:
- *    that table has no `secret` column and the delivery HTTP client
- *    emits only `Content-Type`, `X-Phlix-Event` and `X-Phlix-Delivery`.
- *    Receivers of subscription-path deliveries CANNOT authenticate
- *    origin — the subscription URL is the whole (weak) capability; build
- *    no trust decisions on those POSTs. The matching disclosure lives on
- *    {@see WebhookService} and the admin create surface
- *    (`AdminWebhooksController::createSubscription`).
+ *  - {@see WebhookService} (the `webhook_subscriptions` table — the
+ *    CANONICAL subsystem, managed via `/api/v1/admin/webhooks/subscriptions`
+ *    and fed by EVERY domain event through {@see WebhookEventSubscriber})
+ *    stamps the V2 header with the subscription's own `secret` (column
+ *    from migration 135, minted at create). A delivery whose subscription
+ *    carries no secret is REFUSED before any HTTP: unsigned deliveries
+ *    never leave this server. The service's envelope body itself carries
+ *    `event_id` and `delivery_id`, so a receiver that verifies the
+ *    signature provably binds those identities — tampering with a captured
+ *    envelope's event id invalidates its header (finding -035's id-binding
+ *    leg, pinned by the WebhookService tests).
  *
- * ## Signature wire format (dual-scheme; dispatcher path only)
+ * ## Signature wire format
  *
- * Every dispatcher-path delivery carries TWO signature headers over the
- * exact raw request-body bytes (the JSON encoding of
- * {@see self::toArray()}, produced by {@see self::serializedPayload()}
- * so body and signature provably cover the same bytes):
+ * Signatures cover the EXACT raw request-body bytes, so "what was signed"
+ * and "what was sent" are the same value by construction. Dispatcher-path
+ * bytes are the JSON encoding of {@see self::toArray()} produced by
+ * {@see self::serializedPayload()}; service-path bytes are the envelope
+ * JSON the service encodes itself — which is why the V2 signer is
+ * body-argument static ({@see self::signTimestampedBody()}).
  *
- *  - `X-Phlix-Signature: sha256=<hex>` — LEGACY. The HMAC covers the
- *    payload ONLY. Retained verbatim so already-deployed receivers keep
- *    validating without change, but it is replayable forever: a
- *    captured delivery carries no notion of when it was signed.
+ *  - `X-Phlix-Signature: sha256=<hex>` — LEGACY (dispatcher path only).
+ *    The HMAC covers the payload ONLY, so a captured delivery is
+ *    replay-immortal: it carries no notion of when it was signed. It is
+ *    therefore NO LONGER TRUSTED BY DEFAULT — {@see self::verify()}
+ *    rejects it unless the caller explicitly opts in ($allowLegacy).
+ *    Still EMITTED byte-identical on the dispatcher path so
+ *    already-deployed receivers keep validating until they rotate.
  *
- *  - `X-Phlix-Signature-V2: t=<unix>,v1=<hex>` — Stripe-style. `v1` is
- *    the HMAC-SHA256 over the string `"<t>.<payload>"`, binding the
- *    signature to the delivery timestamp. Receivers MUST additionally
- *    enforce timestamp freshness (a tolerance window) or the timestamp
- *    buys nothing — {@see self::verify()} implements exactly that
- *    check and is the reference for receiver implementations.
+ *  - `X-Phlix-Signature-V2: t=<unix>,v1=<hex>` — Stripe-style, now sent
+ *    on EVERY delivery of BOTH paths. `v1` is the HMAC-SHA256 over the
+ *    string `"<t>.<body>"`, binding the signature to the delivery
+ *    timestamp. Receivers MUST additionally enforce timestamp freshness
+ *    (a tolerance window) or the timestamp buys nothing —
+ *    {@see self::verify()} implements exactly that check and is the
+ *    reference for receiver implementations.
  *
- * New receivers should verify the V2 header; the legacy header exists
- * only as a compatibility hatch and should be treated as deprecated.
- * Retry re-dispatches sign with a FRESH timestamp (the dispatcher
- * stamps `time()` per attempt), so a replayed capture carries a stale
- * `t=` and fails the tolerance window.
+ * Retry re-dispatches sign with a FRESH timestamp (both subsystems stamp
+ * `time()` per attempt), so a replayed capture carries a stale `t=` and
+ * fails the tolerance window.
  */
 class WebhookEvent
 {
@@ -109,10 +114,12 @@ class WebhookEvent
     }
 
     /**
-     * The canonical delivery bytes: every signature in this class is
-     * computed over exactly this string, and the dispatcher sends
-     * exactly this string as the raw HTTP body, so "what was signed"
-     * and "what was sent" are the same value by construction.
+     * The dispatcher path's canonical delivery bytes: the dispatcher's
+     * signatures are computed over exactly this string and it sends
+     * exactly this string as the raw HTTP body, so "what was signed" and
+     * "what was sent" are the same value by construction. (The service
+     * path signs its own envelope JSON via the body-argument static
+     * {@see self::signTimestampedBody()} — same law, different bytes.)
      */
     public function serializedPayload(): string
     {
@@ -129,28 +136,51 @@ class WebhookEvent
     }
 
     /**
-     * Timestamped (V2) signature header value: `t=<unix>,v1=<hex>`
-     * where `v1` is the HMAC-SHA256 over `"<t>.<payload>"` — the
-     * Stripe-style construction that makes a captured delivery expire.
+     * Timestamped (V2) header value over EXACT raw request-body bytes:
+     * `t=<unix>,v1=<hex>` where `v1` is the HMAC-SHA256 over the string
+     * `"<t>.<body>"` — the Stripe-style construction that makes a
+     * captured delivery expire. Body-argument static so BOTH webhook
+     * subsystems can sign their own outgoing bytes (dispatcher payload
+     * via {@see self::getTimestampedSignature()}, service envelope via
+     * direct call from {@see WebhookService::processDelivery()}).
+     *
+     * Kit deviation (recorded at S-server-plugins-15): this leg stays a
+     * raw `hash_hmac` because the {@see Hmac} kit emits an ENVELOPED form
+     * (`sha256=<hex>` / colon-separated) which the frozen `t=%d,v1=<bare
+     * hex>` wire format cannot carry without moving bytes on every
+     * receiver. The legacy V1 leg IS kit-adopted ({@see self::getSignature()}
+     * and {@see self::verify()}'s legacy arm both go through Hmac).
+     */
+    public static function signTimestampedBody(string $secret, string $body, int $timestamp): string
+    {
+        $v1 = hash_hmac('sha256', $timestamp . '.' . $body, $secret);
+        return sprintf('t=%d,v1=%s', $timestamp, $v1);
+    }
+
+    /**
+     * Timestamped (V2) signature header value for THIS event's canonical
+     * bytes: `t=<unix>,v1=<hex>` where `v1` is the HMAC-SHA256 over
+     * `"<t>.<payload>"`. Delegates to {@see self::signTimestampedBody()}
+     * so the dispatcher-path and service-path signatures are computed by
+     * one construction; bytes are unchanged from the pre-135 inline form
+     * (pinned by the WebhookTestDeliveryTest header-recomputation tests).
      */
     public function getTimestampedSignature(string $secret, int $timestamp): string
     {
-        $v1 = hash_hmac('sha256', $timestamp . '.' . $this->serializedPayload(), $secret);
-        return sprintf('t=%d,v1=%s', $timestamp, $v1);
+        return self::signTimestampedBody($secret, $this->serializedPayload(), $timestamp);
     }
 
     /**
      * Reference receiver-side verification against the raw body bytes.
      *
-     * Accepts when EITHER:
-     *  - the V2 header parses into a numeric `t` within
-     *    ±$toleranceSeconds of $now AND at least one `v1` candidate
-     *    matches the recomputed HMAC over `"<t>.<body>"` in constant
-     *    time; OR
-     *  - no V2 header was supplied and the legacy header matches
-     *    `"sha256=" . hmac(body)` in constant time (compatibility
-     *    path — receivers that must kill replay entirely should pass
-     *    `null` for the legacy header).
+     * V2-only BY DEFAULT (finding phlix-server-plugins-035): accepts when
+     * the V2 header parses into a numeric `t` within ±$toleranceSeconds of
+     * $now AND at least one `v1` candidate matches the recomputed HMAC over
+     * `"<t>.<body>"` in constant time. A captured legacy
+     * `X-Phlix-Signature` header is replay-immortal, so it is trusted ONLY
+     * when the caller explicitly opts in with $allowLegacy = true AND no V2
+     * header was supplied (the receiver's deliberate compatibility hatch —
+     * deprecated, rotate the receiver instead).
      *
      * @param string      $secret           Shared webhook secret.
      * @param string      $body             Exact raw request-body bytes.
@@ -158,6 +188,7 @@ class WebhookEvent
      * @param string|null $legacyHeader      Value of {@see self::SIGNATURE_HEADER}, if present.
      * @param int         $toleranceSeconds Max |now - t| accepted for the V2 header.
      * @param int|null    $now              Verification clock (injectable for tests).
+     * @param bool        $allowLegacy      Opt-in hatch to accept a legacy-only delivery (default: reject).
      */
     public static function verify(
         string $secret,
@@ -166,12 +197,13 @@ class WebhookEvent
         ?string $legacyHeader = null,
         int $toleranceSeconds = self::DEFAULT_TOLERANCE_SECONDS,
         ?int $now = null,
+        bool $allowLegacy = false,
     ): bool {
         if ($timestampedHeader !== null && $timestampedHeader !== '') {
             return self::verifyTimestamped($secret, $body, $timestampedHeader, $toleranceSeconds, $now);
         }
 
-        if ($legacyHeader !== null && $legacyHeader !== '') {
+        if ($allowLegacy && $legacyHeader !== null && $legacyHeader !== '') {
             return Hmac::verify($body, $legacyHeader, $secret, Hmac::SEPARATOR_EQUALS);
         }
 

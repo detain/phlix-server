@@ -12,12 +12,14 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Webhooks;
 
 use DateTimeImmutable;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
 use Phlix\Tests\Support\Coroutine\RunsInCoroutine;
 use Phlix\Tests\Support\Coroutine\WithWorkerEventLoop;
 use Phlix\Webhooks\WebhookDeliveryRecord;
+use Phlix\Webhooks\WebhookEvent;
 use Phlix\Webhooks\WebhookHttpClient;
 use Phlix\Webhooks\WebhookService;
 use ReflectionMethod;
@@ -351,13 +353,16 @@ class WebhookServiceTest extends TestCase
                     $claimed = true;
                     return 1;
                 }
+                if (str_contains($sql, 'FROM webhook_subscriptions')) {
+                    return [['secret' => 'race-test-secret']]; // S-server-plugins-15 V2 leg
+                }
                 return [];
             }
         );
 
         $httpClient = $this->createMock(WebhookHttpClient::class);
         $httpClient->expects($this->once())
-            ->method('post')
+            ->method('postWithHeaders')
             ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
 
         $service = new WebhookService($db, $httpClient);
@@ -388,6 +393,7 @@ class WebhookServiceTest extends TestCase
         );
         $httpClient = $this->createMock(WebhookHttpClient::class);
         $httpClient->expects($this->never())->method('post');
+        $httpClient->expects($this->never())->method('postWithHeaders');
 
         $service = new WebhookService($db, $httpClient);
         $this->assertFalse(
@@ -530,6 +536,7 @@ class WebhookServiceTest extends TestCase
             'delivered_at' => null,
             'sweep_event_type' => 'playback.started',
             'sweep_event_payload' => '{"media":"m-1"}',
+            'secret' => 'sweep-test-secret', // S-server-plugins-15: service path is V2-signed
         ];
         $seen = [];
         $db = $this->createMock(Connection::class);
@@ -548,14 +555,19 @@ class WebhookServiceTest extends TestCase
 
         $httpClient = $this->createMock(WebhookHttpClient::class);
         $httpClient->expects($this->once())
-            ->method('post')
+            ->method('postWithHeaders')
             ->with(
                 'http://93.184.216.34/a',
-                'playback.started',
-                '42',
-                $this->callback(static fn (array $envelope): bool => $envelope['payload'] === ['media' => 'm-1']
-                    && $envelope['event_id'] === 1
-                    && $envelope['delivery_id'] === 42),
+                $this->callback(static fn (array $headers): bool => $headers['X-Phlix-Event'] === 'playback.started'
+                    && $headers['X-Phlix-Delivery'] === '42'
+                    && isset($headers['X-Phlix-Signature-V2'])), // signed since 135
+                $this->callback(static function (string $body): bool {
+                    $envelope = json_decode($body, true);
+                    return is_array($envelope)
+                        && $envelope['payload'] === ['media' => 'm-1']
+                        && $envelope['event_id'] === 1
+                        && $envelope['delivery_id'] === 42;
+                }),
             )
             ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
 
@@ -842,6 +854,7 @@ class WebhookServiceTest extends TestCase
             'delivered_at' => null,
             'sweep_event_type' => 'playback.started',
             'sweep_event_payload' => '{"media":"m-1"}',
+            'secret' => 'sweep-test-secret', // V2 signing needs a secret (S-server-plugins-15)
         ];
         $seen = [];
         $db = $this->createMock(Connection::class);
@@ -913,6 +926,7 @@ class WebhookServiceTest extends TestCase
             'delivered_at' => null,
             'sweep_event_type' => 'playback.started',
             'sweep_event_payload' => '{"media":"m-1"}',
+            'secret' => 'sweep-test-secret', // V2 signing needs a secret (135)
         ];
         $seen = [];
         $db = $this->createMock(Connection::class);
@@ -982,6 +996,7 @@ class WebhookServiceTest extends TestCase
             'delivered_at' => null,
             'sweep_event_type' => 'playback.started',
             'sweep_event_payload' => '{"media":"m-1"}',
+            'secret' => 'sweep-test-secret', // V2 signing needs a secret (S-server-plugins-15)
         ];
         $seen = [];
         $db = $this->createMock(Connection::class);
@@ -999,7 +1014,7 @@ class WebhookServiceTest extends TestCase
         );
 
         $httpClient = $this->createMock(WebhookHttpClient::class);
-        $httpClient->method('post')->willReturn([
+        $httpClient->method('postWithHeaders')->willReturn([
             'success' => true,
             'response_code' => 200,
             'response_body' => $raw,
@@ -1091,5 +1106,301 @@ class WebhookServiceTest extends TestCase
         $this->assertNotSame($raw, $bound);
         $this->assertSame(65_550, strlen($bound));
         $this->assertStringEndsWith('... (truncated)', $bound);
+    }
+
+    // ─── S-server-plugins-15: V2 signing + stored secrets on the service path ────
+
+    public function testCreateSubscriptionStoresTheProvidedSecret(): void
+    {
+        $insertParams = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$insertParams): mixed {
+                if (str_contains($sql, 'INSERT INTO webhook_subscriptions')) {
+                    $insertParams = $params;
+                }
+                return 0;
+            }
+        );
+        $db->method('lastInsertId')->willReturn('7');
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+        $id = $service->createSubscription('http://93.184.216.34/hook', ['media.*'], 'given-secret-1');
+
+        $this->assertSame(7, $id);
+        $this->assertIsArray($insertParams);
+        $this->assertSame('http://93.184.216.34/hook', $insertParams[0]);
+        $this->assertSame('given-secret-1', $insertParams[2], 'caller secret lands in the secret column');
+    }
+
+    public function testCreateSubscriptionMintsSixtyFourHexSecretWhenAbsent(): void
+    {
+        $insertParams = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$insertParams): mixed {
+                if (str_contains($sql, 'INSERT INTO webhook_subscriptions')) {
+                    $insertParams = $params;
+                }
+                return 0;
+            }
+        );
+        $db->method('lastInsertId')->willReturn('8');
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+        $service->createSubscription('http://93.184.216.34/hook', ['media.*']);
+
+        $this->assertIsArray($insertParams);
+        $this->assertMatchesRegularExpression(
+            '/^[0-9a-f]{64}$/',
+            $insertParams[2],
+            'an absent secret is minted as 32 random bytes, hex-encoded',
+        );
+    }
+
+    public function testCreateSubscriptionRejectsEmptyOrOversizedSecrets(): void
+    {
+        $sawWrite = false;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql) use (&$sawWrite): mixed {
+                if (str_contains($sql, 'INSERT')) {
+                    $sawWrite = true;
+                }
+                return 0;
+            }
+        );
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class));
+        foreach (['', str_repeat('s', 256)] as $bad) {
+            try {
+                $service->createSubscription('http://93.184.216.34/hook', ['media.*'], $bad);
+                $this->fail('invalid secret must be refused at the service boundary');
+            } catch (InvalidArgumentException $failure) {
+                $this->assertStringContainsString('non-empty string', $failure->getMessage());
+            }
+        }
+        $this->assertFalse($sawWrite, 'a refused secret never reaches an INSERT');
+    }
+
+    public function testSubscriptionCreateLogNeverLeaksTheSecret(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturn(0);
+        $db->method('lastInsertId')->willReturn('9');
+
+        $contexts = [];
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('info')->willReturnCallback(
+            function (string $message, array $context = []) use (&$contexts): void {
+                $contexts[] = $context;
+            }
+        );
+
+        $service = new WebhookService($db, $this->createMock(WebhookHttpClient::class), $logger);
+        $service->createSubscription('http://93.184.216.34/hook', ['media.*'], 'top-secret-value');
+
+        foreach ($contexts as $context) {
+            $this->assertStringNotContainsString(
+                'top-secret-value',
+                json_encode($context, JSON_THROW_ON_ERROR),
+                'signing secrets never enter the logs',
+            );
+        }
+    }
+
+    public function testServiceDeliveryCarriesV2SignatureOverTheExactBody(): void
+    {
+        $secret = 'v2-pin-secret';
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null,
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+            'secret' => $secret,
+        ];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, mixed $params = null) use ($row): mixed {
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1;
+                }
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                return [];
+            }
+        );
+
+        $captured = null;
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->method('postWithHeaders')->willReturnCallback(
+            static function (string $url, array $headers, string $body) use (&$captured): array {
+                $captured = ['headers' => $headers, 'body' => $body];
+                return ['success' => true, 'response_code' => 200, 'response_body' => 'ok'];
+            }
+        );
+
+        $service = new WebhookService($db, $httpClient);
+        $this->assertSame(1, $service->sweepDueDeliveries());
+
+        $this->assertIsArray($captured);
+        $header = $captured['headers']['X-Phlix-Signature-V2'] ?? null;
+        $this->assertIsString($header, 'every service-path delivery carries the V2 header');
+        $this->assertSame(1, preg_match('/^t=(\d+),v1=([0-9a-f]{64})$/', $header, $matches));
+        $this->assertLessThanOrEqual(
+            5,
+            abs(time() - (int) $matches[1]),
+            'the V2 timestamp is fresh (replay-immune, unlike legacy V1)',
+        );
+
+        // The signed material is the raw body, and the body binds the event id
+        // and delivery id (finding -035: identity inside the signed bytes).
+        $envelope = json_decode($captured['body'], true);
+        $this->assertSame(1, $envelope['event_id']);
+        $this->assertSame(42, $envelope['delivery_id']);
+
+        $this->assertSame(
+            $header,
+            WebhookEvent::signTimestampedBody($secret, $captured['body'], (int) $matches[1]),
+            'header recomputes byte-for-byte over the delivered body',
+        );
+        $this->assertTrue(
+            WebhookEvent::verify($secret, $captured['body'], $header),
+            'a receiver with the subscription secret verifies V2 by default',
+        );
+    }
+
+    public function testIdentityTamperOfSignedServiceBodyFailsReceiverVerification(): void
+    {
+        $secret = 'v2-tamper-secret';
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null,
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+            'secret' => $secret,
+        ];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            static function (string $sql, mixed $params = null) use ($row): mixed {
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1;
+                }
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                return [];
+            }
+        );
+
+        $captured = null;
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->method('postWithHeaders')->willReturnCallback(
+            static function (string $url, array $headers, string $body) use (&$captured): array {
+                $captured = ['headers' => $headers, 'body' => $body];
+                return ['success' => true, 'response_code' => 200, 'response_body' => 'ok'];
+            }
+        );
+
+        $service = new WebhookService($db, $httpClient);
+        $service->sweepDueDeliveries();
+
+        $header = $captured['headers']['X-Phlix-Signature-V2'];
+        $body = $captured['body'];
+
+        $eventTampered = str_replace('"event_id":1', '"event_id":999', $body);
+        $this->assertNotSame($body, $eventTampered, 'fixture sanity: body binds the event id');
+        $this->assertFalse(
+            WebhookEvent::verify($secret, $eventTampered, $header),
+            'a re-bound event_id invalidates the V2 signature',
+        );
+
+        $deliveryTampered = str_replace('"delivery_id":42', '"delivery_id":43', $body);
+        $this->assertNotSame($body, $deliveryTampered, 'fixture sanity: body binds the delivery id');
+        $this->assertFalse(
+            WebhookEvent::verify($secret, $deliveryTampered, $header),
+            'a re-bound delivery_id invalidates the V2 signature',
+        );
+    }
+
+    public function testDeliveryWithoutSecretIsRefusedAndNeverSentUnsigned(): void
+    {
+        $row = [
+            'id' => 42,
+            'event_id' => 1,
+            'webhook_url' => 'http://93.184.216.34/a',
+            'attempt' => 1,
+            'status' => 'pending',
+            'response_code' => null,
+            'response_body' => null,
+            'next_retry_at' => null,
+            'created_at' => '2026-11-04 00:00:00',
+            'delivered_at' => null,
+            'sweep_event_type' => 'playback.started',
+            'sweep_event_payload' => '{"media":"m-1"}',
+        ];
+        $seen = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, mixed $params = null) use (&$seen, $row): mixed {
+                $seen[] = ['sql' => $sql, 'params' => $params];
+                if (str_contains($sql, 'FROM webhook_subscriptions')) {
+                    return []; // the 135 backfill never touched this subscription
+                }
+                if (str_starts_with($sql, 'SELECT')) {
+                    return [$row];
+                }
+                if (str_contains($sql, "SET status = 'processing'")) {
+                    return 1;
+                }
+                return [];
+            }
+        );
+
+        $httpClient = $this->createMock(WebhookHttpClient::class);
+        $httpClient->expects($this->never())->method('post');
+        $httpClient->expects($this->never())->method('postWithHeaders');
+
+        $service = new WebhookService($db, $httpClient);
+
+        $before = $this->currentTimerId();
+        $this->assertSame(
+            1,
+            $service->sweepDueDeliveries(),
+            'the row is attempted: refusal is a handled outcome, not a crash',
+        );
+
+        $retryWrites = array_values(array_filter(
+            $seen,
+            static fn (array $q): bool => str_contains((string) $q['sql'], "status = 'pending'"),
+        ));
+        $this->assertCount(1, $retryWrites, 'the refusal lands the retry UPDATE');
+        $this->assertTrue(
+            (bool) array_filter(
+                (array) $retryWrites[0]['params'],
+                static fn (mixed $v): bool => is_string($v) && str_contains($v, 'never sent unsigned'),
+            ),
+            'the stored failure names the unsigned-refusal law',
+        );
+        if ($this->currentTimerId() !== $before) {
+            $this->armedTimers[] = $this->currentTimerId();
+        }
     }
 }

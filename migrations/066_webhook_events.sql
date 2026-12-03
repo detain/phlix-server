@@ -10,6 +10,16 @@
 -- @author    Phlix Development Team
 -- @version   0.38.0
 -- @since     0.38.0
+--
+-- CANONICAL-SUBSYSTEM NOTE (135 / S-server-plugins-15): `webhook_subscriptions` is
+-- the canonical webhook subsystem - every domain event enters webhook_events via
+-- \Phlix\Webhooks\WebhookEventSubscriber and fans out through
+-- \Phlix\Webhooks\WebhookService. Since migration 135 the table carries a
+-- per-subscription `secret` (minted at create, never on the read wire) and the
+-- service signs every delivery with X-Phlix-Signature-V2 over the raw body -
+-- deliveries with no secret on record are refused, never sent unsigned. 018's
+-- `webhooks` table remains the legacy signed-registry path (dispatcher + test
+-- button); both paths share the one wire format in \Phlix\Webhooks\WebhookEvent.
 
 -- -----------------------------------------------------------------------------
 -- webhook_events: Stores webhook events to be delivered

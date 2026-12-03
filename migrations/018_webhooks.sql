@@ -1,6 +1,15 @@
 -- Migration: 018_webhooks.sql
 -- Step L.1: Webhook plugin framework
 -- Creates tables for webhook registration and dispatch logging
+--
+-- CANONICAL-SUBSYSTEM NOTE (135 / S-server-plugins-15): this `webhooks` table backs
+-- the LEGACY signed-registry path (\Phlix\Webhooks\WebhookDispatcher, managed at
+-- /api/v1/admin/webhooks). The canonical webhook subsystem is 066's
+-- `webhook_subscriptions` (every domain event flows through
+-- \Phlix\Webhooks\WebhookEventSubscriber -> \Phlix\Webhooks\WebhookService).
+-- Since 135 gave subscriptions a `secret`, BOTH paths stamp every delivery with
+-- X-Phlix-Signature-V2; this table keeps its own per-row secrets unchanged.
+-- 135 also adds idx_webhooks_active below for this table's is_active column.
 
 CREATE TABLE IF NOT EXISTS webhooks (
     id CHAR(36) PRIMARY KEY,

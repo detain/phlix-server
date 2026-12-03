@@ -22,7 +22,7 @@ use DateTimeImmutable;
 use InvalidArgumentException;
 
 /**
- * Admin API controller for the SIGNED webhook registry (`webhooks` table).
+ * Admin API controller for the LEGACY signed webhook registry (`webhooks` table).
  *
  * Rows created here carry a per-webhook `secret` and every delivery made
  * through {@see \Phlix\Webhooks\WebhookDispatcher} — including the
@@ -31,9 +31,13 @@ use InvalidArgumentException;
  * current code `WebhookDispatcher::dispatch()` has NO domain-event
  * producer, so the only live signed delivery is the operator Test button
  * (`webhook.test` via {@see self::test()}). Production domain events flow
- * through the SEPARATE, UNSIGNED `webhook_subscriptions` subsystem
- * ({@see \Phlix\Server\Http\Controllers\Admin\AdminWebhooksController});
- * creating a webhook here is not yet a subscription to live events.
+ * through the SEPARATE `webhook_subscriptions` subsystem
+ * ({@see \Phlix\Server\Http\Controllers\Admin\AdminWebhooksController}),
+ * which is the CANONICAL webhook subsystem and — since migration 135 — is
+ * V2-SIGNED too (per-subscription secret; unsigned deliveries are refused,
+ * never sent). The wire flip matters to receivers on BOTH paths: verify
+ * `X-Phlix-Signature-V2` by default; the replay-immortal legacy header is no
+ * longer trusted without an explicit opt-in (finding phlix-server-plugins-035).
  */
 class WebhookAdminController
 {

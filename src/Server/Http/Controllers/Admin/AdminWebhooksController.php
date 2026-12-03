@@ -31,18 +31,19 @@ use Throwable;
  * - DELETE /api/v1/admin/webhooks/subscriptions/{id}  — delete subscription
  * - GET    /api/v1/admin/webhooks/deliveries           — get deliveries (filter by event_id)
  *
- * ## Deliveries created here are UNSIGNED (docs-truth, review M34)
+ * ## Deliveries created here are V2-SIGNED (135, findings -033/-035)
  *
- * This subsystem stores rows in `webhook_subscriptions`, which has no
- * secret column, and delivers through {@see WebhookService} /
- * {@see WebhookHttpClient::post()}, which sets only `Content-Type`,
- * `X-Phlix-Event` and `X-Phlix-Delivery`. A receiver therefore cannot
- * authenticate origin: the URL is the only (weak) capability, and anyone
- * who learns it can forge events to the receiver. This is the ONLY
- * webhook surface that receives production domain events
- * (`user.login`, `playback.*`, `library.updated`, … via
- * {@see WebhookEventSubscriber}). The signed dual-scheme registry is the
- * separate `/api/v1/admin/webhooks` surface ({@see WebhookDispatcher}).
+ * This is the CANONICAL webhook subsystem: it receives production domain
+ * events (`user.login`, `playback.*`, `library.updated`, … via
+ * {@see WebhookEventSubscriber}) and, since migration 135, every
+ * subscription row carries a `secret`. {@see WebhookService} stamps each
+ * delivery with `X-Phlix-Signature-V2` over the exact raw body bytes using
+ * that subscription's secret — and REFUSES a delivery whose secret is
+ * missing rather than sending it unsigned. The create response below reveals
+ * the minted secret EXACTLY ONCE (rotation is re-create); read/list
+ * endpoints never carry it. The legacy signed-registry surface
+ * (`/api/v1/admin/webhooks`, {@see WebhookDispatcher}) is separate and
+ * unchanged.
  */
 final class AdminWebhooksController
 {
@@ -101,12 +102,23 @@ final class AdminWebhooksController
      * Create a new webhook subscription.
      *
      * POST /api/v1/admin/webhooks/subscriptions
-     * Body: { "url": string, "events": string[] }
+     * Body: { "url": string, "events": string[], "secret"?: string }
+     *
+     * The signing secret (migration 135 column) is minted here when the
+     * caller omits one — `bin2hex(random_bytes(32))` — and the concrete
+     * value is handed to the service so the create response can reveal it
+     * EXACTLY ONCE. It never appears on any read/list wire afterwards
+     * (WebhookSubscriptionRecord::toArray() omits it by law); rotate by
+     * re-creating the subscription. An explicit `secret` is accepted for
+     * operators pre-sharing a receiver-side secret: non-empty, at most 255
+     * chars (the column width), rejected with the standard 400 envelope
+     * otherwise.
      *
      * @param Request              $request HTTP request
      * @param array<string, string> $params Path parameters (unused)
      *
-     * @return Response JSON response with created subscription or error
+     * @return Response JSON response with created subscription (plus the
+     *                  one-time secret) or error
      */
     public function createSubscription(Request $request, array $params): Response
     {
@@ -125,7 +137,15 @@ final class AdminWebhooksController
                 );
             }
 
-            $subscriptionId = $this->webhookService->createSubscription($url, $events);
+            $rawSecret = $body['secret'] ?? null;
+            if ($rawSecret !== null && (!is_string($rawSecret) || $rawSecret === '' || strlen($rawSecret) > 255)) {
+                return $this->validationError(
+                    'Invalid "secret" field. Must be a non-empty string of at most 255 characters.'
+                );
+            }
+            $secret = $rawSecret ?? bin2hex(random_bytes(32));
+
+            $subscriptionId = $this->webhookService->createSubscription($url, $events, $secret);
 
             $subscriptions = $this->webhookService->listSubscriptions();
             $created = null;
@@ -140,6 +160,7 @@ final class AdminWebhooksController
                 'success' => true,
                 'data' => [
                     'subscription' => $created?->toArray(),
+                    'secret' => $secret,
                 ],
             ]);
         } catch (InvalidArgumentException $e) {

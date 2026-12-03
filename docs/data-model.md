@@ -184,7 +184,7 @@ Two unrelated families share a noun:
 | `music_tracks` | 065 | Music library track entities (metadata layer over `media_items`). |
 | `webhook_events` | 066 | Event-type catalog rows (V2 webhooks). |
 | `webhook_deliveries` | 066 | V2 delivery queue/results with signature state. |
-| `webhook_subscriptions` | 066 | V2 subscriptions: endpoint ↔ event types. |
+| `webhook_subscriptions` | 066 | V2 subscriptions: endpoint ↔ event types. Since 135 also carries the per-subscription HMAC `secret` used to V2-sign every delivery (never echoed on read wires). |
 | `login_rate_limit` | 074 | Central login-attempt throttling store (replaces the per-worker static array). |
 | `book_progress` | 075 | Per-user per-book progress incl. page-level resume-reading. |
 | `schema_migrations` | 076 | The migration ledger (file name + checksum). |

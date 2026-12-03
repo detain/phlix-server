@@ -79,22 +79,26 @@ use Workerman\Timer;
  * the async arm wherever it is legal. This method never starts a nested
  * event loop (the S-server-metadata-08 serialized-honestly doctrine).
  *
- * ## Deliveries on this path are UNSIGNED (docs-truth, review M34)
+ * ## Deliveries on this path are V2-SIGNED (135, findings -033/-035)
  *
- * This is the SECOND webhook subsystem (table `webhook_subscriptions`,
- * admin surface `/api/v1/admin/webhooks/subscriptions`) and it is the one
- * every production domain event flows through —
- * {@see WebhookEventSubscriber} bridges playback.*, library.updated and
- * user.* events to {@see self::emit()}. `webhook_subscriptions` has no
- * `secret` column, and {@see WebhookHttpClient::post()} — the only
- * transport this class uses — sets exactly `Content-Type`,
- * `X-Phlix-Event` and `X-Phlix-Delivery`. Nothing here signs, nothing
- * here can be verified by the receiver, and a leaked subscription URL
- * lets an attacker POST forged events that are indistinguishable from
- * real ones. The signed dual-scheme format in {@see WebhookEvent}
- * applies to {@see WebhookDispatcher} deliveries only. Signing this path
- * is an open owner decision — until it ships, do not advertise these
- * deliveries as authenticated.
+ * This is the CANONICAL webhook subsystem (table `webhook_subscriptions`,
+ * admin surface `/api/v1/admin/webhooks/subscriptions`) — the one every
+ * production domain event flows through. {@see WebhookEventSubscriber}
+ * bridges playback.*, library.updated and user.* events to
+ * {@see self::emit()}. Since migration 135 every subscription carries a
+ * `secret` (minted at create, {@see self::createSubscription()}) and every
+ * delivery is stamped `X-Phlix-Signature-V2` over the EXACT raw body bytes
+ * the service POSTs (the same wire format as the signed sibling
+ * {@see WebhookDispatcher}, computed by
+ * {@see WebhookEvent::signTimestampedBody()}). The envelope body itself
+ * carries `event_id` and `delivery_id`, so signature verification binds
+ * those identities — a tampered event id fails the receiver's check. A
+ * delivery whose subscription has no secret on record (NULL after a direct
+ * DB write, restore, or migration-fresh row that was never backfilled) is
+ * REFUSED before any HTTP: unsigned deliveries never leave this server.
+ * Receivers must verify the V2 header with a freshness window —
+ * {@see WebhookEvent::verify()} is the reference implementation, and the
+ * legacy replay-immortal header is no longer trusted by default.
  *
  * ## Deliveries re-validate the stored URL at dispatch (review SRV-M20)
  *
@@ -444,17 +448,56 @@ class WebhookService
             return true;
         }
 
-        $httpResponse = $this->httpClient->post(
-            $delivery->webhookUrl,
-            $eventType,
-            (string) $delivery->id,
-            [
-                'event_type' => $eventType,
-                'payload' => $payload,
-                'event_id' => $eventId,
+        // V2 signing gate (findings -033/-035): deliveries are never sent
+        // unsigned. The service-path rows store only event_id + webhook_url
+        // (no subscription FK), so the secret is re-derived from the live
+        // subscription row at moment-of-use — the same window the SSRF guard
+        // just re-checked. A NULL/empty secret (direct DB write, restore,
+        // legacy row never backfilled) refuses the attempt and records the
+        // failure; it must NOT fall through to an unsigned POST.
+        $secret = $this->subscriptionSecretForUrl($delivery->webhookUrl);
+        if ($secret === null || $secret === '') {
+            $message = 'Webhook delivery refused: no signing secret on record for this subscription'
+                . ' (deliveries are never sent unsigned)';
+            $this->logger->warning('Webhook delivery refused without a signing secret', [
                 'delivery_id' => $delivery->id,
-                'timestamp' => (new DateTimeImmutable())->format(DateTimeImmutable::ATOM),
-            ]
+                'event_id' => $eventId,
+            ]);
+            $this->handleFailedDelivery($delivery, [
+                'success' => false,
+                'response_code' => null,
+                'response_body' => $message,
+                'error' => $message,
+            ], $eventId, $eventType, $payload);
+            return true;
+        }
+
+        // Sign EXACTLY the bytes the transport will send: encode the envelope
+        // once, feed the same string to the signature and the POST. The
+        // envelope carries event_id + delivery_id INSIDE the signed material,
+        // so a receiver verifying the header verifies those identities —
+        // tampering with a captured event id invalidates the header (-035).
+        $body = json_encode([
+            'event_type' => $eventType,
+            'payload' => $payload,
+            'event_id' => $eventId,
+            'delivery_id' => $delivery->id,
+            'timestamp' => (new DateTimeImmutable())->format(DateTimeImmutable::ATOM),
+        ], JSON_THROW_ON_ERROR);
+
+        $httpResponse = $this->httpClient->postWithHeaders(
+            $delivery->webhookUrl,
+            [
+                'Content-Type' => 'application/json',
+                'X-Phlix-Event' => $eventType,
+                'X-Phlix-Delivery' => (string) $delivery->id,
+                WebhookEvent::TIMESTAMPED_SIGNATURE_HEADER => WebhookEvent::signTimestampedBody(
+                    $secret,
+                    $body,
+                    $this->deliveryClockSeconds()
+                ),
+            ],
+            $body
         );
 
         if ($httpResponse['success']) {
@@ -503,6 +546,43 @@ class WebhookService
         }
 
         return null;
+    }
+
+    /**
+     * Signing secret for the subscription registered at $url, or null.
+     *
+     * Delivery rows carry the URL, not the subscription id, so the secret
+     * is re-derived by URL match at moment-of-use. Duplicate registrations
+     * of one URL resolve deterministically to the lowest id (ORDER BY id
+     * LIMIT 1) so a receiver that stored the minted secret for the first
+     * row keeps validating. is_active = TRUE mirrors the delivery fan-out
+     * (a deactivated subscription receives nothing anyway). A row without
+     * a secret — the migration-135 NULL or an empty value written by a
+     * direct DB edit — returns null and refuses the delivery upstream.
+     */
+    private function subscriptionSecretForUrl(string $url): ?string
+    {
+        /** @var array<array<string, mixed>> $rows */
+        $rows = $this->db->query(
+            "SELECT secret FROM webhook_subscriptions WHERE url = ? AND is_active = TRUE ORDER BY id LIMIT 1",
+            [$url]
+        );
+
+        $secret = $rows[0]['secret'] ?? null;
+
+        return is_string($secret) ? $secret : null;
+    }
+
+    /**
+     * Clock seam for the V2 stamp: one wall-clock second per delivery
+     * attempt, mirroring {@see WebhookDispatcher::nowSeconds()} — retry
+     * re-dispatches sign with a FRESH timestamp so a replayed capture ages
+     * out of the receiver's tolerance window. Protected for test override
+     * (the same seam idiom); production never injects it.
+     */
+    protected function deliveryClockSeconds(): int
+    {
+        return time();
     }
 
     /**
@@ -680,7 +760,7 @@ class WebhookService
     }
 
     /**
-     * Create a new webhook subscription.
+     * Create a new webhook subscription — with its signing secret.
      *
      * Service-layer SSRF law (SRV-M20): the admin controller already
      * refuses non-public URLs, but this service must not trust its caller —
@@ -689,23 +769,42 @@ class WebhookService
      * {@see InvalidArgumentException} the controller maps to its 400
      * validation envelope, so the wire shape is unchanged.
      *
+     * Every subscription carries a `secret` from birth (migration 135): it
+     * is the key for the `X-Phlix-Signature-V2` stamp on every delivery to
+     * this URL, so an empty one is never accepted. Callers that do not pass
+     * one get a freshly minted `bin2hex(random_bytes(32))` (64 hex chars);
+     * the minted value is visible to the caller ONLY through the return of
+     * this call chain — the admin surface reveals it exactly once, in the
+     * create response, and never on any read/list wire (findings -033/-035;
+     * the record's jsonSerialize/toArray omit it by law).
+     *
      * @param string $url Webhook endpoint URL
      * @param array<string> $events Array of subscribed event types
+     * @param string|null $secret Explicit signing secret (null: mint one)
      *
      * @return int New subscription ID
      *
-     * @throws InvalidArgumentException When the URL is not a safe public http(s) target.
+     * @throws InvalidArgumentException When the URL is not a safe public http(s) target,
+     *         or a provided secret is empty / not a string of at most 255 chars.
      */
-    public function createSubscription(string $url, array $events): int
+    public function createSubscription(string $url, array $events, ?string $secret = null): int
     {
         SsrfGuard::assertPublicUrl($url);
+
+        if ($secret === null) {
+            $secret = bin2hex(random_bytes(32));
+        } elseif ($secret === '' || strlen($secret) > 255) {
+            throw new InvalidArgumentException(
+                'Webhook subscription secret must be a non-empty string of at most 255 characters'
+            );
+        }
 
         $eventsJson = json_encode($events, JSON_THROW_ON_ERROR);
 
         $this->db->query(
-            "INSERT INTO webhook_subscriptions (url, events, is_active, created_at, updated_at) " .
-            "VALUES (?, ?, TRUE, NOW(), NOW())",
-            [$url, $eventsJson]
+            "INSERT INTO webhook_subscriptions (url, events, secret, is_active, created_at, updated_at) " .
+            "VALUES (?, ?, ?, TRUE, NOW(), NOW())",
+            [$url, $eventsJson, $secret]
         );
 
         $this->logger->info('Webhook subscription created', [

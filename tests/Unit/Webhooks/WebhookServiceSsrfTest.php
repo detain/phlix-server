@@ -165,13 +165,16 @@ class WebhookServiceSsrfTest extends TestCase
                 if (str_contains($sql, "SET status = 'processing'")) {
                     return 1; // win the claim (-008): the POST leg may proceed
                 }
+                if (str_contains($sql, 'FROM webhook_subscriptions')) {
+                    return [['secret' => 'ssrf-test-secret']]; // V2 leg needs a secret (135)
+                }
                 return [];
             });
 
         $httpClient = $this->createMock(WebhookHttpClient::class);
         $httpClient->expects($this->once())
-            ->method('post')
-            ->with('http://93.184.216.34/hook')
+            ->method('postWithHeaders')
+            ->with('http://93.184.216.34/hook', $this->anything(), $this->anything())
             ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
 
         $service = new WebhookService($db, $httpClient);
@@ -230,6 +233,7 @@ class WebhookServiceSsrfTest extends TestCase
 
         $httpClient = $this->createMock(WebhookHttpClient::class);
         $httpClient->expects($this->never())->method('post');
+        $httpClient->expects($this->never())->method('postWithHeaders');
 
         $service = new WebhookService($db, $httpClient);
         $process = new ReflectionMethod(WebhookService::class, 'processDelivery');

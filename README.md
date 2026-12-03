@@ -49,7 +49,8 @@ Phlix Media Server provides a complete media management and streaming solution:
 - **Webhooks**: Outbound HTTP event delivery through two admin-managed surfaces — a signed
   hook registry (`/api/v1/admin/webhooks`: per-hook secret, HMAC signature headers) and a
   domain-event subscription surface (`/api/v1/admin/webhooks/subscriptions`: `user.login`,
-  `playback.*`, `library.*`; unsigned, see the endpoint table). Both validate every target
+  `playback.*`, `library.*`; per-subscription secret, V2-signed since migration 135 — a
+  delivery whose secret is missing is refused, never sent unsigned). Both validate every target
   against `SsrfGuard` at create *and* again at the moment of delivery, so a stored row later
   edited to point at loopback, link-local metadata, or a private range is refused with zero
   bytes out, and both refuse redirects outright (a `3xx` lands as a failed delivery, never a
@@ -1625,7 +1626,7 @@ absence; a route missing from `openapi.yaml` turns CI red.
 | GET/POST | `/api/v1/admin/auth-providers/github/config` | Read / save GitHub config (`client_id`, `client_secret` write-only, `scopes`, `redirect_uri`); `configured` means id **and** secret are present. An absent optional key is **preserved** — admin-only |
 | GET | `/api/v1/admin/auth-providers/{oidc,ldap,github}/schema` | JSON schema for the provider's config form — admin-only |
 | GET/POST/PUT/DELETE | `/api/v1/admin/webhooks` · `/webhooks/{id}` · `POST /webhooks/{id}/test` | Signed webhook hook registry: per-hook secret, SSRF-guarded target URL, HMAC `X-Phlix-Signature` (+ additive timestamped V2) delivery headers — admin-only (see [A webhook never fires](#a-webhook-never-fires)) |
-| GET/POST/DELETE | `/api/v1/admin/webhooks/subscriptions` · `/{id}`, `GET /api/v1/admin/webhooks/deliveries` | Domain-event subscriptions (body `{url, events[]}`; `user.login`, `playback.*`, `library.*`, …). **Unsigned** — the subscriptions store has no secret column; deliveries carry only `X-Phlix-Event`/`X-Phlix-Delivery`, so the URL is the sole (weak) capability: anyone who learns it can forge events to the receiver. Targets are SSRF-guarded at create *and* re-validated against the stored row on every delivery attempt. Use the signed registry above for any trust-bearing flow — admin-only |
+| GET/POST/DELETE | `/api/v1/admin/webhooks/subscriptions` · `/{id}`, `GET /api/v1/admin/webhooks/deliveries` | Domain-event subscriptions (body `{url, events[]}`; `user.login`, `playback.*`, `library.*`, …). **V2-Signed** (migration 135): every subscription row carries a signing secret, revealed exactly once by the create response (`{url, events[], secret?}`; omit `secret` to have one minted). Deliveries stamp `X-Phlix-Signature-V2` over the raw body alongside `X-Phlix-Event`/`X-Phlix-Delivery`; a delivery whose subscription secret is missing is refused, never sent unsigned. Targets are SSRF-guarded at create *and* re-validated against the stored row on every delivery attempt. Use the signed registry above for any trust-bearing flow — admin-only |
 | GET/POST/PUT/DELETE | `/api/v1/profiles/{profileId}/schedules` · `/{scheduleId}` | Per-profile access schedules (allowed-time windows), enforced request-edge by `AccessScheduleMiddleware`. Authorization is per-handler (`ProfileAccessPolicy::canManageProfile` — own profile or server admin), auth required |
 | POST | `/api/v1/admin/backup/create` | Create a backup archive now — optional body `{label: string}` (non-string `label` → `400`); `data` carries `backup_id`, `file_path`, `size_bytes`; failure → `500` — admin-only |
 | GET | `/api/v1/admin/backup/list` | All backups newest-first — rows carry `id`, `label`, `file_path`, `size_bytes`, `checksum_sha256`, `is_s3`, `created_at`, `expires_at` (the latter is never written; always `null`) — admin-only |
@@ -2238,9 +2239,10 @@ text goes into the delivery row's `response_body` and is logged to
 `.logs/app.log` as the warning `Webhook delivery refused by SSRF guard`. On the
 legacy surface it goes into the `webhook_logs.error_message` row only. The
 `{id}/test` response's `failures` list carries the guard's unredacted message,
-because that list already returns the hook's URL alongside it. Signing differs
-between the two surfaces too (signed registry vs unsigned subscriptions); the
-`src/Webhooks/` docblocks have the wire formats.
+because that list already returns the hook's URL alongside it. Since migration 135
+both surfaces sign their deliveries with `X-Phlix-Signature-V2`; the wire formats and
+the receiver verification law (V2 by default, the replay-immortal legacy header only
+by explicit opt-in) live in the `src/Webhooks/` docblocks.
 
 ### Locked out of admin settings
 

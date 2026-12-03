@@ -218,6 +218,7 @@ class WebhookRetrySweeperWorkerTest extends TestCase
             'delivered_at' => null,
             'sweep_event_type' => 'user.login',
             'sweep_event_payload' => '{"user":"u-1"}',
+            'secret' => 'sweep-test-secret', // service deliveries are V2-signed (135)
         ];
 
         $seen = [];
@@ -230,15 +231,22 @@ class WebhookRetrySweeperWorkerTest extends TestCase
 
         $selectSql = null;
         $claimSql = null;
+        $secretSql = null;
         foreach ($seen as $entry) {
-            if (str_starts_with($entry['sql'], 'SELECT')) {
+            // Since 135 the per-delivery signing step adds a
+            // webhook_subscriptions SELECT; the sweep-shape law is about the
+            // deliveries batch read, so capture the two separately.
+            if (str_starts_with($entry['sql'], 'SELECT') && str_contains($entry['sql'], 'webhook_deliveries')) {
                 $selectSql = $entry['sql'];
+            } elseif (str_starts_with($entry['sql'], 'SELECT secret')) {
+                $secretSql = $entry['sql'];
             } elseif (str_contains($entry['sql'], "SET status = 'processing'")) {
                 $claimSql = $entry['sql'];
             }
         }
 
-        $this->assertNotNull($selectSql, 'the sweep must run exactly one SELECT per batch');
+        $this->assertNotNull($selectSql, 'the sweep must run exactly one deliveries SELECT per batch');
+        $this->assertNotNull($secretSql, 'each delivered row must resolve its subscription secret');
         $this->assertStringContainsString('d.next_retry_at IS NULL', $selectSql);
         $this->assertStringContainsString('d.next_retry_at <= NOW(6)', $selectSql);
         $this->assertStringContainsString("'processing'", $selectSql);
@@ -271,6 +279,7 @@ class WebhookRetrySweeperWorkerTest extends TestCase
             'delivered_at' => null,
             'sweep_event_type' => 'user.login',
             'sweep_event_payload' => '{not json',
+            'secret' => 'batch-test-secret', // every sweep row now needs a signing secret
         ];
         $healthy = $poisoned;
         $healthy['id'] = 9;
@@ -294,8 +303,8 @@ class WebhookRetrySweeperWorkerTest extends TestCase
 
         $http = $this->createMock(WebhookHttpClient::class);
         $http->expects($this->once())
-            ->method('post')
-            ->with('http://93.184.216.34/hook', 'user.login', '9', $this->anything())
+            ->method('postWithHeaders')
+            ->with('http://93.184.216.34/hook', $this->anything(), $this->anything())
             ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
 
         $service = new WebhookService($connection, $http);
@@ -337,7 +346,7 @@ class WebhookRetrySweeperWorkerTest extends TestCase
     {
         $http = $this->createMock(WebhookHttpClient::class);
         $http->expects($this->once())
-            ->method('post')
+            ->method('postWithHeaders')
             ->willReturn(['success' => true, 'response_code' => 200, 'response_body' => 'ok']);
         return $http;
     }

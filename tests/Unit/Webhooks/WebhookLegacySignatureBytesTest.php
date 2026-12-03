@@ -56,9 +56,16 @@ final class WebhookLegacySignatureBytesTest extends TestCase
      */
     public function testVerifyAcceptsTheFrozenLegacyBytes(string $body, string $secret, string $signature): void
     {
+        // S-server-plugins-15 (finding -035): legacy verification is now an
+        // explicit opt-in; the frozen BYTES themselves are unchanged (that is
+        // what this file pins) — only the trust default moved.
         self::assertTrue(
+            WebhookEvent::verify($secret, $body, null, $signature, allowLegacy: true),
+            'frozen legacy header must verify under the opt-in flag',
+        );
+        self::assertFalse(
             WebhookEvent::verify($secret, $body, null, $signature),
-            'frozen legacy header must verify',
+            'the same header is rejected by default (V2-only law)',
         );
     }
 
@@ -108,8 +115,12 @@ final class WebhookLegacySignatureBytesTest extends TestCase
             $event->getSignature($secret),
         );
         self::assertTrue(
+            WebhookEvent::verify($secret, $body, null, $event->getSignature($secret), allowLegacy: true),
+            'producer/consumer legacy round trip under the opt-in flag (V2-only by default since -035)',
+        );
+        self::assertFalse(
             WebhookEvent::verify($secret, $body, null, $event->getSignature($secret)),
-            'producer/consumer legacy round trip',
+            'the same round trip is rejected without the opt-in flag',
         );
         self::assertTrue(
             Hmac::verify($body, $event->getSignature($secret), $secret, Hmac::SEPARATOR_EQUALS),

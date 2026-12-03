@@ -707,28 +707,31 @@ class Application
         // should: at the middleware, before the handler. The handler-side
         // fail-closed gate stays as defence-in-depth for any other caller.
         $mediaItemController = $this->getMediaItemController();
+        // S-http-03 (phlix-server-http-003): the trickplay advertisement and the
+        // chapter-thumbnail rail joined this AuthMiddleware group. Their public
+        // posture predated the legacy page-dispatch escape S-http-01b removed —
+        // anonymous reachability was leftover routing, not a kept promise — and
+        // both rails carry frame-accurate copies of rated media, so they inherit
+        // playback's proof-of-session gate. The live consumers already attach
+        // Bearer here (ui ApiClient.getTrickplay, console authed GET; the chapter
+        // rail has no headerless caller). The M-2 handler-side cap check (scan
+        // @9e765895) stays as defence-in-depth for relay/direct callers, with the
+        // 404-never-403 shape unchanged. The BYTES the trickplay advertisement
+        // points at (/trickplay/{jobId}/…) are loaded by <img>/raw fetches that
+        // cannot attach a header, so they ride SignedUrlMiddleware with
+        // profile-bound minted tokens — see loadTrickplayRoutes() and
+        // MediaItemController::getTrickplay().
         $this->router->group(
             '',
             function (Router $r) use ($mediaItemController): void {
                 $r->get('/api/v1/media/{id}/playback-info', [$mediaItemController, 'getPlaybackInfo']);
                 $r->get('/api/v1/media/{id}/download', [$mediaItemController, 'getDownload']);
+                $r->get('/api/v1/media/{id}/trickplay', [$mediaItemController, 'getTrickplay']);
+                $r->get('/api/v1/media/{id}/chapters/{index}/thumbnail', [$mediaItemController,
+                    'getChapterThumbnail']);
             },
             [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
         );
-
-        // Trickplay sprite and timeline URLs (public, no auth required).
-        // These point to the existing /trickplay/{itemId}/ routes.
-        // M-2 (scan @9e765895): "public" stays true for UNIDENTIFIED callers;
-        // a Bearer-carrying request is now rating-gated handler-side, exactly
-        // like show(), so an over-cap identified caller gets the 404 shape.
-        $this->router->get('/api/v1/media/{id}/trickplay', [$mediaItemController, 'getTrickplay']);
-
-        // Chapter thumbnail endpoint (public, no auth required).
-        // Returns the thumbnail image for a specific chapter. Same M-2 note as
-        // the trickplay rail above: anonymous posture unchanged, identified
-        // over-cap requests are handler-side 404s.
-        $this->router->get('/api/v1/media/{id}/chapters/{index}/thumbnail', [$mediaItemController,
-            'getChapterThumbnail']);
 
         // Interactive per-item metadata match (S5). Admin-gated inside the
         // controller (same protection as the whole-library match endpoint).
@@ -2375,11 +2378,23 @@ class Application
     /**
      * Registers trickplay (thumbnail seek preview) HTTP routes.
      *
-     * Serves pre-generated thumbnail grid images and BIF index XML files
-     * for the trickplay scrubber UI. These are public read-only routes
-     * (the signed URL middleware on streaming routes is intentionally NOT
-     * applied here because trickplay thumbnails are low-sensitivity assets
-     * and the job ID provides implicit scoping).
+     * Serves pre-generated thumbnail grid images, BIF trick-mode archives and
+     * timeline mappings for the scrubber UI. S-http-03 (phlix-server-http-003)
+     * moved these byte routes out of the public space: a sprite sheet is a
+     * frame-accurate copy of the title it previews and the BIF archive is a
+     * downsampled copy of the whole thing, so "low-sensitivity assets, job ID
+     * provides implicit scoping" never described them — the job ID is the media
+     * item ID, and the posture predated the legacy page-dispatch escape that
+     * S-http-01b removed. They now carry the same SignedUrlMiddleware gate as
+     * the HLS/DASH bytes: proof of session, or a minted token — in practice
+     * tokens, since the scrubber loads these through <img>/raw fetches that
+     * cannot attach a Bearer header. MediaItemController::getTrickplay() mints
+     * the advertised URLs bound to the profile that passed the item's parental
+     * cap, and Application::scheduleGateFor() re-applies that profile's access
+     * window to every token-only byte request, so the token carries the
+     * rating decision instead of the route re-deriving it.
+     * canonicalResource() does NOT collapse the /trickplay/ prefix, so each
+     * artefact carries its own signed URL.
      *
      * Endpoints:
      * - GET /trickplay/{jobId}/sprite.jpg    — Sprite sheet image
@@ -2397,14 +2412,20 @@ class Application
     {
         $controller = $this->getTrickplayController();
 
-        // Public read-only routes — no auth required, job ID provides scoping.
-        // These are low-sensitivity preview thumbnails, not media content.
-        //
-        // Every path here ends in a distinct literal segment, so none can absorb
-        // another; `thumbs.bif` in particular is NOT matched by any sibling.
-        $this->router->get('/trickplay/{jobId}/sprite.jpg', [$controller, 'getSprite']);
-        $this->router->get('/trickplay/{jobId}/thumbs.bif', [$controller, 'getBif']);
-        $this->router->get('/trickplay/{jobId}/timeline.json', [$controller, 'getTimeline']);
+        // Session or signed token (S-http-03): the gate composes before the
+        // handler, so an anonymous byte request never touches disk. Grouping
+        // under the '' prefix keeps every path registered at its exact literal
+        // — every one ends in a distinct segment, so none can absorb another;
+        // `thumbs.bif` in particular is NOT matched by any sibling.
+        $this->router->group(
+            '',
+            function (Router $r) use ($controller): void {
+                $r->get('/trickplay/{jobId}/sprite.jpg', [$controller, 'getSprite']);
+                $r->get('/trickplay/{jobId}/thumbs.bif', [$controller, 'getBif']);
+                $r->get('/trickplay/{jobId}/timeline.json', [$controller, 'getTimeline']);
+            },
+            [new \Phlix\Server\Http\Middleware\SignedUrlMiddleware()]
+        );
     }
 
     /**

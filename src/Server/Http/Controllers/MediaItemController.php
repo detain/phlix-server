@@ -150,18 +150,20 @@ class MediaItemController
     }
 
     /**
-     * Over-cap predicate for the two ASSET rails that are registered PUBLIC on
-     * Application (`/api/v1/media/{id}/trickplay`, `…/chapters/{index}/thumbnail`).
+     * Over-cap predicate for the two ASSET rails (`/api/v1/media/{id}/trickplay`,
+     * `…/chapters/{index}/thumbnail`).
      *
      * M-2 (security scan @9e765895): those rails carry the media file's own
-     * S235 rating invariant — but ONLY for IDENTIFIED requests. A public route
-     * has no session to filter, and `resolveRatingFilter()` deliberately answers
-     * `denyAll()` for an unidentified caller (the S235 handler-side posture that
-     * protects the authed rails). Reusing it verbatim here would silently
-     * convert the DOCUMENTED anonymous posture of these two public routes
-     * ("public, no auth required", Application's route comments) into a 404
-     * storm. So: an empty user id is explicitly not over-cap here —
-     * byte-identical anonymous behavior — while any Bearer-carrying request
+     * S235 rating invariant — for IDENTIFIED requests. S-http-03 moved both
+     * behind the route-level AuthMiddleware group, so an anonymous caller is
+     * refused with a 401 before reaching either handler; the public posture
+     * this predicate was originally shaped around is gone. The empty-user-id
+     * arm stays: handler-level callers that bypass the route table (relay
+     * dispatch, direct calls) keep byte-identical behavior, and
+     * `resolveRatingFilter()` deliberately answers `denyAll()` for an
+     * unidentified caller (the S235 handler-side posture that protects the
+     * authed rails), so reusing it verbatim here would refuse exactly the
+     * callers this predicate still serves. Any request that does carry a user
      * gets the exact same effective-rating gate {@see self::show()} applies,
      * including the 404-never-403 shape so a refusal cannot confirm existence.
      *
@@ -576,7 +578,9 @@ class MediaItemController
      * @param Request $request HTTP request
      * @param array<string, string> $params Route params with 'id' key
      *
-     * @return Response 200 with {sprite_url, timeline_url, trickplay_bif_url?},
+     * @return Response 200 with {sprite_url, timeline_url, trickplay_bif_url?} —
+     *                  since S-http-03 each advertised URL is a minted SignedUrl
+     *                  token bound to the active profile (S-http-03);
      *                  404 if the item does not exist — or if an IDENTIFIED
      *                  request is over the item's effective parental cap (M-2)
      */
@@ -595,8 +599,11 @@ class MediaItemController
 
         // M-2: the trickplay sprite/timeline/BIF set is a frame-accurate copy of
         // the media itself, so an identified caller over the item's effective
-        // rating gets the exact show() refusal (404, never 403). Anonymous hits
-        // keep the documented public posture — see identifiedRequestIsOverCap().
+        // rating gets the exact show() refusal (404, never 403). Since S-http-03
+        // the rail is AuthMiddleware-gated route-side — an anonymous request
+        // 401s before reaching this handler — so the empty-userId arm of
+        // identifiedRequestIsOverCap() now only answers callers that arrived
+        // through a path bypassing the route table; its posture is unchanged.
         if ($this->identifiedRequestIsOverCap($request, $item)) {
             return (new Response())->errorPlain(404, 'Item not found');
         }
@@ -604,6 +611,22 @@ class MediaItemController
         // Check if trickplay data exists for this item
         $spritePath = is_string($item['trickplay_sprite_path'] ?? null) ? $item['trickplay_sprite_path'] : null;
         $timelinePath = is_string($item['trickplay_timeline_path'] ?? null) ? $item['trickplay_timeline_path'] : null;
+
+        // S-http-03 (phlix-server-http-003): the /trickplay/{jobId}/… byte routes
+        // are gated by SignedUrlMiddleware and these URLs are consumed by
+        // <img>/raw fetches that cannot attach a Bearer header, so every
+        // advertised URL carries its own minted token. The token is bound to the
+        // profile the access gate tested ($request->gatedProfileId, published by
+        // Application::scheduleGateFor(), falling back to RequestContext) — the
+        // same carry-the-decision posture as TranscodeController::sign(): a later
+        // token-only byte request has that profile's access window re-applied
+        // against the `pid` folded into the signature. Unbound when no profile is
+        // named. canonicalResource() does not collapse /trickplay/, so each
+        // artefact is minted individually and a sprite token cannot unlock the
+        // timeline or the BIF.
+        $signer = \Phlix\Auth\SignedUrl::fromEnv();
+        $profileId = $request->gatedProfileId ?? \Phlix\Server\Http\RequestContext::getProfileId();
+        $sign = static fn (string $url): string => $signer->mint($url, null, null, $profileId);
 
         // A missing sprite is an empty success (not a 404) so the UI handles
         // "not generated yet" without logging errors.
@@ -613,15 +636,15 @@ class MediaItemController
         ];
 
         if ($spritePath !== null && $timelinePath !== null) {
-            $payload['sprite_url'] = $this->trickplayController->getSpriteUrl($itemId);
-            $payload['timeline_url'] = $this->trickplayController->getTimelineUrl($itemId);
+            $payload['sprite_url'] = $sign($this->trickplayController->getSpriteUrl($itemId));
+            $payload['timeline_url'] = $sign($this->trickplayController->getTimelineUrl($itemId));
         }
 
         // Advertise the BIF only against the file system. Publishing a URL the
         // server will answer with a 404 is the defect S261 and the MCP
         // `available_scopes` list both shipped.
         if ($this->trickplayController->hasBif($itemId)) {
-            $payload['trickplay_bif_url'] = $this->trickplayController->getBifUrl($itemId);
+            $payload['trickplay_bif_url'] = $sign($this->trickplayController->getBifUrl($itemId));
         }
 
         return (new Response())->json($payload);
@@ -637,7 +660,9 @@ class MediaItemController
      *
      * @return Response 200 with image content; 404 if not found — or if an
      *                  IDENTIFIED request is over the item's effective parental
-     *                  cap (M-2, security scan @9e765895)
+     *                  cap (M-2, security scan @9e765895). S-http-03: the route
+     *                  is AuthMiddleware-gated, so an anonymous request gets a
+     *                  401 before this handler runs.
      */
     public function getChapterThumbnail(Request $request, array $params): Response
     {
@@ -661,8 +686,10 @@ class MediaItemController
 
         // M-2: same invariant as getTrickplay() — a chapter thumbnail is a frame
         // of the media. Identified over-cap callers get the show() 404 shape
-        // BEFORE any chapter parsing or file I/O; anonymous requests are
-        // unaffected (documented public posture).
+        // BEFORE any chapter parsing or file I/O. Since S-http-03 the rail is
+        // AuthMiddleware-gated route-side (an anonymous request 401s before the
+        // handler); the empty-userId arm below remains byte-identical defence-
+        // in-depth for relay/direct callers that bypass the route table.
         if ($this->identifiedRequestIsOverCap($request, $item)) {
             return (new Response())->errorPlain(404, 'Item not found');
         }

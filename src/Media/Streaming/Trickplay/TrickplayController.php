@@ -29,6 +29,17 @@ use Phlix\Server\Http\Response;
  * `If-Modified-Since` already matches is answered `304` with no body. The
  * cache lifetime is unchanged.
  *
+ * S-http-03 (phlix-server-http-003): the three byte routes are no longer
+ * public. A sprite sheet is a frame-accurate copy of the title it previews
+ * and the BIF archive is a downsampled copy of the whole thing, so they sit
+ * behind SignedUrlMiddleware — proof of session or a minted token, since the
+ * scrubber loads these through <img>/raw fetches that cannot attach a Bearer
+ * header. MediaItemController::getTrickplay() mints each advertised URL
+ * bound to the profile that passed the item's parental cap, and
+ * SignedUrl::canonicalResource() does not collapse the /trickplay/ prefix,
+ * so every artefact needs its own token. The URL helpers below still return
+ * plain paths — minting belongs to the advertiser, not the file server.
+ *
  * S275 removed `getIndex()`/`getThumbnail()` and their routes. They served
  * `index.xml` and `bif_NN.jpg`, which only the deleted `TrickplayGenerator`
  * could ever have produced — proven at runtime never to have run — so they were

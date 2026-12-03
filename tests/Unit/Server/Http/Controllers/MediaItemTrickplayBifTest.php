@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Http\Controllers;
 
+use Phlix\Auth\SignedUrl;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\MarkerService as ChapterMarkerService;
 use Phlix\Media\Markers\Detection\MarkerCandidateRepository;
@@ -13,7 +14,9 @@ use Phlix\Media\Playback\PlaybackPreferences;
 use Phlix\Media\Streaming\Trickplay\BifWriter;
 use Phlix\Media\Streaming\Trickplay\TrickplayController;
 use Phlix\Server\Http\Controllers\MediaItemController;
+use Phlix\Server\Http\Middleware\SignedUrlMiddleware;
 use Phlix\Server\Http\Request;
+use Phlix\Server\Http\RequestContext;
 use PHPUnit\Framework\TestCase;
 use Workerman\MySQL\Connection;
 
@@ -124,8 +127,10 @@ final class MediaItemTrickplayBifTest extends TestCase
         // The succeeding sibling: this response is NOT empty for some unrelated
         // reason. sprite_url came back, so the handler ran to completion and the
         // BIF key is missing because the file is missing.
-        $this->assertSame('/trickplay/' . self::ITEM_ID . '/sprite.jpg', $body['sprite_url']);
-        $this->assertSame('/trickplay/' . self::ITEM_ID . '/timeline.json', $body['timeline_url']);
+        // S-http-03: the advertised URLs carry minted tokens now — these
+        // assertions read the PATH the token signs; validity is its own test.
+        $this->assertSame('/trickplay/' . self::ITEM_ID . '/sprite.jpg', $this->urlPath($body['sprite_url']));
+        $this->assertSame('/trickplay/' . self::ITEM_ID . '/timeline.json', $this->urlPath($body['timeline_url']));
     }
 
     public function testBifUrlIsPresentWhenTheArtifactIsOnDisk(): void
@@ -135,8 +140,8 @@ final class MediaItemTrickplayBifTest extends TestCase
         $body = $this->callTrickplay();
 
         $this->assertArrayHasKey('trickplay_bif_url', $body);
-        $this->assertSame('/trickplay/' . self::ITEM_ID . '/thumbs.bif', $body['trickplay_bif_url']);
-        $this->assertSame('/trickplay/' . self::ITEM_ID . '/sprite.jpg', $body['sprite_url']);
+        $this->assertSame('/trickplay/' . self::ITEM_ID . '/thumbs.bif', $this->urlPath($body['trickplay_bif_url']));
+        $this->assertSame('/trickplay/' . self::ITEM_ID . '/sprite.jpg', $this->urlPath($body['sprite_url']));
     }
 
     public function testTheUrlItAdvertisesIsTheOneTheServerActuallyAnswers(): void
@@ -151,7 +156,9 @@ final class MediaItemTrickplayBifTest extends TestCase
         // handler the route points at. Advertising a URL nothing serves is the
         // defect this gate exists for, so the assertion has to close the loop
         // rather than compare two strings the same code produced.
-        $this->assertSame(1, preg_match('#^/trickplay/([^/]+)/thumbs\.bif$#', $advertised, $m));
+        // S-http-03: the advertised string is now path?exp=…&sig=…[&pid=…];
+        // the handler consumes only the path, so that is what gets dissected.
+        $this->assertSame(1, preg_match('#^/trickplay/([^/]+)/thumbs\.bif(?:\?.*)?$#', $advertised, $m));
 
         $controller = new TrickplayController($this->tempDir, '');
         $served = $controller->getBif(new Request(), ['jobId' => $m[1]])->materializeFileWindow();
@@ -195,6 +202,92 @@ final class MediaItemTrickplayBifTest extends TestCase
 
         $this->assertNull($body['sprite_url']);
         $this->assertNull($body['timeline_url']);
-        $this->assertSame('/trickplay/' . self::ITEM_ID . '/thumbs.bif', $body['trickplay_bif_url']);
+        $this->assertSame('/trickplay/' . self::ITEM_ID . '/thumbs.bif', $this->urlPath($body['trickplay_bif_url']));
+    }
+
+    /**
+     * S-http-03 (phlix-server-http-003) — the advertised URLs are not plain
+     * paths anymore; each carries a minted token bound to the profile that
+     * passed the item's cap. The step's acceptance clause "URLs advertised by
+     * getTrickplay() validate through SignedUrlMiddleware with exp+pid" lives
+     * here: every advertised URL passes the very middleware its route now
+     * wears, and every way of weakening the token — dropping the pid, skipping
+     * the token, swapping it across artefacts — is refused. The pid is not
+     * decoration: Application::scheduleGateFor re-applies that profile's
+     * access window to headerless byte fetches carrying it.
+     */
+    public function testTheAdvertisedUrlsValidateThroughTheSignedUrlGate(): void
+    {
+        $this->writeBif();
+        RequestContext::setProfileId('kid-trickplay-1');
+
+        try {
+            $body = $this->callTrickplay();
+            $gate = new SignedUrlMiddleware();
+
+            foreach (['sprite_url', 'timeline_url', 'trickplay_bif_url'] as $key) {
+                $url = (string) $body[$key];
+                $path = $this->urlPath($url);
+                parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+                $this->assertSame(
+                    'kid-trickplay-1',
+                    $query[SignedUrl::PROFILE_PARAM] ?? null,
+                    "{$key} must carry the active profile in its token"
+                );
+                $this->assertNull(
+                    $gate($this->byteRequest($path, $query)),
+                    "{$key} must pass the very middleware its route now wears"
+                );
+
+                $stripped = $query;
+                unset($stripped[SignedUrl::PROFILE_PARAM]);
+                $this->assertSame(
+                    401,
+                    $gate($this->byteRequest($path, $stripped))->statusCode,
+                    "stripping the pid from {$key} must break the signature, not widen the grant"
+                );
+                $this->assertSame(
+                    401,
+                    $gate($this->byteRequest($path, []))->statusCode,
+                    "an unsigned fetch of {$key} must be refused"
+                );
+            }
+
+            $spriteQuery = [];
+            parse_str((string) parse_url((string) $body['sprite_url'], PHP_URL_QUERY), $spriteQuery);
+            $this->assertSame(
+                401,
+                $gate($this->byteRequest(
+                    '/trickplay/' . self::ITEM_ID . '/thumbs.bif',
+                    $spriteQuery
+                ))->statusCode,
+                'a sprite token must not unlock the BIF archive — tokens are per artefact'
+            );
+        } finally {
+            RequestContext::setProfileId(null);
+        }
+    }
+
+    /** Base path portion of a (possibly minted) URL. */
+    private function urlPath(mixed $url): string
+    {
+        return explode('?', (string) $url, 2)[0];
+    }
+
+    /**
+     * A headerless byte fetch: path + parsed query, no user — what an <img>
+     * against a minted scrubber URL looks like at the server.
+     *
+     * @param array<string, mixed> $query
+     */
+    private function byteRequest(string $path, array $query): Request
+    {
+        $request = new Request();
+        $request->path = $path;
+        /** @var array<string, array<mixed>|string> $query */
+        $request->query = $query;
+
+        return $request;
     }
 }

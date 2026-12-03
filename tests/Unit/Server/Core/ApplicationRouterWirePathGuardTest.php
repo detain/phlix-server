@@ -353,7 +353,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/me/webauthn/credentials -> WebAuthnController::listCredentials []',
         'GET /api/v1/media/index -> Closure@Application.php [AuthMiddleware]',
         'GET /api/v1/media/most-watched -> MostWatchedController::mostWatched [AuthMiddleware]',
-        'GET /api/v1/media/{id}/chapters/{index}/thumbnail -> MediaItemController::getChapterThumbnail []',
+        'GET /api/v1/media/{id}/chapters/{index}/thumbnail -> MediaItemController::getChapterThumbnail [AuthMiddleware]',
         'GET /api/v1/media/{id}/download -> MediaItemController::getDownload [AuthMiddleware]',
         'GET /api/v1/media/{id}/extras -> ExtrasController::getExtras [AuthMiddleware]',
         'GET /api/v1/media/{id}/extras/other -> ExtrasController::getOtherExtras [AuthMiddleware]',
@@ -370,7 +370,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/media/{id}/subtitles/search -> RemoteSubtitleController::search [AuthMiddleware]',
         'GET /api/v1/media/{id}/subtitles/{index} -> SubtitleController::getTrack [SignedUrlMiddleware]',
         'GET /api/v1/media/{id}/trailers -> ExtrasController::getTrailers [AuthMiddleware]',
-        'GET /api/v1/media/{id}/trickplay -> MediaItemController::getTrickplay []',
+        'GET /api/v1/media/{id}/trickplay -> MediaItemController::getTrickplay [AuthMiddleware]',
         'GET /api/v1/music/album -> MusicController::getAlbumByTitleQuery [AuthMiddleware]',
         'GET /api/v1/music/albums -> MusicController::listAlbums [AuthMiddleware]',
         'GET /api/v1/music/albums/{mbid} -> MusicController::getAlbum [AuthMiddleware]',
@@ -436,9 +436,9 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /stream/theme-media/{libraryId}/audio -> ThemeMediaStreamController::streamAudio []',
         'GET /stream/theme-media/{libraryId}/video -> ThemeMediaStreamController::streamVideo []',
         'GET /system/info -> Closure@Application.php []',
-        'GET /trickplay/{jobId}/sprite.jpg -> TrickplayController::getSprite []',
-        'GET /trickplay/{jobId}/thumbs.bif -> TrickplayController::getBif []',
-        'GET /trickplay/{jobId}/timeline.json -> TrickplayController::getTimeline []',
+        'GET /trickplay/{jobId}/sprite.jpg -> TrickplayController::getSprite [SignedUrlMiddleware]',
+        'GET /trickplay/{jobId}/thumbs.bif -> TrickplayController::getBif [SignedUrlMiddleware]',
+        'GET /trickplay/{jobId}/timeline.json -> TrickplayController::getTimeline [SignedUrlMiddleware]',
         'PATCH /api/v1/media/{id}/metadata -> MediaItemController::updateMetadata [AuthMiddleware]',
         'POST /api/v1/admin/auth-providers/github/config -> GithubAdminController::saveSettings [AdminMiddleware]',
         'POST /api/v1/admin/auth-providers/ldap/config -> LdapAdminController::saveSettings [AdminMiddleware]',
@@ -1352,18 +1352,32 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
     }
 
     /**
-     * Dispatch control, shaped like the session-complete one above: both replies
-     * are 404 and the BODIES tell them apart. A job with no archive reaches
+     * Dispatch control, shaped like the session-complete one above: the replies
+     * are told apart by their BODIES. A job with no archive reaches
      * `TrickplayController::getBif()`, which answers its own
      * `"Preview data not found"`; an unregistered sibling gets the ROUTER's
      * `"The requested resource was not found"`. Comparing statuses alone would be
      * the "a second 404 is not a control" mistake.
+     *
+     * S-http-03 (phlix-server-http-003) put this rail behind
+     * `SignedUrlMiddleware`, so the handler leg now rides a MINTED token — the
+     * anti-absorption teeth survive, they just arrive authenticated. The gate's
+     * own refusal (401 `auth.required`) on the real path distinguishes "routed,
+     * then refused" from the router miss: a token minted for the real path can
+     * only ever reach a served route, so a deleted registration still falls to
+     * the ROUTER's body and the first assertion catches it.
      */
     public function testDispatchingTheTrickplayBifPathReachesItsHandlerNotTheRouterMiss(): void
     {
         $application = $this->application();
 
-        $served = $application->dispatch($this->request('/trickplay/no-such-job/thumbs.bif'));
+        $token = \Phlix\Auth\SignedUrl::fromEnv()->mint('/trickplay/no-such-job/thumbs.bif');
+        parse_str((string) parse_url($token, PHP_URL_QUERY), $query);
+
+        $request = $this->request('/trickplay/no-such-job/thumbs.bif');
+        /** @var array<string, array<mixed>|string> $query */
+        $request->query = $query;
+        $served = $application->dispatch($request);
         $this->assertSame(404, $served->statusCode);
         $this->assertSame(
             'Preview data not found',
@@ -1373,11 +1387,23 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
             . 'registration were deleted, the body would be the router\'s instead.'
         );
 
-        $control = $application->dispatch($this->request('/trickplay/no-such-job/thumbs.bif-MUTATED'));
-        $this->assertSame(404, $control->statusCode);
+        $unsigned = $application->dispatch($this->request('/trickplay/no-such-job/thumbs.bif'));
+        $this->assertSame(401, $unsigned->statusCode);
+        $this->assertStringContainsString(
+            'auth.required',
+            (string) $unsigned->body,
+            'S-http-03: the byte route must answer an anonymous request with the signed-gate 401 — '
+            . 'the frame-accurate preview set is rated content and may not be public'
+        );
+
+        $control = $this->request('/trickplay/no-such-job/thumbs.bif-MUTATED');
+        /** @var array<string, array<mixed>|string> $query */
+        $control->query = $query;
+        $missed = $application->dispatch($control);
+        $this->assertSame(404, $missed->statusCode);
         $this->assertSame(
             'The requested resource was not found.',
-            $this->body($control)['message'] ?? null,
+            $this->body($missed)['message'] ?? null,
             "the ROUTER's miss must be distinguishable from the handler's miss, otherwise the "
             . 'assertion above cannot tell a served route from a deleted one'
         );

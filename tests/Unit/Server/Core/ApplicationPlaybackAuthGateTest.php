@@ -169,39 +169,19 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
     }
 
     /**
-     * The deliberately-PUBLIC media routes stay public. Their comments in
-     * `Application::loadApiRoutes()` mark them as such (trickplay + chapter
-     * thumbnails are fetched by elements that cannot attach a Bearer header),
-     * so over-gating them while closing the gated set would be its own
-     * regression. `download` was the third member of this set until S423 moved
-     * it behind `AuthMiddleware` — it now lives in {@see gatedRegisteredPaths()}
-     * and {@see testAnonymousMediaDownloadIsRefusedByAuthMiddleware()}.
-     *
-     * @return array<string, array{0: string}>
+     * S-http-03 (phlix-server-http-003) retired this provider and its test: the
+     * set of deliberately-PUBLIC media rails is now EMPTY. `trickplay` and
+     * `chapter thumbnail` — its last two members — moved behind
+     * `AuthMiddleware` (same group as playback-info/download; every client
+     * that calls them attaches a Bearer header), and the byte-level artefacts
+     * they advertise sit behind `SignedUrlMiddleware`, with
+     * MediaItemController::getTrickplay() minting a short-lived token per
+     * artefact for the headerless `<img>`-driven fetches the old public
+     * posture existed to serve. The anti-over-gating purpose this test served
+     * is preserved differently: the minted-URL round trip is pinned by
+     * tests/Unit/Server/Http/Controllers/MediaItemTrickplayBifTest.php, and
+     * the middleware columns by ApplicationRouterWirePathGuardTest.
      */
-    public static function deliberatelyPublicMediaRoutes(): array
-    {
-        return [
-            'trickplay' => ['/api/v1/media/{id}/trickplay'],
-            'chapter thumbnail' => ['/api/v1/media/{id}/chapters/{index}/thumbnail'],
-        ];
-    }
-
-    #[DataProvider('deliberatelyPublicMediaRoutes')]
-    public function testDeliberatelyPublicMediaRoutesCarryNoAuthMiddleware(string $registeredPath): void
-    {
-        $middleware = $this->middlewareFor($this->routerFromRealRegistration(), 'GET', $registeredPath);
-
-        $this->assertSame(
-            [],
-            array_filter(
-                $middleware,
-                static fn (callable $m): bool => $m instanceof \Phlix\Server\Http\Middleware\AuthMiddleware,
-            ),
-            "{$registeredPath} is marked public in Application::loadApiRoutes(); gating it would break "
-            . 'the <img>/<video>-driven fetches that cannot send an Authorization header.'
-        );
-    }
 
     /**
      * The closed routes really are closed BY MIDDLEWARE on the real route entries
@@ -217,6 +197,8 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
             'transcode start' => ['POST', '/api/v1/media/{id}/transcode'],
             'transcode status' => ['GET', '/api/v1/transcode/{jobId}/status'],
             'download' => ['GET', '/api/v1/media/{id}/download'],
+            'trickplay' => ['GET', '/api/v1/media/{id}/trickplay'],
+            'chapter thumbnail' => ['GET', '/api/v1/media/{id}/chapters/{index}/thumbnail'],
         ];
     }
 

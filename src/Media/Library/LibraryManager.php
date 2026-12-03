@@ -17,6 +17,7 @@ use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Util\RowMap;
 use Phlix\Common\Uuid;
 use Phlix\Media\Library\Dto\LibraryRow;
+use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
 use Phlix\Media\Music\MusicLibraryService;
 use Phlix\Media\Storage\ArtworkStorage;
 use Phlix\Media\Subtitles\EmbeddedSubtitleCache;
@@ -87,6 +88,15 @@ class LibraryManager
      * op was asked for; the sweep task still bounds its residue.
      */
     private ?EmbeddedSubtitleCache $embeddedSubtitleCache;
+
+    /**
+     * @var MediaAssetArtifactPruner|null Derived-asset pruner (finding
+     *      phlix-server-library-018, S-server-library-15): library deletes
+     *      must clear each item's chapters/<id> + trickplay/<id> subtrees
+     *      before the FK cascade removes the rows that named them. Nullable
+     *      for back-compat and fail-soft, like {@see self::$embeddedSubtitleCache}.
+     */
+    private ?MediaAssetArtifactPruner $mediaAssetArtifacts;
 
     /**
      * Provider-fetched `metadata_json` keys that {@see self::clearMetadata()}
@@ -215,6 +225,10 @@ class LibraryManager
      * @param EmbeddedSubtitleCache|null $embeddedSubtitleCache Optional embedded-subtitle
      *     VTT cache purged with each item's artwork (S-server-stream-32). Nullable
      *     for back-compat and fail-SOFT (skipped when absent), unlike artwork.
+     * @param MediaAssetArtifactPruner|null $mediaAssetArtifacts Optional pruner that
+     *     removes items' chapters/ + trickplay/ subtrees on library deletion
+     *     (finding phlix-server-library-018, S-server-library-15). Nullable for
+     *     back-compat and fail-SOFT, like the subtitle cache.
      */
     public function __construct(
         Connection $db,
@@ -224,7 +238,8 @@ class LibraryManager
         ?StructuredLogger $logger = null,
         ?ItemRepository $itemRepository = null,
         ?ArtworkStorage $artworkStorage = null,
-        ?EmbeddedSubtitleCache $embeddedSubtitleCache = null
+        ?EmbeddedSubtitleCache $embeddedSubtitleCache = null,
+        ?MediaAssetArtifactPruner $mediaAssetArtifacts = null
     ) {
         $this->db = $db;
         $this->scanner = $scanner;
@@ -234,6 +249,7 @@ class LibraryManager
         $this->itemRepository = $itemRepository;
         $this->artworkStorage = $artworkStorage;
         $this->embeddedSubtitleCache = $embeddedSubtitleCache;
+        $this->mediaAssetArtifacts = $mediaAssetArtifacts;
     }
 
     /**
@@ -482,6 +498,12 @@ class LibraryManager
      */
     public function deleteLibrary(string $id): void
     {
+        // [S-server-library-15] (finding library-018): walk the items BEFORE
+        // the libraries row goes — the media_items FK cascade would remove the
+        // rows that name each chapters/<id> + trickplay/<id> subtree, and the
+        // files would then be undiscoverable orphans.
+        $this->pruneMediaAssetArtifactsForLibrary($id);
+
         $this->db->query("DELETE FROM libraries WHERE id = ?", [$id]);
 
         // Invalidate libraries cache since list has changed
@@ -489,6 +511,60 @@ class LibraryManager
         self::$librariesCacheTimestamp = null;
 
         $this->logger->info('Library deleted', ['library_id' => $id]);
+    }
+
+    /**
+     * Remove every item's derived-asset subtrees (chapters/<id> + trickplay/<id>)
+     * for a library, walking item ids with keyset paging.
+     *
+     * (S-server-library-15, finding phlix-server-library-018.) Keyset (`id >
+     * $lastSeen`) rather than offset paging because the subtrees are pruned as
+     * we go without deleting rows: the candidate set is stable, and id order
+     * is total, so the walk can neither skip nor repeat an item. Bounded work
+     * per round matches the {@see self::MAINTENANCE_PAGE_SIZE} precedent used
+     * by the other maintenance walks in this class. Fail-soft on two counts:
+     * no pruner wired is a documented no-op, and pruneItem itself never
+     * throws (the DB stays the authority on cleanup failures).
+     *
+     * @param string $libraryId The library whose items' artifacts are dropped.
+     */
+    private function pruneMediaAssetArtifactsForLibrary(string $libraryId): void
+    {
+        if ($this->mediaAssetArtifacts === null) {
+            return;
+        }
+
+        $lastSeen = '';
+        while (true) {
+            $rows = $this->db->query(
+                "SELECT id FROM media_items WHERE library_id = ? AND id > ? ORDER BY id LIMIT "
+                    . self::MAINTENANCE_PAGE_SIZE,
+                [$libraryId, $lastSeen]
+            );
+
+            if (!is_array($rows) || $rows === []) {
+                break;
+            }
+
+            foreach ($rows as $row) {
+                $id = is_array($row) ? ($row['id'] ?? null) : null;
+                if (is_string($id) && $id !== '') {
+                    $this->mediaAssetArtifacts->pruneItem($id);
+                }
+            }
+
+            $lastRow = $rows[count($rows) - 1] ?? null;
+            $lastId = is_array($lastRow) ? ($lastRow['id'] ?? null) : null;
+            if (!is_string($lastId) || $lastId === '') {
+                break;
+            }
+
+            $lastSeen = $lastId;
+
+            if (count($rows) < self::MAINTENANCE_PAGE_SIZE) {
+                break;
+            }
+        }
     }
 
     /**
@@ -1360,8 +1436,15 @@ class LibraryManager
         $count = $this->countLibraryItems($libraryId);
 
         if ($this->itemRepository !== null) {
+            // The repo batches its own deletes and prunes each batch's
+            // artifact subtrees inline (S-server-library-15).
             $this->itemRepository->deleteByLibrary($libraryId);
         } else {
+            // [S-server-library-15] (finding library-018): this branch removes
+            // the rows with one DELETE — walk the ids first so the subtrees
+            // they name are pruned while they are still discoverable.
+            $this->pruneMediaAssetArtifactsForLibrary($libraryId);
+
             $this->db->query("DELETE FROM media_items WHERE library_id = ?", [$libraryId]);
         }
 

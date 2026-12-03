@@ -11,6 +11,7 @@ use Phlix\Media\Library\ScanResult;
 use Phlix\Media\Music\MusicLibraryService;
 use Phlix\Media\Music\MusicLibraryScanner;
 use Phlix\Media\Storage\ArtworkStorage;
+use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
 use Phlix\Common\Logger\LoggerFactory;
 use Workerman\MySQL\Connection;
 use InvalidArgumentException;
@@ -22,6 +23,9 @@ class LibraryManagerTest extends TestCase
 {
     /** @var list<string> Directories to remove in tearDown(). */
     private array $cleanup = [];
+
+    /** @var list<string> Non-empty scratch roots (artifact-pruner tests) removed recursively. */
+    private array $cleanupRoots = [];
 
     protected function setUp(): void
     {
@@ -35,8 +39,48 @@ class LibraryManagerTest extends TestCase
                 @rmdir($dir);
             }
         }
+        foreach ($this->cleanupRoots as $dir) {
+            $this->removeTree($dir);
+        }
         $this->cleanup = [];
+        $this->cleanupRoots = [];
         parent::tearDown();
+    }
+
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (array_diff(scandir($dir) ?: [], ['.', '..']) as $entry) {
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? $this->removeTree($path) : unlink($path);
+        }
+        rmdir($dir);
+    }
+
+    /**
+     * A temp transcode root with the two pruner subtrees, cleaned recursively.
+     */
+    private function scratchPruneRoot(): string
+    {
+        $dir = sys_get_temp_dir() . '/lib_mgr_prune_' . uniqid('', true);
+        $this->assertTrue(mkdir($dir . '/chapters', 0777, true));
+        $this->assertTrue(mkdir($dir . '/trickplay', 0777, true));
+        $this->cleanupRoots[] = $dir;
+
+        return $dir;
+    }
+
+    /**
+     * Seed chapters/<id>/0.jpg + trickplay/<id>/sprite.jpg under $root.
+     */
+    private function seedArtifactDirs(string $root, string $itemId): void
+    {
+        mkdir($root . '/chapters/' . $itemId, 0755, true);
+        file_put_contents($root . '/chapters/' . $itemId . '/0.jpg', 'stale');
+        mkdir($root . '/trickplay/' . $itemId, 0755, true);
+        file_put_contents($root . '/trickplay/' . $itemId . '/sprite.jpg', 'stale');
     }
 
     /**
@@ -942,6 +986,177 @@ class LibraryManagerTest extends TestCase
             ['DELETE FROM media_items WHERE library_id = ?', ['lib-1']],
             $this->deletes($queries),
         );
+    }
+
+    /**
+     * S-server-library-15 (finding phlix-server-library-018): deleteLibrary()
+     * walks the library's item ids BEFORE the library row dies, so the FK
+     * cascade never leaves chapters/<id> and trickplay/<id> subtrees orphaned.
+     */
+    public function testDeleteLibraryPrunesItemSubtreesBeforeTheRowDies(): void
+    {
+        $root = $this->scratchPruneRoot();
+        $this->seedArtifactDirs($root, 'item-1');
+        $this->seedArtifactDirs($root, 'item-2');
+        mkdir($root . '/chapters/foreign-item', 0755, true);
+        file_put_contents($root . '/chapters/foreign-item/0.jpg', 'keep');
+
+        $queries = [];
+        $walkCalls = 0;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql, array $params = []) use (&$queries, &$walkCalls): mixed {
+                $queries[] = [$sql, $params];
+                if (str_contains($sql, 'media_items WHERE library_id = ? AND id > ?')) {
+                    $walkCalls++;
+
+                    // One short page (count < MAINTENANCE_PAGE_SIZE) ends the walk.
+                    return $walkCalls === 1 ? [['id' => 'item-1'], ['id' => 'item-2']] : [];
+                }
+                if (str_starts_with($sql, 'DELETE')) {
+                    return 1;
+                }
+
+                return [];
+            },
+        );
+
+        $manager = new LibraryManager(
+            $db,
+            $this->createMock(MediaScanner::class),
+            $this->createMock(FolderWatcher::class),
+            $this->createMock(MusicLibraryService::class),
+            null,
+            null,
+            null,
+            null,
+            new MediaAssetArtifactPruner($root),
+        );
+
+        $manager->deleteLibrary('lib-1');
+
+        $this->assertDirectoryDoesNotExist($root . '/chapters/item-1', 'finding library-018: library delete drops chapter thumbs');
+        $this->assertDirectoryDoesNotExist($root . '/trickplay/item-1');
+        $this->assertDirectoryDoesNotExist($root . '/chapters/item-2', 'every id on the page is pruned');
+        $this->assertDirectoryDoesNotExist($root . '/trickplay/item-2');
+        $this->assertDirectoryExists($root . '/chapters/foreign-item', 'the walk is scoped to this library — a foreign subtree survives');
+        $this->assertContains(
+            ['DELETE FROM libraries WHERE id = ?', ['lib-1']],
+            $this->deletes($queries),
+            'the row still dies after the prune walk',
+        );
+    }
+
+    /**
+     * S-server-library-15: the repo-less delete_all fallback prunes through the
+     * same walk before its direct DELETE (the wired branch must NOT double-walk
+     * — pinned beside it below).
+     */
+    public function testDeleteAllItemsFallbackPrunesBeforeDirectDelete(): void
+    {
+        $root = $this->scratchPruneRoot();
+        $this->seedArtifactDirs($root, 'item-2');
+
+        $walkCalls = 0;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql) use (&$walkCalls): mixed {
+                if (str_contains($sql, 'FROM libraries WHERE id')) {
+                    return [[
+                        'id' => 'lib-1',
+                        'name' => 'Movies',
+                        'type' => 'video',
+                        'paths' => json_encode(['/media']),
+                        'options' => json_encode([]),
+                    ]];
+                }
+                if (str_contains($sql, 'COUNT(*) AS item_count')) {
+                    return [['item_count' => 1]];
+                }
+                if (str_contains($sql, 'media_items WHERE library_id = ? AND id > ?')) {
+                    $walkCalls++;
+
+                    return $walkCalls === 1 ? [['id' => 'item-2']] : [];
+                }
+                if (str_starts_with($sql, 'DELETE')) {
+                    return 1;
+                }
+
+                return [];
+            },
+        );
+
+        $manager = new LibraryManager(
+            $db,
+            $this->createMock(MediaScanner::class),
+            $this->createMock(FolderWatcher::class),
+            $this->createMock(MusicLibraryService::class),
+            null,
+            null,
+            null,
+            null,
+            new MediaAssetArtifactPruner($root),
+        );
+
+        $this->assertSame(1, $manager->deleteAllItems('lib-1'));
+        $this->assertGreaterThan(0, $walkCalls, 'the fallback branch walks ids so subtrees die too');
+        $this->assertDirectoryDoesNotExist($root . '/chapters/item-2');
+        $this->assertDirectoryDoesNotExist($root . '/trickplay/item-2');
+    }
+
+    /**
+     * S-server-library-15: with an ItemRepository wired, delete_all defers
+     * entirely to deleteByLibrary() (which prunes each batch id itself) — the
+     * manager must not run its own artifact walk on top.
+     */
+    public function testDeleteAllItemsWithRepositoryDoesNotDoubleWalk(): void
+    {
+        $sqls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(
+            function (string $sql) use (&$sqls): mixed {
+                $sqls[] = $sql;
+
+                if (str_contains($sql, 'FROM libraries WHERE id')) {
+                    return [[
+                        'id' => 'lib-1',
+                        'name' => 'Movies',
+                        'type' => 'video',
+                        'paths' => json_encode(['/media']),
+                        'options' => json_encode([]),
+                    ]];
+                }
+                if (str_contains($sql, 'COUNT(*) AS item_count')) {
+                    return [['item_count' => 4]];
+                }
+
+                return [];
+            },
+        );
+
+        $items = $this->createMock(ItemRepository::class);
+        $items->expects($this->once())->method('deleteByLibrary')->with('lib-1');
+
+        $manager = new LibraryManager(
+            $db,
+            $this->createMock(MediaScanner::class),
+            $this->createMock(FolderWatcher::class),
+            $this->createMock(MusicLibraryService::class),
+            null,
+            $items,
+            null,
+            null,
+            new MediaAssetArtifactPruner(sys_get_temp_dir() . '/lib_mgr_unused_' . uniqid('', true)),
+        );
+
+        $this->assertSame(4, $manager->deleteAllItems('lib-1'));
+        foreach ($sqls as $sql) {
+            $this->assertStringNotContainsString(
+                'media_items WHERE library_id = ? AND id > ?',
+                $sql,
+                'pruning is deleteByLibrary\'s duty when the repo is wired — no second walk',
+            );
+        }
     }
 
     // -- S96(b): items_added must reflect reality on EVERY library type ---------

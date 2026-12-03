@@ -67,6 +67,10 @@ class MediaAssetGenerationJob
      *        `trickplay.enabled` admin setting gates sprite generation. Null
      *        (tests, or a container that cannot supply one) means enabled, which
      *        preserves the historical behaviour.
+     * @param MediaAssetArtifactPruner|null $artifacts When supplied, a stale
+     *        chapter thumbnail set is truncated before regeneration (finding
+     *        phlix-server-library-018). Null (unit tests) keeps the old
+     *        overwrite-in-place behaviour.
      */
     public function __construct(
         private readonly FfmpegRunner $ffmpeg,
@@ -74,6 +78,7 @@ class MediaAssetGenerationJob
         private readonly Connection $db,
         ?LoggerInterface $logger = null,
         private readonly ?\Phlix\Admin\SettingsRepository $settings = null,
+        private readonly ?MediaAssetArtifactPruner $artifacts = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -234,6 +239,14 @@ class MediaAssetGenerationJob
 
             // Create chapter output directory
             $chapterDir = $this->ffmpeg->getTranscodeDir() . '/chapters/' . $itemId;
+
+            // [S-server-library-15] (finding library-018): drop the stale set
+            // before writing the new one — chapter thumbnails are keyed by list
+            // INDEX, so a shrunk re-extraction leaves higher-index JPEGs serving
+            // forever. Trickplay needs no truncate: fixed filenames overwrite
+            // in place.
+            $this->artifacts?->truncateChapters($itemId);
+
             if (!is_dir($chapterDir)) {
                 mkdir($chapterDir, 0755, true);
             }

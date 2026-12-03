@@ -73,6 +73,7 @@ use Phlix\Media\Metadata\TmdbProvider;
 use Phlix\Media\Metadata\Writer\EmbeddedMetadataWriter;
 use Phlix\Media\Metadata\Writer\ExecExternalCommandRunner;
 use Phlix\Media\Metadata\Writer\ExternalCommandRunnerInterface;
+use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
 use Phlix\Media\MediaAsset\MediaAssetJobStore;
 use Phlix\Media\MediaAsset\MediaAssetWorker;
 use Phlix\Media\Playback\GaplessPlaybackManager;
@@ -324,7 +325,11 @@ final class MediaServicesProvider implements ServiceProviderInterface
             // add/remove changes never reach stats_library_changes (the admin
             // dashboard activity feed).
             ItemRepository::class => autowire()
-                ->constructorParameter('statsCollector', get(StatsCollector::class)),
+                ->constructorParameter('statsCollector', get(StatsCollector::class))
+                // S-server-library-15 (finding library-018), same PHP-DI skip
+                // law as the line above: unnamed, item deletes would keep
+                // leaking chapters/<id> + trickplay/<id> subtrees forever.
+                ->constructorParameter('mediaArtifacts', get(MediaAssetArtifactPruner::class)),
 
             // Shared parental-control ACCESS gate (effective-rating + cap check),
             // used by every user-facing read/stream path.
@@ -557,7 +562,11 @@ final class MediaServicesProvider implements ServiceProviderInterface
                 // container-built manager and extracted-subtitle residue would
                 // accumulate per item forever — clear_artwork would keep clearing
                 // artwork ONLY, the exact finding this eviction exists to cure.
-                ->constructorParameter('embeddedSubtitleCache', get(EmbeddedSubtitleCache::class)),
+                ->constructorParameter('embeddedSubtitleCache', get(EmbeddedSubtitleCache::class))
+                // S-server-library-15 (finding library-018), same PHP-DI skip
+                // law: unnamed, library deletes would cascade away the item
+                // rows while leaving every item's asset subtrees orphaned.
+                ->constructorParameter('mediaAssetArtifacts', get(MediaAssetArtifactPruner::class)),
 
             // Scan-job data layer (Step 1.1a). Its only ctor dependency is the
             // Workerman MySQL Connection, already resolvable in this provider.
@@ -1107,6 +1116,27 @@ final class MediaServicesProvider implements ServiceProviderInterface
                 return new \Phlix\Media\MediaAsset\MediaAssetJobStore($queueDir);
             }),
 
+            // S-server-library-15 (finding library-018): owns removal of the
+            // chapters/<id> + trickplay/<id> subtrees. The root is resolved
+            // FROM the FfmpegRunner singleton — the same object every writer
+            // uses — so under an operator `transcode_dir` override the prune
+            // root can never diverge from the write root.
+            MediaAssetArtifactPruner::class => factory(
+                static function (ContainerInterface $c): MediaAssetArtifactPruner {
+                    $runner = $c->get(FfmpegRunner::class);
+                    if (!$runner instanceof FfmpegRunner) {
+                        // Mirrors the SidecarWriter guard above: loud, never a
+                        // silent fallback root that could prune the wrong tree.
+                        throw new \LogicException(
+                            'MediaServicesProvider: FfmpegRunner DI definition '
+                                . 'must resolve to an FfmpegRunner instance',
+                        );
+                    }
+
+                    return new MediaAssetArtifactPruner($runner->getTranscodeDir());
+                },
+            ),
+
             // S284: re-enqueue pass for the media-asset queue. Named parameters
             // throughout — autowire() would resolve ItemRepository/FfmpegRunner by
             // type anyway, but the store MUST come from the factory above so the
@@ -1124,7 +1154,11 @@ final class MediaServicesProvider implements ServiceProviderInterface
                 ->constructorParameter('itemRepo', get(ItemRepository::class))
                 ->constructorParameter('db', get(Connection::class))
                 // Gates sprite generation on the `trickplay.enabled` setting.
-                ->constructorParameter('settings', get(\Phlix\Admin\SettingsRepository::class)),
+                ->constructorParameter('settings', get(\Phlix\Admin\SettingsRepository::class))
+                // S-server-library-15 (finding library-018), same PHP-DI skip
+                // law: unnamed, a shrinking chapter re-extraction would keep
+                // serving stale higher-index JPEGs from the old set.
+                ->constructorParameter('artifacts', get(MediaAssetArtifactPruner::class)),
 
             // Media asset worker: autowires with MediaAssetJobStore, MediaAssetGenerationJob,
             // optional LoggerInterface (defaults to NullLogger), and max_concurrent config.

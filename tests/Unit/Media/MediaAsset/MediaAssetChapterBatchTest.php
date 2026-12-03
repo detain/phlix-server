@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Media\MediaAsset;
 
 use Phlix\Media\Library\ItemRepository;
+use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
 use Phlix\Media\MediaAsset\MediaAssetGenerationJob;
 use Phlix\Media\MediaAsset\MediaAssetJob;
 use Phlix\Media\Markers\ChapterMarker;
@@ -74,9 +75,15 @@ final class MediaAssetChapterBatchTest extends TestCase
      * @param list<ChapterMarker> $chapters
      * @param (callable(int, list<int>): bool)|null $writeFrames Decides which
      *        frame positions the scripted ffmpeg writes; null writes them all.
+     * @param MediaAssetArtifactPruner|null $artifacts When supplied, the job
+     *        truncates the stale chapter set before writing (S-server-library-15).
      */
-    private function runBatchPath(array $chapters, ?callable $writeFrames = null, bool $batchOk = true): bool
-    {
+    private function runBatchPath(
+        array $chapters,
+        ?callable $writeFrames = null,
+        bool $batchOk = true,
+        ?MediaAssetArtifactPruner $artifacts = null
+    ): bool {
         $this->thumbnailsInserted = [];
 
         $db = $this->createMock(Connection::class);
@@ -112,7 +119,7 @@ final class MediaAssetChapterBatchTest extends TestCase
             }
         );
 
-        $job = new ScriptedChaptersJob($ffmpeg, $this->createMock(ItemRepository::class), $db, $chapters);
+        $job = new ScriptedChaptersJob($ffmpeg, $this->createMock(ItemRepository::class), $db, $chapters, $artifacts);
         $method = (new \ReflectionClass(MediaAssetGenerationJob::class))->getMethod('generateChapterThumbnails');
 
         /** @var bool $result */
@@ -188,6 +195,37 @@ final class MediaAssetChapterBatchTest extends TestCase
         $this->assertFileDoesNotExist($this->chapterDir . '/0.jpg', 'A stale frame must never become a thumbnail.');
         $this->assertFileExists($this->chapterDir . '/1.jpg');
     }
+
+    public function testRegenerationTruncatesTheStaleChapterSet(): void
+    {
+        // S-server-library-15 (finding library-018): chapter thumbnails are
+        // keyed by list INDEX. The earlier run extracted 3 chapters; this run
+        // extracts 2. Without a truncate, '2.jpg' would serve forever as a
+        // ghost of the shrunk list.
+        file_put_contents($this->chapterDir . '/0.jpg', self::JPEG);
+        file_put_contents($this->chapterDir . '/1.jpg', self::JPEG);
+        file_put_contents($this->chapterDir . '/2.jpg', self::JPEG);
+
+        // Trickplay artifacts share the item's name-space; the chapter truncate
+        // must never reach them (their fixed filenames overwrite in place).
+        $trickplayDir = $this->root . '/trickplay/item-1';
+        mkdir($trickplayDir, 0755, true);
+        file_put_contents($trickplayDir . '/sprite.jpg', self::JPEG);
+
+        $result = $this->runBatchPath(
+            $this->chapters(2),
+            null,
+            true,
+            new MediaAssetArtifactPruner($this->root)
+        );
+
+        $this->assertTrue($result);
+        $this->assertFileDoesNotExist($this->chapterDir . '/2.jpg', 'The stale index must be gone after regenerate.');
+        $this->assertFileExists($this->chapterDir . '/0.jpg');
+        $this->assertFileExists($this->chapterDir . '/1.jpg');
+        $this->assertFileExists($trickplayDir . '/sprite.jpg', 'Chapter truncate is chapters-only.');
+        $this->assertCount(2, $this->thumbnailsInserted);
+    }
 }
 
 /**
@@ -201,8 +239,9 @@ final class ScriptedChaptersJob extends MediaAssetGenerationJob
         ItemRepository $itemRepo,
         Connection $db,
         private readonly array $chapters,
+        ?MediaAssetArtifactPruner $artifacts = null,
     ) {
-        parent::__construct($ffmpeg, $itemRepo, $db);
+        parent::__construct($ffmpeg, $itemRepo, $db, null, null, $artifacts);
     }
 
     /** @return list<ChapterMarker> */

@@ -4,6 +4,7 @@ namespace Phlix\Tests\Unit\Media\Library;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Media\Library\ItemRepository;
+use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Stats\StatsCollector;
 use Workerman\MySQL\Connection;
@@ -11,6 +12,40 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class ItemRepositoryTest extends TestCase
 {
+    /** @var list<string> Temp roots created by artifact-pruner tests. */
+    private array $tempRoots = [];
+
+    protected function tearDown(): void
+    {
+        foreach ($this->tempRoots as $root) {
+            $this->removeDirectory($root);
+        }
+
+        $this->tempRoots = [];
+    }
+
+    private function removeDirectory(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (array_diff(scandir($dir) ?: [], ['.', '..']) as $entry) {
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? $this->removeDirectory($path) : unlink($path);
+        }
+        rmdir($dir);
+    }
+
+    private function makeTempRoot(): string
+    {
+        $root = sys_get_temp_dir() . '/item_repo_prune_' . uniqid('', true);
+        $this->tempRoots[] = $root;
+        mkdir($root . '/chapters', 0755, true);
+        mkdir($root . '/trickplay', 0755, true);
+
+        return $root;
+    }
+
     public function testCanCreateItemRepository(): void
     {
         $db = $this->createMock(Connection::class);
@@ -121,6 +156,55 @@ class ItemRepositoryTest extends TestCase
             ->with('library_cleared', null, 'lib-3');
 
         (new ItemRepository($db, $stats))->deleteByLibrary('lib-3');
+    }
+
+    public function testDeletePrunesDerivedMediaAssetDirectories(): void
+    {
+        $root = $this->makeTempRoot();
+        mkdir($root . '/chapters/item-9', 0755, true);
+        mkdir($root . '/trickplay/item-9', 0755, true);
+        file_put_contents($root . '/chapters/item-9/0.jpg', 'stale');
+        file_put_contents($root . '/trickplay/item-9/sprite.jpg', 'stale');
+
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturn([['library_id' => 'lib-1']]);
+
+        (new ItemRepository($db, null, new MediaAssetArtifactPruner($root)))->delete('item-9');
+
+        $this->assertDirectoryDoesNotExist($root . '/chapters/item-9', 'finding library-018: item delete removes the chapter thumb subtree');
+        $this->assertDirectoryDoesNotExist($root . '/trickplay/item-9', 'finding library-018: item delete removes the trickplay subtree');
+    }
+
+    public function testDeleteByLibraryPrunesEveryBatchId(): void
+    {
+        $root = $this->makeTempRoot();
+        foreach (['item-9001', 'item-9002', 'item-other'] as $id) {
+            mkdir($root . '/chapters/' . $id, 0755, true);
+            mkdir($root . '/trickplay/' . $id, 0755, true);
+            file_put_contents($root . '/chapters/' . $id . '/0.jpg', 'stale');
+            file_put_contents($root . '/trickplay/' . $id . '/sprite.jpg', 'stale');
+        }
+
+        $db = $this->createMock(Connection::class);
+        $selected = 0;
+        $db->method('query')->willReturnCallback(
+            static function () use (&$selected) {
+                $selected++;
+
+                return $selected === 1
+                    ? [['id' => 'item-9001'], ['id' => 'item-9002']]
+                    : [];
+            },
+        );
+
+        (new ItemRepository($db, null, new MediaAssetArtifactPruner($root)))->deleteByLibrary('lib-3');
+
+        foreach (['item-9001', 'item-9002'] as $id) {
+            $this->assertDirectoryDoesNotExist($root . '/chapters/' . $id);
+            $this->assertDirectoryDoesNotExist($root . '/trickplay/' . $id);
+        }
+
+        $this->assertDirectoryExists($root . '/chapters/item-other', 'only the cleared library\'s rows are walked — a foreign item subtree survives');
     }
 
     public function testCreateWithoutCollectorDoesNotThrow(): void

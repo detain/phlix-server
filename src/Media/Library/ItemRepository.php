@@ -15,6 +15,7 @@ use Phlix\Collections\SmartRuleVocabulary;
 use Phlix\Common\Http\PageLimit;
 use Phlix\Common\Util\RowMap;
 use Phlix\Common\Uuid;
+use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Shared\Database\MysqlError;
 use Phlix\Stats\StatsCollector;
@@ -83,6 +84,16 @@ class ItemRepository
      * @var StatsCollector|null
      */
     private ?StatsCollector $statsCollector;
+
+    /**
+     * Optional derived-asset pruner (finding phlix-server-library-018). When
+     * wired, an item delete also removes its chapters/<id> and trickplay/<id>
+     * subtrees from the transcode tree. Null in unit tests / legacy callers
+     * (files stay, the DB is still correct).
+     *
+     * @var MediaAssetArtifactPruner|null
+     */
+    private ?MediaAssetArtifactPruner $mediaArtifacts;
 
     /**
      * In-worker TTL cache of the DISTINCT genre facet set, keyed by scope.
@@ -269,11 +280,18 @@ class ItemRepository
      * @param Connection $db Database connection for media item persistence
      * @param StatsCollector|null $statsCollector Optional collector; records
      *        item add/remove changes for the admin dashboard when supplied.
+     * @param MediaAssetArtifactPruner|null $mediaArtifacts Optional pruner;
+     *        removes the item's derived-asset subtrees on delete (finding
+     *        phlix-server-library-018, S-server-library-15).
      */
-    public function __construct(Connection $db, ?StatsCollector $statsCollector = null)
-    {
+    public function __construct(
+        Connection $db,
+        ?StatsCollector $statsCollector = null,
+        ?MediaAssetArtifactPruner $mediaArtifacts = null
+    ) {
         $this->db = $db;
         $this->statsCollector = $statsCollector;
+        $this->mediaArtifacts = $mediaArtifacts;
     }
 
     /**
@@ -2300,6 +2318,11 @@ class ItemRepository
         // the owning library when known (resolved above only if a StatsCollector
         // is wired); otherwise flush all scopes (null) to stay correct.
         $this->invalidateGenreFacets($libraryId);
+
+        // [S-server-library-15] (finding library-018): the row is gone — drop
+        // the item's derived-asset subtrees (chapters/<id>, trickplay/<id>) so
+        // they cannot serve forever as orphans. Best-effort; never throws.
+        $this->mediaArtifacts?->pruneItem($id);
     }
 
     /**
@@ -2360,6 +2383,16 @@ class ItemRepository
                 "DELETE FROM media_items WHERE id IN ($placeholders)",
                 $ids
             );
+
+            // [S-server-library-15] (finding library-018): prune each batch's
+            // derived-asset subtrees right after its rows are gone — bounded
+            // per batch exactly like the deletes above, so the walk can never
+            // hold on past a page size.
+            if ($this->mediaArtifacts !== null) {
+                foreach ($ids as $id) {
+                    $this->mediaArtifacts->pruneItem($id);
+                }
+            }
         }
 
         // One aggregate change row rather than one per deleted item — bulk

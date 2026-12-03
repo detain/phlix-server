@@ -1676,7 +1676,20 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // commit) — that lane owns its rotation when it lands. This pin is proven
     // against the clean COMMIT TREE via a fresh clone of origin/master plus
     // this commit, not the shared tree.
-    private const EXPECTED_PHP_FILES = 2282;
+    // S-server-library-15 (2026-12-03) +20 2282->2302, split attribution as the
+    // S431 silence-law demands. +2 are THIS step: src/Media/MediaAsset/
+    // MediaAssetArtifactPruner.php and tests/Unit/Media/MediaAsset/
+    // MediaAssetArtifactPrunerTest.php. +18 are PRE-EXISTING foreign origin
+    // drift ALREADY red at tip 8bd6a271 (pristine-clone probe: the scanner
+    // enumerated 2300 against the 2282 pin, and git ls-files '*.php' measured
+    // the same 2300, before any file of this step existed — landed steps since
+    // the 2282-era pin rotated it nowhere; their commits are pushed and
+    // rewrite-forbidden, so the rotation rides the first lawful carrier and
+    // each owes its own ledger row). No Request-root files among this step's
+    // additions: the READS/WRITES legs move only by the reads pin below, and
+    // the WRITES leg passed unmodified at the green run. Measured from the
+    // phpunit red (2302), not predicted; CI-shape re-proven at the commit tree.
+    private const EXPECTED_PHP_FILES = 2302;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1875,7 +1888,16 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // S-server-plugins-06 (2026-12-02) 526->527: measured-from-red at the rebased
     // tip; the +1 read arrived with the post-base origin chain (http-03 trickplay
     // gate era) and could not self-pin while the suite was repo-fatally broken.
-    private const EXPECTED_DECLARED_READS = 527;
+    // S-server-library-15 (2026-12-03) 527->530: measured-from-red, split
+    // attribution per the S431 silence-law. All +3 are PRE-EXISTING foreign
+    // origin drift ALREADY red at tip 8bd6a271 — the pristine-clone probe
+    // enumerated 530 against the 527 pin before any file of this step existed
+    // (post-plugins-06 chain additions could not self-pin while the files leg
+    // was repo-fatally broken; each adding commit owes its own ledger row).
+    // THIS step's diff adds ZERO Request-root reads: an added-line probe over
+    // every path this commit touches found none. The WRITES leg passed
+    // unmodified at the green run.
+    private const EXPECTED_DECLARED_READS = 530;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request

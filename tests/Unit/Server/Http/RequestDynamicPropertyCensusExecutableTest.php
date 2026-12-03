@@ -1624,7 +1624,24 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // foreign drift ALREADY red at clean base c588cd33 (pristine-worktree probe
     // measured 2267 vs the 2266 pin before any of this step's files existed);
     // its adding commit is not in this step's tree and owes its own ledger row.
-    private const EXPECTED_PHP_FILES = 2268;
+    // S-server-devices-06 (2026-12-03) +5 2268->2273: measured-from-red, split
+    // attribution as the S431 silence-law demands. +1 is THIS step:
+    // tests/Unit/Roku/RokuEcpClientDeferredPlayTest.php (one double class rides
+    // in the same file). +4 is PRE-EXISTING foreign origin drift ALREADY red at
+    // clean tip 0a1fc863 (git ls-tree probe measured 2272 vs the 2268 pin before
+    // any of this step's files existed): +3 from S-server-devices-05 (72e80f8c —
+    // src/Casting/CastPollBudget.php, tests/Unit/AirPlay/RaopClientReadTimeoutTest
+    // and tests/Unit/Casting/CastPollBudgetTest.php) and +1 from S-server-auth-19
+    // (f8100b97 — tests/Integration/Auth/DbLoginRateLimitStoreRealDbTest.php).
+    // Those adding commits are pushed and rewrite-forbidden, so the rotation
+    // rides the first lawful carrier; each owes its own ledger row. The shared
+    // working tree additionally carries the live webhook-retry lane's UNTRACKED
+    // files (measure time: src/Webhooks/WebhookRetrySweeperWorker.php +
+    // tests/Unit/Webhooks/WebhookRetrySweeperWorkerTest.php — a local scanner
+    // read of 2275; neither is in this commit) — that lane owns its rotation
+    // when it lands. This pin is proven against the clean COMMIT TREE via a
+    // fresh clone of origin/master plus this commit, not the shared tree.
+    private const EXPECTED_PHP_FILES = 2273;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

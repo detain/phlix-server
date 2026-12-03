@@ -90,24 +90,44 @@ class RokuEcpClient
     /**
      * Send a media item to the Roku for playback.
      *
-     * Launches the built-in MediaPlayer channel first, then sends
-     * the media play command with URL and metadata.
+     * Launches the built-in MediaPlayer channel first, then sends the media
+     * play command with URL and metadata (500ms later — the ECP protocol is
+     * generally responsive; 500ms is conservative for channel launch).
+     *
+     * In a Workerman environment the play POST is deferred onto a one-shot
+     * timer, so its outcome is unknown when this method returns: the result
+     * is an honest PENDING receipt — `['success' => false, 'pending' => true,
+     * 'status' => 'launched', 'response' => '']` — never a fabricated
+     * success. The real outcome is delivered to $onPlayResult exactly once
+     * when the timer fires (devices-009: a caller that tracks a session
+     * flips it on that verdict instead of on the pre-attempt guess).
+     *
+     * Outside Workerman (CLI, tests) the 500ms wait is taken synchronously
+     * and the genuine POST result is returned; a failed POST throws, so the
+     * caller sees the truth in-band and $onPlayResult is never used.
      *
      * @param string $mediaUrl Media URL to play
      * @param string $mimeType MIME content type
      * @param string $title Media title for display
      * @param string $thumbnail Thumbnail URL
+     * @param callable(bool, string|null): void|null $onPlayResult Deferred-path only:
+     *        notified (true, null) when the play POST succeeds, (false, reason) when it fails
      *
-     * @return array<string, mixed> Response data
+     * @return array<string, mixed> Pending receipt on the deferred path;
+     *                              the genuine POST result on the synchronous path
      *
      * @since 0.12.0
      */
-    public function playMedia(string $mediaUrl, string $mimeType, string $title = '', string $thumbnail = ''): array
-    {
+    public function playMedia(
+        string $mediaUrl,
+        string $mimeType,
+        string $title = '',
+        string $thumbnail = '',
+        ?callable $onPlayResult = null
+    ): array {
         // Launch MediaPlayer channel first
         $this->launchChannel(self::CHANNEL_MEDIAPLAYER);
 
-        // Give the channel time to launch using non-blocking Timer
         $formData = http_build_query([
             'url' => $mediaUrl,
             'mimeType' => $mimeType,
@@ -115,20 +135,92 @@ class RokuEcpClient
             'thumbnail' => $thumbnail,
         ]);
 
-        // Use Workerman\Timer for non-blocking delay before sending play command
-        // The ECP protocol is generally responsive; 500ms is conservative for channel launch
-        if (class_exists('\Workerman\Timer')) {
-            \Workerman\Timer::add(0.5, function () use ($formData): void {
-                $this->post('/media/play', $formData);
-            }, [], false);
-            // Return immediately without waiting for the timer
-            return ['success' => true, 'response' => ''];
+        if ($this->hasDeferredPlayTimer()) {
+            $this->scheduleDeferredPlay($formData, $onPlayResult);
+
+            return ['success' => false, 'pending' => true, 'status' => 'launched', 'response' => ''];
         }
 
-        // Fallback: no Workerman Timer (e.g. CLI). Wait coroutine-aware so we
-        // yield the event loop instead of stalling the worker (SV-4.5/S-F15).
+        // Fallback: no Workerman Timer (e.g. CLI/tests). coroutineAwareSleep()
+        // BLOCKS this caller for 500ms outside a coroutine — it does not yield
+        // an event loop here (devices-040 truth re-label; the old comment
+        // claimed a yield that does not happen). Then POST for the genuine
+        // result; a dead connection throws RuntimeException to the caller.
         $this->coroutineAwareSleep(0.5);
+
         return $this->post('/media/play', $formData);
+    }
+
+    /**
+     * Whether the deferred (timer-backed) play path is available.
+     *
+     * Production predicate, unchanged by this split: a Workerman Timer exists
+     * only in a Workerman-managed process. Protected so tests can drive both
+     * branches (the {@see self::preferAsyncHttp()} convention).
+     */
+    protected function hasDeferredPlayTimer(): bool
+    {
+        return class_exists('\Workerman\Timer');
+    }
+
+    /**
+     * Schedule the deferred /media/play POST on a one-shot 500ms timer.
+     *
+     * The timer callback runs through {@see self::attemptDeferredPlay()},
+     * which never rethrows — an exception escaping a Workerman timer callback
+     * surfaces as an unhandled worker error (devices-009). Protected so tests
+     * can capture the deferral without a live event loop.
+     *
+     * @param string $formData urlencoded play POST body
+     * @param callable(bool, string|null): void|null $onPlayResult
+     *
+     * @return void
+     */
+    protected function scheduleDeferredPlay(string $formData, ?callable $onPlayResult): void
+    {
+        \Workerman\Timer::add(0.5, function () use ($formData, $onPlayResult): void {
+            $this->attemptDeferredPlay($formData, $onPlayResult);
+        }, [], false);
+    }
+
+    /**
+     * Attempt the deferred play POST and report the truth to the listener.
+     *
+     * Failure: logged at error level and notified as (false, reason) — the
+     * error is contained here, never rethrown, because this runs inside a
+     * Workerman timer callback where an escaping Throwable becomes an
+     * unhandled worker error (devices-009). Success: notified as (true, null).
+     * Protected so tests can drive the timer body directly (same convention
+     * as {@see self::scheduleDeferredPlay()}).
+     *
+     * @param string $formData urlencoded play POST body
+     * @param callable(bool, string|null): void|null $onPlayResult
+     *
+     * @return void
+     */
+    protected function attemptDeferredPlay(string $formData, ?callable $onPlayResult): void
+    {
+        try {
+            $this->post('/media/play', $formData);
+        } catch (\Throwable $error) {
+            $this->log('error', 'ECP deferred media play POST failed: {error}', [
+                'error' => $error->getMessage(),
+            ]);
+
+            if ($onPlayResult === null) {
+                return;
+            }
+
+            $onPlayResult(false, $error->getMessage());
+
+            return;
+        }
+
+        if ($onPlayResult === null) {
+            return;
+        }
+
+        $onPlayResult(true, null);
     }
 
     /**
@@ -476,11 +568,13 @@ class RokuEcpClient
     }
 
     /**
-     * Sleep without blocking the Workerman/Swoole event loop.
+     * Sleep that yields only where a coroutine can yield.
      *
      * Uses the shared {@see WorkerContext::inCoroutine()} guard: inside a live
      * coroutine it uses the cooperative {@see \Swoole\Coroutine::sleep()};
-     * outside a coroutine it falls back to blocking usleep.
+     * outside a coroutine the fallback IS a blocking usleep of the full
+     * duration — it stalls the calling process and yields nothing (devices-040
+     * truth re-label; callers on that path pay the wait synchronously).
      *
      * @param float $seconds Sleep duration in seconds.
      * @return void

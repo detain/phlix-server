@@ -99,7 +99,7 @@ class MediaUserDataController
 
         $this->userItemData->setFavorite($userId, $itemId, true, $profileId);
 
-        return (new Response())->json(['message' => 'Added to favorites']);
+        return (new Response())->json(['message' => 'Added to favorites.']);
     }
 
     /**
@@ -119,7 +119,7 @@ class MediaUserDataController
 
         $this->userItemData->setFavorite($userId, $itemId, false, $profileId);
 
-        return (new Response())->json(['message' => 'Removed from favorites']);
+        return (new Response())->json(['message' => 'Removed from favorites.']);
     }
 
     /**
@@ -163,7 +163,7 @@ class MediaUserDataController
             );
         }
 
-        return (new Response())->json(['message' => 'Rating saved']);
+        return (new Response())->json(['message' => 'Rating saved.']);
     }
 
     /**
@@ -214,7 +214,7 @@ class MediaUserDataController
             );
         }
 
-        return (new Response())->json(['message' => 'Love level saved']);
+        return (new Response())->json(['message' => 'Love level saved.']);
     }
 
     /**
@@ -234,7 +234,7 @@ class MediaUserDataController
 
         $this->userItemData->setRating($userId, $itemId, null, $profileId);
 
-        return (new Response())->json(['message' => 'Rating cleared']);
+        return (new Response())->json(['message' => 'Rating cleared.']);
     }
 
     /**
@@ -270,7 +270,7 @@ class MediaUserDataController
         $this->userItemData->setWatched($userId, $itemId, true, $profileId);
         $this->playbackController?->finalizeWatchedForUser($userId, $itemId);
 
-        return (new Response())->json(['message' => 'Item marked as watched']);
+        return (new Response())->json(['message' => 'Item marked as watched.']);
     }
 
     /**
@@ -296,7 +296,7 @@ class MediaUserDataController
 
         $this->userItemData->setWatched($userId, $itemId, false, $profileId);
 
-        return (new Response())->json(['message' => 'Item marked as unwatched']);
+        return (new Response())->json(['message' => 'Item marked as unwatched.']);
     }
 
     /**

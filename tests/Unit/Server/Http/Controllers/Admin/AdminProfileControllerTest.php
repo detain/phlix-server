@@ -497,7 +497,7 @@ final class AdminProfileControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> */
         $body = json_decode($response->body, true);
-        $this->assertSame('Profile updated successfully', $body['message']);
+        $this->assertSame('Profile updated successfully.', $body['message']);
     }
 
     public function testUpdateNotFound(): void
@@ -553,7 +553,7 @@ final class AdminProfileControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> */
         $body = json_decode($response->body, true);
-        $this->assertSame('Profile deleted successfully', $body['message']);
+        $this->assertSame('Profile deleted successfully.', $body['message']);
     }
 
     public function testDeleteNotFound(): void
@@ -609,7 +609,7 @@ final class AdminProfileControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> */
         $body = json_decode($response->body, true);
-        $this->assertSame('PIN set successfully', $body['message']);
+        $this->assertSame('PIN set successfully.', $body['message']);
     }
 
     public function testSetPinHappyPath6Digit(): void
@@ -666,7 +666,7 @@ final class AdminProfileControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> */
         $body = json_decode($response->body, true);
-        $this->assertSame('PIN cleared successfully', $body['message']);
+        $this->assertSame('PIN cleared successfully.', $body['message']);
     }
 
     public function testSetPinInvalidLength(): void
@@ -780,7 +780,7 @@ final class AdminProfileControllerTest extends TestCase
         $body = json_decode($response->body, true);
         // R15-23: was 'PIN deleted successfully' — re-pinned to the canonical
         // 'PIN cleared successfully' shared by every removePin success site.
-        $this->assertSame('PIN cleared successfully', $body['message']);
+        $this->assertSame('PIN cleared successfully.', $body['message']);
     }
 
     public function testDeletePinNotFound(): void

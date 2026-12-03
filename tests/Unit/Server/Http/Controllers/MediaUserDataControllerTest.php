@@ -613,7 +613,7 @@ class MediaUserDataControllerTest extends TestCase
         /** @var array<array-key, mixed> $body */
         $body = json_decode($response->body, true);
         $this->assertArrayHasKey('message', $body);
-        $this->assertSame('Item marked as watched', $body['message']);
+        $this->assertSame('Item marked as watched.', $body['message']);
     }
 
     public function testMarkUnwatchedReturns401WhenUnauthenticated(): void
@@ -666,7 +666,7 @@ class MediaUserDataControllerTest extends TestCase
         /** @var array<array-key, mixed> $body */
         $body = json_decode($response->body, true);
         $this->assertArrayHasKey('message', $body);
-        $this->assertSame('Item marked as unwatched', $body['message']);
+        $this->assertSame('Item marked as unwatched.', $body['message']);
     }
 
 

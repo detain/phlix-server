@@ -327,7 +327,7 @@ final class CollectionController
 
         $this->manager->delete($id);
 
-        return (new Response())->json(['message' => 'Collection deleted successfully']);
+        return (new Response())->json(['message' => 'Collection deleted successfully.']);
     }
 
     /**
@@ -367,7 +367,7 @@ final class CollectionController
 
         $this->manager->addItem($collectionId, $mediaItemId);
 
-        return (new Response())->json(['message' => 'Item added to collection']);
+        return (new Response())->json(['message' => 'Item added to collection.']);
     }
 
     /**
@@ -407,7 +407,7 @@ final class CollectionController
 
         $this->manager->removeItem($collectionId, $mediaItemId);
 
-        return (new Response())->json(['message' => 'Item removed from collection']);
+        return (new Response())->json(['message' => 'Item removed from collection.']);
     }
 
     /**

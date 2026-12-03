@@ -182,6 +182,6 @@ final readonly class MediaMarkerController
         }
 
         $this->markerService->delete((int) $markerId);
-        return (new Response())->json(['message' => 'Marker deleted successfully']);
+        return (new Response())->json(['message' => 'Marker deleted successfully.']);
     }
 }

@@ -244,7 +244,7 @@ final class AdminProfileController
             $this->profileManager->update($profileId, $data);
         }
 
-        return (new Response())->json(['message' => 'Profile updated successfully']);
+        return (new Response())->json(['message' => 'Profile updated successfully.']);
     }
 
     /**
@@ -264,7 +264,7 @@ final class AdminProfileController
         }
 
         $this->profileManager->delete($profileId);
-        return (new Response())->json(['message' => 'Profile deleted successfully']);
+        return (new Response())->json(['message' => 'Profile deleted successfully.']);
     }
 
     /**
@@ -289,7 +289,7 @@ final class AdminProfileController
 
         if ($pin === null || $pin === '') {
             $this->profileManager->removePin($profileId);
-            return (new Response())->json(['message' => 'PIN cleared successfully']);
+            return (new Response())->json(['message' => 'PIN cleared successfully.']);
         }
 
         if (!is_string($pin)) {
@@ -308,7 +308,7 @@ final class AdminProfileController
         }
 
         $this->profileManager->setPin($profileId, $pin);
-        return (new Response())->json(['message' => 'PIN set successfully']);
+        return (new Response())->json(['message' => 'PIN set successfully.']);
     }
 
     /**
@@ -328,6 +328,6 @@ final class AdminProfileController
         }
 
         $this->profileManager->removePin($profileId);
-        return (new Response())->json(['message' => 'PIN cleared successfully']);
+        return (new Response())->json(['message' => 'PIN cleared successfully.']);
     }
 }

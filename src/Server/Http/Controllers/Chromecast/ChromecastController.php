@@ -190,7 +190,7 @@ class ChromecastController
 
         try {
             $this->castManager->stopSession($deviceId, $request->userId);
-            return (new Response())->json(['success' => true, 'message' => 'Session stopped']);
+            return (new Response())->json(['success' => true, 'message' => 'Session stopped.']);
         } catch (\Throwable $e) {
             // L-6 (d052b488 convention): the client gets a CONSTANT message —
             // cast exceptions carry the receiver's LAN host:port

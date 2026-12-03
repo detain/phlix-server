@@ -369,7 +369,7 @@ final class LastfmController
         $this->sessions->delete($userId);
 
         return (new Response())->json([
-            'message' => 'Disconnected',
+            'message' => 'Disconnected.',
         ]);
     }
 }

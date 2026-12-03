@@ -136,7 +136,7 @@ class SyncController
 
             return (new Response())->json([
                 'success' => true,
-                'message' => 'TRaSH-Guides sync completed',
+                'message' => 'TRaSH-Guides sync completed.',
                 'data' => $result->toArray(),
             ]);
         } catch (\Throwable $e) {
@@ -226,7 +226,7 @@ class SyncController
 
         return (new Response())->json([
             'success' => true,
-            'message' => 'TRaSH-Guides sync ' . ($enabled ? 'enabled' : 'disabled'),
+            'message' => 'TRaSH-Guides sync ' . ($enabled ? 'enabled' : 'disabled') . '.',
             'enabled' => $enabled,
         ]);
     }

@@ -208,7 +208,7 @@ final class ProfileTagController
 
         $this->profileTagService->deleteTag($tagId);
 
-        return (new Response())->json(['message' => 'Tag removed successfully']);
+        return (new Response())->json(['message' => 'Tag removed successfully.']);
     }
 
     /**

@@ -2316,7 +2316,7 @@ class WebPortalRouter
 
         $this->watchHistory->removeFromHistory($profileId, $mediaItemId);
 
-        return (new Response())->json(['message' => 'Removed from watch history']);
+        return (new Response())->json(['message' => 'Removed from watch history.']);
     }
 
     /**
@@ -2358,7 +2358,7 @@ class WebPortalRouter
 
         $this->watchHistory->clearHistory($profileId);
 
-        return (new Response())->json(['message' => 'Watch history cleared']);
+        return (new Response())->json(['message' => 'Watch history cleared.']);
     }
 
     /**
@@ -2496,7 +2496,7 @@ class WebPortalRouter
 
         $this->itemRepository->delete($params['id']);
 
-        return (new Response())->json(['message' => 'Item deleted successfully']);
+        return (new Response())->json(['message' => 'Item deleted successfully.']);
     }
 
     /**
@@ -3021,7 +3021,7 @@ class WebPortalRouter
 
         $this->recommendationService->dismissRecommendation($userId, $mediaItemId);
 
-        return (new Response())->json(['message' => 'Recommendation dismissed']);
+        return (new Response())->json(['message' => 'Recommendation dismissed.']);
     }
 
     /**
@@ -3154,7 +3154,7 @@ class WebPortalRouter
      * @example Response structure:
      * ```json
      * {
-     *   "message": "Playback preferences updated"
+     *   "message": "Playback preferences updated."
      * }
      * ```
      */
@@ -3215,7 +3215,7 @@ class WebPortalRouter
             return (new Response())->errorPlain(400, $e->getMessage());
         }
 
-        return (new Response())->json(['message' => 'Playback preferences updated']);
+        return (new Response())->json(['message' => 'Playback preferences updated.']);
     }
 
     /**
@@ -3330,7 +3330,7 @@ class WebPortalRouter
      * @example Response structure:
      * ```json
      * {
-     *   "message": "Settings updated"
+     *   "message": "Settings updated."
      * }
      * ```
      */
@@ -3360,7 +3360,7 @@ class WebPortalRouter
             return (new Response())->errorPlain(400, $e->getMessage());
         }
 
-        return (new Response())->json(['message' => 'Settings updated']);
+        return (new Response())->json(['message' => 'Settings updated.']);
     }
 
     /**

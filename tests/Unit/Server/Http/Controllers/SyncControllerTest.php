@@ -89,7 +89,7 @@ final class SyncControllerTest extends TestCase
         /** @var array{success: mixed, message: mixed, data: array<string, mixed>} $body */
         $body = $this->decodeBody($response->body);
         self::assertTrue($body['success']);
-        self::assertSame('TRaSH-Guides sync completed', $body['message']);
+        self::assertSame('TRaSH-Guides sync completed.', $body['message']);
         self::assertSame(5, $body['data']['custom_formats_added']);
     }
 
@@ -151,7 +151,7 @@ final class SyncControllerTest extends TestCase
         $body = $this->decodeBody($response->body);
         self::assertTrue($body['success']);
         self::assertTrue($body['enabled']);
-        self::assertSame('TRaSH-Guides sync enabled', $body['message']);
+        self::assertSame('TRaSH-Guides sync enabled.', $body['message']);
         self::assertTrue($this->syncer->enabled);
     }
 
@@ -167,7 +167,7 @@ final class SyncControllerTest extends TestCase
         $body = $this->decodeBody($response->body);
         self::assertTrue($body['success']);
         self::assertFalse($body['enabled']);
-        self::assertSame('TRaSH-Guides sync disabled', $body['message']);
+        self::assertSame('TRaSH-Guides sync disabled.', $body['message']);
         self::assertFalse($this->syncer->enabled);
     }
 

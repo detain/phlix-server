@@ -399,7 +399,7 @@ class CollectionControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('Collection deleted successfully', $body['message']);
+        $this->assertSame('Collection deleted successfully.', $body['message']);
     }
 
     public function testDeleteReturns404WhenNotFound(): void
@@ -440,7 +440,7 @@ class CollectionControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('Item added to collection', $body['message']);
+        $this->assertSame('Item added to collection.', $body['message']);
     }
 
     public function testAddItemReturns404WhenCollectionNotFound(): void
@@ -495,7 +495,7 @@ class CollectionControllerTest extends TestCase
         $this->assertSame(200, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('Item removed from collection', $body['message']);
+        $this->assertSame('Item removed from collection.', $body['message']);
     }
 
     public function testRemoveItemReturns404WhenCollectionNotFound(): void

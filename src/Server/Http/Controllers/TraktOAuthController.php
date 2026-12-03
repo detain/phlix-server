@@ -653,7 +653,7 @@ HTML;
 
         return (new Response())->json(
             [
-            'message' => 'Disconnected',
+            'message' => 'Disconnected.',
             ]
         );
     }

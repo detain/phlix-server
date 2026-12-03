@@ -245,6 +245,11 @@ final class ControllerCopySweepTest extends TestCase
             'AccountLinkController', 'StreamLimitController', 'AirPlayController', 'LibraryController',
             'AudiobookController', 'WebhookAdminController', 'MediaItemController', 'AccessScheduleController',
             'AdminRestartController', 'WebAuthnController', 'AdminHubController',
+            // S-server-http-14: the terminal-period copy sweep normalized the
+            // next homes — a `message` sentence ends with its period there too.
+            'AdminProfileController', 'AdminUpdatesController', 'MediaUserDataController', 'CollectionController',
+            'SessionController', 'MediaMarkerController', 'ProfileTagController', 'SyncController',
+            'ChromecastController', 'TraktOAuthController', 'LastfmController',
         ];
         $offenders = [];
         foreach (self::inScopeSources() as $label => $source) {

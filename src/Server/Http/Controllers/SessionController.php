@@ -156,7 +156,7 @@ class SessionController
 
         $this->sessionManager->endSession($sessionId, (string) ($request->userId ?? ''));
 
-        return (new Response())->json(['message' => 'Session ended']);
+        return (new Response())->json(['message' => 'Session ended.']);
     }
 
     /**
@@ -202,7 +202,7 @@ class SessionController
             (bool)$isPaused
         );
 
-        return (new Response())->json(['message' => 'Progress updated']);
+        return (new Response())->json(['message' => 'Progress updated.']);
     }
 
     /**

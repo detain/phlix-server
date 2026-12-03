@@ -1612,7 +1612,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // chain (S-server-metadata-32 vendored fixtures +4); the sibling files could
     // not rotate their own pins while the repo-wide suite was fatally broken at
     // origin tip — the FakePluginLoader signature cure in this lane exposed them.
-    private const EXPECTED_PHP_FILES = 2263;
+    // S-server-devices-04 (2026-12-02) +3 2263->2266: measured-from-red — the
+    // devices-04 cast-push commit adds src/Common/Net/CastStreamTargetGuard.php
+    // plus its two unit tests (CastStreamTargetGuardTest and
+    // CastPushTargetValidationTest). Rotation rides the step's own commit stack
+    // (this carrier) because the adding commit was already local when the red
+    // was measured on the rebased tree.
+    private const EXPECTED_PHP_FILES = 2266;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2247,7 +2253,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // rebased tip; the +4 writes arrived with the post-base origin chain
     // (metadata-10/http-03 era) and could not self-pin while the suite was
     // repo-fatally broken at origin tip — this lane's cure exposed the drift.
-    private const EXPECTED_DECLARED_WRITES = 1417;
+    // S-server-devices-04 (2026-12-02) +5 1417->1422: measured from the phpunit
+    // red (1422), not predicted. All five are the CastPushTargetValidationTest
+    // request() helper seeding declared members (method/path/remoteIp/body/
+    // userId), the same fixture-seed idiom this staircase has carried since its
+    // first re-pin. The src change itself writes no Request root; reads leg 527
+    // untouched; both posture zeros passed unmodified in the confirming run.
+    private const EXPECTED_DECLARED_WRITES = 1422;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

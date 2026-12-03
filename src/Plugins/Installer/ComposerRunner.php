@@ -93,11 +93,27 @@ class ComposerRunner
         // Composer needs a writable HOME for its config + cache. The server
         // user's real $HOME/.cache is read-only under the systemd sandbox
         // (ProtectSystem=strict / ProtectHome), so point COMPOSER_HOME +
-        // COMPOSER_CACHE_DIR at a writable dir inside the plugin. HOME is
+        // COMPOSER_CACHE_DIR at a writable dir beside the plugins. HOME is
         // pointed there too so any git/ssh subprocess never reaches into the
         // daemon user's real (often absent, root-owned) ~/.ssh.
-        $composerHome = $pluginDir . DIRECTORY_SEPARATOR . '.composer';
-        @mkdir($composerHome . DIRECTORY_SEPARATOR . 'cache', 0750, true);
+        //
+        // S-server-plugins-23 (phlix-server-plugins-038): the home is ONE
+        // `.composer` dir at the install root (dirname($pluginDir), i.e.
+        // `var/plugins/.composer`) shared by every plugin install, instead of
+        // a per-plugin copy. That means one cache and — the point — a single
+        // auth.json holding the GitHub token rather than a token replica in
+        // every installed plugin directory.
+        //
+        // CLEANUP IMPLICATION (documented per the plan): the home now lives
+        // OUTSIDE `var/plugins/<name>/`, so deleting a plugin's own directory
+        // no longer purges its cache or the shared auth.json. Token material
+        // persists in the install-root home until the home itself is removed
+        // (or the token is rotated — every install rewrites the file in place
+        // at 0600). An uninstall path that wants to scrub credentials must
+        // remove the shared home; removing per-plugin `.composer` leftovers
+        // (which old installs still have) is not sufficient.
+        $composerHome = dirname($pluginDir) . DIRECTORY_SEPARATOR . '.composer';
+        @mkdir($composerHome . DIRECTORY_SEPARATOR . 'cache', 0700, true);
         $env = [
             'HOME' => $composerHome,
             'COMPOSER_HOME' => $composerHome,
@@ -283,6 +299,18 @@ class ComposerRunner
      * token is present in the environment — an auth.json so the API is
      * authenticated (5000/hr instead of 60/hr, and private repos unlocked).
      *
+     * S-server-plugins-23 (phlix-server-plugins-038) — credential hygiene:
+     * a fresh auth.json is created with `fopen(..., 'x')` under a temporary
+     * `umask(077)`, which fixes the mode at 0600 while the file is still
+     * empty — the first token byte never exists at a group/world-readable
+     * mode. A pre-existing file is sealed with `chmod(0600)` BEFORE the
+     * `fopen(..., 'w')` rewrite (which also tightens files laid down by the
+     * old buggy sequence). The old `file_put_contents` + `chmod` order wrote
+     * the secret at the process umask (e.g. 0644 under umask 022) and only
+     * sealed the mode afterwards, leaving a group/world-readable window on
+     * every install. If the mode cannot be sealed the token is refused
+     * (composer still works unauthenticated) and no secret is exposed.
+     *
      * @param string $composerHome Writable COMPOSER_HOME directory.
      */
     private function seedComposerHome(string $composerHome): void
@@ -302,15 +330,53 @@ class ComposerRunner
         if ($token === null) {
             return;
         }
+        $payload = json_encode(
+            ['github-oauth' => ['github.com' => $token]],
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES,
+        ) . "\n";
+
         $authPath = $composerHome . DIRECTORY_SEPARATOR . 'auth.json';
-        @file_put_contents(
-            $authPath,
-            json_encode(
-                ['github-oauth' => ['github.com' => $token]],
-                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES,
-            ) . "\n",
-        );
-        @chmod($authPath, 0600);
+        if (!is_file($authPath)) {
+            // Atomic seal: umask(077) fixes the creation mode at 0600 while
+            // the file is still EMPTY, so the first byte never exists at a
+            // lax mode. (Chosen over handle-based fchmod, which some builds
+            // do not expose; `fopen('x')` under the seal refuses existing
+            // paths — including symlinks — so there is nothing to leak into.)
+            // Process-wide window is microseconds, and installs run only in
+            // a blocking seat (InstallExecutionSeat), never mid-request.
+            $umask = umask(0o077);
+            try {
+                $handle = @fopen($authPath, 'x');
+            } finally {
+                umask($umask);
+            }
+            if ($handle === false) {
+                $this->logger()->warning('composer: cannot create auth.json — token not seeded', [
+                    'auth_path' => $authPath,
+                ]);
+                return; // someone else owns the path — do not touch it
+            }
+        } else {
+            // Pre-existing file: seal the mode FIRST, so the rewrite can never
+            // expose token bytes at a lax mode (also tightens files laid down
+            // by the old, buggy sequence). 'w' truncates only after this.
+            if (!@chmod($authPath, 0600)) {
+                $this->logger()->warning('composer: cannot seal auth.json to 0600 — token write refused', [
+                    'auth_path' => $authPath,
+                ]);
+                return;
+            }
+            $handle = @fopen($authPath, 'w');
+            if ($handle === false) {
+                $this->logger()->warning('composer: cannot rewrite auth.json — token not seeded', [
+                    'auth_path' => $authPath,
+                ]);
+                return;
+            }
+        }
+
+        fwrite($handle, $payload);
+        fclose($handle);
     }
 
     /**

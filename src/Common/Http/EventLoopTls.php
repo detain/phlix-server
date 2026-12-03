@@ -30,6 +30,22 @@ use Workerman\Worker;
  * Until the event adapter is fixed upstream, https requests made while the
  * Swoole event loop drives the process must use cURL instead.
  *
+ * ## S-metadata-02 disposition (decision record, feeds S-metadata-08)
+ *
+ * Finding phlix-server-metadata-002 offered two fixes for unverified async
+ * TLS: force cURL for non-Swoole loops too, or verify the async context and
+ * keep using it. THIS CLASS STAYS AS-IS — the chosen fix is the second, and
+ * it is applied at the client constructors, not here. The reasoning: this
+ * predicate exists solely because of the Swoole TLS-read STALL — a liveness
+ * bug — and verification is an orthogonal security property. The Select-loop
+ * leg that finding -002 flagged (the relay/children flip at `start.php`) is
+ * made safe by giving every outbound async client the verified context from
+ * {@see TlsStreamContext::verified()} — the metadata client and the Trakt
+ * client now do, and the hub client was already built that way — so no
+ * metadata-host exemption list is added here, and no additional URLs are
+ * forced to blocking cURL. Both event loops now verify on both transports:
+ * async via the constructor context, curl via its pinned explicit options.
+ *
  * ## Accepted blocking-I/O exception #2 (S44-b)
  *
  * Treat this call as a **bounded ≤10 s stall of one of the 14 HTTP workers**

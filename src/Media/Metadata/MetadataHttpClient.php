@@ -11,10 +11,13 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Metadata;
 
+use Phlix\Common\Http\TlsStreamContext;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\LogChannels;
 use Psr\Http\Message\ResponseInterface;
 use Workerman\Http\Client;
+use Workerman\Psr7\Uri;
+use Workerman\Psr7\UriResolver;
 
 /**
  * MetadataHttpClient provides HTTP communication with metadata provider APIs.
@@ -193,6 +196,32 @@ class MetadataHttpClient
     private const RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504];
 
     /**
+     * Grace added to the transport deadline when waiting on the async
+     * Channel (finding phlix-server-metadata-047).
+     *
+     * The vendor client's own timer fires at `timeout`; popping at exactly
+     * the same second raced it — a response that arrived a hair after the
+     * deadline landed on a channel nobody read, and the caller gave up on a
+     * transfer the transport was about to deliver. Popping at
+     * timeout + grace lets the callback's push win the race it used to lose;
+     * genuinely late arrivals still land on the (never closed) capacity-1
+     * channel and are dropped silently.
+     */
+    private const ASYNC_POP_GRACE_SECONDS = 2.0;
+
+    /**
+     * Hop budget for the app-layer redirect following in requestAsync()
+     * (finding phlix-server-metadata-021).
+     *
+     * The vendor auto-follow re-sends the ORIGINAL headers (and, for query
+     * credentials, keeps them inside the followed target) on every hop, so
+     * the async client is told `allow_redirects.max = 0` and each hop is
+     * rebuilt here — the budget mirrors the vendor default of five so
+     * legitimate redirect chains still complete while loops cannot run away.
+     */
+    private const MAX_REDIRECT_HOPS = 5;
+
+    /**
      * Hard ceiling on the bytes this client will buffer from one response.
      *
      * Group-wide response-size law (finding metadata-011): every metadata HTTP
@@ -354,12 +383,22 @@ class MetadataHttpClient
 
     /**
      * Gets the async HTTP client, lazy initialized.
+     *
+     * The `context` option is not decoration: `ConnectionPool::create()`
+     * defaults its ssl block to verify_peer=false / verify_peer_name=false /
+     * allow_self_signed=true, so a client built with only a timeout does TLS
+     * without ANY certificate verification (finding phlix-server-metadata-002
+     * — on Select-loop workers the async arm is the live transport, which put
+     * the TMDB key on a MITM-able wire). The estate's single strict spelling,
+     * {@see TlsStreamContext::verified()}, replaces that block wholesale; see
+     * the factory docblock for why the dropped `peer_name` is harmless.
      */
     private function getAsyncClient(): Client
     {
         if ($this->asyncClient === null) {
             $this->asyncClient = new Client([
                 'timeout' => $this->timeout,
+                'context' => TlsStreamContext::verified(),
             ]);
         }
         return $this->asyncClient;
@@ -994,6 +1033,17 @@ class MetadataHttpClient
     /**
      * Perform an async HTTP request with cooperative wait via Channel.
      *
+     * Redirects are never followed by the transport (finding
+     * phlix-server-metadata-021): every dispatch pins `allow_redirects` to a
+     * zero hop budget, and any 3xx carrying a `Location` is rebuilt here —
+     * a cross-host hop sheds the credential headers and the query credential
+     * family before the next request leaves, so an api_key or bearer token
+     * can only ever reach the host the caller actually targeted. A sync
+     * throw from the dispatch is contained (finding
+     * phlix-server-metadata-047): the contract to the caller stays
+     * `?ResponseInterface` — null with a diagnostic, never an exception
+     * escaping `getResult()`.
+     *
      * @param string $url Full URL to request
      * @param array<string, string> $headers Request headers
      * @return ResponseInterface|null Response or null on error/timeout
@@ -1004,68 +1054,241 @@ class MetadataHttpClient
 
         $client = $this->getAsyncClient();
 
-        $options = [
-            'method' => 'GET',
-            'headers' => $headers,
-        ];
+        $hopUrl = $url;
+        $hopHeaders = $headers;
 
-        // Channel-based wait: push is called by success/error callbacks,
-        // and pop() yields to the coroutine scheduler until done or timeout.
-        $channel = new \Swoole\Coroutine\Channel(1);
+        for ($hop = 0; $hop <= self::MAX_REDIRECT_HOPS; $hop++) {
+            // State shared between callback and channel
+            $state = [
+                'response' => null,
+                'error' => null,
+            ];
 
-        // State shared between callback and channel
-        $state = [
-            'response' => null,
-            'error' => null,
-        ];
+            // Channel-based wait: push is called by success/error callbacks,
+            // and pop() yields to the coroutine scheduler until done or
+            // timeout. The channel is deliberately never closed: an arrival
+            // that settles after the pop expired (the timeout arm below)
+            // pushes into it and is dropped silently — the -047 contract
+            // that a late response costs zero warnings.
+            $channel = new \Swoole\Coroutine\Channel(1);
 
-        $options['success'] = function (ResponseInterface $response) use (&$state, $channel): void {
-            $state['response'] = $response;
-            $channel->push(true);
-        };
+            $options = [
+                'method' => 'GET',
+                'headers' => $hopHeaders,
+                // The vendor default ['max' => 5] re-sends these headers
+                // across hosts; hop handling moved app-side (-021). The
+                // literal must stay the array form — the vendor reads
+                // ['max'] off it, and `false` would warn every dispatch.
+                'allow_redirects' => ['max' => 0],
+                'success' => static function (ResponseInterface $response) use (&$state, $channel): void {
+                    $state['response'] = $response;
+                    $channel->push(true);
+                },
+                'error' => static function (\Throwable $error) use (&$state, $channel): void {
+                    $state['error'] = $error;
+                    $channel->push(true);
+                },
+            ];
 
-        $options['error'] = function (\Throwable $error) use (&$state, $channel): void {
-            $state['error'] = $error;
-            $channel->push(true);
-        };
+            try {
+                // Initiate async request (non-blocking)
+                $client->request($hopUrl, $options);
+            } catch (\Throwable $exception) {
+                // A malformed request target (or any sync throw from the
+                // transport) used to escape the ?ResponseInterface contract
+                // and crash the coroutine — metadata-047. It is now the
+                // same honest transport failure the cURL legs report.
+                $this->lastTransportDiagnostic = [
+                    'errno' => null,
+                    'error' => self::redactUrl($exception->getMessage()),
+                ];
+                return null;
+            }
 
-        // Initiate async request (non-blocking)
-        $client->request($url, $options);
+            // Pop beyond the transport's own deadline: the vendor timer
+            // fires at `timeout`, and a response landing in the same tick
+            // lost the race to the bare pop (-047). The grace window lets
+            // the about-to-complete transfer deliver instead of being
+            // abandoned at the finish line.
+            $channel->pop((float) ($this->timeout + self::ASYNC_POP_GRACE_SECONDS));
 
-        // Yield to event loop via Channel pop with timeout
-        $channel->pop((float) $this->timeout);
+            $error = $state['error'];
 
-        $error = $state['error'];
+            if ($error !== null) {
+                // Keep the async path's failure reason as informative as the cURL
+                // path's — the error callback contract already receives a
+                // Throwable; until now it was dropped on the floor. The errno
+                // stays null deliberately: this leg has no cURL handle, so the
+                // curl_errno() domain does not apply, and Throwable::getCode()
+                // lives in a foreign space (0 decodes as CURLE_OK, socket errnos
+                // masquerade as curl codes). The redacted reason carries the
+                // diagnosis.
+                $this->lastTransportDiagnostic = [
+                    'errno' => null,
+                    'error' => self::redactUrl($error->getMessage()),
+                ];
+                return null;
+            }
 
-        if ($error !== null) {
-            // Keep the async path's failure reason as informative as the cURL
-            // path's — the error callback contract already receives a
-            // Throwable; until now it was dropped on the floor. The errno
-            // stays null deliberately: this leg has no cURL handle, so the
-            // curl_errno() domain does not apply, and Throwable::getCode()
-            // lives in a foreign space (0 decodes as CURLE_OK, socket errnos
-            // masquerade as curl codes). The redacted reason carries the
-            // diagnosis.
+            $response = $state['response'];
+
+            if ($response instanceof ResponseInterface) {
+                $statusCode = $response->getStatusCode();
+                if ($statusCode < 300 || $statusCode >= 400) {
+                    return $response;
+                }
+
+                $location = $response->getHeaderLine('Location');
+                if ($location === '') {
+                    // A 3xx without a target (e.g. 304) is not a hop the
+                    // client can take; surface it to status classification.
+                    return $response;
+                }
+
+                if ($hop === self::MAX_REDIRECT_HOPS) {
+                    $this->lastTransportDiagnostic = [
+                        'errno' => null,
+                        'error' => sprintf('redirect chain exceeded %d hops', self::MAX_REDIRECT_HOPS),
+                    ];
+                    return null;
+                }
+
+                $next = self::resolveRedirectTarget($hopUrl, $location);
+                if ($next === null) {
+                    // An unparseable Location did not complete as a redirect;
+                    // the original 3xx surfaces to the caller's status
+                    // classification rather than being re-dispatched blindly.
+                    return $response;
+                }
+
+                if (self::isCrossHost($hopUrl, $next)) {
+                    // The credential firebreak (-021): the next hop leaves
+                    // with no Authorization header and no query credentials.
+                    $hopHeaders = self::stripCredentialHeaders($hopHeaders);
+                    $next = self::stripQueryCredentials($next);
+                }
+
+                $hopUrl = $next;
+                continue;
+            }
+
+            // Neither callback ran before the pop (with grace) timed out (or
+            // the pop returned false outside a coroutine — see the SV-0.4
+            // guard at the call site).
             $this->lastTransportDiagnostic = [
                 'errno' => null,
-                'error' => self::redactUrl($error->getMessage()),
+                'error' => sprintf('no async response within %ds', $this->timeout),
             ];
             return null;
         }
 
-        $response = $state['response'];
+        return null;
+    }
 
-        if ($response instanceof ResponseInterface) {
-            return $response;
+    /**
+     * Resolve a redirect `Location` against the URL that produced it.
+     *
+     * Mirrors the vendor's own semantics (`Workerman\Psr7\UriResolver`
+     * against the request URI) so relative Locations stay legal; a target
+     * without scheme+host is refused — dispatching one would be worse than
+     * surfacing the 3xx.
+     *
+     * @param string $base     The URL just requested (absolute).
+     * @param string $location The raw Location header value.
+     *
+     * @return string|null The absolute next URL, or null when unresolvable.
+     */
+    private static function resolveRedirectTarget(string $base, string $location): ?string
+    {
+        try {
+            $resolved = UriResolver::resolve(new Uri($base), new Uri($location));
+        } catch (\Throwable) {
+            return null;
         }
 
-        // Neither callback ran before the pop timed out (or the pop returned
-        // false outside a coroutine — see the SV-0.4 guard at the call site).
-        $this->lastTransportDiagnostic = [
-            'errno' => null,
-            'error' => sprintf('no async response within %ds', $this->timeout),
-        ];
-        return null;
+        if ($resolved->getScheme() === '' || $resolved->getHost() === '') {
+            return null;
+        }
+
+        return (string) $resolved;
+    }
+
+    /**
+     * Whether a hop changes host — the trust boundary credentials must not
+     * cross (finding phlix-server-metadata-021).
+     *
+     * An unparseable side counts as cross-host (fail-closed on stripping).
+     * Same host with a different port keeps credentials: the certificate
+     * name the provider proved owns is unchanged.
+     */
+    private static function isCrossHost(string $from, string $to): bool
+    {
+        $a = parse_url($from, PHP_URL_HOST);
+        $b = parse_url($to, PHP_URL_HOST);
+        if (!is_string($a) || !is_string($b)) {
+            return true;
+        }
+
+        return strcasecmp($a, $b) !== 0;
+    }
+
+    /**
+     * Drop every credential header (case-insensitively) before a cross-host
+     * hop. Metadata egress carries exactly one credential header today;
+     * keeping the filter name-keyed (not positional) so future bearer
+     * families are covered by the same law.
+     *
+     * @param array<string, string> $headers
+     *
+     * @return array<string, string>
+     */
+    private static function stripCredentialHeaders(array $headers): array
+    {
+        foreach (array_keys($headers) as $name) {
+            if (strtolower((string) $name) === 'authorization') {
+                unset($headers[$name]);
+            }
+        }
+
+        return $headers;
+    }
+
+    /**
+     * Drop the query credential family from a redirect target, the exact key
+     * set {@see redactUrl()} treats as secret.
+     *
+     * The rebuild only runs when a credential key is actually present in
+     * textual form ({@see redactUrl()}'s shape) — URLs without credentials
+     * are returned byte-identical, and the rebuilt ones carry only
+     * http_build_query-shaped keys by construction at the call site.
+     */
+    private static function stripQueryCredentials(string $url): string
+    {
+        if (preg_match('/[?&](?:api_key|apikey|api-key|token|access_token)=/i', $url) !== 1) {
+            return $url;
+        }
+
+        $parts = parse_url($url);
+        if ($parts === false || !isset($parts['query'])) {
+            return $url;
+        }
+
+        parse_str($parts['query'], $params);
+        foreach (['api_key', 'apikey', 'api-key', 'token', 'access_token'] as $key) {
+            unset($params[$key]);
+        }
+
+        $rebuilt = ($parts['scheme'] ?? 'http') . '://' . ($parts['host'] ?? '')
+            . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . ($parts['path'] ?? '');
+        if ($params !== []) {
+            $rebuilt .= '?' . http_build_query($params);
+        }
+        if (isset($parts['fragment'])) {
+            $rebuilt .= '#' . $parts['fragment'];
+        }
+
+        return $rebuilt;
     }
 
     /**
@@ -1087,8 +1310,10 @@ class MetadataHttpClient
      * Returning 0 makes cURL abort the transfer with CURLE_WRITE_ERROR the
      * instant the cap would be crossed — the oversized remainder is never
      * buffered. Pure and public (static) so it is unit-testable without
-     * reflection or a live socket, matching the buildStreamContextOptions()
-     * exposure idiom.
+     * reflection or a live socket. (The old public-static stream-context
+     * helper this once cross-referenced was retired with S-metadata-02 —
+     * the TLS posture it documented is now pinned at the real
+     * construction sites; see MetadataHttpClientTlsTest.)
      *
      * @param string     $chunk  One receive buffer from the transport.
      * @param string     $buffer Accumulated body (by reference).
@@ -1142,6 +1367,22 @@ class MetadataHttpClient
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
+
+        // Finding phlix-server-metadata-009: libcurl verifies peers by
+        // default, but defaults are environment-dependent behavior — a
+        // global curlrc, a build flag, or a future option shuffle could
+        // silently un-verify the leg that carries the provider key. Pin the
+        // posture the async arm now inherits from TlsStreamContext, spelled
+        // as curl's own strictest pair (peer + hostname).
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+
+        // Finding phlix-server-metadata-021 counterpart: the async arm now
+        // refuses transport-side following outright; the curl legs were
+        // already immune only because FOLLOWLOCATION defaults off. Pin the
+        // default so a future global option drift cannot turn the curl path
+        // into the credential-leak path the async path just lost.
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
 
         // Finding phlix-server-metadata-007: the curl path used to hand back a
         // Response built with an EMPTY header map, so a provider's Retry-After
@@ -1203,31 +1444,6 @@ class MetadataHttpClient
         }
 
         return new \Workerman\Http\Response($statusCode, $responseHeaders, $buffer);
-    }
-
-    /**
-     * Build the `stream_context_create()` options for an outbound metadata
-     * request, attaching an `ssl` block that verifies the peer certificate and
-     * hostname (F2). Metadata providers (TMDB, TVDB, Fanart, …) are reached over
-     * HTTPS; without TLS verification a MITM could feed forged metadata.
-     *
-     * Exposed (public, static, pure) so it is unit-testable without reflection
-     * or a live network request.
-     *
-     * @param array<string, mixed> $httpOptions The `http` stream-context block.
-     *
-     * @return array<string, array<string, mixed>>
-     */
-    public static function buildStreamContextOptions(array $httpOptions): array
-    {
-        return [
-            'http' => $httpOptions,
-            'ssl' => [
-                'verify_peer' => true,
-                'verify_peer_name' => true,
-                'allow_self_signed' => false,
-            ],
-        ];
     }
 
     /**

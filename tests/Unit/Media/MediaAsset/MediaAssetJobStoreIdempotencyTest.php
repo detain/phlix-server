@@ -956,4 +956,215 @@ final class MediaAssetJobStoreIdempotencyTest extends TestCase
             @rmdir($stuck);
         }
     }
+
+    // ------------------------------------------------------------------
+    // S-server-library-07: the CHAPTER kind now follows the folded file-
+    // queue law (stamped names, rename-atomic write, in-flight claim, boot
+    // reap, fail-closed read, token completion, logged oldest-eviction).
+    // ------------------------------------------------------------------
+
+    /** @return list<string> */
+    private function chapterJobFiles(): array
+    {
+        $out = [];
+        foreach ((array) glob($this->queueDir . '/*.job.json') as $f) {
+            if (is_string($f) && !str_ends_with($f, '.streams.job.json')) {
+                $out[] = $f;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Indirection so phpstan's assertion narrowing on an earlier assertNull
+     * does not leak into a LATER dequeue() of the same store object.
+     */
+    private function dequeueChapter(MediaAssetJobStore $store): ?MediaAssetJob
+    {
+        return $store->dequeue();
+    }
+
+    public function testChapterNameCarriesTheEnqueueStampAndPercentEncodedId(): void
+    {
+        $store = new MediaAssetJobStore($this->queueDir);
+        $store->enqueue(new MediaAssetJob('a b/c', '/media/a.mkv', 120));
+
+        $files = $this->chapterJobFiles();
+        $this->assertCount(1, $files);
+        $this->assertMatchesRegularExpression(
+            '/^\d{20}-a%20b%2Fc\.job\.json$/',
+            basename($files[0]),
+            'the name is stamp-authoritative and injective (-008/-042/-047)'
+        );
+
+        $lines = explode("\n", (string) file_get_contents($files[0]));
+        $this->assertCount(2, $lines, 'payload is ONE JSON line plus the trailing-newline tail');
+        $this->assertSame('', $lines[1]);
+        $data = json_decode($lines[0], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('a b/c', $data['item_id']);
+    }
+
+    public function testLegacyChapterFileDrainsThroughTheStampedReader(): void
+    {
+        $store = new MediaAssetJobStore($this->queueDir);
+        $payload = json_encode(
+            (new MediaAssetJob('legacy-ch', '/media/l.mkv', 90))->toArray(),
+            JSON_THROW_ON_ERROR
+        );
+        // Pre-fold clone writer, verbatim: name = old sanitize, content = two lines.
+        file_put_contents($this->queueDir . '/legacy-ch.job.json', $payload . "\n" . "1000.5\n", LOCK_EX);
+
+        $job = $store->dequeue();
+        $this->assertNotNull($job, 'old-generation chapter work still drains (rolling-deploy vector)');
+        $this->assertSame('legacy-ch', $job->itemId);
+        $this->assertSame([], $this->chapterJobFiles());
+    }
+
+    public function testChapterDequeueClaimsByRenameAndReapRestoresStaleClaims(): void
+    {
+        $store = new MediaAssetJobStore($this->queueDir);
+        $store->enqueue(new MediaAssetJob('item-a', '/media/a.mkv', 120));
+        $pending = basename($this->chapterJobFiles()[0]);
+
+        $job = $store->dequeue();
+        $this->assertNotNull($job);
+        $this->assertSame(0, count($this->chapterJobFiles()), 'the pending name is gone once claimed');
+
+        $claims = (array) glob($this->queueDir . '/*.inflight.*');
+        $this->assertCount(1, $claims, 'the claim lives under a digit-tailed in-flight file');
+        $this->assertStringContainsString($pending . '.inflight.', (string) $claims[0]);
+
+        rename((string) $claims[0], $this->queueDir . '/' . $pending . '.inflight.00000000000000000001');
+        $this->assertSame(1, $store->reapStaleInFlight(), 'the aged claim re-queues at boot');
+        $this->assertSame(1, $store->queueSize());
+
+        $again = $store->dequeue();
+        $this->assertNotNull($again);
+        $this->assertSame('item-a', $again->itemId, 'the job was recovered, not lost (-012)');
+    }
+
+    public function testChapterCompleteKeysOnTheTokenNotTheItemName(): void
+    {
+        $store = new MediaAssetJobStore($this->queueDir);
+        $store->enqueue(new MediaAssetJob('item-a', '/media/a.mkv', 120));
+        $this->assertNotNull($store->dequeue());
+
+        // The producer re-enqueued the SAME id while the job was in flight —
+        // a by-name complete (-019) would silently reap that fresh work.
+        $store->enqueue(new MediaAssetJob('item-a', '/media/a.mkv', 180));
+        $store->complete('item-a');
+
+        $this->assertSame(1, $store->queueSize(), 'completion consumed the in-flight token, not the pending job');
+        $drained = $store->dequeue();
+        $this->assertNotNull($drained);
+        $this->assertSame(180, $drained->duration, 'the fresh payload is intact');
+    }
+
+    public function testChapterEvictionDropsTheOldestStampAndLogsIt(): void
+    {
+        $logDir = sys_get_temp_dir() . '/phlix_mal_evict_' . uniqid('', true);
+        mkdir($logDir, 0700, true);
+        $log = $logDir . '/app.log';
+        file_put_contents(
+            $logDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($log, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n"
+        );
+        \Phlix\Common\Logger\LoggerFactory::reset();
+        \Phlix\Common\Logger\LoggerFactory::init($logDir . '/logger.php');
+
+        try {
+            $store = new MediaAssetJobStore($this->queueDir);
+            $bound = 1000;
+
+            // Fill the bound with stamped chapter files whose NAME order is
+            // the opposite of their AGE order (job-0000 newest … job-0999
+            // oldest): the law drops the OLDEST entry, and logs its id.
+            $baseStamp = 5000000000.0;
+            for ($i = 0; $i < $bound; $i++) {
+                $id = sprintf('job-%04d', $i);
+                $name = sprintf('%020d-%s.job.json', (int) round(($baseStamp - $i) * 1000000), $id);
+                $payload = json_encode(
+                    (new MediaAssetJob($id, '/media/j.mkv', 60))->toArray(),
+                    JSON_THROW_ON_ERROR
+                );
+                file_put_contents($this->queueDir . '/' . $name, $payload . "\n", LOCK_EX);
+            }
+            $this->assertSame($bound, $store->queueSize());
+
+            $store->enqueue(new MediaAssetJob('newcomer', '/media/n.mkv', 60));
+
+            $this->assertSame($bound, $store->queueSize(), 'the bound holds after one eviction');
+            $this->assertSame(
+                [],
+                (array) glob($this->queueDir . '/0*-job-0999.job.json'),
+                'the oldest stamp was the victim — not the sort()-head name'
+            );
+            $this->assertFileExists(
+                $this->queueDir . '/' . sprintf('%020d-job-0000.job.json', (int) round($baseStamp * 1000000)),
+                'the lexicographically-first name survived, proving age drove the choice'
+            );
+            $this->assertCount(1, (array) glob($this->queueDir . '/0*-newcomer.job.json'));
+
+            $logged = (string) @file_get_contents($log);
+            $this->assertStringContainsString('evicted', $logged, 'eviction is logged (-020)');
+            $this->assertStringContainsString('job-0999', $logged, 'the dropped id names itself');
+        } finally {
+            \Phlix\Common\Logger\LoggerFactory::reset();
+            @unlink($log);
+            @unlink($logDir . '/logger.php');
+            @rmdir($logDir);
+        }
+    }
+
+    public function testChapterUnreadableClaimSurvivesAndFreshClaimsAreNotReaped(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('chmod-000 does not block root reads');
+        }
+
+        $store = new MediaAssetJobStore($this->queueDir);
+        $store->enqueue(new MediaAssetJob('item-a', '/media/a.mkv', 120));
+        $path = $this->chapterJobFiles()[0];
+        chmod($path, 0000);
+
+        $this->assertNull($this->dequeueChapter($store), 'unreadable drains as null…');
+
+        $claims = (array) glob($this->queueDir . '/*.inflight.*');
+        $this->assertCount(1, $claims, '…but the entry SURVIVES claimed, never deleted (-021)');
+        $this->assertSame(0, $store->reapStaleInFlight(), 'a fresh claim is not touched');
+
+        chmod((string) $claims[0], 0644);
+        rename((string) $claims[0], $this->queueDir . '/' . basename($path) . '.inflight.00000000000000000001');
+        $this->assertSame(1, $store->reapStaleInFlight());
+        $again = $this->dequeueChapter($store);
+        $this->assertNotNull($again);
+        $this->assertSame('item-a', $again->itemId, 'the job recovered through reap+retry');
+    }
+
+    public function testChapterClearSweepsPendingsClaimsAndTemps(): void
+    {
+        $store = new MediaAssetJobStore($this->queueDir);
+        $store->enqueue(new MediaAssetJob('item-a', '/media/a.mkv', 120));
+        $store->dequeue(); // leaves one in-flight claim
+        file_put_contents($this->queueDir . '/.deadbeefdeadbeef.tmp', 'x');
+        $store->enqueueStreamProbe(new StreamProbeJob('item-b', 0));
+        $store->enqueue(new MediaAssetJob('item-c', '/media/c.mkv', 60));
+
+        $store->clear();
+
+        $this->assertSame(0, $store->queueSize());
+        $this->assertSame(0, $store->streamProbeQueueSize());
+        $this->assertSame([], (array) glob($this->queueDir . '/*.inflight.*'), 'claims swept too');
+        $this->assertSame([], (array) glob($this->queueDir . '/.deadbeefdeadbeef.tmp'), 'abandoned temps swept');
+    }
 }

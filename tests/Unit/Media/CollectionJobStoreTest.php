@@ -26,7 +26,15 @@ final class CollectionJobStoreTest extends TestCase
     {
         foreach ($this->tmpQueues as $dir) {
             if (is_dir($dir)) {
-                foreach ((array) glob($dir . '/*') as $file) {
+                // In-flight claims are named `{pending}.inflight.{stamp}` (a
+                // non-dot tail), so '/*' sweeps them. Abandoned write temps
+                // ARE dot-named and invisible to '/*', so they need their own
+                // pattern — otherwise the S439 census finds them here.
+                $files = array_merge(
+                    (array) glob($dir . '/*'),
+                    (array) glob($dir . '/.*.tmp')
+                );
+                foreach ($files as $file) {
                     if (is_string($file) && is_file($file)) {
                         @unlink($file);
                     }

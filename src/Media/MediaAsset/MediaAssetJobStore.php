@@ -20,14 +20,21 @@ use Psr\Log\LoggerInterface;
  * and for background full-track-set probes of legacy items ({@see StreamProbeJob}).
  *
  * Uses a directory with one JSON file per job. Files are created when jobs
- * are enqueued and removed when complete. Chapter/trickplay jobs are FIFO by file mtime.
+ * are enqueued and removed when complete. Chapter/trickplay jobs are FIFO by
+ * the zero-padded microsecond enqueue stamp encoded in their name — the same
+ * name-stamp law as the stream kind, so the chapter drain never stats or
+ * reads files to order them.
  *
  * Two job KINDS share the directory, told apart by file-name suffix so they never
  * collide for the same item id:
- * - `<itemId>.job.json` — chapter/trickplay generation ({@see enqueue()}, {@see dequeue()}).
+ * - `<20-digit-microseconds>-<itemId>.job.json` — chapter/trickplay generation ({@see enqueue()},
+ *   {@see dequeue()}). Older builds wrote the unstamped `<itemId>.job.json`; those legacy names still
+ *   drain, sorted BEFORE the stamped bucket because they predate the deploy.
  * - `<20-digit-microseconds>-<itemId>.streams.job.json` — stream probe ({@see enqueueStreamProbe()},
  *   {@see dequeueStreamProbe()}). The zero-padded enqueue timestamp makes lexical order equal enqueue
  *   order, so the oldest pending job is always the first name in the listing.
+ * For BOTH kinds the name's stamp is THE queue-time authority: the payload's optional second line (a
+ * wall-clock float older builds wrote and this store never reads back) is informational only.
  * The item id part is percent-encoded (see {@see sanitizeId()}): every byte outside `[A-Za-z0-9-]`
  * becomes `%XX`, so distinct ids (for example `a.b` and `a_b`) never share a file name. A dot never
  * appears in the id part, so the suffix alone identifies the kind.
@@ -47,15 +54,20 @@ use Psr\Log\LoggerInterface;
  *   file is written to a dot-named temp file and rename()d into place, so a reader never sees a partial
  *   file under a name the glob matches.
  *
- * Family note (D-10, 2026-11-19): the similarity/collection/metadata-write trio
- * was folded onto the shared engine {@see \Phlix\Media\Support\JsonJobStore}
- * (same payload-line grammar as {@see enqueue()}). This store deliberately does
- * NOT join it: its chapter-queue drain sorts by file mtime rather than the
- * in-file timestamp line, it has no count bound on that kind, and the
- * stream-probe kind layers percent-encoded names, a bounded-flock check-and-
- * write protocol, sentinel files and rename-atomic writes on top — folding
- * those differences in would have bent the base into per-store mode flags,
- * which is the drift the family exists to end, not a form of it.
+ * Family note (D-10, 2026-11-19; law-upgrade 2026-12-03): the
+ * similarity/collection/metadata-write trio was folded onto the shared engine
+ * {@see \Phlix\Media\Support\JsonJobStore}. This store deliberately does
+ * NOT extend it: the stream-probe kind layers percent-encoded names, a
+ * bounded-flock check-and-write protocol, sentinel files and rename-atomic
+ * writes on top, and folding those in would have bent the base into
+ * per-store mode flags — the drift the family exists to end, not a form of
+ * it. The CHAPTER kind does follow the engine's law, implemented against
+ * this class's own two-kind directory: name-stamped FIFO order (no mtime
+ * stat-sort, no comparator reads, no global clearstatcache — finding -008),
+ * rename-atomic writes, in-flight claims with a boot reap (-012/-019), a
+ * count bound whose victim is the oldest in drain order and is logged
+ * (-020/-021), and the injective percent-encoding sanitizer on every name
+ * the class writes, chapter and stream alike (-042).
  *
  * @since 0.36.0
  */
@@ -117,6 +129,40 @@ final class MediaAssetJobStore
      */
     public const SENTINEL_TTL_SECONDS = 3600;
 
+    /** Width of the zero-padded microsecond stamps in both kinds' names */
+    private const STAMP_WIDTH = 20;
+
+    /** Chapter-kind count bound: the enqueue evicts the oldest drain-order victim at this size */
+    private const CHAPTER_MAX_QUEUE_SIZE = 1000;
+
+    /** Marker joining a chapter pending basename and its claim stamp in an in-flight name */
+    private const IN_FLIGHT_MARK = '.inflight.';
+
+    /**
+     * Age, in microseconds, after which a chapter in-flight entry is treated as
+     * killed-worker residue and re-queued. Mirrors {@see self::SENTINEL_TTL_SECONDS}.
+     */
+    private const IN_FLIGHT_TTL_US = 3_600_000_000;
+
+    /** Same age bound for abandoned temp files (both kinds), in seconds (mtimes are whole seconds) */
+    private const TEMP_TTL_SECONDS = 3600;
+
+    /** Number of oldest chapter pending names one dequeue call walks */
+    private const CHAPTER_DEQUEUE_WINDOW = 512;
+
+    /** Unreadable chapter entries one dequeue call skips before giving up until the next tick */
+    private const CHAPTER_UNREADABLE_SKIP_BUDGET = 16;
+
+    /**
+     * A current-generation chapter pending name: group 1 the stamp, group 2 the sanitised item id.
+     * (Stream names carry the same stamp shape but the longer suffix; STREAM_JOB_EXT filtering keeps
+     * the kinds apart in every listing, as elsewhere in this class.)
+     */
+    private const CHAPTER_STAMPED_NAME_RE = '/^(\d{20})-([a-zA-Z0-9%-]+)\.job\.json$/';
+
+    /** A chapter in-flight name: group 1 the original pending basename, group 2 the claim stamp */
+    private const CHAPTER_IN_FLIGHT_RE = '/^(.+\.job\.json)\.inflight\.(\d{20})$/';
+
     /** @var string Queue directory path */
     private string $queueDir;
 
@@ -137,6 +183,17 @@ final class MediaAssetJobStore
 
     /** @var LoggerInterface|null Built on first use, only on the failure path that logs */
     private ?LoggerInterface $logger = null;
+
+    /**
+     * Chapter in-flight entries claimed by THIS process, keyed by item id, FIFO.
+     * Process-local by design; a crashed process's entries are recovered by the reap.
+     *
+     * @var array<string, list<string>>
+     */
+    private array $chapterInFlightTokens = [];
+
+    /** Whether this instance has already run the lazy chapter boot reap */
+    private bool $chapterReapedAtBoot = false;
 
     /**
      * @param string|null $queueDir   Optional custom queue directory (null =
@@ -185,111 +242,260 @@ final class MediaAssetJobStore
     /**
      * Enqueue a media asset generation job.
      *
-     * Idempotent - if the item is already enqueued, this is a no-op.
+     * Idempotent - if the item is already enqueued, this is a byte-level no-op.
+     * At {@see self::CHAPTER_MAX_QUEUE_SIZE} the oldest drain-order pending
+     * entry is evicted and logged before the newcomer is written. The write
+     * goes through a dot-named temp and a rename(), so a concurrent reader
+     * never sees a partial file; a failed write or rename removes the temp
+     * and throws (the caller must not proceed on a phantom enqueue).
      *
      * @param MediaAssetJob $job The job to enqueue
+     *
+     * @throws \RuntimeException When the job file cannot be written or moved into place.
      */
     public function enqueue(MediaAssetJob $job): void
     {
-        $jobFile = $this->getJobFilePath($job->itemId);
-
-        if (file_exists($jobFile)) {
+        if ($this->hasPendingChapterForId($job->itemId)) {
             return;
         }
 
-        $json = json_encode($job->toArray(), JSON_THROW_ON_ERROR);
-        $timestamp = microtime(true);
-        file_put_contents($jobFile, $json . "\n" . $timestamp . "\n", LOCK_EX);
+        $this->evictOldestChapterIfNeeded();
+
+        $final = sprintf(
+            '%s/%020d-%s%s',
+            $this->queueDir,
+            $this->enqueueStamp(),
+            $this->sanitizeId($job->itemId),
+            self::JOB_EXT,
+        );
+        $temp = sprintf('%s/.%s%s', $this->queueDir, bin2hex(random_bytes(8)), self::STREAM_TMP_EXT);
+
+        if (@file_put_contents($temp, json_encode($job->toArray(), JSON_THROW_ON_ERROR) . "\n") === false) {
+            @unlink($temp);
+            throw new \RuntimeException('MediaAssetJobStore: could not write a chapter job file');
+        }
+
+        if (!@rename($temp, $final)) {
+            @unlink($temp);
+            throw new \RuntimeException('MediaAssetJobStore: could not move a chapter job file into place');
+        }
     }
 
     /**
      * Dequeue the next job from the queue.
      *
-     * Returns null if the queue is empty.
+     * A candidate is claimed by renaming it to an in-flight entry (pending
+     * basename plus `.inflight.{20-digit claim stamp}` — the digit tail keeps
+     * it out of every extension-pinned pending glob)
+     * BEFORE it is read, so a worker killed mid-job leaves a reapable entry
+     * instead of losing the job outright, and a second claimer's rename loses
+     * (it moves on). An unreadable entry is left in flight and skipped
+     * (fail-closed); an empty or corrupt first line is logged, dropped, and
+     * ends the call with null. Returns null when the queue is empty.
      *
      * @return MediaAssetJob|null The next job or null if queue empty
      */
     public function dequeue(): ?MediaAssetJob
     {
-        $files = $this->getJobFilesSortedByTime();
-
-        if (empty($files)) {
-            return null;
+        if (!$this->chapterReapedAtBoot) {
+            $this->chapterReapedAtBoot = true;
+            $this->reapStaleInFlight();
         }
 
-        $oldestFile = $files[0];
-        $content = file_get_contents($oldestFile);
-        if ($content === false) {
-            $this->removeJobFile($oldestFile);
-            return null;
+        $files = $this->chapterFilesOrdered();
+        $unreadable = 0;
+
+        foreach (array_slice($files, 0, self::CHAPTER_DEQUEUE_WINDOW) as $file) {
+            $claimed = $this->claimChapterInFlight($file);
+            if ($claimed === null) {
+                continue;
+            }
+
+            $content = @file_get_contents($claimed);
+            if ($content === false) {
+                // Fail-closed: unknown bytes stay the job's own until the reap.
+                $this->log()->warning('MediaAsset chapter queue: entry unreadable, left in flight: ' . $claimed);
+                if (++$unreadable >= self::CHAPTER_UNREADABLE_SKIP_BUDGET) {
+                    return null;
+                }
+                continue;
+            }
+
+            $data = $this->decodeFirstJsonLine($content);
+            if ($data === null) {
+                $this->log()->warning('MediaAsset chapter queue: corrupt entry dropped: ' . $claimed);
+                @unlink($claimed);
+                return null;
+            }
+
+            try {
+                $job = MediaAssetJob::fromArray($data);
+            } catch (\Throwable) {
+                $this->log()->warning('MediaAsset chapter queue: unparsable payload dropped: ' . $claimed);
+                @unlink($claimed);
+                return null;
+            }
+
+            $this->chapterInFlightTokens[$job->itemId][] = $claimed;
+
+            return $job;
         }
 
-        $lines = explode("\n", trim($content));
-        $json = $lines[0] ?? '';
-
-        if ($json === '') {
-            $this->removeJobFile($oldestFile);
-            return null;
-        }
-
-        // Remove the file so we don't dequeue the same job again
-        $this->removeJobFile($oldestFile);
-
-        try {
-            /** @var array<string, mixed> $data */
-            $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-            return MediaAssetJob::fromArray($data);
-        } catch (\Throwable) {
-            // Corrupt file — skip
-            return null;
-        }
+        return null;
     }
 
     /**
-     * Mark a job as complete (remove from queue).
+     * Rename a chapter pending file to its in-flight entry.
+     *
+     * @return string|null the in-flight path, or null when the rename lost
+     *                     (the job was claimed by someone else first)
+     */
+    private function claimChapterInFlight(string $pendingPath): ?string
+    {
+        $claimed = $pendingPath . self::IN_FLIGHT_MARK
+            . sprintf('%020d', $this->enqueueStamp());
+
+        return @rename($pendingPath, $claimed) ? $claimed : null;
+    }
+
+    /**
+     * Re-queue chapter in-flight entries older than {@see self::IN_FLIGHT_TTL_US}
+     * (killed-worker residue: find -012) and drop abandoned temp files older
+     * than {@see self::TEMP_TTL_SECONDS} (both kinds' temps share the
+     * `.{16-hex}.tmp` shape; a live writer's temp is milliseconds old). A
+     * stale entry whose pending name was re-created since the crash is itself
+     * the older payload and is removed; malformed `.inflight.` junk is
+     * removed quietly. Called lazily on the first {@see dequeue()} per
+     * instance and directly at boot by wiring that wants an eager sweep.
+     *
+     * @return int Number of entries reclaimed or removed
+     */
+    public function reapStaleInFlight(): int
+    {
+        if (!is_dir($this->queueDir)) {
+            return 0;
+        }
+
+        $now = $this->enqueueStamp();
+        $handled = 0;
+
+        $inFlights = glob($this->queueDir . '/*' . self::IN_FLIGHT_MARK . str_repeat('?', self::STAMP_WIDTH));
+        foreach ($inFlights === false ? [] : $inFlights as $file) {
+            $name = basename($file);
+
+            if (preg_match(self::CHAPTER_IN_FLIGHT_RE, $name, $match) !== 1) {
+                @unlink($file);
+                $handled++;
+                continue;
+            }
+
+            $claimStamp = (int) $match[2];
+            if ($claimStamp > $now - self::IN_FLIGHT_TTL_US) {
+                continue;
+            }
+
+            $pending = $this->queueDir . '/' . $match[1];
+            clearstatcache(true, $pending);
+            if (file_exists($pending)) {
+                @unlink($file);
+            } else {
+                if (!@rename($file, $pending)) {
+                    continue;
+                }
+                $this->chapterInFlightTokens = self::forgetChapterTokenPath($this->chapterInFlightTokens, $file);
+            }
+            $handled++;
+        }
+
+        $temps = glob($this->queueDir . '/.' . str_repeat('?', 16) . self::STREAM_TMP_EXT);
+        foreach ($temps === false ? [] : $temps as $temp) {
+            clearstatcache(true, $temp);
+            $mtime = @filemtime($temp);
+            if ($mtime !== false && time() - $mtime >= self::TEMP_TTL_SECONDS) {
+                @unlink($temp);
+                $handled++;
+            }
+        }
+
+        return $handled;
+    }
+
+    /**
+     * Drop a re-queued path from the chapter token map (an entry that went
+     * back to pending must not be unlinked by a later complete()).
+     *
+     * @param array<string, list<string>> $tokens
+     *
+     * @return array<string, list<string>>
+     */
+    private static function forgetChapterTokenPath(array $tokens, string $path): array
+    {
+        foreach ($tokens as $itemId => $paths) {
+            $kept = array_values(array_filter($paths, static fn (string $p): bool => $p !== $path));
+            if ($kept === []) {
+                unset($tokens[$itemId]);
+            } else {
+                $tokens[$itemId] = $kept;
+            }
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * Mark a job as complete (remove it from the queue).
+     *
+     * Consumes this process's oldest chapter in-flight entry for the id when
+     * one exists (the claimed identity, not the pending name — re-enqueueing
+     * while the job is mid-flight no longer lets this call reap the fresh
+     * pending file, finding -019); otherwise deletes chapter pending entries
+     * matched by id, which keeps the cross-process and complete-without-
+     * dequeue behaviour of the old name-keyed unlink.
      *
      * @param string $itemId The media item ID
      */
     public function complete(string $itemId): void
     {
-        $jobFile = $this->getJobFilePath($itemId);
+        if (isset($this->chapterInFlightTokens[$itemId]) && $this->chapterInFlightTokens[$itemId] !== []) {
+            $claimed = array_shift($this->chapterInFlightTokens[$itemId]);
+            if ($this->chapterInFlightTokens[$itemId] === []) {
+                unset($this->chapterInFlightTokens[$itemId]);
+            }
+            if (file_exists($claimed)) {
+                @unlink($claimed);
+            }
+            return;
+        }
 
-        if (file_exists($jobFile)) {
-            unlink($jobFile);
+        foreach ($this->chapterFilesForId($itemId) as $file) {
+            @unlink($file);
         }
     }
 
     /**
-     * Get all pending job item IDs.
+     * Get all pending job item IDs, in drain order.
      *
      * @return array<string>
      */
     public function getPendingItemIds(): array
     {
-        $files = $this->getJobFilesSortedByTime();
+        $files = $this->chapterFilesOrdered();
         $itemIds = [];
 
         foreach ($files as $file) {
-            $content = file_get_contents($file);
+            $content = @file_get_contents($file);
             if ($content === false) {
                 continue;
             }
 
-            $lines = explode("\n", trim($content));
-            $json = $lines[0] ?? '';
-            if ($json === '') {
+            $data = $this->decodeFirstJsonLine($content);
+            if ($data === null) {
                 continue;
             }
 
-            try {
-                /** @var array<string, mixed> $data */
-                $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-                $itemId = $data['item_id'] ?? null;
-                if (is_string($itemId) && $itemId !== '') {
-                    $itemIds[] = $itemId;
-                }
-            } catch (\Throwable) {
-                // Skip corrupt entries
+            $itemId = $data['item_id'] ?? null;
+            if (is_string($itemId) && $itemId !== '') {
+                $itemIds[] = $itemId;
             }
         }
 
@@ -297,7 +503,8 @@ final class MediaAssetJobStore
     }
 
     /**
-     * Check if an item is already enqueued.
+     * Check if an item is already enqueued (pending only: a claimed,
+     * mid-flight job is not pending).
      *
      * @param string $itemId The media item ID
      *
@@ -305,7 +512,7 @@ final class MediaAssetJobStore
      */
     public function isEnqueued(string $itemId): bool
     {
-        return file_exists($this->getJobFilePath($itemId));
+        return $this->hasPendingChapterForId($itemId);
     }
 
     /**
@@ -503,24 +710,116 @@ final class MediaAssetJobStore
     public function clear(): void
     {
         $sentinels = glob($this->queueDir . '/' . self::SENTINEL_PREFIX . '*' . self::SENTINEL_EXT) ?: [];
-        $files = array_merge($this->getJobFiles(), $this->listStreamJobFiles(), $sentinels);
+        $inFlights = glob($this->queueDir . '/*' . self::IN_FLIGHT_MARK . str_repeat('?', self::STAMP_WIDTH)) ?: [];
+        $temps = glob($this->queueDir . '/.' . str_repeat('?', 16) . self::STREAM_TMP_EXT) ?: [];
+        $files = array_merge($this->getJobFiles(), $this->listStreamJobFiles(), $sentinels, $inFlights, $temps);
 
         foreach ($files as $file) {
             @unlink($file);
         }
+
+        $this->chapterInFlightTokens = [];
     }
 
     /**
-     * Get the job file path for an item.
+     * Whether the item has a chapter-kind pending entry (stamped or legacy name).
+     *
+     * @param string $itemId The media item ID
+     */
+    private function hasPendingChapterForId(string $itemId): bool
+    {
+        // Rolling-deploy belt: a co-running older build writes exact legacy
+        // names; check the cheap exact path before the listing scan.
+        $legacyPath = $this->queueDir . '/' . self::legacySanitizeId($itemId) . self::JOB_EXT;
+        clearstatcache(true, $legacyPath);
+        if (file_exists($legacyPath)) {
+            return true;
+        }
+
+        return $this->chapterFilesForId($itemId) !== [];
+    }
+
+    /**
+     * Chapter pending files whose name identifies this exact item id.
      *
      * @param string $itemId The media item ID
      *
-     * @return string Full path to job file
+     * @return list<string>
      */
-    private function getJobFilePath(string $itemId): string
+    private function chapterFilesForId(string $itemId): array
     {
-        $sanitizedId = preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemId);
-        return $this->queueDir . '/' . $sanitizedId . self::JOB_EXT;
+        $sanitized = $this->sanitizeId($itemId);
+
+        $matched = [];
+        foreach ($this->getJobFiles() as $file) {
+            if (preg_match(self::CHAPTER_STAMPED_NAME_RE, basename($file), $match) === 1 && $match[2] === $sanitized) {
+                $matched[] = $file;
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * Chapter pending files in drain order: legacy-named entries first (they
+     * predate the stamp rename), each bucket sorted by strcmp alone — for
+     * stamped names lexical order IS enqueue order. No stat, no content read
+     * (the superseded sort global-clearstatcache()d the process and statted
+     * every candidate twice per tick over an uncapped listing — finding -008).
+     *
+     * @return list<string>
+     */
+    private function chapterFilesOrdered(): array
+    {
+        $legacy = [];
+        $stamped = [];
+
+        foreach ($this->getJobFiles() as $file) {
+            if (preg_match(self::CHAPTER_STAMPED_NAME_RE, basename($file)) === 1) {
+                $stamped[] = $file;
+            } else {
+                $legacy[] = $file;
+            }
+        }
+
+        sort($legacy);
+        sort($stamped);
+
+        return array_merge($legacy, $stamped);
+    }
+
+    /**
+     * Evict the oldest chapter pending entry (drain order) at the bound,
+     * logging the victim — the stream kind bounds itself via its retry
+     * protocol; the chapter kind had no bound at all before this (finding
+     * -008's uncapped backlog).
+     */
+    private function evictOldestChapterIfNeeded(): void
+    {
+        $files = $this->chapterFilesOrdered();
+
+        if (count($files) < self::CHAPTER_MAX_QUEUE_SIZE) {
+            return;
+        }
+
+        $victim = $files[0];
+        $name = basename($victim);
+        $id = preg_match(self::CHAPTER_STAMPED_NAME_RE, $name, $match) === 1 ? $match[2] : $name;
+
+        $this->log()->warning(
+            'MediaAsset chapter queue at bound; evicted oldest pending job id ' . $id . ' (file ' . $name . ')'
+        );
+
+        @unlink($victim);
+    }
+
+    /**
+     * The superseded (pre-stamp) chapter name sanitizer, kept only so
+     * idempotency checks recognise files a rolling deploy may still write.
+     */
+    private static function legacySanitizeId(string $itemId): string
+    {
+        return preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemId) ?? '';
     }
 
     /**
@@ -934,67 +1233,6 @@ final class MediaAssetJobStore
         }
 
         return array_reverse($oldest);
-    }
-
-    /**
-     * Get all job files sorted by timestamp in file content (FIFO order).
-     *
-     * @return array<string>
-     */
-    private function getJobFilesSortedByTime(): array
-    {
-        return $this->sortByTimestamp($this->getJobFiles());
-    }
-
-    /**
-     * Sorts job files oldest first by filemtime (FIFO order), ties broken by filename.
-     *
-     * Stat only: each file is stat'ed once, and the sort compares the cached integers, so no job
-     * file is read here. A file that vanishes between the glob and the stat is dropped.
-     * filemtime() has one-second resolution, so jobs written within the same second keep filename order.
-     *
-     * @param array<string> $files
-     *
-     * @return array<string>
-     */
-    private function sortByTimestamp(array $files): array
-    {
-        if ($files === []) {
-            return [];
-        }
-
-        clearstatcache(true);
-
-        /** @var array<string, int> $mtimes */
-        $mtimes = [];
-        foreach ($files as $file) {
-            // @ silences the warning for a file removed since the glob; that file is then dropped.
-            $mtime = @filemtime($file);
-            if ($mtime !== false) {
-                $mtimes[$file] = $mtime;
-            }
-        }
-
-        $sorted = array_keys($mtimes);
-        usort($sorted, static function (string $a, string $b) use ($mtimes): int {
-            $byTime = $mtimes[$a] <=> $mtimes[$b];
-
-            return $byTime !== 0 ? $byTime : strcmp($a, $b);
-        });
-
-        return $sorted;
-    }
-
-    /**
-     * Remove a job file.
-     *
-     * @param string $jobFile Job file path
-     */
-    private function removeJobFile(string $jobFile): void
-    {
-        if (file_exists($jobFile)) {
-            unlink($jobFile);
-        }
     }
 
     /**

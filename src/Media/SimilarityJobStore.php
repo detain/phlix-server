@@ -17,7 +17,8 @@ use Phlix\Media\Support\JsonJobStore;
  * File-based job queue for similarity computation.
  *
  * Uses a directory with one JSON file per job. Files are created when jobs
- * are enqueued and removed when complete. FIFO ordering by file mtime.
+ * are enqueued and removed when complete. FIFO ordering by the enqueue stamp
+ * encoded in each file name.
  * Bounded queue size to prevent unbounded disk usage.
  *
  * The queue mechanics live in {@see JsonJobStore} (D-10 fold); this class is

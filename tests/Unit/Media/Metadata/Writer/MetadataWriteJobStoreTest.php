@@ -15,7 +15,8 @@ use PHPUnit\Framework\TestCase;
  * Mirrors the CollectionJobStore contract the scanner already relies on:
  * lazy directory mint (S439 zero-residue census — a constructed/resolved store
  * touches no disk), one bounded idempotent job file per item, FIFO drain by
- * the in-file timestamp, corrupt entries skipped not fatal.
+ * the enqueue stamp encoded in each file name, corrupt entries dropped (one
+ * null call) and unreadable entries left in flight, never deleted.
  */
 final class MetadataWriteJobStoreTest extends TestCase
 {
@@ -24,7 +25,15 @@ final class MetadataWriteJobStoreTest extends TestCase
     protected function tearDown(): void
     {
         if ($this->queueDir !== '' && is_dir($this->queueDir)) {
-            foreach ((array) glob($this->queueDir . '/*') as $file) {
+            // In-flight claims carry a non-dot `.inflight.{stamp}` tail and
+            // are swept by '/*'; abandoned write temps ARE dot-named and
+            // invisible to it, so they get their own pattern to keep the S439
+            // census from finding residue here.
+            $files = array_merge(
+                (array) glob($this->queueDir . '/*'),
+                (array) glob($this->queueDir . '/.*.tmp')
+            );
+            foreach ($files as $file) {
                 if (is_string($file) && is_file($file)) {
                     @unlink($file);
                 }

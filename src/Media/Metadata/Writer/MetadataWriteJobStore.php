@@ -19,7 +19,7 @@ use Phlix\Media\Support\JsonJobStore;
  * One JSON file per pending job in a queue directory, created by the scan path
  * ({@see \Phlix\Media\Library\MediaScanner::processFile()}) and removed by the
  * consumer ({@see MetadataWriteWorker}) when dequeued. FIFO ordering by the
- * timestamp line stored in each file; bounded queue size to prevent unbounded
+ * enqueue stamp encoded in each file name; bounded queue size to prevent unbounded
  * disk usage.
  *
  * The queue mechanics live in {@see JsonJobStore} (D-10 fold); this class is

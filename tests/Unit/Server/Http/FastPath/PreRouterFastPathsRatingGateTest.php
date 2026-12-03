@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Server\Http\FastPath;
 use Phlix\Auth\SignedUrl;
 use Phlix\Auth\UserProfileManager;
 use Phlix\Auth\UserRepository;
+use Phlix\Common\Logger\AuditLogger;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Media\Storage\ArtworkStorage;
@@ -15,6 +16,7 @@ use Phlix\Server\Http\FastPath\PreRouterFastPaths;
 use Phlix\Server\Http\Request;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
+use Psr\Container\NotFoundExceptionInterface;
 
 /**
  * S301 — the direct-play parental ACCESS gate, moved verbatim from
@@ -43,6 +45,10 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
 
     protected function setUp(): void
     {
+        // S-server-once-23 arms report through DegradedBuild -> LoggerFactory;
+        // init the real channel config (same shape as DegradedBuildTest) so the
+        // degraded-path warning lines land in the configured sink.
+        \Phlix\Common\Logger\LoggerFactory::init(__DIR__ . '/../../../../../config/logger.php');
         SignedUrl::resetSharedForTesting();
         $this->mediaPath = sys_get_temp_dir() . '/phlix-gate-' . bin2hex(random_bytes(6)) . '.mp4';
         file_put_contents($this->mediaPath, 'ABCDEFGHIJKLMNOP');
@@ -193,5 +199,151 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
 
         $resp = $fastPaths->dispatch($this->request('m1', 'u1'));
         self::assertSame(200, $resp?->statusCode);
+    }
+
+    /**
+     * Build a PreRouterFastPaths whose container answers the RatingGate lookup
+     * through an arbitrary arm (it may throw or return junk), for the
+     * S-server-once-23 verdict tests. Everything else mirrors {@see
+     * self::makeFastPaths()}: passing schedule, resolvable profile, real repo
+     * double for `findById`.
+     *
+     * @param callable(string): mixed $gateArm  container answer for RatingGate::class
+     * @param array<string, mixed>    $item     the media row findById returns
+     */
+    private function makeFastPathsGateArm(
+        callable $gateArm,
+        array $item,
+        ?AuditLogger $audit = null
+    ): PreRouterFastPaths {
+        $repo = $this->createMock(ItemRepository::class);
+        $repo->method('findById')->willReturn($item);
+        $repo->method('effectiveContentRatingsForIds')->willReturn([]);
+
+        $pm = $this->createMock(UserProfileManager::class);
+        $pm->method('getActiveProfile')->willReturn(['id' => 'p1']);
+        $pm->method('getActiveRatingFilter')->willReturn($this->pg13Filter());
+
+        $noSchedule = $this->createMock(\Workerman\MySQL\Connection::class);
+        $noSchedule->method('query')->willReturn([]);
+        $unscheduled = new \Phlix\Server\Http\Middleware\AccessScheduleMiddleware(
+            new \Phlix\Access\AccessScheduleService($noSchedule),
+            $pm,
+        );
+
+        $container = $this->createMock(ContainerInterface::class);
+        $container->method('get')->willReturnCallback(
+            static function (string $class) use ($repo, $pm, $gateArm, $unscheduled, $audit) {
+                return match ($class) {
+                    RatingGate::class => $gateArm($class),
+                    AuditLogger::class => $audit ?? $repo,
+                    UserProfileManager::class => $pm,
+                    \Phlix\Server\Http\Middleware\AccessScheduleMiddleware::class => $unscheduled,
+                    default => $repo,
+                };
+            }
+        );
+
+        return new PreRouterFastPaths(
+            $this->createMock(ArtworkStorage::class),
+            $this->createMock(AvatarStorage::class),
+            $container,
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function itemWithRating(string $rating): array
+    {
+        return ['id' => 'm1', 'type' => 'movie', 'content_rating' => $rating, 'path' => $this->mediaPath];
+    }
+
+    /**
+     * S-server-once-23 CORE: a gate whose definition THROWS (unbuildable — not
+     * a NotFoundException) must fail the branch CLOSED. The item is 'PG', which
+     * a working gate WOULD allow under the PG-13 cap — proving the deny comes
+     * from the degraded verdict, not the cap (denyAll-equivalence: a broken
+     * gate cannot prove the item safe, so nothing is served). The old code
+     * returned a permissive null here and streamed the file un-gated.
+     */
+    public function testUnbuildableGateDeniesEvenWithinCapItem(): void
+    {
+        $fastPaths = $this->makeFastPathsGateArm(
+            static fn (string $class): mixed => throw new \RuntimeException('gate definition exploded'),
+            $this->itemWithRating('PG'),
+        );
+
+        $resp = $fastPaths->dispatch($this->request('m1', 'u1'));
+
+        self::assertNotNull($resp);
+        self::assertSame(404, $resp->statusCode);
+        self::assertSame('Media not found', $resp->body);
+    }
+
+    /**
+     * A container entry that is NOT a RatingGate cannot answer either — same
+     * degraded verdict as an exception (no throw needed to break gating; the
+     * instanceof guard is part of the fail-closed contract).
+     */
+    public function testGateEntryOfWrongTypeFailsClosed(): void
+    {
+        $fastPaths = $this->makeFastPathsGateArm(
+            static fn (string $class): mixed => 'not-a-gate',
+            $this->itemWithRating('PG'),
+        );
+
+        $resp = $fastPaths->dispatch($this->request('m1', 'u1'));
+
+        self::assertNotNull($resp);
+        self::assertSame(404, $resp->statusCode);
+    }
+
+    /**
+     * ABSENCE IS NOT DEGRADATION: a NotFoundExceptionInterface means the gate
+     * was never wired — the documented "parental gating is NOT enforced on this
+     * path" posture stays a strict no-op, so the over-cap item is served with
+     * 200 exactly as before this step (this is the arm DegradedBuild::
+     * warnUnlessAbsent keeps silent).
+     */
+    public function testNeverWiredGateStaysUngatedByDesign(): void
+    {
+        $absent = new class extends \RuntimeException implements NotFoundExceptionInterface {
+        };
+        $fastPaths = $this->makeFastPathsGateArm(
+            static fn (string $class): mixed => throw $absent,
+            $this->itemWithRating('R'),
+        );
+
+        $resp = $fastPaths->dispatch($this->request('m1', 'u1'));
+
+        self::assertNotNull($resp);
+        self::assertSame(200, $resp->statusCode);
+    }
+
+    /**
+     * The degraded denial is auditable, not just logged: the branch emits a
+     * permission-denied audit event (best-effort — see auditParentalGateDenial)
+     * before the 404, so operators see WHO was denied by a gate that could not
+     * answer, matching the acceptance contract "degrades via DegradedBuild and
+     * emits an audit event".
+     */
+    public function testDegradedDenialEmitsAuditEvent(): void
+    {
+        $audit = $this->createMock(AuditLogger::class);
+        $audit->expects(self::once())
+            ->method('logPermissionDenied')
+            ->with('u1', 'media/m1/stream', 'play');
+
+        $fastPaths = $this->makeFastPathsGateArm(
+            static fn (string $class): mixed => throw new \RuntimeException('gate definition exploded'),
+            $this->itemWithRating('PG'),
+            $audit,
+        );
+
+        $resp = $fastPaths->dispatch($this->request('m1', 'u1'));
+
+        self::assertNotNull($resp);
+        self::assertSame(404, $resp->statusCode);
     }
 }

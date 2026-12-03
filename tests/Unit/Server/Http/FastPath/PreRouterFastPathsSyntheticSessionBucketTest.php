@@ -8,6 +8,7 @@ use Phlix\Access\StreamSessionService;
 use Phlix\Auth\SignedUrl;
 use Phlix\Auth\UserProfileManager;
 use Phlix\Media\Library\ItemRepository;
+use Phlix\Media\Library\RatingGate;
 use Phlix\Media\Storage\ArtworkStorage;
 use Phlix\Media\Storage\AvatarStorage;
 use Phlix\Server\Http\FastPath\PreRouterFastPaths;
@@ -16,6 +17,7 @@ use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
+use Psr\Container\NotFoundExceptionInterface;
 use ReflectionProperty;
 use Workerman\MySQL\Connection;
 use Workerman\Worker;
@@ -90,6 +92,17 @@ final class PreRouterFastPathsSyntheticSessionBucketTest extends TestCase
         parent::tearDown();
     }
 
+    /**
+     * The container's "this entry was never wired" answer (S-once-23 law): a
+     * NotFoundExceptionInterface means absence is a documented choice, and the
+     * parental fast-path branch stays on its permissive ungated posture.
+     */
+    private static function gateAbsent(): NotFoundExceptionInterface
+    {
+        return new class extends \RuntimeException implements NotFoundExceptionInterface {
+        };
+    }
+
     private function makeFastPaths(): PreRouterFastPaths
     {
         $repo = $this->createMock(ItemRepository::class);
@@ -154,6 +167,14 @@ final class PreRouterFastPathsSyntheticSessionBucketTest extends TestCase
                 UserProfileManager::class => $profiles,
                 \Phlix\Server\Http\Middleware\AccessScheduleMiddleware::class => $unscheduled,
                 StreamSessionService::class => $streams,
+                // S-once-23: this file tests the session bucket, not gating.
+                // The fast path's law is absent-by-design (NotFoundException)
+                // = documented ungated pass-through; unbuildable = denied.
+                // Answering it with the never-wired arm keeps the pre-existing
+                // 200 expectations honest; the old shape (container answers a
+                // wrong-typed object) is now read as a broken build and would
+                // fail closed.
+                RatingGate::class => throw self::gateAbsent(),
                 default => $repo,
             },
         );

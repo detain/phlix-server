@@ -4347,8 +4347,35 @@ class Application
             /** @var \Phlix\Media\Library\RatingGate $ratingGate */
             $ratingGate = $this->container->get(\Phlix\Media\Library\RatingGate::class);
         } catch (\Throwable $e) {
-            error_log('media: RatingGate unavailable; item routes run ungated: ' . $e->getMessage());
-            $ratingGate = null;
+            // S-server-once-23: PHP-DI caches built entries, so a caught-and-nulled
+            // gate here would bake UN-GATED item routes into the worker for its whole
+            // lifetime — the fail-open this step exists to kill. The arm now splits
+            // by exception type, DegradedBuild's absent-vs-unbuildable law: never
+            // wired (NotFoundExceptionInterface) keeps the documented ungated no-op
+            // (null — absence is a choice, not a fault); anything else means the gate
+            // COULD answer and cannot, so a fresh private gate is rebuilt from its
+            // hard dependencies (rebuildParentalGate) and the substitution is
+            // warned AND audited. Only when even the rebuild is impossible does a
+            // null gate remain — and then it is audited, never silent. Boot is
+            // preserved in every arm (the committed R18-01 law pins boot-survives-
+            // broken-gate); the request-time fast path in PreRouterFastPaths still
+            // hard-denies, so the highest-exposure byte path fails closed outright.
+            \Phlix\Common\Container\DegradedBuild::warnUnlessAbsent(
+                $this->container,
+                \Phlix\Common\Logger\LogChannels::MEDIA,
+                'media: parental RatingGate cannot be built; item routes use the rebuilt fallback gate',
+                $e
+            );
+            if ($e instanceof \Psr\Container\NotFoundExceptionInterface) {
+                $ratingGate = null;
+            } else {
+                $ratingGate = self::rebuildParentalGate($this->container, $itemRepository);
+                if ($ratingGate === null) {
+                    self::auditParentalGateDegraded($this->container, 'media-item-routes', 'serve_ungated');
+                } else {
+                    self::auditParentalGateDegraded($this->container, 'media-item-routes', 'rebuild_fallback_gate');
+                }
+            }
         }
         // S97: shuffle needs the `music_*` read path to turn an album/artist id
         // into playable TRACK ids — `media_items.parent_id` is never written for
@@ -5011,12 +5038,23 @@ class Application
     }
 
     /**
-     * Resolve the shared {@see \Phlix\Media\Library\RatingGate} from the container,
-     * or null when it isn't wired (legacy/no-container/test contexts) — every gate
-     * consumer treats a null gate as a strict no-op (owner-safe), so a missing gate
-     * never blocks playback. Used to thread the parental ACCESS gate into the
-     * transcode/HLS/DASH/book controllers whose byte/URL-minting paths must honour
-     * a profile's content-rating cap.
+     * Resolve the shared {@see \Phlix\Media\Library\RatingGate} from the container.
+     *
+     * Posture law (S-server-once-23): a null answer means the gate was NEVER
+     * wired (container-less legacy/test context, or a NotFoundExceptionInterface
+     * from the container) — the documented ungated no-op consumers are allowed
+     * to keep honouring. Any other build failure means the gate COULD answer
+     * and cannot: rather than baking a null into the boot-cached streaming
+     * controllers (PHP-DI caches them, so one fault would leave the
+     * transcode/HLS/DASH byte paths permanently un-gated for the worker's
+     * lifetime — the fail-open this step removes), the arm warns, audits and
+     * rebuilds a private gate from the hard dependencies via
+     * {@see rebuildParentalGate()}. Only when even the rebuild is impossible
+     * does null survive, and then it is warned and audited — never silent.
+     * Boot is preserved in every arm (the committed R18-01 law pins
+     * boot-survives-broken-gate); the request-time fast path in
+     * PreRouterFastPaths still hard-denies, so the highest-exposure byte path
+     * fails closed outright.
      *
      * @return \Phlix\Media\Library\RatingGate|null
      */
@@ -5030,7 +5068,109 @@ class Application
             $gate = $this->container->get(\Phlix\Media\Library\RatingGate::class);
             return $gate;
         } catch (\Throwable $e) {
-            error_log('media: optional RatingGate resolution failed: ' . $e->getMessage());
+            \Phlix\Common\Container\DegradedBuild::warnUnlessAbsent(
+                $this->container,
+                \Phlix\Common\Logger\LogChannels::MEDIA,
+                'media: parental RatingGate cannot be built; streaming routes use the rebuilt fallback gate',
+                $e
+            );
+            if ($e instanceof \Psr\Container\NotFoundExceptionInterface) {
+                return null;
+            }
+            $fallback = self::rebuildParentalGate($this->container);
+            if ($fallback === null) {
+                self::auditParentalGateDegraded($this->container, 'streaming-routes', 'serve_ungated');
+
+                return null;
+            }
+            self::auditParentalGateDegraded($this->container, 'streaming-routes', 'rebuild_fallback_gate');
+
+            return $fallback;
+        }
+    }
+
+    /**
+     * Audit a boot-time parental-gate degradation decision (S-server-once-23).
+     *
+     * Best-effort by construction: the audit logger rides the same container
+     * whose gate build just failed, so its own failure is swallowed — a broken
+     * audit channel must never alter the degraded posture chosen by the caller.
+     *
+     * @param string $what   route family affected (e.g. 'media-item-routes')
+     * @param string $action posture taken: 'rebuild_fallback_gate' (gate lives
+     *                       again privately) or 'serve_ungated' (even the
+     *                       rebuild was impossible — the loud, audited last
+     *                       resort; never reached silently)
+     */
+    private static function auditParentalGateDegraded(
+        ?ContainerInterface $container,
+        string $what,
+        string $action
+    ): void {
+        if ($container === null) {
+            return;
+        }
+        try {
+            $audit = $container->get(\Phlix\Common\Logger\AuditLogger::class);
+            if ($audit instanceof \Phlix\Common\Logger\AuditLogger) {
+                $audit->logPermissionDenied('system', $what, $action);
+            }
+        } catch (\Throwable) {
+            // Swallowed on purpose: see docblock. The posture stands regardless.
+        }
+    }
+
+    /**
+     * Rebuild the parental gate directly from its hard dependencies when the
+     * shared container definition cannot answer (S-server-once-23).
+     *
+     * Mirrors what the autowire entry (MediaServicesProvider's RatingGate
+     * definition) would have built: ItemRepository + UserProfileManager, with
+     * UserRepository as the optional third dependency — a missing users entry
+     * only makes the rebuilt gate stricter (no admin bypass probe), never
+     * laxer. Returns null ONLY when the rebuild itself is impossible; callers
+     * then fall back to the audited ungated posture, because the committed
+     * R18-01 law pins boot-survives-broken-gate. The private gate is cached
+     * with its controllers exactly like the shared one is; a fresh worker
+     * boot retries the shared definition, so this substitution self-heals.
+     *
+     * @param \Phlix\Media\Library\ItemRepository|null $items pre-resolved
+     *                                                        repository (callers
+     *                                                        that already hold
+     *                                                        one pass it;
+     *                                                        otherwise the
+     *                                                        repository resolves
+     *                                                        from the container
+     *                                                        like any hard
+     *                                                        dependency)
+     */
+    private static function rebuildParentalGate(
+        ?ContainerInterface $container,
+        ?\Phlix\Media\Library\ItemRepository $items = null
+    ): ?\Phlix\Media\Library\RatingGate {
+        if ($container === null) {
+            return null;
+        }
+        try {
+            $resolved = $items ?? $container->get(\Phlix\Media\Library\ItemRepository::class);
+            if (!$resolved instanceof \Phlix\Media\Library\ItemRepository) {
+                return null;
+            }
+            $profiles = $container->get(\Phlix\Auth\UserProfileManager::class);
+            if (!$profiles instanceof \Phlix\Auth\UserProfileManager) {
+                return null;
+            }
+            $users = null;
+            try {
+                $maybeUsers = $container->get(\Phlix\Auth\UserRepository::class);
+                $users = $maybeUsers instanceof \Phlix\Auth\UserRepository ? $maybeUsers : null;
+            } catch (\Throwable) {
+                // Optional dependency: absent only keeps the rebuilt gate
+                // stricter (non-admin posture). Never a reason to give up.
+            }
+
+            return new \Phlix\Media\Library\RatingGate($resolved, $profiles, $users);
+        } catch (\Throwable) {
             return null;
         }
     }

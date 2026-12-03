@@ -13,8 +13,9 @@ namespace Phlix\Server\Http\FastPath;
 
 use Phlix\Auth\SignedUrl;
 use Phlix\Auth\UserProfileManager;
+use Phlix\Common\Container\DegradedBuild;
+use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\LogChannels;
-use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Time\HttpDate;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
@@ -27,6 +28,7 @@ use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
 use Phlix\Server\Http\Response;
 use Psr\Container\ContainerInterface;
+use Psr\Container\NotFoundExceptionInterface;
 use Throwable;
 
 use function filesize;
@@ -651,10 +653,25 @@ final class PreRouterFastPaths
             // (detail/download) are already gated — so it is intentionally not
             // re-checked here. Owner / no-profile / un-capped → null filter → no-op.
             if ($userId !== null && $userId !== '' && is_array($item)) {
-                $gate = $this->ratingGate();
+                $gateState = $this->ratingGate();
+                if ($gateState['degraded']) {
+                    // S-server-once-23: an unbuildable gate CANNOT answer, so the
+                    // request is denied instead of running ungated — the same 404
+                    // shape as a policy denial and provably equivalent to denying
+                    // under RatingGate::denyAll() (see ratingGate()'s verdict law).
+                    // Audited best-effort, never memoised, re-checked per request.
+                    $this->auditParentalGateDenial($userId, $m['id']);
+
+                    return (new Response())
+                        ->status(404)
+                        ->header('Content-Type', 'text/plain; charset=utf-8')
+                        ->text('Media not found');
+                }
+                $gate = $gateState['gate'];
                 if ($gate === null) {
-                    // An unavailable gate runs ungated for this request only; it is
-                    // never memoised, so it cannot extend that fail-open window.
+                    // Never wired at all = the documented ungated posture (absence
+                    // is a choice, not a fault). It runs ungated for this request
+                    // only and is never memoised, so it cannot extend the window.
                     $cacheable = false;
                 }
                 // The resolved profile is passed explicitly so RatingGate's own memo is keyed by
@@ -1135,24 +1152,83 @@ final class PreRouterFastPaths
 
     /**
      * Resolve the shared parental-control {@see RatingGate} from the container,
-     * or null when it cannot be built (never blocks the stream on wiring error —
-     * a null gate is a strict no-op, owner-safe). The resolution failure IS
-     * logged (M9): a parental control degrading silently must be visible.
+     * reporting the answer as a two-state verdict (S-server-once-23).
+     *
+     * The old shape collapsed every failure into a permissive null, so a broken
+     * gate definition left direct play running UNGATED with nothing but a log
+     * line. The two states are distinguished by exception type, mirroring
+     * {@see DegradedBuild::warnUnlessAbsent()}'s absent-vs-unbuildable law:
+     *
+     * - absent (NotFoundExceptionInterface): the container never wired a gate —
+     *   the documented "parental gating is NOT enforced on this path" posture
+     *   stays a strict no-op (gate=null, degraded=false). Absence is a choice,
+     *   not a fault.
+     * - unbuildable (any other throw, or a container entry that is not a
+     *   RatingGate): the gate CANNOT answer, so the branch fails CLOSED —
+     *   degraded=true denies with the same 404 shape the policy denial uses,
+     *   which is provably equivalent to denying under
+     *   {@see RatingGate::denyAll()} (constant-false {@see
+     *   \Phlix\Media\Library\RatingGate::ratingPasses()} for every rating
+     *   state: a rated item is never in the no-user allowlist, an unrated item
+     *   is denied by allowUnrated=false). Fail-closed therefore can never
+     *   wrongly refuse an item a working gate would allow, and it matches the
+     *   search rail's recorded posture (Application's R18-01 denyAll precedent).
+     *
+     * Resolution happens per request (never memoised), so this path is
+     * self-healing: unlike the boot-time controller builders, a worker is not
+     * locked to whatever the container answered at startup.
+     *
+     * @return array{gate: ?RatingGate, degraded: bool}
      */
-    private function ratingGate(): ?RatingGate
+    private function ratingGate(): array
+    {
+        $container = $this->container();
+        try {
+            $gate = $container->get(RatingGate::class);
+            if ($gate instanceof RatingGate) {
+                return ['gate' => $gate, 'degraded' => false];
+            }
+
+            $failure = new \RuntimeException(
+                'container entry for ' . RatingGate::class . ' is not a ' . RatingGate::class
+            );
+        } catch (Throwable $e) {
+            $failure = $e;
+        }
+
+        // S-http-17's visibility law is preserved (the failure stays loud) and
+        // upgraded: the line now rides the degraded-build channel the estate
+        // already uses for unbuildable definitions (M9).
+        DegradedBuild::warnUnlessAbsent(
+            $container,
+            LogChannels::HTTP,
+            'stream: parental RatingGate cannot answer; direct play fails closed instead of running ungated',
+            $failure
+        );
+
+        if ($failure instanceof NotFoundExceptionInterface) {
+            return ['gate' => null, 'degraded' => false];
+        }
+
+        return ['gate' => null, 'degraded' => true];
+    }
+
+    /**
+     * Emit the audit event for a fail-closed parental-gate denial (S-server-once-23).
+     *
+     * Best-effort by construction: the audit logger rides the same container
+     * that just failed to build the gate, so its own failure is swallowed — an
+     * unavailable audit channel must never change the fail-closed outcome.
+     */
+    private function auditParentalGateDenial(string $userId, string $mediaItemId): void
     {
         try {
-            $gate = $this->container()->get(RatingGate::class);
-            return $gate instanceof RatingGate ? $gate : null;
-        } catch (Throwable $e) {
-            // S-http-17: LoggerFactory::HTTP replaces the bare error_log call —
-            // the failure stays as visible as before (M9), now with channel/
-            // level/context structure like every other request-path line.
-            LoggerFactory::get(LogChannels::HTTP)->error(
-                'stream: parental RatingGate unavailable; direct play runs ungated',
-                ['exception' => $e::class, 'message' => $e->getMessage()]
-            );
-            return null;
+            $audit = $this->container()->get(AuditLogger::class);
+            if ($audit instanceof AuditLogger) {
+                $audit->logPermissionDenied($userId, 'media/' . $mediaItemId . '/stream', 'play');
+            }
+        } catch (Throwable) {
+            // Swallowed on purpose: see docblock. The 404 stands regardless.
         }
     }
 

@@ -186,7 +186,7 @@ class StructuredLogger implements LoggerInterface
                 // emits one rate-limited stderr notice per window via
                 // noticeSwallowedWriteFailure(): silence stops being
                 // forever-invisible; the wrapper still NEVER throws.
-                $this->logger->pushHandler(new class([$handler]) extends WhatFailureGroupHandler {
+                $this->logger->pushHandler(new class ([$handler]) extends WhatFailureGroupHandler {
                     public function handle(LogRecord $record): bool
                     {
                         foreach ($this->handlers as $inner) {
@@ -226,7 +226,9 @@ class StructuredLogger implements LoggerInterface
             // php://stderr sink so records keep flowing regardless.
             if (!self::$zeroHandlerNoticed) {
                 self::$zeroHandlerNoticed = true;
-                error_log('[phlix-logger] zero-handler log config for channel ' . $this->channel . ' — attaching one-time php://stderr fallback (further notices suppressed)');
+                error_log('[phlix-logger] zero-handler log config for channel '
+                    . $this->channel
+                    . ' — attaching one-time php://stderr fallback (further notices suppressed)');
             }
             $this->logger->pushHandler(new WhatFailureGroupHandler([
                 new StreamHandler('php://stderr', Level::Debug),
@@ -292,7 +294,10 @@ class StructuredLogger implements LoggerInterface
         // SOFT: the config level stands, the boot never dies on a typo in a
         // deploy file.
         $fixedLevel = self::stringOption($config, 'fixed_level', '');
-        $level = $this->mapLevel($fixedLevel !== '' ? $fixedLevel : (self::envLevelOverride() ?? self::stringOption($config, 'level', 'debug')));
+        $effectiveLevel = $fixedLevel !== ''
+            ? $fixedLevel
+            : (self::envLevelOverride() ?? self::stringOption($config, 'level', 'debug'));
+        $level = $this->mapLevel($effectiveLevel);
 
         switch ($type) {
             case 'rotating_file':
@@ -412,7 +417,9 @@ class StructuredLogger implements LoggerInterface
             return;
         }
         self::$lastWriteFailureNoticeNs = $nowNs;
-        error_log('[phlix-logger] swallowed log-write failure: ' . $throwable->getMessage() . ' (further failures suppressed for 60s)');
+        error_log('[phlix-logger] swallowed log-write failure: '
+            . $throwable->getMessage()
+            . ' (further failures suppressed for 60s)');
     }
 
     /**

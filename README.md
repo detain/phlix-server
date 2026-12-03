@@ -1190,7 +1190,7 @@ every use; **n/a** = consumed by the CLI/shell layer, not the daemon. See
 | Variable | Default | Secret? | Restart | Consumed by |
 |----------|---------|---------|---------|-------------|
 | `PHLIX_LOG_STDOUT` | off (`0`) | no | yes | `config/logger.php` — truthy (`1`/`true`/`yes`/`on`) ADDS a `php://stdout` sink for `docker logs`/`journalctl`; file handlers keep working |
-| `PHLIX_LOG_LEVEL` | per-handler (`file` info / `error` error / `events`+`plugins` debug) | no | yes | `StructuredLogger::createHandler()` lowers/raises every handler's floor; PSR-3 names, case-insensitive, `warn` accepted; unknown value fails SOFT to shipped defaults |
+| `PHLIX_LOG_LEVEL` | per-handler (`file` info / `error` error / `events`+`plugins` debug / `audit` FIXED info) | no | yes | `StructuredLogger::createHandler()` lowers/raises every LEVEL-DRIVEN handler's floor; the `audit` sink carries `fixed_level` and is EXEMPT so the security trail survives incident floors; PSR-3 names, case-insensitive, `warn` accepted; unknown value fails SOFT to shipped defaults; a channel resolving to zero handlers gets a one-time stderr notice + `php://stderr` fallback instead of silent logging death |
 | `PHLIX_DEBUG_EVENTS` | `0` (off) | no | yes | truthy wraps the PSR-14 dispatcher in a debug decorator AND enables the `events` log handler (`.logs/events.log`). Leave off in production; see `config/logger.php` |
 
 #### File-backed job queues

@@ -22,17 +22,20 @@ use Throwable;
  * per-action admin check is needed here.
  *
  *  - `GET /api/v1/admin/logs` — list `*.log` files in the configured log dir
- *    (name, size, modified time).
+ *    (and their rolled numeric shards `*.log.N` — rotated history stays
+ *    inspectable, once-013) with name, size, modified time.
  *  - `GET /api/v1/admin/logs/tail?file=app.log&lines=N` — last N lines of one
  *    file.
  *  - `GET /api/v1/admin/logs/tail-all?lines=N` — last N lines across *every*
- *    `*.log` file, each line tagged with its source file and merged into one
- *    chronological stream (so the admin can watch all logs at once).
+ *    `*.log` file and rolled shard, each line tagged with its source file and
+ *    merged into one chronological stream (so the admin can watch all logs at
+ *    once).
  *
  * SECURITY: the requested `file` is reduced to its {@see basename()} and must
- * match a strict `*.log` allowlist pattern, then is resolved with
- * {@see realpath()} and confirmed to live directly inside the log directory —
- * so `..`, absolute paths and symlinks cannot escape the log dir.
+ * match a strict `*.log` / rolled-shard `*.log.N` allowlist pattern, then is
+ * resolved with {@see realpath()} and confirmed to live directly inside the
+ * log directory — so `..`, absolute paths and symlinks cannot escape the log
+ * dir.
  *
  * @since 1.7
  */
@@ -159,7 +162,10 @@ final class LogController
     {
         $rawFile = $request->queryString('file', '') ?? '';
         $file = basename($rawFile);
-        if ($file === '' || preg_match('/^[A-Za-z0-9._-]+\.log$/', $file) !== 1) {
+        // Allowlist: `name.log` or a rolled numeric shard `name.log.N`
+        // (once-013 — rotated history is tailable). Non-numeric suffixes like
+        // `app.log.bak` stay rejected, as does everything before basename().
+        if ($file === '' || preg_match('/^[A-Za-z0-9._-]+\.log(\.[0-9]+)?$/', $file) !== 1) {
             return (new Response())->status(400)->json(['error' => 'Invalid log file name']);
         }
 
@@ -297,10 +303,15 @@ final class LogController
     }
 
     /**
-     * glob() the configured log dir for `*.log` files, using a small
+     * glob() the configured log dir for `*.log` files plus their rolled
+     * numeric shards (`*.log.1`, `.2`, … — once-013), using a small
      * per-directory TTL cache so a busy "view logs" admin page doesn't hit
      * the filesystem on every request. Freshness is measured on the
      * monotonic ns clock ({@see self::nowNs()}), never the wall clock.
+     *
+     * Only NUMERIC shards join the listing: a foreign `app.log.bak`-style
+     * file is deliberately excluded (it would fail the tail allowlist anyway
+     * — the listing never offers what cannot be tailed).
      *
      * The cache is keyed by {@see self::$logDir} (not a fixed string) so
      * distinct {@see LogController} instances pointed at different
@@ -322,6 +333,15 @@ final class LogController
         }
 
         $paths = glob($key . '/*.log') ?: [];
+        $shards = glob($key . '/*.log.*') ?: [];
+        foreach ($shards as $shard) {
+            if (preg_match('/\.log\.[0-9]+$/D', basename($shard)) === 1) {
+                $paths[] = $shard;
+            }
+        }
+        sort($paths);
+        $paths = array_values(array_unique($paths));
+
         self::$cachedGlobResults[$key] = $paths;
         self::$globCacheTimestamps[$key] = $now;
 

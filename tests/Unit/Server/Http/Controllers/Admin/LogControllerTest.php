@@ -123,6 +123,7 @@ final class LogControllerTest extends TestCase
             'parent traversal'      => ['../phlix_outside_secret', 400],
             'absolute path'         => ['/etc/passwd', 400],
             'non-log extension'     => ['notes.txt', 400],
+            'rolled-shard lookalike' => ['app.log.bak', 400],
             'nested traversal .log' => ['../../etc/shadow.log', 404],
             'empty'                 => ['', 400],
         ];
@@ -269,5 +270,44 @@ final class LogControllerTest extends TestCase
         $this->assertCount(3, $past['files']);
 
         @unlink($this->dir . '/late.log');
+    }
+
+    public function testRolledShardsAreListedAndTailable(): void
+    {
+        // once-013: SizeRotatingFileHandler keeps the active stream name
+        // stable and rolls history to numeric shards (app.log.1, …). The
+        // viewer used to hide every shard behind a bare `*.log` glob.
+        file_put_contents($this->dir . '/app.log.1', "s1a\ns1b\n");
+        file_put_contents($this->dir . '/app.log.2', "s2a\n");
+        file_put_contents($this->dir . '/app.log.bak', "hidden\n");
+
+        $controller = new LogController($this->dir);
+        /** @var array{files: array<int, mixed>} $body */
+        $body = json_decode($controller->index(new Request(), [])->body, true);
+        $names = array_column($body['files'], 'name');
+        sort($names);
+        $this->assertSame(
+            ['app.log', 'app.log.1', 'app.log.2', 'error.log'],
+            $names,
+            'numeric rolled shards are listed; foreign suffixes are not',
+        );
+
+        $tail = $controller->tail($this->req(['file' => 'app.log.1']), []);
+        $this->assertSame(200, $tail->statusCode);
+        /** @var array{file: string, lines: array<int, string>} $tailBody */
+        $tailBody = json_decode($tail->body, true);
+        $this->assertSame('app.log.1', $tailBody['file']);
+        $this->assertSame(['s1a', 's1b'], $tailBody['lines']);
+
+        /** @var array{files: array<int, mixed>, lines: array<int, string>} $all */
+        $all = json_decode($controller->tailAll($this->req([]), [])->body, true);
+        sort($all['files']);
+        $this->assertContains('app.log.1', $all['files']);
+        $this->assertStringContainsString('s2a', implode("\n", $all['lines']));
+        $this->assertStringNotContainsString('hidden', implode("\n", $all['lines']));
+
+        @unlink($this->dir . '/app.log.1');
+        @unlink($this->dir . '/app.log.2');
+        @unlink($this->dir . '/app.log.bak');
     }
 }

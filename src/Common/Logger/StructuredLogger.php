@@ -22,6 +22,8 @@ use Monolog\Processor\PsrLogMessageProcessor;
 use Phlix\Common\Env\EnvConfig;
 use Psr\Log\LoggerInterface;
 use Stringable;
+use support\Context;
+use Throwable;
 
 /**
  * Phlix wrapper around Monolog 3 that exposes a PSR-3 surface while
@@ -38,6 +40,9 @@ use Stringable;
  *                                 // knob PHLIX_LOG_LEVEL (LogChannels::LOG_LEVEL_ENV)
  *                                 // overrides it for EVERY level-driven
  *                                 // handler when set to a valid name (R3-08).
+ *             'fixed_level' => string, // optional; PINNED by purpose — EXEMPT
+ *                                 // from the knob (the audit sink: its trail
+ *                                 // must survive incident floors, once-013).
  *             'max_files' => int, // optional
  *             'max_file_size_mb' => int, // optional; size_rotating only — the
  *                                        // per-file byte ceiling. Total on-disk
@@ -52,12 +57,16 @@ use Stringable;
  *     ],
  *     'processors' => [
  *         'request_id' => bool,
+ *         'user_id' => bool,
  *     ],
- *     // Attribution: a user_id is NEVER harvested from ambient globals
- *     // (phlix-server-platform-053 — no code path starts a PHP session, so
- *     // the former session-superglobal user_id processor arm was dead
- *     // surface). Callers that know the subject pass it as explicit
- *     // context, which is what {@see AuditLogger} does at every call site.
+ *     // Attribution: a user_id is never harvested from ambient globals
+ *     // (phlix-server-platform-053 — the former session-superglobal arm was
+ *     // dead surface). The auth-VERIFIED identity is published PER-REQUEST
+ *     // into the coroutine context at the HTTP boundary (once-012 — same key
+ *     // as \Phlix\Server\Http\RequestContext::setUserId(); coroutine context
+ *     // is request-scoped, NOT ambient) and the user_id processor attaches
+ *     // it as extra. Callers that know a different subject still pass
+ *     // explicit context (what {@see AuditLogger} does at every call site).
  * ]
  * ```
  *
@@ -83,6 +92,30 @@ class StructuredLogger implements LoggerInterface
         'debug', 'info', 'notice', 'warning', 'warn',
         'error', 'critical', 'alert', 'emergency',
     ];
+
+    /**
+     * Coroutine-context keys (once-012). CONTEXT_USER_ID carries the SAME
+     * literal as \Phlix\Server\Http\RequestContext::KEY_USER_ID — pinned by
+     * RequestCorrelationTest so the two can never drift. The literals live on
+     * the logger to keep Common\Logger from importing the Server namespace.
+     */
+    public const CONTEXT_REQUEST_ID = 'phlix.requestId';
+    public const CONTEXT_USER_ID = 'phlix.userId';
+
+    /**
+     * Rate window for the swallowed-write-failure stderr notice (once-014):
+     * the failure stays invisible for AT MOST this long, not forever.
+     */
+    private const WRITE_FAILURE_NOTICE_WINDOW_NS = 60_000_000_000;
+
+    /** @var bool once-per-process latch for the zero-handler notice (once-014) */
+    private static bool $zeroHandlerNoticed = false;
+
+    /** @var float hrtime() ns of the last swallowed-write notice (once-014) */
+    private static float $lastWriteFailureNoticeNs = 0.0;
+
+    /** @var string|null per-process stable request-id fallback (once-012) */
+    private static ?string $processFallbackRequestId = null;
 
     private Logger $logger;
     private string $channel;
@@ -114,43 +147,90 @@ class StructuredLogger implements LoggerInterface
     private function setupHandlers(): void
     {
         $handlers = $this->config['handlers'] ?? [];
-        if (!is_array($handlers)) {
-            return;
+        $attached = 0;
+        if (is_array($handlers)) {
+            foreach ($handlers as $handlerConfig) {
+                if (!is_array($handlerConfig)) {
+                    continue;
+                }
+                /** @var array<string, mixed> $handlerConfig */
+                if (!$this->handlerAppliesToChannel($handlerConfig)) {
+                    continue;
+                }
+                if (!$this->handlerEnvEnabled($handlerConfig)) {
+                    continue;
+                }
+                $handler = $this->createHandler($handlerConfig);
+                // The handler's level is already set via its constructor by
+                // createHandler(); Monolog's HandlerInterface does not expose
+                // setLevel() so we cannot adjust it here generically.
+                //
+                // Wrap every routed handler in a WhatFailureGroupHandler so an
+                // exception thrown during the inner handler's write can NEVER
+                // propagate out of the logger. This defuses a PHP 8.5 + Swoole
+                // coroutine hazard: Monolog's StreamHandler installs a temporary
+                // set_error_handler() around its fwrite() and THROWS
+                // "Writing to the log file failed: <msg>" if ANY error is captured
+                // during that window. set_error_handler() is process-global, so an
+                // E_DEPRECATED emitted by a DIFFERENT coroutine that happens to run
+                // while our write is in flight (e.g. workerman/mysql's PDO connect,
+                // or any deprecated no-op) is captured here and turns a SUCCESSFUL
+                // write into a spurious throw -> unhandled worker exception -> 500.
+                // The fwrite has already landed, so swallowing the throw loses no
+                // record. Routing is unaffected: the channel/env gates above decide
+                // WHICH handlers attach, and the wrapper delegates isHandling()
+                // (hence per-handler level filtering, e.g. error.log's Error gate)
+                // to its single inner handler transparently.
+                //
+                // Since once-014 the wrapper also counts what it swallows and
+                // emits one rate-limited stderr notice per window via
+                // noticeSwallowedWriteFailure(): silence stops being
+                // forever-invisible; the wrapper still NEVER throws.
+                $this->logger->pushHandler(new class([$handler]) extends WhatFailureGroupHandler {
+                    public function handle(LogRecord $record): bool
+                    {
+                        foreach ($this->handlers as $inner) {
+                            try {
+                                $inner->handle($record);
+                            } catch (Throwable $throwable) {
+                                StructuredLogger::noticeSwallowedWriteFailure($throwable);
+                            }
+                        }
+
+                        return false === $this->bubble;
+                    }
+
+                    /**
+                     * @param array<int, LogRecord> $records
+                     */
+                    public function handleBatch(array $records): void
+                    {
+                        foreach ($this->handlers as $inner) {
+                            try {
+                                $inner->handleBatch($records);
+                            } catch (Throwable $throwable) {
+                                StructuredLogger::noticeSwallowedWriteFailure($throwable);
+                            }
+                        }
+                    }
+                });
+                $attached++;
+            }
         }
 
-        foreach ($handlers as $handlerConfig) {
-            if (!is_array($handlerConfig)) {
-                continue;
+        if ($attached === 0) {
+            // once-014: an empty handler set (config unreadable, or every
+            // handler channel/env-gated off for this channel) used to mean
+            // Monolog silently discarded EVERY record — logging died with no
+            // trace. Now: one stderr notice per process, and a real
+            // php://stderr sink so records keep flowing regardless.
+            if (!self::$zeroHandlerNoticed) {
+                self::$zeroHandlerNoticed = true;
+                error_log('[phlix-logger] zero-handler log config for channel ' . $this->channel . ' — attaching one-time php://stderr fallback (further notices suppressed)');
             }
-            /** @var array<string, mixed> $handlerConfig */
-            if (!$this->handlerAppliesToChannel($handlerConfig)) {
-                continue;
-            }
-            if (!$this->handlerEnvEnabled($handlerConfig)) {
-                continue;
-            }
-            $handler = $this->createHandler($handlerConfig);
-            // The handler's level is already set via its constructor by
-            // createHandler(); Monolog's HandlerInterface does not expose
-            // setLevel() so we cannot adjust it here generically.
-            //
-            // Wrap every routed handler in a WhatFailureGroupHandler so an
-            // exception thrown during the inner handler's write can NEVER
-            // propagate out of the logger. This defuses a PHP 8.5 + Swoole
-            // coroutine hazard: Monolog's StreamHandler installs a temporary
-            // set_error_handler() around its fwrite() and THROWS
-            // "Writing to the log file failed: <msg>" if ANY error is captured
-            // during that window. set_error_handler() is process-global, so an
-            // E_DEPRECATED emitted by a DIFFERENT coroutine that happens to run
-            // while our write is in flight (e.g. workerman/mysql's PDO connect,
-            // or any deprecated no-op) is captured here and turns a SUCCESSFUL
-            // write into a spurious throw -> unhandled worker exception -> 500.
-            // The fwrite has already landed, so swallowing the throw loses no
-            // record. Routing is unaffected: the channel/env gates above decide
-            // WHICH handlers attach, and the wrapper delegates isHandling()
-            // (hence per-handler level filtering, e.g. error.log's Error gate)
-            // to its single inner handler transparently.
-            $this->logger->pushHandler(new WhatFailureGroupHandler([$handler]));
+            $this->logger->pushHandler(new WhatFailureGroupHandler([
+                new StreamHandler('php://stderr', Level::Debug),
+            ]));
         }
     }
 
@@ -205,11 +285,14 @@ class StructuredLogger implements LoggerInterface
         $type = self::stringOption($config, 'type', 'rotating_file');
         $path = self::stringOption($config, 'path', 'php://stdout');
         // R3-08: PHLIX_LOG_LEVEL overrides the per-handler floor for EVERY
-        // level-driven handler (the `error`/`audit` legacy branches below
-        // hardcode their level by purpose and stay untouched). Unknown or
-        // empty env value fails SOFT: the config level stands, the boot
-        // never dies on a typo in a deploy file.
-        $level = $this->mapLevel(self::envLevelOverride() ?? self::stringOption($config, 'level', 'debug'));
+        // LEVEL-DRIVEN handler; `fixed_level` pins a handler by PURPOSE and is
+        // EXEMPT from the knob — the audit sink needs its trail to survive
+        // incident floors (once-013). The legacy `error`/`audit` type branches
+        // below remain fixed by construction. Unknown or empty env value fails
+        // SOFT: the config level stands, the boot never dies on a typo in a
+        // deploy file.
+        $fixedLevel = self::stringOption($config, 'fixed_level', '');
+        $level = $this->mapLevel($fixedLevel !== '' ? $fixedLevel : (self::envLevelOverride() ?? self::stringOption($config, 'level', 'debug')));
 
         switch ($type) {
             case 'rotating_file':
@@ -275,15 +358,71 @@ class StructuredLogger implements LoggerInterface
                 return $record->with(extra: $extra);
             });
         }
+
+        if (!empty($processors['user_id'])) {
+            // once-012: attach the auth-VERIFIED identity published per-request
+            // into the coroutine context at the HTTP boundary. Request-scoped,
+            // not an ambient global; anonymous requests carry no user_id extra.
+            $this->logger->pushProcessor(static function (LogRecord $record): LogRecord {
+                $userId = Context::get(self::CONTEXT_USER_ID);
+                if (!is_string($userId) || $userId === '') {
+                    return $record;
+                }
+                $extra = $record->extra;
+                $extra['user_id'] = $userId;
+                return $record->with(extra: $extra);
+            });
+        }
     }
 
+    /**
+     * Resolution order (once-012): the per-request id published at the HTTP
+     * boundary, then the trusted X-Request-Id server var (legacy/manual paths),
+     * then ONE stable per-process fallback — never a fresh id per record, so
+     * records of one request actually correlate.
+     */
     private static function resolveRequestId(): string
     {
+        $contextValue = Context::get(self::CONTEXT_REQUEST_ID);
+        if (is_string($contextValue) && $contextValue !== '') {
+            return $contextValue;
+        }
+
         $headerValue = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
         if (is_string($headerValue) && $headerValue !== '') {
             return $headerValue;
         }
-        return uniqid('req-');
+
+        if (self::$processFallbackRequestId === null) {
+            self::$processFallbackRequestId = 'proc-' . bin2hex(random_bytes(8));
+        }
+
+        return self::$processFallbackRequestId;
+    }
+
+    /**
+     * once-014: stderr notice for a log-write failure swallowed by the
+     * WhatFailureGroup wrapper — at most one per rate window per process, so
+     * a dead sink stays loud enough without flooding.
+     */
+    public static function noticeSwallowedWriteFailure(Throwable $throwable): void
+    {
+        $nowNs = hrtime(true);
+        if (($nowNs - self::$lastWriteFailureNoticeNs) < self::WRITE_FAILURE_NOTICE_WINDOW_NS) {
+            return;
+        }
+        self::$lastWriteFailureNoticeNs = $nowNs;
+        error_log('[phlix-logger] swallowed log-write failure: ' . $throwable->getMessage() . ' (further failures suppressed for 60s)');
+    }
+
+    /**
+     * Test seam: re-arm the once-per-process / rate-window notice latches so
+     * each case can observe the FIRST notice honestly.
+     */
+    public static function resetLoggingDeathNotices(): void
+    {
+        self::$zeroHandlerNoticed = false;
+        self::$lastWriteFailureNoticeNs = 0.0;
     }
 
     private function mapLevel(string $level): Level

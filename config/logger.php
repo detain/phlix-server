@@ -30,12 +30,14 @@ use Phlix\Common\Logger\LogChannels;
  * max_file_size_mb MB:
  *   - app.log     — (14 + 1) * 16 MB = 240 MB
  *   - error.log   — (10 + 1) *  8 MB =  88 MB
+ *   - audit.log   — (14 + 1) *  4 MB =  60 MB
  *   - events.log  — ( 7 + 1) *  4 MB =  32 MB
  *   - plugins.log — ( 7 + 1) *  4 MB =  32 MB
- *   - estate worst case ≈ 392 MB, bounded, vs unbounded before.
+ *   - estate worst case ≈ 452 MB, bounded, vs unbounded before.
  * The active file keeps a stable name (`app.log`, …); rolled shards take a
- * `.1`, `.2`, … suffix that the admin log viewer's `*.log` glob does not list,
- * so the viewer still shows one file per stream.
+ * `.1`, `.2`, … numeric suffix, and the admin log viewer now lists those
+ * shards alongside the active file (once-013), so rotated history stays
+ * inspectable from the UI instead of silently disappearing from the listing.
  *
  * ---------------------------------------------------------------------------
  * Production log LEVEL for the general app.log (S130)
@@ -76,6 +78,11 @@ use Phlix\Common\Logger\LogChannels;
  *                   deliberate production floor, size-bounded).
  *   - error.log   — ALL error-and-above records from ALL channels (error
  *                   aggregation across the whole app), size-bounded.
+ *   - audit.log   — ONLY the AUDIT channel at INFO, `fixed_level`-pinned so
+ *                   incident floors can never silence the failed-auth trail
+ *                   (once-013); size-bounded. AUDIT records still also land in
+ *                   app.log/error.log through the untagged handlers above —
+ *                   the dedicated sink is for retention, not exclusion.
  *   - events.log  — ONLY the EVENTS channel, and ONLY when
  *                   PHLIX_DEBUG_EVENTS is truthy; otherwise stays empty.
  *                   Size-bounded even when enabled.
@@ -99,6 +106,16 @@ use Phlix\Common\Logger\LogChannels;
  * emits, `error` to shrink noise during an incident. An unknown value fails
  * soft: the shipped levels below stay in force. Read at logger construction
  * ⇒ changing it is a process-restart operation.
+ * EXCEPTION (once-013): handlers carrying `fixed_level` (the audit sink) are
+ * pinned by PURPOSE and EXEMPT from the knob — an operator shrinking app.log
+ * during an incident must never be able to erase the security trail.
+ *
+ * SILENT-DEATH FALLBACK (once-014): if a channel resolves to ZERO handlers
+ * (logger.php unreadable, or every handler channel/env-gated off for it),
+ * StructuredLogger emits a one-time stderr notice and attaches a php://stderr
+ * sink instead of discarding every record forever; a write failure swallowed
+ * by the WhatFailureGroup wrapper likewise emits one rate-limited notice per
+ * 60 s — the wrapper still never throws (PHP 8.5 + Swoole hazard law holds).
  *
  * NOTE: there is deliberately no top-level `default` handler key. app.log's
  * catch-all behavior comes purely from the `file` handler carrying no
@@ -126,6 +143,23 @@ return [
             'max_files' => 10,
             'max_file_size_mb' => 8,
             'level' => 'error',
+        ],
+        // Dedicated audit sink (once-013): AUDIT records used to share app.log's
+        // rotating file and were floored to silence whenever an operator set
+        // PHLIX_LOG_LEVEL=error mid-incident — i.e. exactly when the failed-auth
+        // trail mattered most. `fixed_level` pins this handler INFO-by-purpose,
+        // exempt from the knob; the channel tag keeps it audit-only; size-bounded
+        // at 60 MB. The audit handler TYPE (Monolog RotatingFileHandler by day)
+        // stays available in createHandler but the shipped config prefers the
+        // size-bounded shape, like every other stream (S130 census).
+        'audit' => [
+            'type' => 'size_rotating',
+            'path' => __DIR__ . '/../.logs/audit.log',
+            'max_files' => 14,
+            'max_file_size_mb' => 4,
+            'level' => 'info',
+            'fixed_level' => 'info',
+            'channels' => [LogChannels::AUDIT],
         ],
         // PSR-14 event-dispatch debug log. Scoped to the EVENTS channel and
         // active only when PHLIX_DEBUG_EVENTS is truthy; otherwise the file
@@ -164,5 +198,12 @@ return [
             'level' => 'info',
             'env' => LogChannels::LOG_STDOUT_ENV,
         ],
+    ],
+    // once-012: correlation. The request id minted at the HTTP boundary and the
+    // auth-verified user id ride the coroutine context; attaching them to every
+    // record's `extra` is what makes app.log searchable per request/per actor.
+    'processors' => [
+        'request_id' => true,
+        'user_id' => true,
     ],
 ];

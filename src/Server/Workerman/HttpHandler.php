@@ -15,6 +15,7 @@ use Phlix\Auth\RateLimitException;
 use Phlix\Common\Fs\Mime;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\Controllers\TranscodeFileServer;
 use Phlix\Server\Http\ErrorPages;
@@ -37,6 +38,7 @@ use Throwable;
 use Workerman\Connection\TcpConnection;
 use Workerman\Protocols\Http\Request as WorkermanRequest;
 use Workerman\Protocols\Http\Response as WorkermanResponse;
+use support\Context;
 
 /**
  * Per-request handler invoked by the Workerman HTTP worker.
@@ -212,6 +214,12 @@ final class HttpHandler
         // ids and the pair could not be correlated. 16 hex chars from a
         // CSPRNG; content is opaque, only stability matters.
         $requestUid = bin2hex(random_bytes(8));
+        // once-012: publish the request identity ONCE per request into the
+        // coroutine context so every logger record this request emits carries
+        // the same request_id; the null set clears a keep-alive sibling's
+        // residue (non-coroutine loop ⇒ Context is process-global).
+        Context::set(StructuredLogger::CONTEXT_REQUEST_ID, $requestUid);
+        Context::set(StructuredLogger::CONTEXT_USER_ID, null);
         $httpLogger = LoggerFactory::get(LogChannels::HTTP);
         $httpLogger->debug("HttpHandler.__invoke START {$wr->method()} {$wr->path()} [uid={$requestUid}]");
 
@@ -255,6 +263,12 @@ final class HttpHandler
             // C6/B4: Authenticate via the shared collaborator — handles Bearer
             // token OR the phlix_session cookie fallback. Populates $request->userId.
             $this->authenticator->authenticate($request);
+
+            // once-012: the auth-VERIFIED identity rides the same key the log
+            // user_id processor reads; unauthenticated requests keep the null.
+            if (is_string($request->userId) && $request->userId !== '') {
+                RequestContext::setUserId($request->userId);
+            }
 
             // S6: CSRF protection for cookie-authenticated state-changing requests.
             // Bearer tokens are safe because browsers never auto-attach the
@@ -549,6 +563,12 @@ final class HttpHandler
                 $startBytesRead,
                 $startBytesWritten,
             );
+
+            // once-012 companion: the identity dies WITH the request — a
+            // keep-alive sibling on this worker must never inherit (or be
+            // attributed to) a finished request's id/user.
+            Context::set(StructuredLogger::CONTEXT_REQUEST_ID, null);
+            Context::set(StructuredLogger::CONTEXT_USER_ID, null);
         }
     }
 

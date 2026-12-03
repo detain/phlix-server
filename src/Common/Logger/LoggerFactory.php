@@ -44,7 +44,10 @@ class LoggerFactory
      * Load the config file referenced by {@see self::init()}. Returns an empty
      * array (silently) when the path is unset or no longer exists — many tests
      * spin up a temp config and tear it down between cases, so swallowing the
-     * missing-file warning here is a feature, not a bug.
+     * missing-file warning here is deliberate. The empty shape is no longer a
+     * silent logging death (once-014): a StructuredLogger built from it finds
+     * zero handlers, emits a one-time stderr notice, and attaches a
+     * php://stderr fallback sink.
      *
      * @return array<string, mixed>
      */

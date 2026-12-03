@@ -102,4 +102,58 @@ class AuditLoggerTest extends TestCase
         $this->assertStringContainsString('"action":"disable"', $logContents);
         $this->assertStringContainsString('"plugin":"plugin-y"', $logContents);
     }
+
+    public function testAuditEventsSurviveTheErrorFloorOnTheirDedicatedSink(): void
+    {
+        // once-013, behavioural: PHLIX_LOG_LEVEL=error used to floor EVERY
+        // handler — including the AUDIT channel's — so an operator shrinking
+        // noise during an incident silently killed the failed-auth trail.
+        // The dedicated `fixed_level` sink must keep writing while the
+        // floor-governed app mirror stays silent.
+        $dir = sys_get_temp_dir() . '/phlix_audit_floor_' . bin2hex(random_bytes(4));
+        mkdir($dir, 0700);
+        putenv('PHLIX_LOG_LEVEL=error');
+        try {
+            $logger = new StructuredLogger('audit', [
+                'handlers' => [
+                    // Untagged mirror — governed by the knob (floor → error).
+                    'file' => [
+                        'type' => 'size_rotating',
+                        'path' => $dir . '/app.log',
+                        'max_files' => 2,
+                        'max_file_size_mb' => 1,
+                        'level' => 'info',
+                    ],
+                    // Dedicated audit sink — pinned by purpose, knob-exempt.
+                    'audit' => [
+                        'type' => 'size_rotating',
+                        'path' => $dir . '/audit.log',
+                        'max_files' => 2,
+                        'max_file_size_mb' => 1,
+                        'level' => 'info',
+                        'fixed_level' => 'info',
+                        'channels' => ['audit'],
+                    ],
+                ],
+            ]);
+            $audit = new AuditLogger($logger);
+
+            $audit->logFailedAuth('bad_password', ['user_id' => 'user-9', 'device_id' => 'device-x']);
+            $audit->logLogin('user-9', 'device-x', true);
+
+            $auditText = (string) file_get_contents($dir . '/audit.log');
+            $this->assertStringContainsString('WARNING', $auditText, 'failed-auth must reach the audit sink under the error floor');
+            $this->assertStringContainsString('auth_failure', $auditText);
+            $this->assertStringContainsString('INFO', $auditText);
+
+            $this->assertFileDoesNotExist(
+                $dir . '/app.log',
+                'the floor-governed app mirror stays silent under PHLIX_LOG_LEVEL=error — proving the knob is live for it while the audit sink is exempt',
+            );
+        } finally {
+            putenv('PHLIX_LOG_LEVEL');
+            array_map('unlink', glob($dir . '/*') ?: []);
+            @rmdir($dir);
+        }
+    }
 }

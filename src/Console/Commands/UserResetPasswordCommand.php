@@ -46,9 +46,12 @@ use function stream_get_contents;
  * session), and the force-change latch is lifted via
  * {@see UserRepository::setMustChangePassword()} — riders R-SERVER-02: the
  * operator issuing this command HOLDS the new password, so the latch must not
- * survive the reset; this is the single documented escape hatch out of the
- * admin reset-password lockout (the old two-step "CLI + direct SQL write"
- * story is retired). The backing {@see UserRepository} is resolved lazily
+ * survive the reset. Out of the admin reset-password lockout this command is
+ * the OPERATOR escape hatch; the member-side exit shipped with
+ * S-server-once-33 is the single-use token an admin reset EMAILS, redeemed at
+ * POST /api/v1/auth/reset-password (the old two-step "CLI + direct SQL write"
+ * story stays retired — this command lifts the latch itself). The backing
+ * {@see UserRepository} is resolved lazily
  * through the injected factory so constructing this command never builds the
  * DI container.
  */

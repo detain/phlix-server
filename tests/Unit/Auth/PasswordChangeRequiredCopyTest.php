@@ -17,10 +17,10 @@ use PHPUnit\Framework\TestCase;
 /**
  * Review server__copywriter M-SERVER-03: the forced-password-change 403 told
  * members to "Please use the password reset link" — a reset link does not
- * exist in this product. The only reset surface is admin-side
- * (POST /admin/users/{id}/reset-password); the member-side completion flow is
- * explicitly not shipped (see the AuthManager login-path comment). A member
- * hitting this wall was pointed at phantom UI.
+ * exist in this product. At review time the only reset surface was admin-side
+ * (POST /admin/users/{id}/reset-password) and the member-side completion flow
+ * was explicitly not shipped (the AuthManager login-path comment said so
+ * outright at the time). A member hitting this wall was pointed at phantom UI.
  *
  * The shipped copy directs the member to their administrator. The stable
  * code (auth.password_change_required) is wire contract and stays pinned

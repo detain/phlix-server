@@ -1381,8 +1381,11 @@ class AuthManager
         }
 
         // S7+F1: if the account has must_change_password set, block normal login
-        // until an operator clears the flag — no reset-token completion flow is
-        // shipped, so the user cannot lift this themselves (README, "Bad days").
+        // while the latch holds. The member lifts it by redeeming the emailed
+        // single-use token at POST /api/v1/auth/reset-password — a public route
+        // that needs no session, so login staying closed while latched is by
+        // design; an operator can clear the latch via the CLI hatch instead
+        // (README, "Bad days").
         if ($this->userRepository->mustChangePassword($userId)) {
             $this->auditLogger->logFailedAuth('password_change_required', [
                 'username' => $username,
@@ -1786,8 +1789,10 @@ class AuthManager
         }
 
         // S7+F1: if the account has must_change_password set, block token
-        // refresh until an operator clears the flag — no reset-token completion
-        // flow is shipped, so the user cannot lift this themselves (README).
+        // refresh while the latch holds — a latched account's sessions must not
+        // quietly outlive the hold. Redeeming the emailed token at
+        // POST /api/v1/auth/reset-password (or an operator clearing the latch
+        // via the CLI) lifts both gates; refresh opens again with it (README).
         if ($this->userRepository->mustChangePassword($userId)) {
             $this->auditLogger->logFailedAuth('password_change_required', [
                 'user_id' => $userId,

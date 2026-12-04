@@ -1,5 +1,12 @@
 <?php
 
+/**
+ * Phlix test suite component: DLNA.
+ *
+ * @copyright 2026 Joe Huss <detain@interserver.net>
+ * @license   MPL-2.0
+ */
+
 declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Dlna;
@@ -8,29 +15,41 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Dlna\PlayToManager;
+use Phlix\Dlna\PlayToSession;
 use Phlix\Dlna\RendererControlClient;
 use Phlix\Dlna\RendererDiscovery;
-use Phlix\Dlna\PlayToSession;
 use Phlix\Session\PlaybackController;
-use PHPUnit\Framework\Attributes\Group;
 
 /**
+ * Session-lifecycle tests for PlayToManager (S-server-devices-17).
  *
- * These tests construct PlayToManager with real (192.168.x) renderer URLs
- * and exercise the production code path that instantiates a real
- * RendererControlClient and issues HTTP SOAP requests. Without a stub
- * server they block on TCP connect for the full kernel timeout (~30s
- * each), which dominates the suite runtime. Excluded from the default
- * Unit run; opt in with `--group network` to exercise locally against
- * a real DLNA renderer.
+ * This file used to sit under #[Group('network')]: it constructed the
+ * manager over real 192.168.x renderer URLs, so the production path built a
+ * real RendererControlClient and every start/stop blocked on TCP connect to
+ * hardware that CI has never had. The manager now builds its control client
+ * through the protected createControlClient() seam, so the whole session
+ * lifecycle runs against a recording SOAP double. These tests execute in the
+ * default Unit run and open no socket (acceptance: LAN-isolated sandbox).
+ *
+ * What is pinned here: discovery delegation, SetAVTransportURI-then-Play
+ * dispatch order with the media URI in the envelope, session replacement
+ * (stop-first), getSession/stopSession/getActiveSessions/stopAllSessions
+ * lifecycle, renderer-not-found and missing-transport-URL null answers, and
+ * the store-less fail-soft posture: a renderer that answers every verb with a
+ * SOAP Fault still yields a session stuck in STATE_IDLE — it never throws.
+ *
+ * Shared-store behavior is PlayToManagerSharedStoreTest; the device-timeout
+ * math is pinned in DlnaDeviceTest (S-server-devices-16).
  */
-#[Group('network')]
 class PlayToManagerTest extends TestCase
 {
+    private const RENDERER_1_URL = 'http://192.168.1.100:8200/control/AVTransport';
+    private const RENDERER_2_URL = 'http://192.168.1.101:8200/control/AVTransport';
+
     /** @var RendererDiscovery&MockObject */
     private RendererDiscovery $rendererDiscoveryMock;
-    private PlaybackController $playbackControllerMock;
-    private StructuredLogger $logger;
+    private PlaybackController&MockObject $playbackControllerMock;
+    private StructuredLogger&MockObject $logger;
 
     protected function setUp(): void
     {
@@ -39,252 +58,234 @@ class PlayToManagerTest extends TestCase
         $this->logger = $this->createMock(StructuredLogger::class);
     }
 
-    public function testDiscoverRenderersDelegatesToRendererDiscovery(): void
+    /**
+     * @param list<array<string, string>> $renderers
+     * @param list<string|null>|null      $nextReplies canned SOAP replies for the next built client
+     */
+    private function manager(array $renderers, ?array $nextReplies = null): PlayToManager
     {
-        $renderers = [
-            [
-                'udn' => 'uuid:renderer-1',
-                'friendly_name' => 'Living Room TV',
-                'manufacturer' => 'Samsung',
-                'av_transport_url' => 'http://192.168.1.100:8200/avtransport/control',
-            ],
-            [
-                'udn' => 'uuid:renderer-2',
-                'friendly_name' => 'Bedroom Speaker',
-                'manufacturer' => 'Sonos',
-                'av_transport_url' => 'http://192.168.1.101:8200/avtransport/control',
-            ],
-        ];
-
         $this->rendererDiscoveryMock
-            ->expects($this->once())
             ->method('discoverRenderers')
             ->willReturn($renderers);
 
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
+        $manager = new class ($this->rendererDiscoveryMock, $this->playbackControllerMock, $this->logger) extends PlayToManager {
+            /** @var list<RendererControlClient> */
+            public array $builtClients = [];
 
-        $result = $manager->discoverRenderers();
+            /** @var list<string|null>|null */
+            public ?array $nextReplies = null;
 
-        $this->assertEquals($renderers, $result);
+            public ?StructuredLogger $controlLogger = null;
+
+            protected function createControlClient(string $avTransportUrl): RendererControlClient
+            {
+                $logger = $this->controlLogger;
+                $client = new class ($avTransportUrl, $logger) extends RendererControlClient {
+                    /** @var list<string> */
+                    public array $actions = [];
+
+                    /** @var list<array{action:string,envelope:string}> */
+                    public array $calls = [];
+
+                    /** @var list<string|null>|null */
+                    public ?array $replies = null;
+
+                    public function __construct(string $url, ?StructuredLogger $logger)
+                    {
+                        parent::__construct($url, $logger);
+                    }
+
+                    protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
+                    {
+                        $this->actions[] = $action;
+                        $this->calls[] = ['action' => $action, 'envelope' => $envelope];
+
+                        if ($this->replies !== null) {
+                            return array_shift($this->replies);
+                        }
+
+                        return sprintf(
+                            '<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body>'
+                            . '<%1$sResponse xmlns="urn:schemas-upnp-org:service:AVTransport:1"/>'
+                            . '</Body></Envelope>',
+                            $action
+                        );
+                    }
+                };
+
+                $client->replies = $this->nextReplies;
+                $this->builtClients[] = $client;
+
+                return $client;
+            }
+        };
+
+        $manager->controlLogger = $this->logger;
+        $manager->nextReplies = $nextReplies;
+
+        return $manager;
     }
 
-    public function testStartSessionCreatesClientAndSetsUri(): void
+    /**
+     * @return list<array<string, string>>
+     */
+    private function oneRenderer(): array
     {
-        $rendererId = 'uuid:renderer-1';
+        return [[
+            'udn' => 'uuid:renderer-1',
+            'friendly_name' => 'Living Room TV',
+            'av_transport_url' => self::RENDERER_1_URL,
+        ]];
+    }
 
-        $this->rendererDiscoveryMock
-            ->method('discoverRenderers')
-            ->willReturn([
-                [
-                    'udn' => $rendererId,
-                    'friendly_name' => 'Living Room TV',
-                    'av_transport_url' => 'http://192.168.1.100:8200/avtransport/control',
-                ],
-            ]);
+    public function testDiscoverRenderersDelegatesToRendererDiscovery(): void
+    {
+        $renderers = $this->oneRenderer();
+        $manager = $this->manager($renderers);
 
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
+        $this->assertSame($renderers, $manager->discoverRenderers());
+    }
 
-        $session = $manager->startSession(
-            $rendererId,
-            'media-item-1',
-            'http://example.com/media.m3u8',
-            '<DIDL>test</DIDL>'
-        );
+    public function testStartSessionDispatchesSetUriThenPlayAndCarriesTheMediaUri(): void
+    {
+        $manager = $this->manager($this->oneRenderer());
+
+        $session = $manager->startSession('uuid:renderer-1', 'item-7', 'http://media.test/one.mp4', 'meta');
 
         $this->assertInstanceOf(PlayToSession::class, $session);
-        $this->assertEquals($rendererId, $session->getRendererId());
+        $this->assertSame('uuid:renderer-1', $session->getRendererId());
+        $this->assertSame('Living Room TV', $session->getRendererName());
+
+        $client = $manager->builtClients[0];
+        $this->assertSame(['SetAVTransportURI', 'Play'], $client->actions);
+        $this->assertStringContainsString(
+            '<CurrentURI>http://media.test/one.mp4</CurrentURI>',
+            $client->calls[0]['envelope']
+        );
+        $this->assertSame(PlayToSession::STATE_PLAYING, $session->getState());
     }
 
-    public function testStartSessionReturnsNullWhenRendererNotFound(): void
+    public function testStartingASecondSessionStopsThePreviousOneFirst(): void
     {
-        $this->rendererDiscoveryMock
-            ->method('discoverRenderers')
-            ->willReturn([]);
+        $manager = $this->manager($this->oneRenderer());
 
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
+        $first = $manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4');
+        $second = $manager->startSession('uuid:renderer-1', 'item-2', 'http://media.test/two.mp4');
 
-        $session = $manager->startSession(
-            'uuid:nonexistent',
-            'media-item-1',
-            'http://example.com/media.m3u8',
-            ''
-        );
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertNotSame($first, $second);
 
-        $this->assertNull($session);
+        // The displaced session tore down its own client before the new one started.
+        $this->assertSame(['SetAVTransportURI', 'Play', 'Stop'], $manager->builtClients[0]->actions);
+        $this->assertSame(['SetAVTransportURI', 'Play'], $manager->builtClients[1]->actions);
+        $this->assertCount(2, $manager->builtClients);
     }
 
-    public function testGetSessionReturnsActiveSession(): void
+    public function testGetSessionReturnsTheActiveSessionOnlyForItsRenderer(): void
     {
-        $rendererId = 'uuid:renderer-1';
+        $manager = $this->manager($this->oneRenderer());
 
-        $this->rendererDiscoveryMock
-            ->method('discoverRenderers')
-            ->willReturn([
-                [
-                    'udn' => $rendererId,
-                    'friendly_name' => 'Living Room TV',
-                    'av_transport_url' => 'http://192.168.1.100:8200/avtransport/control',
-                ],
-            ]);
-
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
-
-        // Start a session
-        $session = $manager->startSession(
-            $rendererId,
-            'media-item-1',
-            'http://example.com/media.m3u8',
-            ''
-        );
-
-        // Get the same session
-        $retrievedSession = $manager->getSession($rendererId);
-
-        $this->assertSame($session, $retrievedSession);
-    }
-
-    public function testGetSessionReturnsNullForInactiveRenderer(): void
-    {
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
-
-        $session = $manager->getSession('uuid:inactive-renderer');
-
-        $this->assertNull($session);
-    }
-
-    public function testStopSessionRemovesSession(): void
-    {
-        $rendererId = 'uuid:renderer-1';
-
-        $this->rendererDiscoveryMock
-            ->method('discoverRenderers')
-            ->willReturn([
-                [
-                    'udn' => $rendererId,
-                    'friendly_name' => 'Living Room TV',
-                    'av_transport_url' => 'http://192.168.1.100:8200/avtransport/control',
-                ],
-            ]);
-
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
-
-        // Start and then stop a session
-        $session = $manager->startSession(
-            $rendererId,
-            'media-item-1',
-            'http://example.com/media.m3u8',
-            ''
-        );
+        $session = $manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4');
 
         $this->assertNotNull($session);
-
-        $manager->stopSession($rendererId);
-
-        $this->assertNull($manager->getSession($rendererId));
+        $this->assertSame($session, $manager->getSession('uuid:renderer-1'));
+        $this->assertNull($manager->getSession('uuid:renderer-unknown'));
     }
 
-    public function testStopSessionOnInactiveRendererDoesNotError(): void
+    public function testStopSessionDispatchesStopAndEvictsTheSession(): void
     {
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
+        $manager = $this->manager($this->oneRenderer());
+        $manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4');
 
-        // Should not throw
-        $manager->stopSession('uuid:nonexistent');
+        $manager->stopSession('uuid:renderer-1');
 
-        // If we get here, no error was thrown; the inactive renderer stays absent.
-        $this->assertNull($manager->getSession('uuid:nonexistent'));
+        $this->assertSame(['SetAVTransportURI', 'Play', 'Stop'], $manager->builtClients[0]->actions);
+        $this->assertNull($manager->getSession('uuid:renderer-1'));
     }
 
-    public function testGetActiveSessionsReturnsAllActiveSessions(): void
+    public function testStopSessionForUnknownRendererIsANoOp(): void
     {
-        $this->rendererDiscoveryMock
-            ->method('discoverRenderers')
-            ->willReturn([
-                [
-                    'udn' => 'uuid:renderer-1',
-                    'friendly_name' => 'Living Room TV',
-                    'av_transport_url' => 'http://192.168.1.100:8200/avtransport/control',
-                ],
-                [
-                    'udn' => 'uuid:renderer-2',
-                    'friendly_name' => 'Bedroom Speaker',
-                    'av_transport_url' => 'http://192.168.1.101:8200/avtransport/control',
-                ],
-            ]);
+        $manager = $this->manager($this->oneRenderer());
 
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
-        );
+        $manager->stopSession('uuid:never-started');
 
-        // Start two sessions
-        $manager->startSession('uuid:renderer-1', 'media-1', 'http://example.com/1.m3u8', '');
-        $manager->startSession('uuid:renderer-2', 'media-2', 'http://example.com/2.m3u8', '');
-
-        $sessions = $manager->getActiveSessions();
-
-        $this->assertCount(2, $sessions);
+        $this->assertSame([], $manager->builtClients);
     }
 
-    public function testStopAllSessionsStopsAllActiveSessions(): void
+    public function testGetActiveSessionsReturnsOneSessionPerLiveRenderer(): void
     {
-        $this->rendererDiscoveryMock
-            ->method('discoverRenderers')
-            ->willReturn([
-                [
-                    'udn' => 'uuid:renderer-1',
-                    'friendly_name' => 'TV 1',
-                    'av_transport_url' => 'http://192.168.1.100:8200/avtransport/control',
-                ],
-                [
-                    'udn' => 'uuid:renderer-2',
-                    'friendly_name' => 'TV 2',
-                    'av_transport_url' => 'http://192.168.1.101:8200/avtransport/control',
-                ],
-            ]);
+        $manager = $this->manager([
+            ['udn' => 'uuid:renderer-1', 'friendly_name' => 'Living Room TV', 'av_transport_url' => self::RENDERER_1_URL],
+            ['udn' => 'uuid:renderer-2', 'friendly_name' => 'Bedroom TV', 'av_transport_url' => self::RENDERER_2_URL],
+        ]);
 
-        $manager = new PlayToManager(
-            $this->rendererDiscoveryMock,
-            $this->playbackControllerMock,
-            $this->logger
+        $first = $manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4');
+        $second = $manager->startSession('uuid:renderer-2', 'item-2', 'http://media.test/two.mp4');
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+
+        $active = $manager->getActiveSessions();
+        $this->assertCount(2, $active);
+        $this->assertSame(
+            ['uuid:renderer-1', 'uuid:renderer-2'],
+            array_values(array_map(static fn (PlayToSession $s): string => $s->getRendererId(), $active))
         );
+    }
 
-        // Start two sessions
-        $manager->startSession('uuid:renderer-1', 'media-1', 'http://example.com/1.m3u8', '');
-        $manager->startSession('uuid:renderer-2', 'media-2', 'http://example.com/2.m3u8', '');
+    public function testStopAllSessionsStopsEveryLiveRendererAndEmptiesTheMap(): void
+    {
+        $manager = $this->manager([
+            ['udn' => 'uuid:renderer-1', 'friendly_name' => 'Living Room TV', 'av_transport_url' => self::RENDERER_1_URL],
+            ['udn' => 'uuid:renderer-2', 'friendly_name' => 'Bedroom TV', 'av_transport_url' => self::RENDERER_2_URL],
+        ]);
 
-        $this->assertCount(2, $manager->getActiveSessions());
+        $manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4');
+        $manager->startSession('uuid:renderer-2', 'item-2', 'http://media.test/two.mp4');
 
         $manager->stopAllSessions();
 
-        $this->assertEmpty($manager->getActiveSessions());
+        $this->assertSame(['SetAVTransportURI', 'Play', 'Stop'], $manager->builtClients[0]->actions);
+        $this->assertSame(['SetAVTransportURI', 'Play', 'Stop'], $manager->builtClients[1]->actions);
+        $this->assertSame([], $manager->getActiveSessions());
+    }
+
+    public function testStartSessionReturnsNullWhenRendererIsNotDiscovered(): void
+    {
+        $manager = $this->manager([]);
+
+        $this->assertNull($manager->startSession('uuid:ghost', 'item-1', 'http://media.test/one.mp4'));
+        $this->assertSame([], $manager->builtClients);
+    }
+
+    public function testStartSessionReturnsNullWhenRendererHasNoTransportUrl(): void
+    {
+        $manager = $this->manager([[
+            'udn' => 'uuid:renderer-1',
+            'friendly_name' => 'Living Room TV',
+            'av_transport_url' => '',
+        ]]);
+
+        $this->assertNull($manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4'));
+        $this->assertSame([], $manager->builtClients);
+    }
+
+    public function testFaultingRendererYieldsAnIdleSessionWithoutThrowing(): void
+    {
+        $fault = '<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body>'
+            . '<Fault><faultcode>s:Client</faultcode><faultstring>UPnPError: 718</faultstring></Fault>'
+            . '</Body></Envelope>';
+
+        $manager = $this->manager($this->oneRenderer(), [$fault, $fault]);
+
+        $session = $manager->startSession('uuid:renderer-1', 'item-1', 'http://media.test/one.mp4');
+
+        // Store-less session start never throws on renderer faults (only the
+        // shared-store insert path has authority to abort a start). The
+        // observable posture is a live-but-idle session with both verbs burned.
+        $this->assertInstanceOf(PlayToSession::class, $session);
+        $this->assertSame(PlayToSession::STATE_IDLE, $session->getState());
+        $this->assertSame(['SetAVTransportURI', 'Play'], $manager->builtClients[0]->actions);
     }
 }

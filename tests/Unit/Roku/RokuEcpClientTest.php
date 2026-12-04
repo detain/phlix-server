@@ -8,47 +8,163 @@ use PHPUnit\Framework\TestCase;
 use Phlix\Roku\RokuEcpClient;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 
+/**
+ * ECP control tests for RokuEcpClient (S-server-devices-17).
+ *
+ * The five instanceof-only tests and the self-comparing form-body test that
+ * opened this file are replaced by behavior checks driven through the
+ * protected fetchBlocking() seam: a recording double answers each request
+ * with canned bodies, so the real ECP wire shape — method, URL, POST bodies,
+ * and the XML parsers — is verified without any socket, on LAN-isolated CI.
+ * The deferred-play path is RokuEcpClientDeferredPlayTest's law and the
+ * bounded-read caps are RokuEcpClientBoundedFetchTest's; neither is
+ * duplicated here.
+ */
 class RokuEcpClientTest extends TestCase
 {
-    public function testSendKeypressBuildsCorrectPost(): void
+    /**
+     * @param array<string, string|null> $responses path => canned body (null = unreachable)
+     */
+    private function double(array $responses = []): RokuEcpClient
     {
-        $client = new RokuEcpClient('192.168.1.100', 8060);
+        return new class ($responses) extends RokuEcpClient {
+            /** @var list<array{method:string,url:string,body:string|null}> */
+            public array $requests = [];
 
-        // Use reflection to verify the client is constructed correctly
-        $this->assertInstanceOf(RokuEcpClient::class, $client);
+            /** @param array<string, string|null> $responses */
+            public function __construct(private array $responses)
+            {
+                parent::__construct('192.168.1.100', 8060);
+            }
+
+            protected function hasDeferredPlayTimer(): bool
+            {
+                return false;
+            }
+
+            protected function fetchBlocking(string $method, string $url, ?string $body): ?string
+            {
+                $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];
+
+                $path = (string) parse_url($url, PHP_URL_PATH);
+
+                return array_key_exists($path, $this->responses) ? $this->responses[$path] : '';
+            }
+        };
     }
 
-    public function testLaunchChannelSendsPostToCorrectPath(): void
+    public function testSendKeypressPostsTheKeyToTheInputEndpoint(): void
     {
-        $client = new RokuEcpClient('192.168.1.100', 8060);
+        $client = $this->double();
 
-        // The launch channel method should be callable
-        // In real implementation, it would make HTTP request
-        $this->assertInstanceOf(RokuEcpClient::class, $client);
+        $result = $client->sendKeypress('Select');
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('', $result['response']);
+
+        $this->assertCount(1, $client->requests);
+        $this->assertSame('POST', $client->requests[0]['method']);
+        $this->assertSame('http://192.168.1.100:8060/input', $client->requests[0]['url']);
+        $this->assertSame('key=Select', $client->requests[0]['body']);
     }
 
-    public function testPlayMediaSendsUrlAndMetadata(): void
+    public function testLaunchChannelPostsAnEmptyBodyToTheLaunchPath(): void
     {
-        $client = new RokuEcpClient('192.168.1.100', 8060);
+        $client = $this->double();
 
-        // Verify the client can be instantiated with all parameters
-        $this->assertInstanceOf(RokuEcpClient::class, $client);
+        $client->launchChannel('13');
+
+        $this->assertSame('POST', $client->requests[0]['method']);
+        $this->assertSame('http://192.168.1.100:8060/launch/13', $client->requests[0]['url']);
+        $this->assertSame('', $client->requests[0]['body']);
     }
 
-    public function testGetDeviceInfoParsesResponse(): void
+    public function testDefaultPortIsUsedWhenNoneIsGiven(): void
     {
-        $client = new RokuEcpClient('192.168.1.100', 8060);
+        $client = new class () extends RokuEcpClient {
+            /** @var list<array{method:string,url:string,body:string|null}> */
+            public array $requests = [];
 
-        // The client should be able to parse device info
-        $this->assertInstanceOf(RokuEcpClient::class, $client);
+            public function __construct()
+            {
+                parent::__construct('192.168.1.200');
+            }
+
+            protected function hasDeferredPlayTimer(): bool
+            {
+                return false;
+            }
+
+            protected function fetchBlocking(string $method, string $url, ?string $body): ?string
+            {
+                $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];
+
+                return 'OK';
+            }
+        };
+
+        $client->sendKeypress('Home');
+
+        $this->assertSame('http://192.168.1.200:8060/input', $client->requests[0]['url']);
     }
 
-    public function testDefaultPortIs8060(): void
+    public function testGetDeviceInfoParsesTheDeviceXml(): void
     {
-        $client = new RokuEcpClient('192.168.1.100');
+        $client = $this->double([
+            '/query/device-info' => '<device-info><friendlyName>Living Room</friendlyName>'
+                . '<modelName>Roku Express</modelName><softwareVersion>14.5.0.9990</softwareVersion>'
+                . '<serialNumber>SN1234567890</serialNumber><deviceId>9876543210</deviceId></device-info>',
+        ]);
 
-        // Verify default port
-        $this->assertInstanceOf(RokuEcpClient::class, $client);
+        $this->assertSame([
+            'friendlyName' => 'Living Room',
+            'modelName' => 'Roku Express',
+            'softwareVersion' => '14.5.0.9990',
+            'serialNumber' => 'SN1234567890',
+            'deviceId' => '9876543210',
+        ], $client->getDeviceInfo());
+    }
+
+    public function testGetPlayerStateParsesThePlayerXml(): void
+    {
+        $client = $this->double([
+            '/query/player-info' => '<player-info><state>playing</state><position>42000</position>'
+                . '<duration>300000</duration><format>video/mp4</format></player-info>',
+        ]);
+
+        $this->assertSame([
+            'state' => 'playing',
+            'position' => 42000,
+            'duration' => 300000,
+            'format' => 'video/mp4',
+        ], $client->getPlayerState());
+    }
+
+    public function testUnreachableDeviceThrowsWithTheExactEndpointUrl(): void
+    {
+        $failing = new class () extends RokuEcpClient {
+            public function __construct()
+            {
+                parent::__construct('192.168.1.100', 8060);
+            }
+
+            protected function hasDeferredPlayTimer(): bool
+            {
+                return false;
+            }
+
+            protected function fetchBlocking(string $method, string $url, ?string $body): ?string
+            {
+                return null;
+            }
+        };
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(
+            'Failed to connect to Roku device at http://192.168.1.100:8060/query/device-info'
+        );
+
+        $failing->getDeviceInfo();
     }
 
     public function testMediaPlayerChannelIdConstant(): void
@@ -69,27 +185,60 @@ class RokuEcpClientTest extends TestCase
         $this->assertEquals(8080, $portProperty->getValue($client));
     }
 
-    public function testPlayMediaFormsCorrectBody(): void
+    public function testPlayMediaLaunchesTheMediaPlayerThenPostsTheFormSync(): void
     {
-        $client = new RokuEcpClient('192.168.1.100', 8060);
+        $client = $this->double(['/media/play' => 'play-ack']);
 
-        // Verify the client handles media URL encoding correctly
-        $url = 'http://example.com/video.m3u8';
-        $mimeType = 'application/x-mpegurl';
-        $title = 'Test Video';
-        $thumbnail = 'http://example.com/thumb.jpg';
+        $result = $client->playMedia(
+            'http://example.com/video.m3u8',
+            'application/x-mpegurl',
+            'Test Video',
+            'http://example.com/thumb.jpg'
+        );
 
-        $expectedFormData = http_build_query([
-            'url' => $url,
-            'mimeType' => $mimeType,
-            'title' => $title,
-            'thumbnail' => $thumbnail,
-        ]);
+        $this->assertSame(['success' => true, 'response' => 'play-ack'], $result);
 
-        $this->assertStringContainsString('url=' . urlencode($url), $expectedFormData);
-        $this->assertStringContainsString('mimeType=' . urlencode($mimeType), $expectedFormData);
-        $this->assertStringContainsString('title=' . urlencode($title), $expectedFormData);
-        $this->assertStringContainsString('thumbnail=' . urlencode($thumbnail), $expectedFormData);
+        $this->assertCount(2, $client->requests);
+        $this->assertSame('http://192.168.1.100:8060/launch/6585', $client->requests[0]['url']);
+        $this->assertSame('', $client->requests[0]['body']);
+        $this->assertSame('http://192.168.1.100:8060/media/play', $client->requests[1]['url']);
+
+        // urlencoded (RFC 1738) form body, spelled independently of the
+        // client's http_build_query call so the encoding is genuinely pinned.
+        $this->assertSame(
+            'url=http%3A%2F%2Fexample.com%2Fvideo.m3u8'
+            . '&mimeType=application%2Fx-mpegurl'
+            . '&title=Test+Video'
+            . '&thumbnail=http%3A%2F%2Fexample.com%2Fthumb.jpg',
+            $client->requests[1]['body']
+        );
+    }
+
+    public function testPlayMediaOnAnUnreachableDeviceThrows(): void
+    {
+        $client = new class () extends RokuEcpClient {
+            public function __construct()
+            {
+                parent::__construct('192.168.1.100', 8060);
+            }
+
+            protected function hasDeferredPlayTimer(): bool
+            {
+                return false;
+            }
+
+            protected function fetchBlocking(string $method, string $url, ?string $body): ?string
+            {
+                return null;
+            }
+        };
+
+        $this->expectException(\RuntimeException::class);
+        // playMedia launches the channel FIRST, so the very first ECP POST is
+        // /launch/6585 — the connection death surfaces on that leg.
+        $this->expectExceptionMessage('Failed to connect to Roku device at http://192.168.1.100:8060/launch/6585');
+
+        $client->playMedia('http://example.com/video.m3u8', 'application/x-mpegurl');
     }
 
     /**

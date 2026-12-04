@@ -564,6 +564,8 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'POST /api/v1/media/{id}/unwatched -> MediaUserDataController::markUnwatched [AuthMiddleware]',
         'POST /api/v1/media/{id}/watched -> MediaUserDataController::markWatched [AuthMiddleware]',
         'POST /api/v1/playlists -> CollectionController::create [AuthMiddleware]',
+        'POST /api/v1/playlists/import -> CollectionController::import [AuthMiddleware]',
+        'POST /api/v1/playlists/{id}/export -> CollectionController::export [AuthMiddleware]',
         'POST /api/v1/profiles -> ProfilesController::create [AuthMiddleware]',
         'POST /api/v1/profiles/{profileId}/avatar -> ProfilesController::uploadAvatar [AuthMiddleware]',
         'POST /api/v1/profiles/{profileId}/pin -> ProfilesController::setPin [AuthMiddleware]',

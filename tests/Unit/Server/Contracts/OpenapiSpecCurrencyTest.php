@@ -542,8 +542,10 @@ final class OpenapiSpecCurrencyTest extends TestCase
         // templates) — re-measured from this phpunit red; 355 after S-server-plugins-06
         // registered GET /api/v1/admin/plugins/jobs/{id} (queued-job poll) — re-measured
         // from this phpunit red; 356 after S-server-once-27 registered GET /readiness
-        // (the dependency-aware probe beside the cheap /health liveness surface).
-        $this->assertCount(356, $doc['paths'], 'the served surface is 356 distinct path templates');
+        // (the dependency-aware probe beside the cheap /health liveness surface); 358
+        // after S-server-once-32 registered the playlist export/import pair —
+        // re-measured from this phpunit red.
+        $this->assertCount(358, $doc['paths'], 'the served surface is 358 distinct path templates');
 
         // The contract version is pinned to the app release version on purpose: the
         // whole thesis of this file is that drift must fail LOUD, so `info.version`
@@ -675,6 +677,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
             ['post', '/api/v1/libraries', '201', $library],
             ['post', '/api/v1/collections', '201', $collections],
             ['post', '/api/v1/playlists', '201', $collections],
+            ['post', '/api/v1/playlists/import', '201', $collections],
             ['post', '/api/v1/profiles', '201', 'src/Server/Http/Controllers/ProfilesController.php'],
             ['post', '/api/v1/profiles/{profileId}/schedules', '201', $schedules],
             ['post', '/api/v1/profiles/{profileId}/tags', '201', $tags],
@@ -788,7 +791,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * Anti-vacuity leg (same discipline as {@see self::testAPlantedSuccessCodeReversionTurnsTheLegRed()}):
      * deleting the scheme or stripping the alternatives out of the parsed
      * document must be caught and NAMED by the same report helper — and the
-     * strip must demonstrably touch 365 operations, so the carrier law can never
+     * strip must demonstrably touch 367 operations, so the carrier law can never
      * be green-by-emptiness.
      */
     public function testPlantedCarrierReversionTurnsTheLegRed(): void
@@ -810,15 +813,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
         [$stripped, $strippedCount] = $this->stripCookieAlternatives($committed);
         $report = $this->cookieCarrierReport($stripped);
         $this->assertSame(
-            365,
+            367,
             $strippedCount,
-            'the mutation must find exactly the bearer operation set (365) — other numbers mean vacuity'
+            'the mutation must find exactly the bearer operation set (367) — other numbers mean vacuity'
         );
         $named = array_values(array_filter(
             $report,
             static fn (string $line): bool => str_contains($line, 'lacks the sessionCookie alternative')
         ));
-        $this->assertCount(365, $named, 'every bearer-only operation must be named by the report');
+        $this->assertCount(367, $named, 'every bearer-only operation must be named by the report');
     }
 
     /**
@@ -998,9 +1001,11 @@ final class OpenapiSpecCurrencyTest extends TestCase
             }
         }
 
-        if ($bearerOps !== 365) {
+        if ($bearerOps !== 367) {
             $problems[] = sprintf(
-                'expected 365 bearer-authenticated operations, saw %d — re-measure on a red and rotate (CP-002).',
+                'expected 367 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
+                    . '(CP-002); 367 after S-server-once-32 registered the playlist export/import pair '
+                    . '(both bearer+cookie ops).',
                 $bearerOps
             );
         }

@@ -10121,6 +10121,67 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/playlists/import":
+    post:
+      operationId: "post_api_v1_playlists_import"
+      tags: ["Collections"]
+      summary: "Import"
+      description: "Import (post /api/v1/playlists/import)."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "201":
+          description: "Created."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/playlists/{id}/export":
+    post:
+      operationId: "post_api_v1_playlists_id_export"
+      tags: ["Collections"]
+      summary: "Export"
+      description: "Export (post /api/v1/playlists/{id}/export)."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   "/api/v1/profiles":
     get:
       operationId: "get_api_v1_profiles"

@@ -66,6 +66,12 @@ final class CollectionRoutesReadmeCitesTest extends TestCase
             'refresh' => ['| POST | `/api/v1/collections/{id}/refresh` |', [
                 "\$r->post('/api/v1/collections/{id}/refresh', [\$controller, 'refresh'])",
             ]],
+            'import' => ['| POST | `/api/v1/playlists/import` |', [
+                "\$r->post('/api/v1/playlists/import', [\$controller, 'import'])",
+            ]],
+            'export' => ['| POST | `/api/v1/playlists/{id}/export` |', [
+                "\$r->post('/api/v1/playlists/{id}/export', [\$controller, 'export'])",
+            ]],
         ];
     }
 

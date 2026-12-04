@@ -2352,11 +2352,12 @@ class Application
      *
      * Wires endpoints for:
      * - CollectionController: index, create, show, update, delete,
-     *   addItem, removeItem, bulkAdd, refresh, forLibrary (10 handlers,
-     *   11 registrations — `create` is also the `/playlists` alias)
+     *   addItem, removeItem, bulkAdd, refresh, forLibrary, export, import
+     *   (12 handlers, 13 registrations — `create` is also the
+     *   `/playlists` alias)
      *
      * OWNERSHIP MODEL (shipped 2026-10-02, migration 112, Option A): all
-     * eleven registrations run under the member
+     * thirteen registrations run under the member
      * {@see \Phlix\Server\Http\Middleware\AuthMiddleware} group; per-row
      * authorization lives inside CollectionController against the
      * `collections.created_by` column (migration 112) — members act on rows
@@ -2404,6 +2405,11 @@ class Application
             // Bulk operations and smart collection refresh
             $r->post('/api/v1/collections/{id}/bulk-add', [$controller, 'bulkAdd']);
             $r->post('/api/v1/collections/{id}/refresh', [$controller, 'refresh']);
+
+            // Playlist export/import (M3U + JSON) — ownership read/write
+            // predicates in-handler, same as every other registration.
+            $r->post('/api/v1/playlists/import', [$controller, 'import']);
+            $r->post('/api/v1/playlists/{id}/export', [$controller, 'export']);
         }, [$authMiddleware]);
     }
 
@@ -5081,14 +5087,16 @@ class Application
                 $itemRepository,
                 $db
             );
-            return new \Phlix\Server\Http\Controllers\CollectionController($collectionManager);
+            return new \Phlix\Server\Http\Controllers\CollectionController($collectionManager, null, $itemRepository);
         }
 
         /** @var \Phlix\Collections\CollectionManager */
         $collectionManager = $this->container->get(\Phlix\Collections\CollectionManager::class);
         /** @var \Phlix\Auth\UserRepository $userRepo */
         $userRepo = $this->container->get(\Phlix\Auth\UserRepository::class);
-        return new \Phlix\Server\Http\Controllers\CollectionController($collectionManager, $userRepo);
+        /** @var \Phlix\Media\Library\ItemRepository $itemRepository */
+        $itemRepository = $this->container->get(\Phlix\Media\Library\ItemRepository::class);
+        return new \Phlix\Server\Http\Controllers\CollectionController($collectionManager, $userRepo, $itemRepository);
     }
 
     /**

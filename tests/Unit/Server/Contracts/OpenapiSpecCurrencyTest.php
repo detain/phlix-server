@@ -834,9 +834,13 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * drop a key in the extractor and the sets stop matching; the leg reddens there,
      * on the operation's block, naming the offending keys.
      *
-     * The second in-file consumer of the extractor (the `/api/v1/media/index` closure)
-     * inherits the same parameter block and needs no separate leg; `GET /api/v1/media`
-     * itself is what the toolbar and every external client calls.
+     * The extractor serves THREE consumers in the handler file (`getMedia`,
+     * `getLetterIndex`, `getMediaIndex`), but the sibling `/api/v1/media/index` and
+     * `/api/v1/media/letter-index` operations declare NO parameters in the spec, so
+     * this leg does not cover them — nothing is inherited. Declaring their query
+     * surface is an open scope call for a future wave (once-21b), deliberately not
+     * taken here; `GET /api/v1/media` itself is what the toolbar and every external
+     * client calls, and is the operation this acceptance named.
      */
     public function testMediaQueryParametersMatchTheLiveExtractor(): void
     {

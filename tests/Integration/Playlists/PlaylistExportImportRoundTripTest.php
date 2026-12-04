@@ -543,6 +543,31 @@ final class PlaylistExportImportRoundTripTest extends TestCase
         self::assertSame([self::ITEM_A], array_column($body['items'], 'media_item_id'));
     }
 
+    public function testAdminExportsForeignPlaylistThroughStorage(): void
+    {
+        $this->seedCollection(self::SOURCE_ID, self::FOREIGNER);
+        $this->seedMediaItem(self::ITEM_A, 'First Leg', 61);
+        $this->seedMediaItem(self::ITEM_B, 'Second Leg', null);
+        $this->seedMembership(self::SOURCE_ID, self::ITEM_A, 1);
+        $this->seedMembership(self::SOURCE_ID, self::ITEM_B, 2);
+        $controller = $this->controller(adminIsForeign: true);
+
+        $response = $controller->export($this->request(actor: self::ADMIN_ID), ['id' => self::SOURCE_ID]);
+
+        self::assertSame(200, $response->statusCode);
+        $body = json_decode((string) $response->body, true);
+        self::assertSame(self::SOURCE_ID, $body['playlist']['id']);
+        self::assertSame('Road Trip', $body['playlist']['name']);
+        self::assertSame(2, $body['playlist']['total']);
+        self::assertSame([
+            ['media_item_id' => self::ITEM_A, 'name' => 'First Leg', 'duration_seconds' => 61],
+            ['media_item_id' => self::ITEM_B, 'name' => 'Second Leg', 'duration_seconds' => 0],
+        ], $body['items'], 'the positive admin leg must read the foreign membership through the real repos');
+
+        $member = $controller->export($this->request(), ['id' => self::SOURCE_ID]);
+        self::assertSame(404, $member->statusCode, 'admin admission must not un-gate the member leg');
+    }
+
     // -----------------------------------------------------------------
     //  refusal leaves storage untouched
     // -----------------------------------------------------------------

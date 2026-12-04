@@ -162,6 +162,11 @@ final class BackupConfigRecursionTest extends TestCase
      * Every archive already on disk is FLAT, because nested files were never
      * captured. Restoring one must still work — a fix that only understood the
      * new layout would break every existing backup.
+     *
+     * platform-05 law pinned here too: restored configs land STAGED as
+     * `<name>.php.new` — the live twin that was already in place is left
+     * byte-identical, because workers read live files until a restart adopts
+     * the staged set.
      */
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
@@ -169,6 +174,9 @@ final class BackupConfigRecursionTest extends TestCase
     {
         $configDir = $this->tmpdir('phlix_target_');
         define('PHLIX_CONFIG_DIR', $configDir);
+
+        // A live twin the restore must NOT touch.
+        file_put_contents($configDir . '/server.php', '<?php return ["live" => true];');
 
         $extractDir = $this->tmpdir('phlix_extract_');
         mkdir($extractDir . '/config/scrobblers', 0755, true);
@@ -181,11 +189,16 @@ final class BackupConfigRecursionTest extends TestCase
         $ref = new ReflectionMethod(BackupManager::class, 'restoreConfigs');
         $ref->invoke($m, $extractDir);
 
-        self::assertSame('<?php return ["restored" => true];', file_get_contents($configDir . '/server.php'));
+        self::assertSame('<?php return ["restored" => true];', file_get_contents($configDir . '/server.php.new'));
+        self::assertSame(
+            '<?php return ["live" => true];',
+            file_get_contents($configDir . '/server.php'),
+            'platform-05: restore must never clobber a live config while workers run',
+        );
         self::assertSame(
             '<?php return ["token" => "back"];',
-            file_get_contents($configDir . '/scrobblers/trakt.php'),
-            'A nested entry must be restored into its directory, which restore must create.',
+            file_get_contents($configDir . '/scrobblers/trakt.php.new'),
+            'A nested entry must be staged into its directory, which restore must create.',
         );
     }
 
@@ -210,9 +223,10 @@ final class BackupConfigRecursionTest extends TestCase
         $ref = new ReflectionMethod(BackupManager::class, 'restoreConfigs');
         $ref->invoke($m, $extractDir);
 
-        // The legitimate nested entry lands inside config/ and nothing was
-        // written to the parent alongside it.
-        self::assertFileExists($configDir . '/sneaky/ok.php');
+        // The legitimate nested entry lands inside config/ (staged, per
+        // platform-05) and nothing was written to the parent alongside it.
+        self::assertFileExists($configDir . '/sneaky/ok.php.new');
         self::assertFileDoesNotExist($base . '/ok.php');
+        self::assertFileDoesNotExist($base . '/ok.php.new');
     }
 }

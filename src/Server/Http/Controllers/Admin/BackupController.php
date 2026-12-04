@@ -263,6 +263,16 @@ class BackupController
                 ]);
             }
 
+            // platform-05: the confirm token rides the body (field 'confirm') and must
+            // echo the backup ID. The gate itself is the manager's — this door only
+            // reads, type-checks, and passes through, so HTTP, queue, and CLI cannot
+            // drift into three different refusals of the same input. A non-string is
+            // handed through as null: it will fail the echo check at the gate, and a
+            // refusal maps to 400 below like any other client-correctable input error.
+            $body = $request->body;
+            $confirmRaw = is_array($body) ? ($body['confirm'] ?? null) : null;
+            $confirmToken = is_string($confirmRaw) ? $confirmRaw : null;
+
             // platform-003: same doctrine as create() — restore is the heavier
             // sibling (download, extract, schema re-import). The job row records
             // the RestoreResult outcome; a doomed backup_id fails on the job, not
@@ -270,17 +280,23 @@ class BackupController
             if ($this->maintenanceJobs !== null) {
                 $enqueued = $this->maintenanceJobs->enqueue(
                     BackupMaintenanceTask::TASK_RESTORE,
-                    ['backup_id' => $backupId],
+                    ['backup_id' => $backupId, 'confirm_token' => $confirmToken],
                     $request->userId,
                 );
 
                 return (new Response())->json($this->queuedEnvelope(BackupMaintenanceTask::TASK_RESTORE, $enqueued));
             }
 
-            $result = $this->backupManager->restore($backupId);
+            $result = $this->backupManager->restore($backupId, $confirmToken);
 
             if (!$result->success) {
-                return (new Response())->status(500)->json([
+                // platform-05: an absent/wrong confirm token is a client-correctable
+                // input error, answered like the existing 400 arms — same envelope
+                // grammar {success:false, message, error}, no new wire codes. Every
+                // other failure keeps the unchanged 500 arm.
+                $status = $result->message === BackupManager::RESTORE_CONFIRMATION_REQUIRED ? 400 : 500;
+
+                return (new Response())->status($status)->json([
                     'success' => false,
                     'message' => $result->message,
                     'error' => $result->error,

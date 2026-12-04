@@ -292,13 +292,18 @@ final class BackupMaintenanceTaskTest extends TestCase
     {
         $jobs = $this->createMock(MaintenanceJobRepository::class);
         $jobs->method('claimNextBackup')->willReturn(
-            $this->decodedRow('j2', BackupMaintenanceTask::TASK_RESTORE, ['backup_id' => 'bk-9'])
+            // platform-05: the queued door carries the confirm token in the job
+            // params; the worker threads it verbatim to the manager's gate.
+            $this->decodedRow('j2', BackupMaintenanceTask::TASK_RESTORE, ['backup_id' => 'bk-9', 'confirm_token' => 'bk-9'])
         );
         $jobs->expects(self::once())->method('markCompleted')->with('j2', ['message' => 'Restore finished.']);
         $jobs->method('findById')->willReturn(null);
 
         $manager = $this->createMock(BackupManager::class);
-        $manager->method('restore')->willReturn(RestoreResult::success('Restore finished.'));
+        $manager->expects(self::once())
+            ->method('restore')
+            ->with('bk-9', 'bk-9')
+            ->willReturn(RestoreResult::success('Restore finished.'));
 
         self::assertSame([], (new BackupMaintenanceTask($jobs, $manager))->runOnce());
     }

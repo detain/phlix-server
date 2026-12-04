@@ -594,7 +594,7 @@ HTTP routes or UI back them yet, so members cannot favorite channels or build li
 The backup subsystem (`src/Admin/BackupManager.php`) ships as operator tooling: each backup is
 one `tar.gz` archive combining a full MySQL dump with the server's files, stored under a local
 directory and optionally replicated to S3-compatible object storage. The surface is threefold:
-the admin API (`/api/v1/admin/backup/*`, all gated by `AdminMiddleware`), two `bin/phlix` console
+the admin API (`/api/v1/admin/backup/*`, all gated by `AdminMiddleware`), three `bin/phlix` console
 commands, and an admin-only **Backup page** in the `/app` SPA (`/app/admin/backup`, shipped in
 the vendored `@phlix/ui` bundle — it lists and creates archives and drives restore, S3 upload
 and schedule editing over the same seven endpoints below).
@@ -629,12 +629,24 @@ The decision is idempotent — an archive is only created once `most recent back
 auto_backup_interval_days` lies in the past (an empty `backups` table schedules immediately), so
 restart churn cannot double-back-up. Auto archives carry the label `auto`.
 
-**Restore** (`POST /api/v1/admin/backup/{id}/restore`) is synchronous and checksum-gated: the
-archive's SHA-256 is recomputed and must match the stored value before anything is touched (S3
-rows are downloaded to a temp file first). It imports `database.sql` via the `mysql` client and
-copies the archive's config files back into `config/` (entries that resolve outside `config/` are
-skipped with a warning). Two honest boundaries: the `data/` and SSL files inside the archive have
-**no restore path** — recover those from the tarball manually — and restore rewrites files only,
+**Restore** (`POST /api/v1/admin/backup/{id}/restore`) is destructive and, since platform-05,
+gated in sequence before anything is touched: the request must echo the backup ID back as a
+confirm token (body field `confirm`; the console passes it as `--confirm=`; the queue path
+carries it inside the job params), a missing or mismatched token answers `400 Confirmation
+required` and the `backups` table is never even read. Past the gate, the archive's SHA-256 is
+recomputed and must match the stored value (S3 rows are downloaded to a temp file first), the
+CURRENT database is snapshotted into the backup sink as `pre_restore_snapshot_<UTC-stamp>_<id>.sql`
+(mode `0600`, mysqldump completion-marker verified, no `backups` row — a documented unregistered
+safety file), and a snapshot failure aborts the restore *before* any import runs. Only then does
+`database.sql` import via the `mysql` client. Restored configs no longer overwrite live files
+under running workers: they are staged beside their twins as `<name>.php.new` (0600, containment-
+checked as before) and take effect at the next restart, when an adoption leg renames them — that
+leg is a deliberate follow-up, keeping this door provably inert instead of half-alive. The same
+door runs from the console: `php bin/phlix backup:restore <id> --confirm=<id>`, identical refusal,
+identical snapshot, non-zero exit on any failure. The SPA's restore button currently posts without
+the `confirm` field, so it lands on the refusal until the UI threads the token. Two honest
+boundaries: the `data/` and SSL files inside the archive have
+**no restore path** — recover those from the tarball manually — and restore stages files only,
 so running workers keep their boot-loaded config until you restart.
 
 **S3 upload** (`POST /api/v1/admin/backup/{id}/upload-s3`) pushes a local archive to the bucket
@@ -1872,6 +1884,7 @@ php bin/phlix media:dedupe-paths           # preview duplicate-path merges (dry-
 php bin/phlix media:dedupe-paths --apply   # merge duplicate media items sharing a path
 php bin/phlix backup:create --label=pre-upgrade   # create a backup archive now (--label optional)
 php bin/phlix backup:list                          # table of stored backups, newest first
+php bin/phlix backup:restore <id> --confirm=<id>    # restore a stored backup (destructive: --confirm must echo the ID; current DB snapshotted first)
 ```
 
 `php bin/phlix migrate` is the supported equivalent of `php scripts/run-migrations.php`. Both delegate to the same `Phlix\Common\Database\MigrationRunner` service, and both bootstrap the managed env file the same way — each requires `scripts/bootstrap_env.php` right after the Composer autoloader (default `/etc/phlix/env`, override with `PHLIX_ENV_FILE`; already-set variables are never clobbered), so on an install.sh-managed box neither command needs `DB_PASSWORD` exported by hand. Re-running is safe. Applied files are recorded in a `schema_migrations` ledger and skipped while their checksum matches. When a file does re-run, its statements tolerate the replay: they use `IF NOT EXISTS` where MySQL supports it, and duplicate-column/duplicate-key errors are downgraded to notes. The downgrade is necessary because MySQL 8 has no `IF NOT EXISTS` on `ADD COLUMN`/`ADD INDEX`. The complete set of commands the tool actually ships is tabulated at the end of this section.
@@ -1955,6 +1968,7 @@ User commands accept a username or an email wherever `<user>` appears.
 | `plugin:uninstall` | `<name>` | Uninstall a plugin by manifest name |
 | `backup:create` | `--label=` | Create a server backup archive (configured in `config/backup.php`) |
 | `backup:list` | — | List stored server backups |
+| `backup:restore` | `<id>` `--confirm=<id>` | Restore a stored backup; refuses without the echo token, snapshots the current database first, stages configs as `.php.new` (effective on restart) |
 | `hwaccel:probe` | — | Probe for available hardware-acceleration encoders |
 
 The `user:*` commands all take `--json` except `user:reset-password`, which is the one
@@ -2077,8 +2091,10 @@ then `user:approve <user>` or `user:reject <user>`. For a rogue member, `user:di
 is the usual answer (reversible); reserve `user:delete` for hard removal.
 
 **Before risky surgery.** `php bin/phlix backup:create --label='pre-migration'`;
-`backup:list` shows what is on disk. Configured schedules and retention live in
-`config/backup.php`.
+`backup:list` shows what is on disk, and when a rollback is needed
+`php bin/phlix backup:restore <id> --confirm=<id>` runs it from the console — the same
+confirm-token gate, pre-restore snapshot, and staged `.php.new` configs as the API
+(see Backups above). Configured schedules and retention live in `config/backup.php`.
 
 ### Admin section (`/app/admin`)
 

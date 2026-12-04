@@ -1702,7 +1702,15 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Request-root files among the removals: the READS/WRITES legs passed
     // unmodified at the gate. Measured from the phpunit red (2293), not
     // predicted.
-    private const EXPECTED_PHP_FILES = 2293;
+    // S-server-platform-05 (2026-12-05) +3 2293->2296: +2 from this step — the new
+    // src/Console/Commands/BackupRestoreCommand.php (backup:restore CLI parity) and
+    // its CommandTester suite tests/Unit/Console/Commands/BackupRestoreCommandTest.php;
+    // +1 is inherited drift S-server-stream-10b joined unrotated — it added
+    // tests/Unit/Stats/StatsCollectorTopsWindowTest.php taking the tracked .php set
+    // to 2294 at e1ecd2ab (git diff-tree c675587a..e1ecd2ab: the sole A leg; the
+    // gate test evidently did not run on that lane). Measured from the phpunit red
+    // (2296), not predicted.
+    private const EXPECTED_PHP_FILES = 2296;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1910,7 +1918,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // THIS step's diff adds ZERO Request-root reads: an added-line probe over
     // every path this commit touches found none. The WRITES leg passed
     // unmodified at the green run.
-    private const EXPECTED_DECLARED_READS = 530;
+    // +1 are S-server-platform-05 (2026-12-05) 530->531: measured from the
+    // phpunit red on THIS step tree (531), not predicted — the baseline tree
+    // (origin bb5b9904) measures the committed 530 green, so the delta is the
+    // step's own lines (the controller restore body relay read above).
+    private const EXPECTED_DECLARED_READS = 531;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2368,7 +2380,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (probeDatabase never touches a Request; the route closure's $request
     // param stays unread); reads leg 527 untouched; both posture zeros passed
     // unmodified in the confirming run.
-    private const EXPECTED_DECLARED_WRITES = 1428;
+    // S-server-platform-05 (2026-12-05) +9 1428->1437: INHERITED drift, not
+    // this step's lines — a detached baseline worktree at origin bb5b9904
+    // (pristine, no step edits) measures 1437 against the 1428 pin: some lane
+    // between the S431 pin era and the tip joined nine write sites unrotated
+    // (the gate's own red at origin: 'Failed asserting that 1437 is identical
+    // to 1428', captured this date; the files leg equally measured 2294 against
+    // 2293, same unrotated-drift class). This step's own Request-root delta is
+    // the controller's $request->body READ only (+1 on the READS leg, rotated
+    // above; the diff walk added zero literal write sites). Rotated from the
+    // phpunit red (1437), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1437;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

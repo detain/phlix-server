@@ -154,7 +154,15 @@ final class BackupMaintenanceTask
             return;
         }
 
-        $result = $this->manager->restore($backupId);
+        // platform-05: the confirm token travels inside the job params so the
+        // queued door enforces the same destructive-safety law as the inline
+        // HTTP arm and the CLI. A job enqueued without one (or with a token that
+        // does not echo the backup ID) fails at the manager gate — the database
+        // is never touched — and the refusal detail lands on the job row.
+        $confirmRaw = $params['confirm_token'] ?? null;
+        $confirmToken = is_string($confirmRaw) ? $confirmRaw : null;
+
+        $result = $this->manager->restore($backupId, $confirmToken);
         if ($result->success) {
             $this->jobs->markCompleted($jobId, ['message' => $result->message]);
 

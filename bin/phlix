@@ -30,6 +30,7 @@ use Phlix\Common\Database\MigrationRunner;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Console\Commands\BackupCreateCommand;
 use Phlix\Console\Commands\BackupListCommand;
+use Phlix\Console\Commands\BackupRestoreCommand;
 use Phlix\Console\Commands\HwaccelProbeCommand;
 use Phlix\Console\Commands\LibraryListCommand;
 use Phlix\Console\Commands\LibraryScanCommand;
@@ -159,6 +160,7 @@ $cli->add(new PluginInstallCommand(
 $cli->add(new PluginUninstallCommand(static fn(): PluginLoader => $containerProvider()->get(PluginLoader::class)));
 $cli->add(new BackupCreateCommand(static fn(): BackupManager => $containerProvider()->get(BackupManager::class)));
 $cli->add(new BackupListCommand(static fn(): BackupManager => $containerProvider()->get(BackupManager::class)));
+$cli->add(new BackupRestoreCommand(static fn(): BackupManager => $containerProvider()->get(BackupManager::class)));
 // HwaccelProbe is NOT container-autowirable (its ctor takes a bare scalar
 // `$ffmpeg_path` and no provider registers it), so build it directly from
 // config/ffmpeg.php — exactly as HwaccelRegistry does. Lazy: only runs when

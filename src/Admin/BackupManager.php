@@ -69,6 +69,15 @@ class BackupManager
         'Backup label carries no usable characters — only letters, digits, spaces, '
         . 'dots, dashes and underscores are allowed, with at least one letter or digit.';
 
+    /**
+     * The one literal refusal message for an absent or wrong restore confirm
+     * token (platform-05). The gate is the manager's, but the HTTP door names
+     * this constant to choose the 400 mapping, so wire and CLI cannot drift
+     * into two different refusals of the same input (LABEL_REJECTION_MESSAGE
+     * doctrine applied to the destructive sibling).
+     */
+    public const RESTORE_CONFIRMATION_REQUIRED = 'Confirmation required';
+
     private Connection $db;
 
     private ?StructuredLogger $logger;
@@ -424,11 +433,52 @@ class BackupManager
      * row instead of running this inline whenever its queue seam is wired; the
      * BackupMaintenanceTask drainer then calls this from its allowed context.
      *
-     * @param string $backupId Backup UUID to restore
+     * platform-05 (destructive-safety): the restore was unconfirmed, destructive,
+     * and unrecoverable — one call overwrote the live database and the live config
+     * files with no deliberate act of the operator in the loop. Three changes, all
+     * inside this door (the manager stays the single place the law is enforced, so
+     * HTTP, queue, and CLI inherit it identically):
+     *
+     *  1. CONFIRM TOKEN. The caller must echo the backup ID as $confirmToken.
+     *     The gate runs BEFORE the first filesystem, S3, or database touch — a
+     *     refusal has zero side effects. There is deliberately no mint endpoint:
+     *     "type the thing you are about to overwrite" needs no state, adds no
+     *     wire surface, and mirrors the house dangerous-action idiom (the CLI
+     *     flag and the HTTP body field both just carry the ID back).
+     *  2. PRE-RESTORE SNAPSHOT. Immediately before the import, the CURRENT
+     *     database is mysqldumped into the configured backup sink as
+     *     `pre_restore_snapshot_<Ymd_His>_<backupId>.sql` (0600) through the
+     *     exact same createDatabaseDump() machinery (and its completion-marker
+     *     check) that createBackup uses. Snapshot failure aborts the restore
+     *     before any import runs — fail-closed: no safety net, no overwrite.
+     *     The snapshot is an unregistered safety file (no backups row; it must
+     *     never be mistaken for a restorable backup archive or be reaped by
+     *     retention) — its path is named in the log and in the success message.
+     *  3. CONFIGS STAGE AS `.new`. restoreConfigs() no longer overwrites live
+     *     `*.php` config files while workers run; restored configs land beside
+     *     them as `<name>.php.new` (0600) and take effect at the next restart,
+     *     when a consumer leg adopts them. That leg (and the honest staging-
+     *     schema import + rename for the database itself) is a documented
+     *     follow-up row in the step register, not silently half-built here.
+     *
+     * @param string      $backupId      Backup UUID to restore
+     * @param string|null $confirmToken  Must echo $backupId exactly; anything
+     *        else (including null) refuses the restore before it starts.
      * @return RestoreResult Result of the restore operation
      */
-    public function restore(string $backupId): RestoreResult
+    public function restore(string $backupId, ?string $confirmToken = null): RestoreResult
     {
+        // platform-05 gate 1: refuse FIRST, touch NOTHING. A missing or wrong
+        // token must not even read the backups table.
+        if ($confirmToken !== $backupId) {
+            return RestoreResult::failure(
+                self::RESTORE_CONFIRMATION_REQUIRED,
+                "restore() is destructive: it must be called with the confirmation token "
+                . "'{$backupId}' (echo the backup ID — HTTP body field 'confirm', "
+                . "CLI flag --confirm=). Refusing to touch anything without it."
+            );
+        }
+
         $logger = $this->getLogger();
 
         // Get backup info
@@ -508,17 +558,29 @@ class BackupManager
                 );
             }
 
+            // platform-05 gate 2: snapshot the CURRENT database before anything
+            // destructive can run. A throw here (closed port, failed dump,
+            // missing completion marker) aborts the restore with the import never
+            // attempted — the live database stays exactly as it was.
+            $snapshotPath = $this->snapshotDatabaseBeforeRestore($backupId);
+
             // Run database import
             $this->importDatabaseDump($dbDumpPath);
 
             // Restore config files
             $this->restoreConfigs($extractDir);
 
-            $logger?->info('Backup restored successfully', ['backup_id' => $backupId]);
+            $logger?->info('Backup restored successfully', [
+                'backup_id' => $backupId,
+                'pre_restore_snapshot' => $snapshotPath,
+            ]);
 
             $this->auditLogger?->logDataExport('system', 'backup_restore', 1);
 
-            return RestoreResult::success("Backup '{$backupId}' restored successfully");
+            return RestoreResult::success(
+                "Backup '{$backupId}' restored successfully "
+                . "(pre-restore snapshot: {$snapshotPath}; configs staged as .php.new — effective on restart)"
+            );
         } catch (Throwable $e) {
             $logger?->error('Backup restore failed', [
                 'backup_id' => $backupId,
@@ -532,6 +594,49 @@ class BackupManager
                 @unlink($tempArchive);
             }
         }
+    }
+
+    /**
+     * platform-05: dump the CURRENT database into the backup sink before a
+     * restore may overwrite it, so a botched or regretted restore is recoverable
+     * with the operator's own hands instead of only with luck.
+     *
+     * Deliberately unregistered (no backups row): this file is a point-in-time
+     * safety copy, not a restorable backup archive — a row would let it be
+     * restored-over, listed as a backup, and reaped by retention while an
+     * operator is mid-restore. It is 0600 (it contains the live schema and data)
+     * and its path is named in the restore log line and the success message so
+     * the operator always knows where the safety copy lives. The mysqldump runs
+     * through createDatabaseDump(), inheriting its credential hygiene (MYSQL_PWD
+     * via proc_open, --no-defaults) and its completion-marker truncation check;
+     * any failure throws and the caller aborts the restore BEFORE the import.
+     */
+    private function snapshotDatabaseBeforeRestore(string $backupId): string
+    {
+        $sinkDir = $this->config->localPath;
+        if (!is_dir($sinkDir) && !mkdir($sinkDir, 0755, true) && !is_dir($sinkDir)) {
+            throw new \RuntimeException(
+                'Cannot create backup sink directory for the pre-restore snapshot: ' . $sinkDir
+            );
+        }
+
+        $snapshotPath = $sinkDir . '/pre_restore_snapshot_' . date('Ymd_His') . '_' . $backupId . '.sql';
+
+        try {
+            $this->createDatabaseDump($snapshotPath);
+        } catch (\Throwable $e) {
+            // proc_open's 'w' descriptor creates the file even when mysqldump
+            // never writes a byte — a zero-byte snapshot is a trap for whoever
+            // reaches for it during a panic recovery, so the abort sweeps it
+            // (platform-025 all-exit-sweep doctrine).
+            @unlink($snapshotPath);
+
+            throw $e;
+        }
+
+        @chmod($snapshotPath, 0600);
+
+        return $snapshotPath;
     }
 
     /**
@@ -1054,7 +1159,14 @@ class BackupManager
     }
 
     /**
-     * Restore config files from backup.
+     * Restore config files from backup — STAGED, never live (platform-05).
+     *
+     * The old shape overwrote live `*.php` configs while the workers were running:
+     * half-reloaded processes, configs diverging from the code that expected them,
+     * and no way to back out. Restored configs now land beside their live twins as
+     * `<name>.php.new` (0600) and take effect at the next restart, once a consumer
+     * leg adopts them. The adoption leg is a documented follow-up row, so the door
+     * that WAS the defect is now provably inert instead of half-alive.
      */
     private function restoreConfigs(string $extractDir): void
     {
@@ -1079,7 +1191,7 @@ class BackupManager
         }
 
         foreach (self::configFilesUnder($backupConfigDir) as $relative => $file) {
-            $target = $configDir . '/' . $relative;
+            $target = $configDir . '/' . $relative . '.new';
 
             // Containment check. A restore writes files out of an archive, so a
             // crafted or corrupt entry must not be able to escape config/ via a

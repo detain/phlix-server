@@ -263,7 +263,9 @@ class BackupManagerTest extends TestCase
     {
         $this->db->method('query')->willReturn([]);
 
-        $result = $this->backupManager->restore('non-existent-id');
+        // platform-05: restore() is gated; echo the ID as the confirm token to
+        // reach the lookup arm this leg pins.
+        $result = $this->backupManager->restore('non-existent-id', 'non-existent-id');
 
         $this->assertFalse($result->success);
         $this->assertStringContainsString('not found', $result->message);
@@ -1007,7 +1009,9 @@ class BackupManagerTest extends TestCase
 
         $manager = new BackupManager($this->db);
 
-        $result = $manager->restore($backupId);
+        // platform-05: confirm token echoes the ID; the dump-absence refusal is
+        // reached before the snapshot gate, so the exactly(1) lookup pin holds.
+        $result = $manager->restore($backupId, $backupId);
 
         $this->assertFalse($result->success, 'an archive with no database.sql must never report a restored DB');
         $this->assertStringContainsString('database.sql', $result->error);
@@ -1020,8 +1024,9 @@ class BackupManagerTest extends TestCase
     /**
      * platform-005: every failure exit of restore() leaked its 0755 extraction dir
      * (staged DB credentials readable to every local user) plus the temp archive.
-     * A throw from the import leg — closed-port mysql client, the venue trick the
-     * L1 dump test uses — must still leave NOTHING behind.
+     * A throw from the database leg — since platform-05 the pre-restore snapshot
+     * (closed-port mysqldump) fails first, the same venue trick the L1 dump test
+     * uses — must still leave NOTHING behind.
      */
     #[Group('integration')]
     #[RunInSeparateProcess]
@@ -1074,9 +1079,12 @@ class BackupManagerTest extends TestCase
 
         $manager = new BackupManager($this->db);
 
-        $result = $manager->restore($backupId);
+        // platform-05: with the echo token the restore now dies at the PRE-RESTORE
+        // SNAPSHOT (closed-port mysqldump) — still a thrown database leg, still
+        // zero residue, which is exactly what this pin is about.
+        $result = $manager->restore($backupId, $backupId);
 
-        $this->assertFalse($result->success, 'the closed-port import must fail the restore');
+        $this->assertFalse($result->success, 'the closed-port database leg must fail the restore');
         $this->assertDirectoryDoesNotExist(
             sys_get_temp_dir() . '/phlix_restore_' . $backupId,
             'a thrown restore must sweep its extraction dir'

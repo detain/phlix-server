@@ -566,4 +566,169 @@ class GuideManagerTest extends TestCase
         $this->assertStringContainsString('channel_id exceeds the 36-character id column width', $result['errors'][1]);
         $this->assertSame([32], $insertParamCounts, 'Only healthy rows reach the batched statement');
     }
+
+    // ---- r1 finding 1: cross-channel program-id coherence ----
+
+    /**
+     * A feed that re-uses a cached program id under a NEW input channel must
+     * not leave the pre-write row readable: writeProgramChunk never rewrites
+     * channel_id, so the stale row lives (and is listed) under its OLD
+     * channel — channel-scoped invalidation alone would miss both.
+     */
+    public function testCrossChannelProgramReassignmentForgetsStaleEntryAndOldChannelBuckets(): void
+    {
+        $clock = static fn (): int => 1_000_000;
+        $manager = new GuideManager($this->mockDb, $this->mockLogger, $clock);
+
+        /** @var array<string, array<string, mixed>> $rows */
+        $rows = ['pX' => self::rawProgramRow('pX', 'ch1', 1_000_100, 1_000_200)];
+
+        $programSelects = 0;
+        $listingSelects = 0;
+        /** @var array<int, int> $insertParamCounts */
+        $insertParamCounts = [];
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function (
+                    $sql,
+                    $params = null
+                ) use (
+                    &$rows,
+                    &$programSelects,
+                    &$listingSelects,
+                    &$insertParamCounts
+                ) {
+                    if (is_string($sql) && str_contains($sql, 'INSERT INTO livetv_programs')) {
+                        $insertParamCounts[] = is_array($params) ? count($params) : 0;
+                        // The stored row keeps its original channel: ODKU
+                        // never rewrites channel_id — only the timings move.
+                        $rows['pX'] = self::rawProgramRow('pX', 'ch1', 1_000_300, 1_000_900);
+
+                        return null;
+                    }
+
+                    if (is_string($sql) && str_contains($sql, 'WHERE program_id = ?')) {
+                        $programSelects++;
+                        $programId = is_array($params) ? (string) ($params[0] ?? '') : '';
+
+                        return isset($rows[$programId]) ? [$rows[$programId]] : [];
+                    }
+
+                    if (is_string($sql) && str_contains($sql, 'WHERE channel_id = ?')) {
+                        $listingSelects++;
+                        $wantedChannel = is_array($params) ? (string) ($params[0] ?? '') : '';
+                        $out = [];
+                        foreach ($rows as $row) {
+                            if ($row['channel_id'] === $wantedChannel) {
+                                $out[] = $row;
+                            }
+                        }
+
+                        return $out;
+                    }
+
+                    return [];
+                }
+            );
+
+        // Seed: the lookup caches pX under its stored channel ch1, and a ch1
+        // listing bucket caches the same row.
+        $before = $manager->getProgram('pX');
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $this->assertSame(1, $programSelects);
+        $this->assertSame(1, $listingSelects);
+        $this->assertIsArray($before);
+        $this->assertSame(1_000_200, $before['end_time'] ?? null);
+
+        // The re-assignment write arrives naming channel ch2.
+        $result = $manager->upsertPrograms([[
+            'program_id' => 'pX',
+            'channel_id' => 'ch2',
+            'title' => 'Reassigned',
+            'start_time' => 1_000_300,
+            'end_time' => 1_000_900,
+        ]]);
+        $this->assertSame(1, $result['imported']);
+        $this->assertSame([], $result['errors']);
+        $this->assertSame([16], $insertParamCounts);
+
+        // Read-after-write: the lookup must MISS and return fresh timings.
+        $after = $manager->getProgram('pX');
+        $this->assertSame(2, $programSelects, 'cross-channel re-write must drop the stale lookup entry');
+        $this->assertIsArray($after);
+        $this->assertSame(1_000_900, $after['end_time'] ?? null);
+
+        // And the OLD channel's listing bucket must MISS — its row was just
+        // modified in place.
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $this->assertSame(2, $listingSelects, 'old-channel bucket must refresh after a cross-channel re-write');
+    }
+
+    // ---- r1 info finding 2: size caps enforced, not just declared ----
+
+    public function testProgramCacheEvictsOldestEntriesAtTheSizeCap(): void
+    {
+        // Literal tripwire on the private PROGRAM_CACHE_LIMIT: moving the
+        // const without moving this number reddens the pin.
+        $limit = 500;
+
+        $programSelects = 0;
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$programSelects) {
+                    if (is_string($sql) && str_contains($sql, 'WHERE program_id = ?')) {
+                        $programSelects++;
+                        $programId = is_array($params) ? (string) ($params[0] ?? '') : '';
+
+                        return [self::rawProgramRow($programId, 'ch1', 1_000, 1_100)];
+                    }
+
+                    return null;
+                }
+            );
+
+        for ($i = 0; $i <= $limit; $i++) {
+            $this->manager->getProgram('p' . $i);
+        }
+        $this->assertSame($limit + 1, $programSelects);
+        $this->assertSame($limit, $this->manager->getCacheStats()['entries'], 'cap holds at PROGRAM_CACHE_LIMIT');
+
+        // Oldest entry went first (FIFO); the newest survives the eviction.
+        $this->manager->getProgram('p0');
+        $this->assertSame($limit + 2, $programSelects, 'oldest entry must have been evicted');
+        $this->manager->getProgram('p' . $limit);
+        $this->assertSame($limit + 2, $programSelects, 'newest entry must still be cached');
+    }
+
+    public function testChannelListingCacheEvictsOldestBucketsAtTheSizeCap(): void
+    {
+        // Literal tripwire on the private CHANNEL_CACHE_LIMIT.
+        $limit = 200;
+
+        $listingSelects = 0;
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$listingSelects) {
+                    if (is_string($sql) && str_contains($sql, 'WHERE channel_id = ?')) {
+                        $listingSelects++;
+
+                        return [];
+                    }
+
+                    return null;
+                }
+            );
+
+        // Windows stepped by one full bucket keep every cache key distinct.
+        for ($i = 0; $i <= $limit; $i++) {
+            $this->manager->getProgramsForChannel('ch1', $i * 900, $i * 900 + 300);
+        }
+        $this->assertSame($limit + 1, $listingSelects);
+        $this->assertSame($limit, $this->manager->getCacheStats()['entries'], 'cap holds at CHANNEL_CACHE_LIMIT');
+
+        $this->manager->getProgramsForChannel('ch1', 0, 300);
+        $this->assertSame($limit + 2, $listingSelects, 'oldest bucket must have been evicted');
+        $this->manager->getProgramsForChannel('ch1', $limit * 900, $limit * 900 + 300);
+        $this->assertSame($limit + 2, $listingSelects, 'newest bucket must still be cached');
+    }
 }

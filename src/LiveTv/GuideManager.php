@@ -540,8 +540,11 @@ class GuideManager
 
         $this->writeProgramChunk([$row]);
 
-        // Invalidate cache
+        // Scoped invalidation for the channel the record names, plus an
+        // unconditional forget of the program id itself: the stale cached
+        // row can live under a DIFFERENT stored channel (r1 finding 1).
         $this->invalidateCacheForChannel($row[1]);
+        $this->invalidateImportedProgram($row[0], $row[1]);
 
         $this->logger->debug('Program upserted', ['program_id' => $row[0], 'title' => $row[2]]);
 
@@ -715,6 +718,7 @@ class GuideManager
 
         $imported = 0;
         $touchedChannels = [];
+        $writtenPrograms = [];
 
         foreach (array_chunk($rows, self::PROGRAM_IMPORT_CHUNK_SIZE) as $chunk) {
             try {
@@ -736,11 +740,20 @@ class GuideManager
 
             foreach ($chunk as $row) {
                 $touchedChannels[(string) $row[1]] = true;
+                $writtenPrograms[(string) $row[0]] = (string) $row[1];
             }
         }
 
         foreach (array_keys($touchedChannels) as $channelId) {
             $this->invalidateCacheForChannel((string) $channelId);
+        }
+
+        // Read-after-write coherence for re-used program ids (r1 finding 1):
+        // channel-scoped invalidation above keys on the INPUT channel, but
+        // writeProgramChunk never rewrites channel_id, so the pre-write row
+        // may still be cached — and listed — under its OLD channel.
+        foreach ($writtenPrograms as $programId => $importedChannelId) {
+            $this->invalidateImportedProgram((string) $programId, (string) $importedChannelId);
         }
 
         $this->logger->info('Guide data imported', ['imported' => $imported, 'errors' => count($errors)]);
@@ -987,10 +1000,34 @@ class GuideManager
      * entries survive. The old full-clear let each record imported by an
      * EPG sync wipe the entire guide cache once per program.
      *
+     * Coherence for a written program id itself is handled separately by
+     * {@see self::invalidateImportedProgram()} — a re-assigned id's stale
+     * row lives under a different channel than the write names.
+     *
      * @param string $channelId The channel whose cache should be invalidated
      * @return void
      */
     private function invalidateCacheForChannel(string $channelId): void
+    {
+        $this->invalidateChannelListings($channelId);
+
+        foreach ($this->programCache as $programId => $entry) {
+            if (($entry['data']['channel_id'] ?? null) === $channelId) {
+                unset($this->programCache[$programId]);
+            }
+        }
+    }
+
+    /**
+     * Drop every cached listing bucket for one channel.
+     *
+     * Keys are "channelId:bucketStart:bucketEnd", so the ':' separator
+     * keeps the prefix match exact per channel.
+     *
+     * @param string $channelId
+     * @return void
+     */
+    private function invalidateChannelListings(string $channelId): void
     {
         $prefix = $channelId . ':';
         foreach (array_keys($this->channelCache) as $key) {
@@ -998,11 +1035,33 @@ class GuideManager
                 unset($this->channelCache[$key]);
             }
         }
+    }
 
-        foreach ($this->programCache as $programId => $entry) {
-            if (($entry['data']['channel_id'] ?? null) === $channelId) {
-                unset($this->programCache[$programId]);
-            }
+    /**
+     * Forget one written program from the lookup cache, whatever channel it
+     * was cached under (r1 finding 1: scoping invalidation by the INPUT
+     * channel alone left a read-after-write hole — writeProgramChunk never
+     * rewrites channel_id, so a feed that re-uses a program id rewrites the
+     * row still stored (and listed) under its OLD channel; both the entry
+     * and that channel's buckets are stale the moment the write lands).
+     *
+     * @param string $programId         Program id just written.
+     * @param string $importedChannelId Channel the import record named.
+     * @return void
+     */
+    private function invalidateImportedProgram(string $programId, string $importedChannelId): void
+    {
+        $entry = $this->programCache[$programId] ?? null;
+        unset($this->programCache[$programId]);
+
+        if (!is_array($entry)) {
+            return;
+        }
+
+        $storedChannel = is_string($entry['data']['channel_id'] ?? null) ? $entry['data']['channel_id'] : '';
+        if ($storedChannel !== '' && $storedChannel !== $importedChannelId) {
+            // The row beneath the old channel's buckets WAS just modified.
+            $this->invalidateChannelListings($storedChannel);
         }
     }
 

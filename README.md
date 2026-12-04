@@ -1220,11 +1220,12 @@ This is the **definitive census**: every environment variable the
 server process reads, grouped by subsystem. The list was built by grepping
 every `getenv()`, `$_ENV[]` and constant-mediated read in `src/`, `config/`,
 `start.php`, `bin/` and `scripts/` — if a knob is not here, no in-repo PHP code
-reads it. Externally vendored plugins may still resolve additional knobs inside
-this process. The anidb plugin's `PHLIX_ANIDB_CACHE_DIR` is one such example:
-plugin code reads it while no in-repo PHP code does — the installer's shell
-paths seed and honor it — so it deliberately has no row here, because census
-rows enumerate PHP reads. The CI-only `MIN_COVERAGE`
+reads it. Two exclusions of that rule are documented here rather than given
+rows. Externally vendored plugins may still resolve additional knobs inside
+this process: the anidb plugin's `PHLIX_ANIDB_CACHE_DIR` is one such example —
+plugin code reads it while no in-repo PHP code does (the installer's shell
+paths seed and honor it), so it has no row because census rows enumerate PHP
+reads. The CI-only `MIN_COVERAGE`
 (`scripts/coverage-threshold-check.php:231`) is a further exception of the same
 kind: it lives in `scripts/` but is read only by the phpunit workflow's coverage
 gate, never by the server process, so it has no row here either. Most operators only set `DB_PASSWORD` and `JWT_SECRET`;
@@ -1302,6 +1303,7 @@ every use; **n/a** = consumed by the CLI/shell layer, not the daemon. See
 | `PHLIX_COOKIE_INSECURE` | off | no | live | `src/Auth/CookiePolicy.php` — the SSOT behind `AuthController` and the OIDC/GitHub callback minters; the OAuth2 plugin's state-cookie helpers (`src/Plugins/OAuth2/StateCorrelation.php`, `src/Plugins/OAuth2/CallbackUrl.php`) read the env directly. Drops `Secure` on auth cookies for plain-HTTP dev (stored twin: `auth.cookie.insecure`). Dev-only — under `PHLIX_ENV=production` an active opt-in warns once per process |
 | `PHLIX_TLS_ENABLED` | off | no | yes | `config/hub.php` — https vs wss scheme composition |
 | `PHLIX_WS_QUERY_TOKEN` | _unset_ (operator silent → admin row → **deny**) | no | yes (env tier) | `config/server.php` → `websocket.query_token` → `WebSocketServer` → `SyncPlayAuthMiddleware` → `QueryTokenGatePolicy` — gates ONLY the legacy `?token=` WS handshake carrier (bearer and admitted-cookie carriers never consult it). Precedence: explicit env (set, non-empty) > admin row `auth.ws_query_token` (`allow`/`deny`, read **live** per handshake — no restart) > shipped default **deny** (CP-024 PHASE B). Among set env values only `deny` (case-insensitive, surrounding whitespace ignored) denies; any other value (including a typo) behaves `allow`. The env tier is read once at boot; the admin row is the no-restart control. See [docs/dev/WEBSOCKET_AUTH_CARRIERS.md](docs/dev/WEBSOCKET_AUTH_CARRIERS.md) |
+| `PHLIX_JWT_REQUIRE_AUD` | `false` | no | yes | `src/Auth/JwtHandler.php` constructor (`EnvConfig::bool`) — requires the `aud` claim to be present and match at JWT verification; off by default for tokens minted before the claim existed. An explicitly-constructed handler argument overrides the env value |
 
 #### Docker-entrypoint shell seams
 
@@ -1370,6 +1372,7 @@ breaks hls.js, and scale widths are forced even (`force_divisible_by=2` in the v
 | `PREFERRED_ACCELERATOR` | `` (auto) | no | yes | `config/transcoding.php` |
 | `TONE_MAPPING_MODE` | `none` | no | yes | `config/transcoding.php` |
 | `PREFER_HDR_OUTPUT` | `false` | no | yes | `config/transcoding.php` |
+| `PATH` | inherited daemon environment | no | live | `src/Common/Process/Bounded.php` `resolveInPath()` + `src/Media/Transcoding/TranscodeManager.php` `findExecutable()` — resolves `ffmpeg`/`ffprobe` and bounded child programs at launch; `/usr/bin` and `/bin` are always appended to the search list, so an empty `PATH` still finds system installs without any fork |
 
 **Segment-cache persistence (`PHLIX_SEGMENT_DIR`).** Unset, the cache keeps its
 historical default `sys_get_temp_dir()/phlix_hls` — byte-identical to every
@@ -1429,6 +1432,7 @@ the chart arms `PHLIX_JOB_QUEUE_ROOT` there too.
 | `PHLIX_PLUGINS_CATALOG_REF` | branch/tag per `CatalogSourceResolver` | no | live | catalog pin override |
 | `PHLIX_PLUGINS_ALLOW_HTTP` | off | no | live | `HttpInstaller` — allow http:// plugin download URLs (dev only) |
 | `PHLIX_GITHUB_TOKEN` (fallback `GITHUB_TOKEN`, `GH_TOKEN`) | _unset_ | **yes** | live | `ComposerRunner` — private-repo plugin fetches |
+| `PHLIX_PLUGINS_LOCAL_SOURCES` | _unset_ (config fallback) | no | live | `src/Plugins/Installer/HttpInstaller.php` `localSourcesRoots()` — colon/comma-separated roots consulted (after an explicit seam argument, before `config/plugins.php` `local_sources_roots`) for `file://` local plugin installs — the legacy dev/test channel; unset with no config roots means local sources are refused |
 | `USER` | — | no | live | `PluginLoader::currentProcessUser()` — permission-aware enable-diagnostics only, and only when ext-posix is absent (posix uid/pwuid wins when available); `unknown` if unset |
 
 **Plugin trust model** (the honest shape behind "signature-checked"): enforcement is
@@ -1457,6 +1461,8 @@ box running third-party plugins should set `REQUIRE_SIGNATURE=1` and never clear
 | `PHLIX_CONTAINER_COMPILE` | off | no | yes | `ContainerFactory` (pre-fork compile) + `EventServicesProvider` (per-worker warm) — compile the PHP-DI container to `var/cache/` |
 | `PHLIX_ENV` | `production` | no | yes | `AuthServicesProvider` dev-shape acceptance, `scripts/bootstrap_env.php`, `config/database.php` DB-credential guard (production tier) |
 | `PHLIX_ENV_FILE` | `/etc/phlix/env` | no | n/a (CLI) | `scripts/bootstrap_env.php` |
+| `PHLIX_JSON_PRETTY` | `false` | no | live | `src/Server/Http/Response.php` json seam (`EnvConfig::bool`) — adds `JSON_PRETTY_PRINT` to API responses; compact is the default wire shape (S-http-07), pretty is debug-opt-in, read per response |
+| `PHLIX_CA_BUNDLE` | _unset_ (system CA store) | no | live | `src/Common/Http/TlsStreamContext.php` `verified()` (`getenv()` per context build) — absolute path to a CA bundle that replaces the system trust store for outbound metadata HTTPS (and any `verified()` context consumer); unreadable file is a fail-loud `RuntimeException`, empty behaves unset |
 
 #### Read via `$_ENV` only — caveat
 
@@ -1747,7 +1753,7 @@ always-`true` behavior.
 ### WebSocket events
 
 Event names are defined as constants in `src/Server/WebSocket/WebSocketEvents.php`
-(the full catalogue — 27 wire events — is below; `SYNCPLAY_PREFIX` in the same
+(the full catalogue — 28 wire events — is below; `SYNCPLAY_PREFIX` in the same
 file is a name-building helper, not an event).
 
 #### Connection events
@@ -1755,6 +1761,7 @@ file is a name-building helper, not an event).
 - `connected` — Fired when a client successfully connects
 - `disconnected` — Fired when a client disconnects from the server
 - `client_disconnected` — Broadcast when an authenticated client disconnects
+- `timeout` — Sent to an idle peer immediately before the reaper closes its socket (`auth-036`: canonizes the pre-existing wire literal; payload `message: Connection timed out`)
 
 #### Authentication events
 

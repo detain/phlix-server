@@ -434,6 +434,9 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /opds/v1.2/books/{id}/download -> BookController::downloadBook [SignedUrlMiddleware]',
         'GET /opds/v1.2/libraries -> BookController::opdsLibraries [SignedUrlMiddleware]',
         'GET /opds/v1.2/libraries/{id} -> BookController::opdsLibraryBooks [SignedUrlMiddleware]',
+        // S-server-once-27: dependency-aware readiness probe, closure-registered
+        // in Application::loadRoutes() with no middleware (same posture as /health).
+        'GET /readiness -> Closure@Application.php []',
         'GET /stream/theme-media/item/{mediaItemId} -> ThemeMusicStreamController::streamItemTheme []',
         'GET /stream/theme-media/{libraryId}/audio -> ThemeMediaStreamController::streamAudio []',
         'GET /stream/theme-media/{libraryId}/video -> ThemeMediaStreamController::streamVideo []',

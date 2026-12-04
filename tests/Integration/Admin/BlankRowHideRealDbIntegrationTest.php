@@ -10,8 +10,8 @@ use Phlix\Admin\NewsletterGenerator;
 use Phlix\Common\Uuid;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\LibraryManager;
-use Phlix\Media\Streaming\StreamManager;
 use Phlix\Plugins\Util\RecursiveDelete;
+use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
 use Phlix\Stats\StatsCollector;
 use Phlix\Tests\Support\Database\RequiresRealDatabase;
@@ -220,7 +220,7 @@ final class BlankRowHideRealDbIntegrationTest extends TestCase
         return new DashboardService(
             new StatsCollector($db),
             $this->createMock(SessionManager::class),
-            $this->createMock(StreamManager::class),
+            $this->createMock(PlaybackController::class),
             new ItemRepository($db),
             $db,
         );

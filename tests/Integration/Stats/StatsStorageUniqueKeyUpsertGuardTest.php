@@ -14,7 +14,7 @@ namespace Phlix\Tests\Integration\Stats;
 use Phlix\Admin\DashboardService;
 use Phlix\Common\Database\MigrationRunner;
 use Phlix\Media\Library\ItemRepository;
-use Phlix\Media\Streaming\StreamManager;
+use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
 use Phlix\Stats\StatsCollector;
 use Phlix\Tests\Support\Database\UsesScratchDatabase;
@@ -805,7 +805,7 @@ final class StatsStorageUniqueKeyUpsertGuardTest extends TestCase
         $dashboard = new DashboardService(
             new StatsCollector($db),
             $this->createMock(SessionManager::class),
-            $this->createMock(StreamManager::class),
+            $this->createMock(PlaybackController::class),
             $this->createMock(ItemRepository::class),
             $db
         );

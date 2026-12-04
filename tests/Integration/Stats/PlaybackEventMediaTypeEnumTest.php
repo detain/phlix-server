@@ -8,7 +8,6 @@ use Phlix\Admin\DashboardService;
 use Phlix\Common\Uuid;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\MediaItemType;
-use Phlix\Media\Streaming\StreamManager;
 use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
 use Phlix\Stats\StatsCollector;
@@ -545,7 +544,7 @@ final class PlaybackEventMediaTypeEnumTest extends TestCase
         return new DashboardService(
             new StatsCollector($db),
             $this->createMock(SessionManager::class),
-            $this->createMock(StreamManager::class),
+            $this->createMock(PlaybackController::class),
             $this->createMock(ItemRepository::class),
             $db,
         );

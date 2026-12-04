@@ -544,8 +544,8 @@ class TranscodeManagerTest extends TestCase
 
     /**
      * SV-1.6: `ensureHlsJob()`'s `subtitle_burn_in_index`/`force_subtitle_burn_in`
-     * options (matching {@see \Phlix\Media\Streaming\StreamManager::getSubtitleBurnInConfig()}'s
-     * shape) are persisted into the job's base `segment_params` so
+     * options (matching the burn-in config contract documented on
+     * `ensureHlsJob()`) are persisted into the job's base `segment_params` so
      * {@see TranscodeManager::applySubtitleBurnIn()} can resolve them per
      * segment later. Defaults (no option passed) persist a null/false pair —
      * no behavior change for every existing caller.

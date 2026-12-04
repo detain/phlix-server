@@ -541,9 +541,8 @@ final class PreRouterFastPaths
      * Byte-serve a media item's source file for direct play (S301).
      *
      * Backs `GET /media/{id}/stream` — the URL the web player's `<video>`
-     * source points at (and what {@see \Phlix\Media\Streaming\StreamManager::buildDirectStreamUrl()}
-     * builds). Returns null when the path is not a media-stream request so the
-     * caller falls through to the normal router.
+     * source points at). Returns null when the path is not a media-stream
+     * request so the caller falls through to the normal router.
      *
      * Translated VERBATIM from the private `HttpHandler::serveMediaStream()` it
      * replaces, in the same transport-neutral `?Response` form the two image

@@ -131,7 +131,7 @@ final class Fmp4SegmentProductionTest extends TestCase
      * Reading the code says it cannot regress: `resolveSubtitleBurnInFilter()`
      * appends a `subtitles=` entry to the `-vf` chain in `buildSegmentCommand()`,
      * and the container is decided afterwards and separately, by `muxerTail()`.
-     * `SubtitleBurner` and `StreamManager` contain no `segment_format`/`fmp4`
+     * `SubtitleBurner` contains no `segment_format`/`fmp4`
      * reference at all. But "I read the code and it looked independent" is not a
      * measurement, and the pre-S60 coverage for burn-in was command-string
      * assertions only (`FfmpegRunnerSubtitleBurnInTest`, `SubtitleBurnerTest`) —

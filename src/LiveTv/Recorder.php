@@ -1694,7 +1694,6 @@ class Recorder
      * tests instead of real wall time. Production reads {@see hrtime()}, the
      * monotonic clock every interval in this class is measured on
      * ([S-server-stream-22]; the repo's Monotonic Time law, as practised by
-     * {@see \Phlix\Media\Streaming\StreamState} and
      * {@see \Phlix\LiveTv\ComskipRunner}).
      *
      * @return int Monotonic nanoseconds

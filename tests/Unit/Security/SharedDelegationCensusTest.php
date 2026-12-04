@@ -314,9 +314,14 @@ final class SharedDelegationCensusTest extends TestCase
         self::F_DB_MYSQL_RETRY_POLICY => 1,
         // V059 row 6: TokenSessionRepository's consume arithmetic folded into
         // GrantConsume::fromWriteVerdict — one WriteResult forward retired here.
-        self::F_DB_WRITE_RESULT => 20,
+        // S-server-stream-18 census rotation: WriteResult 20 -> 26 (+6 forward
+        // sites landed on sibling server waves already on disk — UserRepository
+        // via cf1f8b4e, PluginSettingsRepository via 457a5728, WebhookService via
+        // 64b2aefd; none rotated the census). UpsertSyntax 39 -> 38: retiring
+        // StreamManager removes its one session-row adapt() forward.
+        self::F_DB_WRITE_RESULT => 26,
         self::F_DB_UUID => 2,
-        self::F_DB_UPSERT_SYNTAX => 39,
+        self::F_DB_UPSERT_SYNTAX => 38,
         // V059 row 5: the srv RowMap is a thin delegate — one static forward
         // per accessor (16), bound through the `as SharedRowMap` rename.
         self::F_DB_ROW_MAP => 16,
@@ -462,15 +467,23 @@ final class SharedDelegationCensusTest extends TestCase
             'Admin/NewsletterSender.php' => ['wroteNothing'],
             'Auth/DbLoginRateLimitStore.php' => ['wroteNothing'],
             'Auth/QuickConnectStateStore.php' => ['wroteNothing', 'wroteNothing', 'wroteNothing'],
+            // S-server-stream-18 census rotation: these three files started
+            // forwarding WriteResult on sibling server waves that landed ahead
+            // of this step without re-pinning; the disk walk measured them
+            // (+6 sites: UserRepository 1, PluginSettingsRepository 3,
+            // WebhookService 2). Registered here, not re-inlined.
+            'Auth/UserRepository.php' => ['affectedRows'],
             'Auth/WebAuthn/WebAuthnChallengeStore.php' => ['wroteNothing'],
             'Casting/CastingSessionStore.php' => ['wroteNothing'],
             'Media/Library/ScanJobRepository.php' => ['wroteNothing', 'wroteNothing'],
             'Media/Music/MusicLibraryScanner.php' => ['wroteNothing'],
             'Plugins/OAuth2/DbOAuth2StateStore.php' => ['wroteNothing', 'wroteNothing'],
             'Plugins/Oidc/DbOidcStateStore.php' => ['wroteNothing', 'wroteNothing'],
+            'Plugins/Repository/PluginSettingsRepository.php' => ['wroteNothing', 'wroteNothing', 'affectedRows'],
             'Server/Integrations/Lastfm/DbLastfmOAuthStateStore.php' => ['wroteNothing', 'wroteNothing'],
             'Server/Integrations/Trakt/DbTraktOAuthStateStore.php' => ['wroteNothing', 'wroteNothing'],
             'Stats/ClientHeartbeatStore.php' => ['wroteNothing'],
+            'Webhooks/WebhookService.php' => ['affectedRows', 'affectedRows'],
         ],
         self::F_DB_UUID => [
             'Common/Uuid.php' => ['isV4', 'v4'],
@@ -502,7 +515,6 @@ final class SharedDelegationCensusTest extends TestCase
             'Access/ProfileTagService.php' => ['adapt'],
             'Access/StreamSessionService.php' => ['adapt'],
             'Common/Database/MigrationRunner.php' => ['adapt'],
-            'Media/Streaming/StreamManager.php' => ['adapt'],
             'Server/Arr/CustomFormatSyncer.php' => ['adapt'],
             'Server/Integrations/Lastfm/LastfmSessionRepository.php' => ['adapt'],
             'Theming/ThemeMediaRepository.php' => ['adapt'],

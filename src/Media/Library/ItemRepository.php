@@ -1770,10 +1770,23 @@ class ItemRepository
 
         $this->db->beginTrans();
         try {
+            // S-once-36 (finding phlix-server-once-034): join an existing
+            // version group when this row duplicates a same-(library, type,
+            // canonical_key) title. Runs INSIDE the transaction so a twin that
+            // was mid-create-rollback is never adopted, and so the twin's own
+            // group mint below rolls back with the insert on any 1062.
+            $versionGroup = $this->resolveVersionGroupForInsert(
+                $canonicalKey,
+                is_string($data['library_id'] ?? null) ? $data['library_id'] : null,
+                is_string($data['type'] ?? null) ? $data['type'] : null,
+                $id
+            );
+
             $this->db->query(
                 "INSERT INTO media_items
-                 (id, library_id, parent_id, name, type, path, canonical_key, sort_title, content_rating, metadata_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (id, library_id, parent_id, name, type, path,
+                  canonical_key, version_group, sort_title, content_rating, metadata_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     $id,
                     $data['library_id'],
@@ -1782,6 +1795,7 @@ class ItemRepository
                     $data['type'],
                     self::toValidUtf8($data['path'] ?? null),
                     $canonicalKey,
+                    $versionGroup,
                     $sortTitle,
                     $contentRating,
                     $metadataJson,
@@ -1817,6 +1831,109 @@ class ItemRepository
         $this->invalidateGenreFacets($libraryId);
 
         return $id;
+    }
+
+    /**
+     * S-once-36 (finding phlix-server-once-034): resolve the version group a
+     * newly-created row belongs to.
+     *
+     * The grouping rule is a duplicate-title match: same `library_id`, same
+     * `type`, same materialized `canonical_key`, different `id`. Outcomes:
+     *
+     *  - no canonical key (unkeyable row) or no twin  →  NULL. The first copy
+     *    of a title stays ungrouped — byte-identical to pre-140 behaviour —
+     *    until a sibling arrives.
+     *  - twin already grouped  →  the twin's group (the whole group extends to
+     *    this row automatically, since membership IS the shared value).
+     *  - twin exists but ungrouped  →  mint a fresh group UUID, stamp it onto
+     *    the twin (one write site per mint) and return it so the caller's
+     *    INSERT carries the same value. Group members therefore always number
+     *    at least two; a lone row is never grouped.
+     *
+     * `upsertByPath()` delegates here through {@see self::create()} and
+     * inherits the hook; `batchCreate()` is the deliberate exception — it
+     * inserts in bulk without the per-row twin probe and is left unhooked (a
+     * batch of first-copies should not pay one probe per row; rescans that
+     * produce genuine duplicates arrive via upsertByPath).
+     *
+     * @param string|null $canonicalKey The materialized canonical key of the new row.
+     * @param string|null $libraryId    The new row's library id.
+     * @param string|null $type         The new row's media type.
+     * @param string      $newId        The id about to be inserted (excluded from the twin probe).
+     *
+     * @return string|null The group UUID to insert, or null when ungrouped.
+     */
+    private function resolveVersionGroupForInsert(
+        ?string $canonicalKey,
+        ?string $libraryId,
+        ?string $type,
+        string $newId
+    ): ?string {
+        if ($canonicalKey === null || $libraryId === null || $type === null) {
+            return null;
+        }
+
+        $twinRows = $this->db->query(
+            "SELECT id, version_group FROM media_items
+             WHERE library_id = ? AND type = ? AND canonical_key = ? AND id <> ?
+             LIMIT 1",
+            [$libraryId, $type, $canonicalKey, $newId]
+        );
+        if (!is_array($twinRows) || $twinRows === []) {
+            return null;
+        }
+
+        $twin = reset($twinRows);
+        if (!is_array($twin)) {
+            return null;
+        }
+
+        $twinGroup = $twin['version_group'] ?? null;
+        if (is_string($twinGroup) && $twinGroup !== '') {
+            return $twinGroup;
+        }
+
+        $twinId = is_string($twin['id'] ?? null) ? $twin['id'] : null;
+        if ($twinId === null) {
+            return null;
+        }
+
+        $group = $this->generateUuid();
+        $this->db->query(
+            "UPDATE media_items SET version_group = ? WHERE id = ?",
+            [$group, $twinId]
+        );
+
+        return $group;
+    }
+
+    /**
+     * List every member of a version group (S-once-36).
+     *
+     * Members are hydrated items in listing order (title, then id) — the same
+     * ORDER BY the library listings use — so a client rendering `sources[]`
+     * sees a stable sequence across requests. The result always includes the
+     * row the caller resolved the group from (membership IS the shared value);
+     * an unknown/removed group yields the empty list.
+     *
+     * @param string $versionGroupId The group UUID ({@see self::resolveVersionGroupForInsert()}).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function findByVersionGroup(string $versionGroupId): array
+    {
+        if ($versionGroupId === '') {
+            return [];
+        }
+
+        $result = $this->db->query(
+            "SELECT * FROM media_items WHERE version_group = ?
+             ORDER BY " . self::titleOrder() . ", id ASC
+             LIMIT " . self::ABSOLUTE_ROW_CEILING,
+            [$versionGroupId]
+        );
+
+        return $this->hydrateRows(is_array($result) ? $result : []);
     }
 
     /**
@@ -2609,6 +2726,55 @@ class ItemRepository
             }
         }
         return $rows;
+    }
+
+    /**
+     * Bulk-read the persisted stream rows for MANY items in one query,
+     * grouped by media_item_id (S-once-36: the sources[] reader; the Batch
+     * Queries law forbids one getItemStreams() per group member).
+     *
+     * Same row shape and same `disposition` surfacing as
+     * {@see self::getItemStreams()}; groups are ordered by stream_index.
+     * Items with no stream rows are simply absent from the result.
+     *
+     * @param list<string> $itemIds Media item UUIDs.
+     *
+     * @return array<string, list<array<string, mixed>>> Grouped stream rows.
+     */
+    public function streamsForItems(array $itemIds): array
+    {
+        if ($itemIds === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($itemIds), '?'));
+        $result = $this->db->query(
+            "SELECT * FROM media_streams WHERE media_item_id IN ({$placeholders})
+             ORDER BY media_item_id, stream_index",
+            array_values($itemIds)
+        );
+
+        $grouped = [];
+        foreach (is_array($result) ? $result : [] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            // Mirror getItemStreams(): surface is_default under the
+            // ffprobe-shaped `disposition` key the track readers expect.
+            if (!array_key_exists('disposition', $row) && array_key_exists('is_default', $row)) {
+                $row['disposition'] = $row['is_default'];
+            }
+
+            $itemId = is_string($row['media_item_id'] ?? null) ? $row['media_item_id'] : '';
+            if ($itemId === '') {
+                continue;
+            }
+
+            $grouped[$itemId][] = $row;
+        }
+
+        return $grouped;
     }
 
     /**

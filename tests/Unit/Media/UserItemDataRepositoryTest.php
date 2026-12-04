@@ -54,15 +54,31 @@ class UserItemDataRepositoryTest extends TestCase
     public function testGetItemDataReturnsNullWhenNoRow(): void
     {
         $db = $this->createMock(Connection::class);
-        $db->expects($this->once())
-            ->method('query')
-            ->with(
-                $this->stringContains('SELECT favorite, rating, like_level, watched FROM user_item_data'),
-                $this->equalTo([self::USER, self::PROFILE, self::ITEM])
-            )
-            ->willReturn([]);
+        $ownQueries = 0;
+        $groupQueries = 0;
+        $db->method('query')
+            ->willReturnCallback(
+                function (string $sql, $params = []) use (&$ownQueries, &$groupQueries): array {
+                    if (str_contains($sql, 'SELECT favorite, rating, like_level, watched FROM user_item_data')) {
+                        $this->assertSame([self::USER, self::PROFILE, self::ITEM], $params);
+                        $ownQueries++;
+                    } elseif (str_contains($sql, 'r.id AS requested_id')) {
+                        // S-once-36 group projection — the only extra read an
+                        // unwatched/absent own row may trigger. It binds the
+                        // resolved profile too, and no group match here.
+                        $this->assertSame([self::USER, self::PROFILE, self::ITEM], $params);
+                        $groupQueries++;
+                    } else {
+                        $this->fail('unexpected query: ' . $sql);
+                    }
+
+                    return [];
+                }
+            );
 
         $this->assertNull($this->repo($db)->getItemData(self::USER, self::ITEM));
+        $this->assertSame(1, $ownQueries);
+        $this->assertSame(1, $groupQueries, 'absent own row must probe the version group exactly once');
     }
 
     public function testGetItemDataCoercesFavoriteAndRating(): void
@@ -135,15 +151,25 @@ class UserItemDataRepositoryTest extends TestCase
     public function testGetItemDataSelectsLikeLevelColumn(): void
     {
         $db = $this->createMock(Connection::class);
-        $db->expects($this->once())
-            ->method('query')
-            ->with(
-                $this->stringContains('SELECT favorite, rating, like_level, watched FROM user_item_data'),
-                $this->equalTo([self::USER, self::PROFILE, self::ITEM])
-            )
-            ->willReturn([['favorite' => '0', 'rating' => null, 'like_level' => '-2']]);
+        $ownQueries = 0;
+        $db->method('query')
+            ->willReturnCallback(
+                function (string $sql, $params = []) use (&$ownQueries): array {
+                    if (str_contains($sql, 'SELECT favorite, rating, like_level, watched FROM user_item_data')) {
+                        $this->assertSame([self::USER, self::PROFILE, self::ITEM], $params);
+                        $ownQueries++;
+                        return [['favorite' => '0', 'rating' => null, 'like_level' => '-2']];
+                    }
+                    if (str_contains($sql, 'r.id AS requested_id')) {
+                        return [];
+                    }
+                    $this->fail('unexpected query: ' . $sql);
+                }
+            );
 
         $data = $this->repo($db)->getItemData(self::USER, self::ITEM);
+
+        $this->assertSame(1, $ownQueries);
 
         // Signed thumbs axis: the driver returns the column as a string; a
         // negative dislike value must coerce back to a negative int.

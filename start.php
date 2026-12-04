@@ -31,6 +31,7 @@ use Phlix\Common\RateLimit\RateLimiterInterface;
 use Phlix\Common\RateLimit\RateLimitProfiles;
 use Phlix\Common\Token;
 use Phlix\Config\EffectiveConfig;
+use Phlix\Media\Library\LibraryRescanSweep;
 use Phlix\Media\Transcoding\SegmentCacheDirectory;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\RequestAuthenticator;
@@ -1103,6 +1104,84 @@ try {
 
             $timerApp = new Application($container, $config, $pool);
             $timerApp->startBackgroundTimers();
+
+            // S-server-once-30 — scheduled library rescan sweep (finding
+            // phlix-server-once-007). Folder watching ships disabled by design
+            // (a blocking stat() storm must never run on an event-loop worker —
+            // see \Phlix\Media\Library\FolderWatchScheduler), so without this
+            // knob a library only learns about new files when someone presses
+            // Scan. When scanner.scan_interval_minutes > 0 this worker arms a
+            // SHORT SWEEP whose due-decision and persisted last-run live in
+            // \Phlix\Media\Library\LibraryRescanSweep (the S340 boot-catch-up
+            // law: a bare Timer::add($interval) fires its first tick a full
+            // interval after boot, so a box restarted more often than the
+            // interval would rescan NEVER). The sweep only ENQUEUES `rescan`
+            // rows into the existing library_scan_jobs queue — deduped per
+            // library and type, so the queue cannot flood — and the count=1
+            // library-scan managed worker does the walk, so this process never
+            // touches a stat(). Armed ONLY when the knob is positive: at the
+            // shipped default of 0 no Timer::add happens at all (nothing is
+            // registered, nothing fires) and the boot path is untouched.
+            $scannerConfig = EffectiveConfig::file('scanner');
+            $scanIntervalRaw = is_array($scannerConfig) ? ($scannerConfig['scan_interval_minutes'] ?? 0) : 0;
+            $scanIntervalMinutes = is_numeric($scanIntervalRaw) ? (int) $scanIntervalRaw : 0;
+            if ($scanIntervalMinutes > 0) {
+                \Workerman\Timer::add(
+                    \Phlix\Media\Library\LibraryRescanSweep::DEFAULT_SWEEP_SECONDS,
+                    static function () use ($container, $scanIntervalMinutes): void {
+                        try {
+                            LibraryRescanSweep::runIfDue(
+                                $container->get(\Phlix\Admin\SettingsRepository::class),
+                                $scanIntervalMinutes * 60,
+                                static function () use ($container): void {
+                                    try {
+                                        $summary = LibraryRescanSweep::enqueueRescansForAllLibraries(
+                                            $container->get(\Phlix\Media\Library\LibraryManager::class),
+                                            $container->get(\Phlix\Media\Library\ScanJobRepository::class),
+                                        );
+                                        LoggerFactory::get(LogChannels::MEDIA)->info(
+                                            'Scheduled library rescan sweep enqueued',
+                                            $summary,
+                                        );
+                                    } catch (\Throwable $e) {
+                                        // A fan-out failure (e.g. the queue store
+                                        // is briefly unreachable) must not pin the
+                                        // sweep to a 60-second retry storm: the
+                                        // inner catch lets runIfDue persist the
+                                        // last-run, so the next attempt is a full
+                                        // interval away — the same steady-state
+                                        // posture the Trakt pull-sync sweep uses.
+                                        LoggerFactory::get(LogChannels::MEDIA)->error(
+                                            'Scheduled library rescan fan-out failed',
+                                            ['error' => $e->getMessage()],
+                                        );
+                                    }
+                                },
+                            );
+                        } catch (\Throwable $e) {
+                            // A sweep-wiring failure (e.g. the settings store is
+                            // unreachable) must never take the worker's tick.
+                            LoggerFactory::get(LogChannels::MEDIA)->error(
+                                'Scheduled library rescan sweep failed',
+                                ['error' => $e->getMessage()],
+                            );
+                        }
+                    },
+                );
+
+                LoggerFactory::get(LogChannels::MEDIA)->info(
+                    'Scheduled library rescan sweep armed',
+                    [
+                        'sweep_seconds'    => \Phlix\Media\Library\LibraryRescanSweep::DEFAULT_SWEEP_SECONDS,
+                        'interval_minutes' => $scanIntervalMinutes,
+                    ],
+                );
+            } else {
+                LoggerFactory::get(LogChannels::MEDIA)->debug(
+                    'Scheduled library rescan sweep not armed (scanner.scan_interval_minutes <= 0)',
+                    ['interval_minutes' => $scanIntervalMinutes],
+                );
+            }
         } catch (\Throwable $e) {
             // S433: an undelivered hook allowlist is NOT best-effort. It means
             // this worker would run with the crash-prone SWOOLE_HOOK_ALL mask,

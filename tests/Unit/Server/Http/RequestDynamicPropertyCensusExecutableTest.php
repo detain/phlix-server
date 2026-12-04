@@ -1748,7 +1748,17 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // PlaybackController::getActivePlaybackStates(), plus their companion
     // tests/Unit/Media/Streaming/StreamStateTest.php. Rotated from the
     // phpunit red (2310), not predicted.
-    private const EXPECTED_PHP_FILES = 2310;
+    // +1 is 8da8e591 (S-server-stream-18 r2 fix):
+    // tests/Integration/Session/ActivePlaybackStatesIntegrationTest.php — the
+    // commit added it without moving this pin (the same silence S431 exists to
+    // end; the 87→88/100→101 retroactive-catch class), so the tip sat at a
+    // measured 2311. +4 are S-server-once-30: src/Media/Library/
+    // LibraryRescanSweep.php plus tests/Unit/Media/Library/
+    // LibraryRescanSweepTest.php and LibraryRescanSweepWiringTest.php and
+    // tests/Integration/Media/Library/LibraryRescanSweepRealDbTest.php.
+    // Absorbed here because this commit moves the count anyway; measured from
+    // the phpunit red (2315), not predicted.
+    private const EXPECTED_PHP_FILES = 2315;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

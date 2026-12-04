@@ -1190,6 +1190,19 @@ return [
 > `deploy/haproxy.cfg`), or firewall `8097` closed yourself. The docker
 > examples loopback-pin by default for exactly this reason.
 
+**Standalone subsystem file: `config/scanner.php`.** Like `config/backup.php`
+above, the scanner file is deliberately *not* composed into the
+`config/server.php` array; consumers read it through
+`\Phlix\Config\EffectiveConfig::file('scanner')` (or
+`SettingsRepository::getEffective()`), which also layers the admin-settings
+(`server_settings`) overrides for the same dotted key paths. Census:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `ignore_patterns` | download/temp markers | Filename fragments the scanner skips (admin-editable) |
+| `music_read_concurrency` | `4` | Concurrent music-scan file reads; the ceiling is 4 and it is measured |
+| `scan_interval_minutes` | `0` (off) | **S-server-once-30.** Minutes between automatic reconciling rescans. Folder watching ships disabled by design (a blocking `stat()` storm must never run on an event-loop worker), so this is its opt-in reconciliation companion: when > 0 the background-timers worker sweeps every 60 s and, whenever an interval has elapsed since the last completed sweep, enqueues one `rescan` job per library into the existing `library_scan_jobs` queue (deduped per library + type, so the queue cannot flood); the count=1 `library-scan` managed worker does the walk, so the sweep process never touches a `stat()`. At `0` nothing is armed — no timer is registered and `ps` shows no sweep. Read at worker start (restart-scoped); the sweep's own bookkeeping is the `library.rescan_last_run_at` row in `server_settings` |
+
 **Database credentials are not a `config/server.php` key.** The connection is
 loaded from `config/database.php` (wired as `db_config_path` by `start.php`),
 which reads every parameter — `DB_HOST` / `DB_PORT` / `DB_DATABASE` / `DB_USER`

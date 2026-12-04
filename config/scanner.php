@@ -144,4 +144,33 @@ return [
      * else. See {@see \Phlix\Media\Music\MusicScanPrefetcher}.
      */
     'music_read_concurrency' => 4,
+
+    /*
+     * Minutes between automatic reconciling rescans. **S-server-once-30**
+     * (finding phlix-server-once-007).
+     *
+     * DEFAULT OFF (0). Folder watching ships disabled by design — a blocking
+     * stat() storm must never run on an event-loop worker, which is what
+     * {@see \Phlix\Media\Library\FolderWatchScheduler} exists to document and
+     * refuse — so before this knob a library only ever learned about new files
+     * when someone pressed Scan. This replaces the notification model with a
+     * RECONCILIATION model: when > 0, the background-timers worker sweeps
+     * every 60s (the S340 structural due-check shape — a bare
+     * `Timer::add($interval)` first tick is a full interval after boot, so a
+     * box restarted more often than the interval would rescan NEVER) and,
+     * whenever an interval has genuinely elapsed since the last completed
+     * sweep, enqueues one `rescan` job per library into the EXISTING
+     * `library_scan_jobs` queue. The dedupe in
+     * {@see \Phlix\Media\Library\ScanJobRepository::enqueueIfNoneActiveOfType()}
+     * means an unfinished rescan is never doubled, and the count=1
+     * `library-scan` managed worker does the walk — the sweep process itself
+     * never touches a single stat().
+     *
+     * The value is read at worker start (restart-scoped). A value of 0 arms
+     * nothing: no timer is registered, nothing fires, `ps` shows no sweep.
+     * The persisted sweep bookkeeping is the `server_settings` row
+     * {@see \Phlix\Media\Library\LibraryRescanSweep::STATE_LAST_RUN_AT}; it is
+     * not a key in this file.
+     */
+    'scan_interval_minutes' => 0,
 ];

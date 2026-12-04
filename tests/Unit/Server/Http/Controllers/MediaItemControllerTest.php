@@ -932,4 +932,73 @@ class MediaItemControllerTest extends TestCase
             $body['playback_constraints'],
         );
     }
+
+    /**
+     * S-once-31 (S508 wired): endpoint-side TEETH for the threading itself — finding
+     * phlix-server-once-009 was "parsed and echoed, never applied", and the pre-fix
+     * family passed with the apply-site reverted (r1 review mutation M3). An item with
+     * an H.264+AAC source previews a REAL ladder whose `original` rung is the `-c copy`
+     * passthrough (measured: original/1080p/720p/480p/360p/240p); routing
+     * `?forceTranscode=1` through the controller must DROP that copy rung from
+     * `quality_ladder`, keeping every transcoded rung in order with urls still null,
+     * echo present. `?excludeHevc=1` is the forward-defense control: AbrLadder emits
+     * `avc1.*` codecs on every rung today, so no rung drops — while the echo marks the
+     * constraint as applied. Fails under exactly the M3 revert (copy rung survives) and
+     * at a pre-carrier tree (threading absent ⇒ same survival); passes on carrier code.
+     */
+    public function testGetPlaybackInfoForceTranscodeDropsCopyRungFromRealLadder(): void
+    {
+        $controller = $this->controllerForItem($this->itemRowWithSource([
+            'width' => 1920, 'height' => 1080, 'video_codec' => 'h264',
+            'video_bitrate' => 6000000, 'audio_codec' => 'aac', 'audio_bitrate' => 128000,
+            'pix_fmt' => 'yuv420p',
+        ]));
+
+        // Control: unconstrained preview carries the copy rung, echo omitted.
+        $body = json_decode($controller->getPlaybackInfo(new Request(), ['id' => 'ep-1'])->body, true);
+        /** @var array<string, mixed> $body */
+        $this->assertArrayNotHasKey('playback_constraints', $body);
+        /** @var list<array<string, mixed>> $ladder */
+        $ladder = $body['quality_ladder'];
+        $ids = array_map(static fn (array $v): string => (string) $v['id'], $ladder);
+        $this->assertSame(
+            ['original', '1080p', '720p', '480p', '360p', '240p'],
+            $ids,
+            'unconstrained preview ladder carries the copy "original" rung',
+        );
+
+        // Core pin: forceTranscode drops the is_copy rung THROUGH the endpoint.
+        $request = new Request();
+        $request->query = ['forceTranscode' => '1'];
+        $forced = json_decode($controller->getPlaybackInfo($request, ['id' => 'ep-1'])->body, true);
+        /** @var array<string, mixed> $forced */
+        $this->assertSame(['force_transcode' => true], $forced['playback_constraints']);
+        /** @var list<array<string, mixed>> $forcedLadder */
+        $forcedLadder = $forced['quality_ladder'];
+        $forcedIds = array_map(static fn (array $v): string => (string) $v['id'], $forcedLadder);
+        $this->assertSame(
+            ['1080p', '720p', '480p', '360p', '240p'],
+            $forcedIds,
+            '?forceTranscode must drop the is_copy rung from the previewed ladder',
+        );
+        foreach ($forcedLadder as $entry) {
+            $this->assertFalse($entry['is_copy'], 'no copy rung survives a forced transcode');
+            $this->assertNull($entry['url'], 'forced preview stays non-playable');
+        }
+
+        // Forward-defense control: excludeHevc is inert on today's avc1-only ladder.
+        $hevcRequest = new Request();
+        $hevcRequest->query = ['excludeHevc' => '1'];
+        $noHevc = json_decode($controller->getPlaybackInfo($hevcRequest, ['id' => 'ep-1'])->body, true);
+        /** @var array<string, mixed> $noHevc */
+        $this->assertSame(['exclude_hevc' => true], $noHevc['playback_constraints']);
+        /** @var list<array<string, mixed>> $noHevcLadder */
+        $noHevcLadder = $noHevc['quality_ladder'];
+        $noHevcIds = array_map(static fn (array $v): string => (string) $v['id'], $noHevcLadder);
+        $this->assertSame(
+            $ids,
+            $noHevcIds,
+            'excludeHevc drops nothing from an avc1-only ladder (forward defense)',
+        );
+    }
 }

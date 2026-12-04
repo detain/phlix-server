@@ -1780,7 +1780,12 @@ class ItemRepository
             // row lock instead of double-minting. The 1062 rollback cover still
             // exists only for a same-id PK collision — the canonical-key index
             // is deliberately non-unique (migration 043) — the protocol detail
-            // lives at {@see self::resolveVersionGroupForInsert()}.
+            // lives at {@see self::resolveVersionGroupForInsert()}. The locked
+            // probe is not lock-free: concurrent creates of one brand-new key
+            // can surface a transient, retryable 1213 deadlock (and a probe
+            // queued behind a long writer on an existing twin a 1205
+            // lock-wait) — the loser rolls back with no partial row; see the
+            // LOCK-WAIT CONTRACT in {@see self::resolveVersionGroupForInsert()}.
             $versionGroup = $this->resolveVersionGroupForInsert(
                 $canonicalKey,
                 is_string($data['library_id'] ?? null) ? $data['library_id'] : null,
@@ -1857,8 +1862,8 @@ class ItemRepository
      *    carries the same value. By design a group numbers at least two
      *    members; a lone row is never grouped.
      *
-     * RACE BOUNDARY (S-server-once-36 r1 review) — CLOSED by
-     * S-server-once-36e: the twin probe and the twin stamp are now a
+     * LOCKED ADOPTION (S-server-once-36e) — closes the RACE BOUNDARY raised
+     * by the S-server-once-36 r1 review: the twin probe and the twin stamp are now a
      * locking protocol, not a consistent-read/blind-UPDATE pair. The probe
      * is a SELECT ... FOR UPDATE locking read and the mint stamp is a
      * compare-and-set re-checking `version_group IS NULL`. Two concurrent
@@ -1874,6 +1879,23 @@ class ItemRepository
      * canonical_key) lookup index stays deliberately NON-unique (migration
      * 043): the serialization lives in this locking read, not in a
      * constraint.
+     *
+     * LOCK-WAIT CONTRACT (S-server-once-36e r1 review): the locking read is
+     * not lock-free, and interleavings that were benign before 36e now
+     * surface as transient lock errors. Two concurrent creates of the SAME
+     * brand-new canonical_key find no committed twin, each take a compatible
+     * gap lock on the empty probe range, then block on each other's
+     * insert-intention lock: InnoDB breaks the cycle by rolling one
+     * transaction back with error 1213 (deadlock), which create() rethrows
+     * after its clean rollback. Symmetrically, a probe that must wait behind
+     * a long writer on an EXISTING twin can stall up to
+     * innodb_lock_wait_timeout and surface error 1205. Neither error
+     * corrupts state — the loser leaves no partial row and the group
+     * invariant survives — but callers that run create() (directly, or via
+     * upsertByPath(), which delegates here) concurrently must treat
+     * 1205/1213 as retryable. No bounded retry is added inside create() by
+     * choice: retry policy belongs to whoever schedules concurrent creates
+     * (r1 review option (a) — prose over code, minimal blast radius).
      *
      * The probe seeds on ORDER BY id, so when more than one legacy ungrouped
      * twin exists the same one is picked on every run — deterministic seed

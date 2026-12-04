@@ -175,7 +175,7 @@ reverse-proxy question, covered by
 
 | Term | Meaning here |
 |------|--------------|
-| **watch party / room / group** | One noun, three vocabularies: user copy says *room* ('Create room' / 'Join room' / 'Room ID'), the REST/WS payloads say *group* and *room id*, and older server-internal prose says *room* — the README's Naming Layers passage is the authoritative translation table. Same thing: a synced-playback party you join by id. |
+| **watch party / room / group** | One noun, three vocabularies: user copy says *room* ('Create room' / 'Join room' / 'Room ID'), the REST/WS payloads say *group* and *room id*, and older server-internal prose says *room* — [Naming layers](../../README.md#syncplay--group-watching) is the authoritative translation table. Same thing: a synced-playback party you join by id. |
 | **SyncPlay** | The watch-party feature's name in the wire protocol and in the portal UI. |
 | **hub / relay** | The optional companion service (above) and the outbound tunnel your server dials so remote viewers can reach it. |
 | **profile** | Two kinds meet here: a *household profile* is the per-person viewer profile with rating caps and history (step 5); a *quality profile* is a playback-device preset (stream-limits API). The endpoints say which one they mean. |

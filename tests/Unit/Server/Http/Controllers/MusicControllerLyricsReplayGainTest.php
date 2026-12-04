@@ -152,6 +152,10 @@ class MusicControllerLyricsReplayGainTest extends TestCase
             'positive sign' => ['+3.25', 3.25],
             'native float' => [-8.42, -8.42],
             'native int' => [3, 3.0],
+            // null-vs-0 law: 0.0 dB is a legitimate stored gain value, NOT
+            // absence. Any falsy-collapse in toFloatOrNull (e.g. rejecting
+            // values <= 0, or `?: null` on the result) drops real data here.
+            'zero dB is data, not absence' => ['0.0', 0.0],
             // The scanner normalizes exotic tag spellings at extraction time
             // (part 1); a DOUBLE column can never carry them, so the boundary
             // reports them as "no gain data" instead of guessing.
@@ -170,12 +174,24 @@ class MusicControllerLyricsReplayGainTest extends TestCase
     public function testGainNarrowingFamily(mixed $stored, ?float $expected): void
     {
         $dto = $this->getTrackDto($this->trackRow(['replay_gain_track' => $stored]));
+        $actual = $dto['replay_gain_track'];
+
+        // null-vs-0 law (S035b DTO): 0.0 dB is a legitimate stored gain, null
+        // is "no gain data". assertEquals alone cannot pin this — PHPUnit
+        // treats null == 0.0 loosely, so a falsy-collapse in toFloatOrNull
+        // would turn zero data into null and still satisfy assertEquals. The
+        // presence/absence CLASS must match exactly before the value check.
+        $this->assertSame(
+            $expected === null,
+            $actual === null,
+            'zero dB (0.0) and absence (null) are distinct wire states'
+        );
 
         // assertEquals (not assertSame): a whole-valued float may round-trip
         // through json as int under this box's serialize_precision — clients
         // parse both as the same number. Fractional arms keep exact float
         // identity via testTrackDtoCarriesRawGainAndLyricsPresence.
-        $this->assertEquals($expected, $dto['replay_gain_track']);
+        $this->assertEquals($expected, $actual);
     }
 
     #[Test]

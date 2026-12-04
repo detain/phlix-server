@@ -336,10 +336,15 @@ class WebPortalRouter
             // Library item rail — the library LISTINGS (GET /api/v1/libraries
             // and /libraries/{id}) are served solely by LibraryController on
             // Application; the WebPortalRouter shadow copies were deleted by
-            // S-server-once-24. They could only ever answer behind an
-            // Application fall-through 404, and their envelopes were
-            // byte-identical (Response::errorPlain ≡ the json(['error'=>…])
-            // chain LibraryController emits — InlineErrorEnvelopeAdoptionTest).
+            // S-server-once-24. While they existed they could only ever answer
+            // behind an Application fall-through — and "byte-identical" was the
+            // r1 review's false premise: fall-through re-emitted the PORTAL
+            // table's answer, so removing a shadow flipped observable miss
+            // envelopes (the DELETE /api/v1/media/{id} miss went 404 "Item not
+            // found" -> 405). The shipped doctrine closes the hole at the
+            // dispatcher: an Application-registered pair's own 404/405 is
+            // terminal (HttpHandler ownership guard), and the composed miss
+            // shapes are pinned by HttpHandlerAppOwnedMissTest.
             $r->get('/api/v1/libraries/{id}/items', [$this, 'getLibraryItems']);
 
             // Media routes

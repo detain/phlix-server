@@ -370,8 +370,26 @@ final class HttpHandler
             // GET /api/v1/media/{id} (a portal route while the Application router
             // owns its DELETE) are the live examples. 405 therefore joins 404 as a
             // "fall through" signal; the two branches below re-prefer it when the
-            // other table also misses.
-            if ($appStatus !== 404 && $appStatus !== 405) {
+            // other table also misses. S-server-once-24 refined the signal: the
+            // Application table's 404/405 is TERMINAL whenever it registers the
+            // exact (method, path) — see the ownership guard on the first branch.
+            if (($appStatus !== 404 && $appStatus !== 405)
+                || $this->application->getRouter()->hasRouteFor($request->method, $request->path)
+            ) {
+                // S-server-once-24 (r1 review, Critical): a 404/405 that the
+                // Application router answers for a (method, path) IT REGISTERS
+                // is the handler's own verdict — its specific envelope ("Item
+                // not found", "Library not found", "Job not found", the Option-A
+                // "Collection not found") is terminal. Before this, only a
+                // non-miss status was terminal and the portal table overrode
+                // handler misses with its own generic 404/405 — which the
+                // shadow-rail deletion exposed as an observable change. Fall-
+                // through now remains exactly for what M-SERVER-52 was always
+                // about: pairs the Application table does NOT register (GET
+                // /api/v1/media/{id} is the portal's route while Application
+                // owns the DELETE pair there — hasRouteFor is registration-
+                // strict, with no HEAD→GET aliasing, so HEAD misses keep their
+                // pre-existing portal-served shape).
                 $responseStatus = $appResponse->statusCode;
                 $decorated = $cors->decorate($request, $appResponse);
                 $decorated = $securityHeaders->decorate($decorated);

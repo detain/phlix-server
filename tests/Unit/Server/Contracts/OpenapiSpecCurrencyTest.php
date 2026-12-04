@@ -49,9 +49,13 @@ use function DI\factory;
  * ## The 404-tuple ground truth (W50 re-spec; re-derived on the S73 rebase, S240)
  *
  * The served surface is the UNION of the two routers with `Application` taking
- * precedence on overlap: `HttpHandler` dispatches `Application` first and only falls
- * through to the container-composed `WebPortalRouter` when `Application` answers 404
- * (src/Server/Workerman/HttpHandler.php). So the effective middleware for a method+path
+ * precedence on overlap: `HttpHandler` dispatches `Application` first, and falls
+ * through to the container-composed `WebPortalRouter` only when `Application`
+ * answers 404/405 for a (method, path) its own table does NOT register
+ * (src/Server/Workerman/HttpHandler.php). S-server-once-24 (r2) made that
+ * distinction exact: a 404/405 the Application router answers for a pair it
+ * DOES register is the handler's own miss verdict and TERMINAL, never
+ * re-dispatched to the portal. So the effective middleware for a method+path
  * both routers expose is `Application`'s — the S349 "single real path" rule: the spec
  * documents the path the dispatcher actually serves, never a shadowed second opinion.
  * Measured at this commit: 386 (Application) + 41 (WebPortalRouter, post
@@ -61,8 +65,13 @@ use function DI\factory;
  * overlaps, and deleting the nine {@see self::SHADOWED_TUPLES} rails leaves
  * the two pure-delegate watched/unwatched twins (identical handler AND
  * identical chain on both routers, outside the nine, deliberately kept):
- * 386 + 50 − 11 = 425 before == 425 after. That equality is the
- * behavior-identity proof. Four of the former eleven overlaps exposed
+ * 386 + 50 − 11 = 425 before == 425 after. That equality is a
+ * REGISTRY-identity proof — the composed behavior identity it once stood for
+ * needed the terminal-ownership rule above plus the per-tuple miss-envelope
+ * pins in {@see \Phlix\Tests\Unit\Server\Workerman\HttpHandlerAppOwnedMissTest}
+ * (the r1 review showed fall-through alone had flipped seven observable miss
+ * shapes to generic 404/405; that is what the new pins and guard hold down).
+ * Four of the former eleven overlaps exposed
  * divergent chains (`GET /api/v1/libraries`, `GET /api/v1/libraries/{id}`,
  * `GET /api/v1/media/{id}/posters` and `PUT /api/v1/media/{id}/poster` are
  * `[]` from `Application` while the deleted portal twin carried the group's
@@ -263,16 +272,21 @@ final class OpenapiSpecCurrencyTest extends TestCase
     // -----------------------------------------------------------------
 
     /**
-     * once-011 (shadowed route registrations) — behavior-identity guard.
+     * once-011 (shadowed route registrations) — registration-identity guard.
      *
      * S-server-once-24 deleted nine (verb, path) tuples from WebPortalRouter;
      * each now has EXACTLY one live registration on Application. The composed
      * surface the spec mirrors is INVARIANT across that deletion (386 + 50 − 11
      * = 425 composed operations before, 386 + 41 − 2 = 425 after — Application
-     * already answered every overlapping key, and HttpHandler prefers
-     * Application's response unless it is a 404/405, which the surviving handlers never are for these
-     * tuples), so deleting the loser handlers changed nothing observable on
-     * the wire. The frozen per-tuple chains below pin that; a re-registration
+     * already answered every overlapping key), a REGISTRY-level fact. Whether
+     * the deletion changed anything observable on the wire is a different
+     * question, and fall-through alone had in fact flipped seven miss-shaped
+     * responses to the portal's generic 404/405 — the r1 review's Critical. The
+     * shipped answer is the terminal-ownership rule in HttpHandler (an
+     * Application-registered pair's own 404/405 is final) plus the composed
+     * pins in {@see \Phlix\Tests\Unit\Server\Workerman\HttpHandlerAppOwnedMissTest},
+     * which together restore the pre-deletion envelopes. The frozen per-tuple
+     * chains below pin that; a re-registration
      * on the portal side, a moved Application registration, or any chain
      * drift reds this test. Per-shape response evidence lives in the
      * surviving controllers' own suites (LibraryControllerTest +

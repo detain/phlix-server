@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "a70518b78e32997ffdd8993caf397103",
+    "content-hash": "4c1cb885bdd8e626628687de02609ad8",
     "packages": [
         {
             "name": "brick/math",
@@ -7575,7 +7575,7 @@
                 "type": "tar",
                 "url": "https://github.com/detain/phlix-tokens/archive/cfae43fd1a666f648efd8b1593ddedbcbb9b37d3.tar.gz",
                 "reference": "cfae43fd1a666f648efd8b1593ddedbcbb9b37d3",
-                "shasum": "37755c98bb6292e09be81e9ddab0b4cc920719c8"
+                "shasum": "68f8a0a62c35f25501f180188434e7be95791d88"
             },
             "type": "library",
             "description": "Phlix design tokens (@phlix/tokens) — vendored ONLY so tests can diff BuiltInThemes against the real colors.css (S228)."

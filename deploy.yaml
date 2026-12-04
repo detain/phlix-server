@@ -157,6 +157,16 @@ verification:
     body=$(curl -sS -f --max-time 10 "http://$DEPLOY_HOST:8096/health") || exit 1
     grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' <<<"$body" || { echo "unexpected /health body: $body" >&2; exit 1; }
 
+  # Dependency-aware readiness (S-server-once-27): 200 only while BOTH the
+  # pooled DB `SELECT 1` and the WebSocket-worker heartbeat stamp are healthy;
+  # either failure answers 503 and -f fails, with checks.database.ok /
+  # checks.websocket.ok naming which dependency went down. /health above stays
+  # the pure-liveness check — keep both.
+  http_readiness: |
+    : "${DEPLOY_HOST:?set DEPLOY_HOST to the reachable deploy host}"
+    body=$(curl -sS -f --max-time 10 "http://$DEPLOY_HOST:8096/readiness") || exit 1
+    grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' <<<"$body" || { echo "unexpected /readiness body: $body" >&2; exit 1; }
+
   # HAProxy stats — loopback-bound, so fetched ON the deploy host via ssh.
   # -f fails on any HTTP >= 400; refused/timeout fails on curl's exit code.
   stats: |

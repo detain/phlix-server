@@ -287,7 +287,17 @@ final class ApplicationScheduleGateTest extends TestCase
         // profile is locked. The connection must not be touched at all.
         $schedule = $this->schedule($this->lockedOutP1(), ['id' => 'p1'], true);
 
-        foreach (['/api/v1/media/m1', '/hls/job-1/seg-1.m4s', '/api/v1/auth/login', '/health', '/', '/app/library'] as $path) {
+        foreach (
+            [
+                '/api/v1/media/m1',
+                '/hls/job-1/seg-1.m4s',
+                '/api/v1/auth/login',
+                '/health',
+                '/readiness',
+                '/',
+                '/app/library',
+            ] as $path
+        ) {
             self::assertNull(
                 Application::scheduleGateFor($this->request('GET', $path), $schedule),
                 $path . ' with no identity must pass unchanged',
@@ -308,6 +318,7 @@ final class ApplicationScheduleGateTest extends TestCase
             ['POST', '/api/v1/auth/refresh'],
             ['POST', '/api/v1/auth/logout'],
             ['GET', '/health'],
+            ['GET', '/readiness'],
             ['GET', '/'],
             ['GET', '/app'],
             ['GET', '/app/library'],
@@ -339,6 +350,7 @@ final class ApplicationScheduleGateTest extends TestCase
             ['GET', '/api/v1/auth/sessions'],
             ['DELETE', '/api/v1/auth/sessions/s1'],
             ['HEAD', '/health'],
+            ['HEAD', '/readiness'],
             ['HEAD', '/'],
             ['HEAD', '/app'],
         ];

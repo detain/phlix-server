@@ -1689,7 +1689,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // additions: the READS/WRITES legs move only by the reads pin below, and
     // the WRITES leg passed unmodified at the green run. Measured from the
     // phpunit red (2302), not predicted; CI-shape re-proven at the commit tree.
-    private const EXPECTED_PHP_FILES = 2302;
+    // +1 are S-server-once-27 (2026-12-03) 2302->2303: the new
+    // tests/Unit/Server/Core/ReadinessEndpointTest.php probe suite — the step's
+    // src changes only touch existing files, so no src file joins. Measured from
+    // the phpunit red (2303), not predicted.
+    private const EXPECTED_PHP_FILES = 2303;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2347,7 +2351,15 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // fixture-seed idiom this staircase has carried since its first re-pin.
     // The src cure itself writes no Request root; reads leg 527 untouched;
     // both posture zeros passed unmodified in the confirming run.
-    private const EXPECTED_DECLARED_WRITES = 1425;
+    // S-server-once-27 (2026-12-03) +3 1425->1428: measured from the phpunit
+    // red (1428), not predicted. All three are the readiness fixture's
+    // request() helper seeding declared members (method/path/remoteIp) in the
+    // new ReadinessEndpointTest — the same fixture-seed idiom this staircase has
+    // carried since its first re-pin. The src change writes no Request root
+    // (probeDatabase never touches a Request; the route closure's $request
+    // param stays unread); reads leg 527 untouched; both posture zeros passed
+    // unmodified in the confirming run.
+    private const EXPECTED_DECLARED_WRITES = 1428;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

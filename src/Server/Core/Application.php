@@ -26,6 +26,7 @@ use Phlix\Server\Http\Response;
 use Phlix\Server\Http\Router;
 use Phlix\Server\Http\Routes\AdminRoutes;
 use Phlix\Session\SyncPlay\SyncPlayManager;
+use Phlix\Server\WebSocket\WebSocketServer;
 use Psr\Container\ContainerInterface;
 
 /**
@@ -79,6 +80,25 @@ class Application
 
     /** @var ConnectionPool Database connection pool (R5: injected, replacing static calls) */
     private ConnectionPool $connectionPool;
+
+    /**
+     * Readiness DB-probe memo (S-server-once-27): monotonic expiry instant and
+     * the last verdict. Per-instance on purpose — the resident HTTP workers
+     * each probe their OWN pool, and the tests build one Application per case
+     * so no cross-test residue is possible.
+     *
+     * @var array{untilNs: int, database: bool}
+     */
+    private array $readinessMemo = ['untilNs' => 0, 'database' => false];
+
+    /**
+     * How long a readiness DB verdict is reused before re-probing
+     * (S-server-once-27). A few seconds is the finding's bound: probe loops
+     * run every 5-30 s, and a dead DB must not be re-hit on every request.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    private const READINESS_MEMO_SECONDS = 5;
 
     /** @var Application|null Singleton instance of the application */
     private static ?Application $instance = null;
@@ -236,6 +256,42 @@ class Application
                 'status' => 'ok',
                 'timestamp' => time(),
                 'version' => Version::STRING,
+            ]);
+        });
+
+        // S-server-once-27 (findings once-039 + once-040): dependency-aware
+        // readiness, kept SEPARATE from the cheap liveness /health above so the
+        // systemd/Docker/k8s liveness story (which MUST answer even while the
+        // DB or the WS worker is down — that is the whole point of liveness) is
+        // undisturbed. Once-039: /health answers status:ok without probing any
+        // dependency; once-040: a persistent WS-listener failure (start.php
+        // "The WS worker is best-effort" catch) is invisible to shipped probes.
+        //
+        // Each dependency is reported with its OWN key so an operator sees
+        // DB-down and WS-listener-down distinctly, and the HTTP code carries an
+        // aggregate the orchestrator can gate on: 200 only when every checked
+        // dependency is up, 503 otherwise. The DB verdict is memoized a few
+        // seconds (self::READINESS_MEMO_SECONDS) so a probe loop cannot stampede
+        // the pool; the WebSocket verdict is a cheap cross-process heartbeat
+        // read (WebSocketServer::isLivenessFresh), never a live socket touch.
+        $this->router->get('/readiness', function (Request $request): Response {
+            $database = $this->probeDatabase();
+            $websocket = WebSocketServer::isLivenessFresh();
+            $ready = $database && $websocket;
+
+            return (new Response())->status($ready ? 200 : 503)->json([
+                'status' => $ready ? 'ok' : 'degraded',
+                'timestamp' => time(),
+                'version' => Version::STRING,
+                'checks' => [
+                    'database' => [
+                        'ok' => $database,
+                    ],
+                    'websocket' => [
+                        'ok' => $websocket,
+                        'listening' => $websocket,
+                    ],
+                ],
             ]);
         });
 
@@ -2072,6 +2128,42 @@ class Application
         }
     }
 
+    /**
+     * Lease-from-pool + `SELECT 1` liveness verdict for GET /readiness
+     * (S-server-once-27, finding once-039), memoized a few seconds.
+     *
+     * The probe rides the SAME pooled path every request handler already uses
+     * ({@see ConnectionPool::getPooledConnection()} — under the shipping pool
+     * config that is a per-coroutine lease with the lease-level gone-away
+     * replay), so it adds no new blocking-IO class to the event loop beyond one
+     * 1-round-trip statement per memo window, and the memo bound is what caps
+     * re-probe pressure when the DB is unreachable. Any throwable — connect
+     * failure, gone-away after replay, auth failure — is a DOWN verdict; the
+     * exception text NEVER reaches the wire (the response body carries booleans
+     * only), keeping the anonymous endpoint inside the info-disclosure law that
+     * S437 established for the /api/v1/health/* rails.
+     */
+    private function probeDatabase(): bool
+    {
+        if (hrtime(true) < $this->readinessMemo['untilNs']) {
+            return $this->readinessMemo['database'];
+        }
+
+        try {
+            $this->connectionPool->getPooledConnection('mysql')->query('SELECT 1');
+            $verdict = true;
+        } catch (\Throwable) {
+            $verdict = false;
+        }
+
+        $this->readinessMemo = [
+            'untilNs' => hrtime(true) + self::READINESS_MEMO_SECONDS * 1_000_000_000,
+            'database' => $verdict,
+        ];
+
+        return $verdict;
+    }
+
     private function getLastfmController(): \Phlix\Server\Http\Controllers\Admin\LastfmController
     {
         $settings = $this->optionalSettingsRepository();
@@ -2781,7 +2873,10 @@ class Application
      *    `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{id}` (one segment),
      *    and `POST /auth/login`, `POST /auth/refresh`, `GET|POST /auth/logout`. A
      *    schedule-locked profile must still be able to end its session and sign in again.
-     *  - The liveness probe `GET|HEAD /health`.
+     *  - The liveness probe `GET|HEAD /health`, and the dependency-aware
+     *    readiness probe `GET|HEAD /readiness` (S-server-once-27): an
+     *    orchestrator taking units out of rotation must never be gated by a
+     *    user's access schedule, and both probes are anonymous by design.
      *  - The SPA shell: `GET|HEAD /` and `GET|HEAD /app`, plus `/app/...` deep links.
      *    The `/app/` subtree is a prefix on purpose, with its trailing slash, so `/apps`
      *    does not match. No route is registered under it, and the shell HTML renders the
@@ -2813,6 +2908,7 @@ class Application
         '/',
         '/app',
         '/health',
+        '/readiness',
         '/api/v1/auth/me',
         '/api/v1/auth/sessions',
         '/auth/logout',

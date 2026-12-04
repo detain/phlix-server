@@ -11848,6 +11848,29 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  "/readiness":
+    get:
+      operationId: "get_readiness"
+      tags: ["System"]
+      summary: "Readiness"
+      description: "Readiness (get /readiness)."
+      x-phlix-middleware: []
+      security: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "503":
+          description: "Not ready."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   "/stream/theme-media/item/{mediaItemId}":
     get:
       operationId: "get_stream_theme_media_item_mediaItemId"

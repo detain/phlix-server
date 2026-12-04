@@ -1547,6 +1547,7 @@ absence; a route missing from `openapi.yaml` turns CI red.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/health` | Health check |
+| GET | `/readiness` | Dependency-aware readiness (S-server-once-27) — `200` with `status: ok` only while BOTH checks pass; `503` with `status: degraded` otherwise. `checks.database.ok` leases from the pool + `SELECT 1` (verdict memoized 5 s so probe loops cannot stampede); `checks.websocket.ok`/`listening` reads the WS-worker heartbeat stamp (written every 5 s, stale after 15 s, path `var/ws-liveness`, override `PHLIX_WS_LIVENESS_FILE`) — a dead WS listener flips readiness without touching the HTTP worker. Exception detail never reaches the wire. |
 | GET | `/system/info` | Server information |
 | POST | `/api/v1/auth/register` | User registration — subject to the signup gate: `201` + tokens when the account is created active (`open` mode, or the always-admin first user), `202` + `{"status":"pending","user":null}` with no tokens in the shipped default `approval` mode, `403` `auth.signups_disabled` in `disabled` mode — see [Signup approval gate](#signup-approval-gate-adding-household-users) |
 | POST | `/api/v1/auth/login` | User login |
@@ -2156,8 +2157,12 @@ admin pair requires an admin (`AdminMiddleware`):
 | POST | `/api/v1/admin/maintenance/reap-transcode-jobs` | run the transcode reaper by hand — body `{older_than_seconds: int}`; fails wedged running jobs so the queue drains |
 
 The bare `/health` route stays open (no auth) for infrastructure probes —
-Docker `HEALTHCHECK`, k8s liveness and `scripts/docker-boot-smoke.sh`
-target it, never the gated `/api/v1/health/*` rails.
+Docker `HEALTHCHECK`, k8s liveness/startup and `scripts/docker-boot-smoke.sh`
+target it, never the gated `/api/v1/health/*` rails. The equally-open
+`/readiness` route (S-server-once-27) is the dependency-aware sibling: the k8s
+`readinessProbe` and the deploy verification target it, so a pod stops taking
+traffic when the DB or the WebSocket listener is down even while the HTTP
+worker itself is alive — liveness stays deliberately blind to both.
 
 ### Web playback buffers or fails to start
 

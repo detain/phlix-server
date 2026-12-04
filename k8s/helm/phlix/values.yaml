@@ -221,7 +221,10 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# Probes — all hit the bundled /health endpoint
+# Probes — liveness/startup hit the cheap bundled /health (must answer even
+# while dependencies are down); readiness hits /readiness, the dependency-aware
+# endpoint (S-server-once-27) that 503s when the DB or the WS listener is down,
+# with checks.database.ok / checks.websocket.ok naming the failing dependency.
 livenessProbe:
   httpGet:
     path: /health
@@ -231,7 +234,7 @@ livenessProbe:
 
 readinessProbe:
   httpGet:
-    path: /health
+    path: /readiness
     port: http
   initialDelaySeconds: 5
   periodSeconds: 5

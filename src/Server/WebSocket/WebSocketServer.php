@@ -41,6 +41,40 @@ use Phlix\Stats\Metrics\MetricsCollector;
  */
 class WebSocketServer
 {
+    /**
+     * Liveness heartbeat cadence for the listening WS worker (S-server-once-27).
+     *
+     * The WS worker is best-effort by design (start.php's setup catch: "The WS
+     * worker is best-effort; never block the HTTP server"), so a persistent
+     * listener failure was invisible to every shipped probe: compose/k8s hit
+     * `GET /health`, which only proves the HTTP fleet is alive. The heartbeat
+     * lets the HTTP workers answer "is the :8097 listener's own process loop
+     * still running?" from a cheap file read — see {@see self::isLivenessFresh()}.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    public const LIVENESS_HEARTBEAT_SECONDS = 5;
+
+    /**
+     * How long a heartbeat may go unwritten before the listener counts as down.
+     *
+     * Three heartbeat periods' worth of grace: one missed tick is tolerable
+     * (loop jitter), a second consecutive miss is already suspicious, and by
+     * the third the worker is treated as dead. A crash loops back into this
+     * window; Workerman's master respawn re-runs onStart, which writes a fresh
+     * stamp, so recovery is self-healing with no cross-process handshake.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    public const LIVENESS_STALE_SECONDS = 15;
+
+    /**
+     * Env override for the stamp path (tests, custom volumes). Empty counts as unset.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    public const LIVENESS_FILE_ENV = 'PHLIX_WS_LIVENESS_FILE';
+
     /** @var Worker The underlying Workerman worker instance */
     private Worker $worker;
 
@@ -287,6 +321,122 @@ class WebSocketServer
     }
 
     /**
+     * Resolve the cross-process liveness stamp path (S-server-once-27).
+     *
+     * Precedence **env > repo `var/`**, mirroring {@see \Phlix\Config\JobQueuePaths}
+     * (empty-string env counts as unset). The default lands under the repo's
+     * `var/` tree, which the shipped systemd unit already grants as a
+     * `ReadWritePaths=` entry and the Docker image already mounts writable —
+     * no new unit/runtime grants are needed for the heartbeat. Both the writer
+     * (this class, inside the WS worker) and the reader (`GET /readiness`,
+     * inside an HTTP worker) call the SAME resolver, so the path can never
+     * drift apart between the two processes.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    public static function livenessFilePath(): string
+    {
+        $env = getenv(self::LIVENESS_FILE_ENV);
+        if (is_string($env) && trim($env) !== '') {
+            return rtrim(trim($env), '/');
+        }
+
+        return dirname(__DIR__, 3) . '/var/ws-liveness';
+    }
+
+    /**
+     * Write the current liveness heartbeat atomically (S-server-once-27).
+     *
+     * tmp + rename, the estate's cross-process visibility idiom
+     * (MaintenanceHeartbeat precedent): a reader can never observe a torn
+     * write. Called once from onStart and then every
+     * {@see self::LIVENESS_HEARTBEAT_SECONDS} from a Timer INSIDE the WS
+     * worker, so the stamp's freshness is a direct witness that the worker
+     * process that owns the :8097 listener is still running its event loop —
+     * a wedged or dead worker stops refreshing it.
+     *
+     * @return bool Whether the stamp is now current. Failure is non-fatal by
+     *               design (a read-only volume must not kill the WS server);
+     *               it simply leaves the readiness signal reporting the
+     *               listener down once the previous stamp ages out.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    public static function writeLivenessStamp(?string $path = null): bool
+    {
+        $path ??= self::livenessFilePath();
+        $dir = dirname($path);
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+            return false;
+        }
+
+        $tmp = $dir . '/' . basename($path) . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, (string) time()) === false) {
+            return false;
+        }
+
+        return @rename($tmp, $path);
+    }
+
+    /**
+     * Is the WebSocket listener's heartbeat current? (S-server-once-27)
+     *
+     * Reader side, cheap enough for a probe loop: one small local-file stat +
+     * read. Missing, unreadable, or non-positive stamps count as DOWN; an
+     * age within {@see self::LIVENESS_STALE_SECONDS} counts as UP.
+     *
+     * @param int|null $now      Injected clock (seconds since epoch) for tests.
+     * @param int|null $window   Injected staleness bound in seconds for tests.
+     * @param string|null $path  Injected stamp path for tests.
+     *
+     * @since 1.0.x (S-server-once-27)
+     */
+    public static function isLivenessFresh(?int $now = null, ?int $window = null, ?string $path = null): bool
+    {
+        $path ??= self::livenessFilePath();
+        $contents = @file_get_contents($path);
+        if (!is_string($contents) || !preg_match('/\A[1-9][0-9]*\z/', $contents)) {
+            return false;
+        }
+
+        $age = ($now ?? time()) - (int) $contents;
+
+        return $age <= ($window ?? self::LIVENESS_STALE_SECONDS);
+    }
+
+    /**
+     * Arm the liveness heartbeat on this server's worker (S-server-once-27).
+     *
+     * Writes the stamp immediately (the moment the listener's worker has
+     * started is exactly the moment "listening" became true), then rewrites it
+     * every {@see self::LIVENESS_HEARTBEAT_SECONDS} via Timer so a later hang
+     * or crash goes stale, and chains an onWorkerStop that UNLINKS the stamp
+     * so an operator-initiated stop of the WS listener flips readiness
+     * immediately instead of after the grace window. Any stop handler already
+     * assigned is preserved and invoked first, mirroring
+     * {@see \Phlix\Common\Database\ConnectionPool::armWorkerStopCleanup()}.
+     */
+    private function armLivenessHeartbeat(): void
+    {
+        $path = self::livenessFilePath();
+        self::writeLivenessStamp($path);
+
+        if (class_exists(\Workerman\Timer::class)) {
+            \Workerman\Timer::add(self::LIVENESS_HEARTBEAT_SECONDS, static function () use ($path): void {
+                self::writeLivenessStamp($path);
+            });
+        }
+
+        $previous = $this->worker->onWorkerStop;
+        $this->worker->onWorkerStop = static function (Worker $w) use ($previous, $path): void {
+            if (is_callable($previous)) {
+                $previous($w);
+            }
+            @unlink($path);
+        };
+    }
+
+    /**
      * Called when the worker process starts.
      *
      * Initializes logging and starts the connection cleanup timer.
@@ -302,6 +452,13 @@ class WebSocketServer
             'host' => is_string($host) ? $host : '0.0.0.0',
             'port' => is_numeric($port) ? (int)$port : 8097,
         ]);
+
+        // S-server-once-27: cross-process liveness heartbeat. This runs inside
+        // the worker that OWNS the listening socket (resident path: start.php
+        // calls onStart from the WS worker's onWorkerStart; standalone path:
+        // it is the onWorkerStart callback), so stamp freshness witnesses the
+        // listener's own process loop. See armLivenessHeartbeat().
+        $this->armLivenessHeartbeat();
 
         $staleConnectionTimeoutRaw = $this->config['stale_connection_timeout'] ?? 300;
         $staleConnectionTimeout = is_numeric($staleConnectionTimeoutRaw) ? (int) $staleConnectionTimeoutRaw : 300;

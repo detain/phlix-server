@@ -541,8 +541,9 @@ final class OpenapiSpecCurrencyTest extends TestCase
         // /api/v1/auth/sessions + DELETE /api/v1/auth/sessions/{id} (two new
         // templates) — re-measured from this phpunit red; 355 after S-server-plugins-06
         // registered GET /api/v1/admin/plugins/jobs/{id} (queued-job poll) — re-measured
-        // from this phpunit red.
-        $this->assertCount(355, $doc['paths'], 'the served surface is 355 distinct path templates');
+        // from this phpunit red; 356 after S-server-once-27 registered GET /readiness
+        // (the dependency-aware probe beside the cheap /health liveness surface).
+        $this->assertCount(356, $doc['paths'], 'the served surface is 356 distinct path templates');
 
         // The contract version is pinned to the app release version on purpose: the
         // whole thesis of this file is that drift must fail LOUD, so `info.version`

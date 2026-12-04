@@ -72,14 +72,46 @@ class GuideManager
     /** @var StructuredLogger Structured logger instance */
     private StructuredLogger $logger;
 
-    /** @var array<string, array<string, mixed>> In-memory cache for single-program lookups (keyed `program:<id>`) */
+    /**
+     * In-memory cache for single-program lookups, keyed by program id.
+     *
+     * Entries are TTL-bound: ['data' => mapped program, 'expires_at' => unix second].
+     *
+     * @var array<string, array{data: array<string, mixed>, expires_at: int}>
+     */
     private array $programCache = [];
 
-    /** @var array<string, array<int, array<string, mixed>>> In-memory cache for channel program listings (keyed `channel:<id>:<start>:<end>`) */
+    /**
+     * In-memory cache for channel program listings, keyed
+     * "$channelId:$bucketStart:$bucketEnd" with request windows bucketed to
+     * self::CACHE_BUCKET_SECONDS. Entries are TTL-bound:
+     * ['rows' => mapped programs, 'expires_at' => unix second].
+     *
+     * @var array<string, array{rows: array<int, array<string, mixed>>, expires_at: int}>
+     */
     private array $channelCache = [];
 
     /** @var int Cache TTL in seconds (default: 1 hour) */
     private int $cacheTtl = 3600;
+
+    /**
+     * Aligns guide cache windows to this many seconds so lookups seconds
+     * apart share one cached superset instead of leaking a never-hit entry
+     * per distinct second-granular window (phlix-server-stream-003).
+     */
+    public const CACHE_BUCKET_SECONDS = 900;
+
+    /** @var int Normalized records per batched import statement (phlix-server-stream-019). */
+    public const PROGRAM_IMPORT_CHUNK_SIZE = 100;
+
+    /** @var int Live program-cache entries allowed before FIFO eviction */
+    private const PROGRAM_CACHE_LIMIT = 500;
+
+    /** @var int Live channel-cache entries allowed before FIFO eviction */
+    private const CHANNEL_CACHE_LIMIT = 200;
+
+    /** @var \Closure|null Test seam returning "now" in unix seconds (null = time()) */
+    private ?\Closure $clock = null;
 
     /**
      * Movie category.
@@ -163,11 +195,23 @@ class GuideManager
      *
      * @param Connection $db Database connection
      * @param StructuredLogger|null $logger Optional logger, defaults to Livetv channel
+     * @param callable|null $clock Optional test seam returning the current unix
+     *                             second; cache TTL enforcement reads it through
+     *                             now() instead of calling time() directly
      */
-    public function __construct(Connection $db, ?StructuredLogger $logger = null)
+    public function __construct(Connection $db, ?StructuredLogger $logger = null, ?callable $clock = null)
     {
         $this->db = $db;
         $this->logger = $logger ?? LoggerFactory::get(LogChannels::LIVETV);
+        $this->clock = $clock === null ? null : \Closure::fromCallable($clock);
+    }
+
+    /**
+     * Current unix second — the injected clock when present, else time().
+     */
+    private function now(): int
+    {
+        return $this->clock !== null ? (int) ($this->clock)() : time();
     }
 
     /**
@@ -198,15 +242,23 @@ class GuideManager
     /**
      * Get a program by its ID.
      *
-     * Uses in-memory cache for repeated lookups.
+     * Uses in-memory cache for repeated lookups. Entries live for
+     * $cacheTtl seconds inside this worker (the service is a container
+     * singleton, so cache life is worker life, not request life) and the
+     * row is re-read once an entry expires (phlix-server-stream-003).
      *
      * @param string $programId The program identifier
      * @return array<string, mixed>|null The program or null if not found
      */
     public function getProgram(string $programId): ?array
     {
-        if (isset($this->programCache[$programId])) {
-            return $this->programCache[$programId];
+        $entry = $this->programCache[$programId] ?? null;
+        if ($entry !== null) {
+            if ($entry['expires_at'] > $this->now()) {
+                return $entry['data'];
+            }
+
+            unset($this->programCache[$programId]);
         }
 
         $result = $this->db->query(
@@ -220,7 +272,8 @@ class GuideManager
         }
 
         $program = $this->mapProgram($row);
-        $this->programCache[$programId] = $program;
+        $this->programCache[$programId] = ['data' => $program, 'expires_at' => $this->now() + $this->cacheTtl];
+        $this->pruneProgramCache();
 
         return $program;
     }
@@ -228,7 +281,13 @@ class GuideManager
     /**
      * Get programs for a channel within a time range.
      *
-     * Results are cached for the duration of the request.
+     * Results are cached in this worker for $cacheTtl seconds (the service
+     * is a container singleton; cache life is worker life, not request
+     * life). Request windows are aligned to CACHE_BUCKET_SECONDS boundaries
+     * for both the cache key and the underlying superset query, then rows
+     * are re-filtered to the exact requested window on every call — so
+     * second-granular lookups seconds apart share one entry instead of
+     * leaking a never-hit entry each (phlix-server-stream-003).
      *
      * @param string $channelId The channel identifier
      * @param int $startTime Start timestamp (Unix)
@@ -243,27 +302,95 @@ class GuideManager
      */
     public function getProgramsForChannel(string $channelId, int $startTime, int $endTime): array
     {
-        $cacheKey = "$channelId:$startTime:$endTime";
+        $bucketStart = $startTime - ($startTime % self::CACHE_BUCKET_SECONDS);
+        $bucketSpan = self::CACHE_BUCKET_SECONDS - ($endTime % self::CACHE_BUCKET_SECONDS);
+        $bucketEnd = $endTime + ($bucketSpan % self::CACHE_BUCKET_SECONDS);
+        $cacheKey = "$channelId:$bucketStart:$bucketEnd";
 
-        if (isset($this->channelCache[$cacheKey])) {
-            return $this->channelCache[$cacheKey];
+        $rows = null;
+        $entry = $this->channelCache[$cacheKey] ?? null;
+        if ($entry !== null) {
+            if ($entry['expires_at'] > $this->now()) {
+                $rows = $entry['rows'];
+            } else {
+                unset($this->channelCache[$cacheKey]);
+            }
         }
 
-        $result = $this->db->query(
-            "SELECT * FROM livetv_programs
-             WHERE channel_id = ? AND start_time < ? AND end_time > ?
-             ORDER BY start_time ASC",
-            [$channelId, $endTime, $startTime]
-        );
+        if ($rows === null) {
+            $result = $this->db->query(
+                "SELECT * FROM livetv_programs
+                 WHERE channel_id = ? AND start_time < ? AND end_time > ?
+                 ORDER BY start_time ASC",
+                [$channelId, $bucketEnd, $bucketStart]
+            );
 
-        $programs = [];
-        foreach (RowQuery::rows($result) as $row) {
-            $programs[] = $this->mapProgram($row);
+            $rows = [];
+            foreach (RowQuery::rows($result) as $row) {
+                $rows[] = $this->mapProgram($row);
+            }
+
+            $this->channelCache[$cacheKey] = ['rows' => $rows, 'expires_at' => $this->now() + $this->cacheTtl];
+            $this->pruneChannelCache();
         }
 
-        $this->channelCache[$cacheKey] = $programs;
+        return $this->filterRowsToWindow($rows, $startTime, $endTime);
+    }
 
-        return $programs;
+    /**
+     * Re-apply the exact requested window to (bucketed) cached rows.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<int, array<string, mixed>>
+     */
+    private function filterRowsToWindow(array $rows, int $startTime, int $endTime): array
+    {
+        $filtered = [];
+        foreach ($rows as $program) {
+            $programStart = RowAccess::int($program, 'start_time');
+            $programEnd = RowAccess::int($program, 'end_time');
+            if ($programStart < $endTime && $programEnd > $startTime) {
+                $filtered[] = $program;
+            }
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * Sweep expired program-cache entries, then evict oldest-first until the
+     * cache fits its cap. Insertion order is PHP array order, so shift() is FIFO.
+     */
+    private function pruneProgramCache(): void
+    {
+        $now = $this->now();
+        foreach ($this->programCache as $key => $entry) {
+            if ($entry['expires_at'] <= $now) {
+                unset($this->programCache[$key]);
+            }
+        }
+
+        while (count($this->programCache) > self::PROGRAM_CACHE_LIMIT) {
+            array_shift($this->programCache);
+        }
+    }
+
+    /**
+     * Sweep expired channel-listing cache entries, then evict oldest-first
+     * until the cache fits its cap.
+     */
+    private function pruneChannelCache(): void
+    {
+        $now = $this->now();
+        foreach ($this->channelCache as $key => $entry) {
+            if ($entry['expires_at'] <= $now) {
+                unset($this->channelCache[$key]);
+            }
+        }
+
+        while (count($this->channelCache) > self::CHANNEL_CACHE_LIMIT) {
+            array_shift($this->channelCache);
+        }
     }
 
     /**
@@ -404,8 +531,39 @@ class GuideManager
      *   - is_film: bool (default: false)
      *   - xmltv_id: string|null (EPG/xmltv channel ID for IPTV matching)
      * @return array<string, mixed>|null The upserted program or null on failure
+     * @throws \InvalidArgumentException When an id-column value cannot fit
+     *         CHAR(36) (F-11 refuse-loud, see normalizeProgramRow)
      */
     public function upsertProgram(array $data): ?array
+    {
+        $row = $this->normalizeProgramRow($data);
+
+        $this->writeProgramChunk([$row]);
+
+        // Invalidate cache
+        $this->invalidateCacheForChannel($row[1]);
+
+        $this->logger->debug('Program upserted', ['program_id' => $row[0], 'title' => $row[2]]);
+
+        return $this->getProgram($row[0]);
+    }
+
+    /**
+     * Normalize one feed record into the 16 positional column values for
+     * livetv_programs (order of writeProgramChunk()).
+     *
+     * Boundary defense in depth (the F-11 note moved here with the logic):
+     * oversized feed ids are refused loud — clamping would silently re-key
+     * rows — and every sized text column is clamped mb-safe so MySQL 1406
+     * cannot abort a whole import batch.
+     *
+     * @param array<string, mixed> $data
+     * @return array{0:string,1:string,2:string|null,3:mixed,4:mixed,5:mixed,6:mixed,7:mixed,8:mixed,9:mixed,10:mixed,11:mixed,12:mixed,13:mixed,14:mixed,15:mixed}
+     *         16 positional column values, offsets 0-2 typed because call
+     *         sites read them positionally (program_id/channel_id are string
+     *         by construction; title is the clampToChars pass-through type).
+     */
+    private function normalizeProgramRow(array $data): array
     {
         $programIdRaw = $data['program_id'] ?? $this->generateUuid();
         $programId = is_string($programIdRaw) ? $programIdRaw : $this->generateUuid();
@@ -413,16 +571,16 @@ class GuideManager
 
         // F-11 follow-up: program_id/channel_id are CHAR(36) (migrations/
         // 028_livetv_base.sql:56/:57), so an oversized feed id hits the same
-        // MySQL 1406 batch-abort the text clamps above defend against — but
+        // MySQL 1406 batch-abort the text clamps below defend against — but
         // unlike guide TEXT an id must NEVER be clamped: a truncated id
-        // silently mis-keys the row, and the ON DUPLICATE KEY UPDATE below
+        // silently mis-keys the row, and the ON DUPLICATE KEY UPDATE write
         // would then overwrite an unrelated sibling program while orphaning
         // the real one. Legit ids are fixed-width by construction (UUIDs,
         // the SD md5 ids), so an over-long id is malformed feed data by
         // definition: refuse it loud and SKIP the record. Both import paths
-        // (importGuideData, SdEpgService) wrap every record in try/catch
-        // with an error counter, so the throw is counted per-record and the
-        // batch survives — the honest shape of "skip with counted log" here.
+        // (upsertPrograms, SdEpgService) count a refused record as one error
+        // and the batch survives — the honest shape of "skip with counted
+        // log" here.
         self::assertFitsIdColumn('program_id', $programId);
         self::assertFitsIdColumn('channel_id', $channelId);
 
@@ -454,12 +612,53 @@ class GuideManager
             ? self::clampToChars($data['series_episode'], 32)
             : ($data['series_episode'] ?? null);
 
+        return [
+            $programId,
+            $channelId,
+            $title,
+            $description,
+            $data['start_time'] ?? $this->now(),
+            $data['end_time'] ?? ($this->now() + 3600),
+            $category,
+            $seriesId,
+            $data['episode_number'] ?? null,
+            $episodeTitle,
+            $ratingSystem,
+            $rating,
+            $data['year'] ?? null,
+            $seriesEpisode,
+            $data['is_repeat'] ?? false,
+            $data['is_film'] ?? false,
+        ];
+    }
+
+    /**
+     * Write normalized rows with one INSERT ... ON DUPLICATE KEY UPDATE
+     * statement (the house batched-upsert shape, e.g.
+     * {@see \Phlix\Server\Arr\CustomFormatSyncer::recordSyncEntries()}).
+     *
+     * Result intentionally discarded (WriteResult census: non-consumer).
+     *
+     * @param array<int, array<int, mixed>> $chunk Each row: 16 positional column values
+     */
+    private function writeProgramChunk(array $chunk): void
+    {
+        $tuple = '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())';
+        $placeholders = implode(', ', array_fill(0, count($chunk), $tuple));
+
+        $params = [];
+        foreach ($chunk as $row) {
+            foreach ($row as $value) {
+                $params[] = $value;
+            }
+        }
+
         $this->db->query(
             UpsertSyntax::adapt("INSERT INTO livetv_programs
              (program_id, channel_id, title, description, start_time, end_time,
               category, series_id, episode_number, episode_title, rating_system,
               rating, year, series_episode, is_repeat, is_film, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+             VALUES $placeholders
               AS new_row
              ON DUPLICATE KEY UPDATE
                 title = new_row.title,
@@ -477,32 +676,79 @@ class GuideManager
                 is_repeat = new_row.is_repeat,
                 is_film = new_row.is_film,
                 updated_at = NOW()"),
-            [
-                $programId,
-                $channelId,
-                $title,
-                $description,
-                $data['start_time'] ?? time(),
-                $data['end_time'] ?? (time() + 3600),
-                $category,
-                $seriesId,
-                $data['episode_number'] ?? null,
-                $episodeTitle,
-                $ratingSystem,
-                $rating,
-                $data['year'] ?? null,
-                $seriesEpisode,
-                $data['is_repeat'] ?? false,
-                $data['is_film'] ?? false,
-            ]
+            $params
         );
+    }
 
-        // Invalidate cache
-        $this->invalidateCacheForChannel($channelId);
+    /**
+     * Import program records with batched upserts and scoped invalidation.
+     *
+     * phlix-server-stream-019: one statement per PROGRAM_IMPORT_CHUNK_SIZE
+     * records replaces the per-program statement loop, and guide cache
+     * invalidation afterwards reaches only the channels the records touched.
+     * Per-record problems keep the error strings importGuideData has always
+     * returned ("Missing required fields: ", "Error importing program: ");
+     * if a whole batched statement is rejected, the chunk is retried
+     * row-by-row so one hostile record cannot sink the rest — the same
+     * isolation the old per-record loop provided.
+     *
+     * @param array<int, array<string, mixed>> $records
+     * @return array{imported: int, errors: array<string>}
+     */
+    public function upsertPrograms(array $records): array
+    {
+        $rows = [];
+        $errors = [];
 
-        $this->logger->debug('Program upserted', ['program_id' => $programId, 'title' => $title]);
+        foreach ($records as $data) {
+            try {
+                if (!isset($data['channel_id']) || !isset($data['start_time']) || !isset($data['end_time'])) {
+                    $errors[] = "Missing required fields: " . json_encode($data);
+                    continue;
+                }
 
-        return $this->getProgram($programId);
+                $rows[] = $this->normalizeProgramRow($data);
+            } catch (\Throwable $e) {
+                $errors[] = "Error importing program: " . $e->getMessage();
+            }
+        }
+
+        $imported = 0;
+        $touchedChannels = [];
+
+        foreach (array_chunk($rows, self::PROGRAM_IMPORT_CHUNK_SIZE) as $chunk) {
+            try {
+                $this->writeProgramChunk($chunk);
+                $imported += count($chunk);
+            } catch (\Throwable) {
+                // The batch statement was rejected wholesale: retry per
+                // record so the failure is attributed to the records that
+                // caused it and healthy rows still land.
+                foreach ($chunk as $row) {
+                    try {
+                        $this->writeProgramChunk([$row]);
+                        $imported++;
+                    } catch (\Throwable $e) {
+                        $errors[] = "Error importing program: " . $e->getMessage();
+                    }
+                }
+            }
+
+            foreach ($chunk as $row) {
+                $touchedChannels[(string) $row[1]] = true;
+            }
+        }
+
+        foreach (array_keys($touchedChannels) as $channelId) {
+            $this->invalidateCacheForChannel((string) $channelId);
+        }
+
+        $this->logger->info('Guide data imported', ['imported' => $imported, 'errors' => count($errors)]);
+
+        return [
+            'imported' => $imported,
+            'errors' => $errors,
+        ];
     }
 
     /**
@@ -635,7 +881,9 @@ class GuideManager
     /**
      * Import guide data from an external source.
      *
-     * Accepts an array of program data arrays and inserts/updates each.
+     * Accepts an array of program data arrays and inserts/updates them with
+     * batched upserts and channel-scoped invalidation (delegates to
+     * {@see self::upsertPrograms()}).
      * Requires channel_id, start_time, and end_time for each program.
      *
      * @param array<int, array<string, mixed>> $programs Array of program data
@@ -651,28 +899,7 @@ class GuideManager
      */
     public function importGuideData(array $programs): array
     {
-        $imported = 0;
-        $errors = [];
-
-        foreach ($programs as $data) {
-            try {
-                if (isset($data['channel_id']) && isset($data['start_time']) && isset($data['end_time'])) {
-                    $this->upsertProgram($data);
-                    $imported++;
-                } else {
-                    $errors[] = "Missing required fields: " . json_encode($data);
-                }
-            } catch (\Throwable $e) {
-                $errors[] = "Error importing program: " . $e->getMessage();
-            }
-        }
-
-        $this->logger->info('Guide data imported', ['imported' => $imported, 'errors' => count($errors)]);
-
-        return [
-            'imported' => $imported,
-            'errors' => $errors,
-        ];
+        return $this->upsertPrograms($programs);
     }
 
     /**
@@ -753,19 +980,30 @@ class GuideManager
     }
 
     /**
-     * Invalidate cache entries for a channel.
+     * Invalidate cache entries for one channel.
      *
-     * Currently clears all cache. A more sophisticated implementation
-     * would track cache keys per channel.
+     * Scoped (phlix-server-stream-019): drops this channel's listing
+     * entries and its cached single-program lookups; every other channel's
+     * entries survive. The old full-clear let each record imported by an
+     * EPG sync wipe the entire guide cache once per program.
      *
      * @param string $channelId The channel whose cache should be invalidated
      * @return void
      */
     private function invalidateCacheForChannel(string $channelId): void
     {
-        unset($channelId); // future implementations may filter by channel
-        $this->programCache = [];
-        $this->channelCache = [];
+        $prefix = $channelId . ':';
+        foreach (array_keys($this->channelCache) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->channelCache[$key]);
+            }
+        }
+
+        foreach ($this->programCache as $programId => $entry) {
+            if (($entry['data']['channel_id'] ?? null) === $channelId) {
+                unset($this->programCache[$programId]);
+            }
+        }
     }
 
     /**

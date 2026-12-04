@@ -19,8 +19,8 @@ use Psr\Log\LoggerInterface;
  * Orchestrates the full Schedules Direct EPG sync cycle.
  *
  * Coordinates fetching schedules and programs from SD API,
- * mapping data to GuideManager format, and persisting
- * via upsertProgram().
+ * mapping data to GuideManager format, and persisting the records with one
+ * batched upsertPrograms() call (phlix-server-stream-019).
  *
  * @since 0.12.0
  */
@@ -135,7 +135,13 @@ class SdEpgService
                 }
             }
 
-            // Map and upsert each schedule entry
+            // Map each schedule entry, then import the collected records in
+            // one batched call (phlix-server-stream-019): GuideManager
+            // chunks the writes into one statement per
+            // GuideManager::PROGRAM_IMPORT_CHUNK_SIZE records and
+            // invalidates only the channels those records touched.
+            /** @var array<int, array<string, mixed>> $pending */
+            $pending = [];
             foreach ($schedules as $schedule) {
                 if (!is_array($schedule)) {
                     continue;
@@ -161,13 +167,22 @@ class SdEpgService
                         continue;
                     }
 
-                    $this->guideManager->upsertProgram($mappedData);
-                    // upsertProgram returns array on success (per its type signature)
-                    $imported++;
+                    $pending[] = $mappedData;
                 } catch (\Throwable $e) {
                     $this->logger?->error('Failed to import SD schedule entry', [
                         'error' => $e->getMessage(),
                         'entry' => $schedule['programID'] ?? 'unknown',
+                    ]);
+                    $errors++;
+                }
+            }
+
+            if ($pending !== []) {
+                $batch = $this->guideManager->upsertPrograms($pending);
+                $imported += $batch['imported'];
+                foreach ($batch['errors'] as $error) {
+                    $this->logger?->error('Failed to import SD program record', [
+                        'error' => $error,
                     ]);
                     $errors++;
                 }

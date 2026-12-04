@@ -402,6 +402,11 @@ final class AdminLiveTvController
      * GET /api/v1/admin/livetv/guide
      * Query params: channel_id, from (Unix timestamp), to (Unix timestamp)
      *
+     * Channel-scoped reads are served through GuideManager's worker-lifetime
+     * cache (TTL 3600s by default); the requested window is bucketed to
+     * GuideManager::CACHE_BUCKET_SECONDS-second superset queries and the rows
+     * are re-filtered to the exact requested window per request.
+     *
      * @param Request              $request Contains query string params.
      * @param array<string, string> $params  Path parameters (unused).
      *

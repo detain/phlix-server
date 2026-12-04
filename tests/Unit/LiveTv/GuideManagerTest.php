@@ -310,4 +310,260 @@ class GuideManagerTest extends TestCase
         $this->assertCount(1, $result['errors']);
         $this->assertStringContainsString('channel_id exceeds the 36-character id column width', $result['errors'][0]);
     }
+
+    // ---- phlix-server-stream-003: TTL enforcement, bucketed keys, scoped invalidation ----
+
+    /**
+     * Minimal raw livetv_programs row for the read-path cache tests.
+     *
+     * @return array<string, mixed>
+     */
+    private static function rawProgramRow(string $programId, string $channelId, int $start, int $end): array
+    {
+        return [
+            'program_id' => $programId,
+            'channel_id' => $channelId,
+            'title' => 'T-' . $programId,
+            'description' => null,
+            'start_time' => $start,
+            'end_time' => $end,
+            'category' => 'series',
+            'series_id' => null,
+            'episode_number' => null,
+            'episode_title' => null,
+            'rating_system' => 'tv',
+            'rating' => null,
+            'year' => null,
+            'series_episode' => null,
+            'is_repeat' => 0,
+            'is_film' => 0,
+            'created_at' => null,
+            'updated_at' => null,
+        ];
+    }
+
+    public function testProgramCacheEntryExpiresPerTtlWithInjectedClock(): void
+    {
+        $now = 1_000_000;
+        $clock = static function () use (&$now): int {
+            return $now;
+        };
+        $manager = new GuideManager($this->mockDb, $this->mockLogger, $clock);
+
+        $selects = 0;
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$selects) {
+                    $selects++;
+                    return [self::rawProgramRow('p1', 'ch1', 10, 20)];
+                }
+            );
+
+        $first = $manager->getProgram('p1');
+        $second = $manager->getProgram('p1');
+        $this->assertSame(1, $selects, 'Second lookup within the TTL must be served from the cache');
+        $this->assertSame($first, $second);
+
+        $now += 3600; // the entry's whole life has elapsed (expires_at > now fails)
+        $manager->getProgram('p1');
+        $this->assertSame(2, $selects, 'An entry older than the TTL must be re-read, not served stale');
+    }
+
+    public function testChannelListingKeyIsBucketedAcrossSecondGranularLookups(): void
+    {
+        $clock = static fn (): int => 1_000_000;
+        $manager = new GuideManager($this->mockDb, $this->mockLogger, $clock);
+
+        $selects = 0;
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$selects) {
+                    $selects++;
+                    // Bucket superset: includes a row that ends inside the first
+                    // requested window but before the second one starts.
+                    return [
+                        self::rawProgramRow('pA', 'ch1', 1_000_100, 1_000_200),
+                        self::rawProgramRow('pB', 'ch1', 999_800, 1_000_005),
+                    ];
+                }
+            );
+
+        $wide = $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $this->assertCount(2, $wide);
+
+        $narrow = $manager->getProgramsForChannel('ch1', 1_000_007, 1_003_607);
+        $this->assertSame(1, $selects, 'Both windows fall in the same cache bucket; one query must serve both');
+        $this->assertCount(1, $narrow, 'Cached bucket rows are re-filtered to the exact requested window');
+        $this->assertSame('pA', $narrow[0]['program_id']);
+    }
+
+    public function testChannelListingCacheExpiresPerTtlWithInjectedClock(): void
+    {
+        $now = 1_000_000;
+        $clock = static function () use (&$now): int {
+            return $now;
+        };
+        $manager = new GuideManager($this->mockDb, $this->mockLogger, $clock);
+
+        $selects = 0;
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$selects) {
+                    $selects++;
+                    return [];
+                }
+            );
+
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $this->assertSame(1, $selects);
+
+        $now += 3600;
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $this->assertSame(2, $selects, 'An expired listing must be re-read from the database');
+    }
+
+    public function testInvalidateCacheForChannelClearsOnlyThatChannelsEntries(): void
+    {
+        $clock = static fn (): int => 1_000_000;
+        $manager = new GuideManager($this->mockDb, $this->mockLogger, $clock);
+
+        $table = [
+            self::rawProgramRow('pA', 'ch1', 1_000_100, 1_000_200),
+            self::rawProgramRow('pB', 'ch1', 1_000_300, 1_000_400),
+            self::rawProgramRow('pC', 'ch2', 1_000_100, 1_000_200),
+        ];
+
+        $listingSelects = 0;
+        $programSelects = 0;
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use ($table, &$listingSelects, &$programSelects) {
+                    if (is_string($sql) && str_contains($sql, 'WHERE program_id = ?')) {
+                        $programSelects++;
+                        $programId = is_array($params) ? (string) ($params[0] ?? '') : '';
+                        foreach ($table as $row) {
+                            if ($row['program_id'] === $programId) {
+                                return [$row];
+                            }
+                        }
+                        return [];
+                    }
+
+                    if (is_string($sql) && str_contains($sql, 'WHERE channel_id = ?')) {
+                        $listingSelects++;
+                        $wantedChannel = is_array($params) ? (string) ($params[0] ?? '') : '';
+                        $rows = [];
+                        foreach ($table as $row) {
+                            if ($row['channel_id'] === $wantedChannel) {
+                                $rows[] = $row;
+                            }
+                        }
+                        return $rows;
+                    }
+
+                    // INSERT upsert
+                    return null;
+                }
+            );
+
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $manager->getProgramsForChannel('ch2', 1_000_000, 1_003_600);
+        $manager->getProgram('pA');
+        $manager->getProgram('pC');
+        $this->assertSame(2, $listingSelects);
+        $this->assertSame(2, $programSelects);
+
+        // A write on ch1 must invalidate only ch1's listing and program entries.
+        $manager->upsertProgram([
+            'program_id' => 'pB',
+            'channel_id' => 'ch1',
+            'title' => 'B2',
+            'start_time' => 1_000_300,
+            'end_time' => 1_000_400,
+        ]);
+        $programSelectsAfterUpsert = $programSelects; // read-back in upsertProgram re-queries pB
+
+        $manager->getProgramsForChannel('ch2', 1_000_000, 1_003_600);
+        $this->assertSame(2, $listingSelects, 'ch2 listing cache must survive a ch1 write');
+        $manager->getProgram('pC');
+        $this->assertSame(
+            $programSelectsAfterUpsert,
+            $programSelects,
+            'ch2 program cache entry must survive a ch1 write'
+        );
+
+        $manager->getProgramsForChannel('ch1', 1_000_000, 1_003_600);
+        $this->assertSame(3, $listingSelects, 'ch1 listing must be re-read after its invalidation');
+
+        $manager->getProgram('pA');
+        $this->assertSame(
+            $programSelectsAfterUpsert + 1,
+            $programSelects,
+            'ch1 program entries must be dropped by the scoped invalidation'
+        );
+    }
+
+    // ---- phlix-server-stream-019: batched imports ----
+
+    public function testUpsertProgramsIssuesOneBatchedStatementPerChunk(): void
+    {
+        $records = [];
+        for ($i = 0; $i < 250; $i++) {
+            $records[] = [
+                'channel_id' => 'ch1',
+                'title' => 'T' . $i,
+                'start_time' => 1_000 + $i * 1800,
+                'end_time' => 1_000 + ($i + 1) * 1800,
+            ];
+        }
+
+        /** @var array<int, int> $insertParamCounts */
+        $insertParamCounts = [];
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$insertParamCounts) {
+                    if (is_string($sql) && str_contains($sql, 'INSERT INTO livetv_programs')) {
+                        /** @var array<int, mixed> $params */
+                        $insertParamCounts[] = count($params);
+                    }
+                    return null;
+                }
+            );
+
+        $result = $this->manager->upsertPrograms($records);
+
+        $this->assertSame(250, $result['imported']);
+        $this->assertSame([], $result['errors']);
+        $this->assertSame([1600, 1600, 800], $insertParamCounts, 'One INSERT per 100-record chunk (16 columns each)');
+    }
+
+    public function testUpsertProgramsKeepsPerRecordErrorStringsAndSkipsBadRows(): void
+    {
+        /** @var array<int, int> $insertParamCounts */
+        $insertParamCounts = [];
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql, $params = null) use (&$insertParamCounts) {
+                    if (is_string($sql) && str_contains($sql, 'INSERT INTO livetv_programs')) {
+                        /** @var array<int, mixed> $params */
+                        $insertParamCounts[] = count($params);
+                    }
+                    return null;
+                }
+            );
+
+        $result = $this->manager->upsertPrograms([
+            ['channel_id' => 'ch1', 'title' => 'Good', 'start_time' => 1000, 'end_time' => 2000],
+            ['title' => 'No channel'],
+            ['channel_id' => str_repeat('x', 40), 'title' => 'Bad id', 'start_time' => 1000, 'end_time' => 2000],
+            ['channel_id' => 'ch2', 'title' => 'Good2', 'start_time' => 1000, 'end_time' => 2000],
+        ]);
+
+        $this->assertSame(2, $result['imported']);
+        $this->assertCount(2, $result['errors']);
+        $this->assertStringStartsWith('Missing required fields: ', $result['errors'][0]);
+        $this->assertStringContainsString('channel_id exceeds the 36-character id column width', $result['errors'][1]);
+        $this->assertSame([32], $insertParamCounts, 'Only healthy rows reach the batched statement');
+    }
 }

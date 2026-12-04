@@ -43,10 +43,19 @@ class SdEpgServiceTest extends TestCase
             ],
         ]);
 
-        $mockGuideManager->method('upsertProgram')->willReturn([
-            'program_id' => 'test-id',
-            'title' => 'Test Program',
-        ]);
+        // phlix-server-stream-019: the sync persists every mapped record with
+        // ONE batched upsertPrograms() call instead of one upsertProgram() per
+        // program.
+        $batchPayload = null;
+        $mockGuideManager
+            ->expects($this->once())
+            ->method('upsertPrograms')
+            ->willReturnCallback(
+                static function (array $records) use (&$batchPayload): array {
+                    $batchPayload = $records;
+                    return ['imported' => count($records), 'errors' => []];
+                }
+            );
 
         $mapper = new SdProgramMapper();
         $service = new SdEpgService($mockClient, $mockLineupHandler, $mapper, $mockGuideManager);
@@ -58,6 +67,52 @@ class SdEpgServiceTest extends TestCase
         $this->assertArrayHasKey('errors', $result);
         $this->assertEquals(1, $result['imported']);
         $this->assertEquals(0, $result['errors']);
+        $this->assertIsArray($batchPayload);
+        $this->assertCount(1, $batchPayload);
+        $this->assertSame('Test Program', $batchPayload[0]['title'] ?? null);
+    }
+
+    public function test_sync_epg_counts_batched_import_errors(): void
+    {
+        $mockClient = $this->createMock(SdApiClient::class);
+        $mockGuideManager = $this->createMock(GuideManager::class);
+        $mockLineupHandler = $this->createMock(SdLineupHandler::class);
+
+        $mockClient->method('getSchedules')->willReturn([
+            [
+                'programID' => 'EP0012345678901',
+                'stationID' => 'station123',
+                'airDateTime' => '2024-01-15T14:00:00Z',
+                'duration' => 60,
+                'isRepeat' => false,
+            ],
+        ]);
+
+        $mockClient->method('getPrograms')->willReturn([
+            [
+                'programID' => 'EP0012345678901',
+                'title' => 'Test Program',
+                'description' => 'Test description',
+                'entityType' => 'episode',
+            ],
+        ]);
+
+        // The importer reports one healthy row and one refused record; both
+        // must be reflected in the sync's stats (imported 1, errors 1).
+        $mockGuideManager
+            ->method('upsertPrograms')
+            ->willReturn([
+                'imported' => 1,
+                'errors' => ['Error importing program: boom'],
+            ]);
+
+        $mapper = new SdProgramMapper();
+        $service = new SdEpgService($mockClient, $mockLineupHandler, $mapper, $mockGuideManager);
+
+        $result = $service->syncEpg(['station123'], 14);
+
+        $this->assertSame(1, $result['imported']);
+        $this->assertSame(1, $result['errors']);
     }
 
     public function test_sync_station_imports_and_returns_stats(): void

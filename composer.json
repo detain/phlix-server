@@ -57,6 +57,7 @@
         "phpstan/phpstan": "^2.0",
         "phpunit/phpunit": "^10.5",
         "squizlabs/php_codesniffer": "^4.0",
+        "symfony/yaml": "^7.0",
         "vimeo/psalm": "^6.5"
     },
     "conflict": {

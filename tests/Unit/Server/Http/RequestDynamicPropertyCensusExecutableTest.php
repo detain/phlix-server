@@ -1743,7 +1743,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // ItemRepositoryVersionGroupTest.php (the create() twin-probe pins) plus
     // tests/Integration/Media/VersionGroupRealDbTest.php (migration-140 and
     // group-law proofs). Measured from the phpunit red (2313), not predicted.
-    private const EXPECTED_PHP_FILES = 2313;
+    // -3 are S-server-stream-18: src/Media/Streaming/StreamManager.php and
+    // StreamState.php retired with the now-playing re-home onto
+    // PlaybackController::getActivePlaybackStates(), plus their companion
+    // tests/Unit/Media/Streaming/StreamStateTest.php. Rotated from the
+    // phpunit red (2310), not predicted.
+    private const EXPECTED_PHP_FILES = 2310;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

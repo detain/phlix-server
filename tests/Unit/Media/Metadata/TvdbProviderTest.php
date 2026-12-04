@@ -128,6 +128,8 @@ class TvdbProviderTest extends TestCase
     /**
      * Always-succeeding login transport minting a fresh far-expiry token per
      * ceremony, counting its calls by reference.
+     *
+     * @param-out int $calls
      */
     private function everSucceedingLogin(?int &$calls = null): Closure
     {
@@ -150,7 +152,7 @@ class TvdbProviderTest extends TestCase
      * and header map of every request (so credential placement is observable).
      *
      * @param list<array{0: int, 1: string}> $steps
-     * @param list<array{url: string, headers: array<string, string>}> $seen
+     * @param-out list<array{url: string, headers: array<string, string>}> $seen
      */
     private function providerWithScript(
         array $steps,

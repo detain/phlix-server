@@ -2594,7 +2594,8 @@ class Application
      *
      * Wires endpoints for:
      * - MusicController: listArtists, getArtist, getArtistByNameQuery, listAlbums,
-     *   getAlbum, getAlbumByTitleQuery, listTracks, getTrack, nowPlaying (9 routes)
+     *   getAlbum, getAlbumByTitleQuery, listTracks, getTrack, getTrackLyrics,
+     *   nowPlaying (10 routes)
      *
      * **S240 shape note.** Detail-by-name has two spellings: the historical
      * `{mbid}` path segment (kept — six clients depend on it) and the additive
@@ -2622,6 +2623,9 @@ class Application
             $r->get('/api/v1/music/album', [$controller, 'getAlbumByTitleQuery']);
             $r->get('/api/v1/music/tracks', [$controller, 'listTracks']);
             $r->get('/api/v1/music/tracks/{id}', [$controller, 'getTrack']);
+            // S035b — lyric TEXT on a dedicated surface; the track DTO carries
+            // only `has_lyrics` (size ruling in MusicController::formatTrack()).
+            $r->get('/api/v1/music/{id}/lyrics', [$controller, 'getTrackLyrics']);
 
             // Now playing for the current session
             $r->get('/api/v1/music/now-playing', [$controller, 'nowPlaying']);

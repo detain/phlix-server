@@ -543,6 +543,48 @@ class MusicController
     }
 
     /**
+     * Returns the embedded lyric text for one track.
+     *
+     * GET /music/{id}/lyrics — `{id}` is the same `media_items` UUID that
+     * `GET /music/tracks/{id}` accepts (the public track id). S035b.
+     *
+     * The lyric body lives on this dedicated surface rather than inlined in the
+     * track DTO (size ruling documented in {@see self::formatTrack()}). 200 with
+     * `lyrics: null` is a legitimate answer for a track whose stored text is or
+     * has become empty — clients must treat null as "nothing to render", never
+     * an error. The 400/404 envelopes are byte-ident to `getTrack()` on purpose:
+     * zero new wire codes, no existence oracle.
+     *
+     * @param Request $request The HTTP request
+     * @param array<string, string> $params Route parameters including 'id' (the
+     *   track's `media_items` UUID)
+     * @return Response JSON {'track_id': string, 'lyrics': string|null}, or 400/404
+     */
+    public function getTrackLyrics(Request $request, array $params): Response
+    {
+        unset($request);
+
+        $trackId = $params['id'] ?? '';
+
+        if ($trackId === '') {
+            return (new Response())->status(400)->json(['error' => 'Track ID is required']);
+        }
+
+        $track = $this->musicLibrary->findTrackByMediaItemId($trackId);
+
+        if ($track === null) {
+            return (new Response())->status(404)->json(['error' => 'Track not found']);
+        }
+
+        $lyrics = $track['lyrics'] ?? null;
+
+        return (new Response())->json([
+            'track_id' => $trackId,
+            'lyrics' => is_string($lyrics) && $lyrics !== '' ? $lyrics : null,
+        ]);
+    }
+
+    /**
      * Gets the currently playing track for the session.
      *
      * GET /music/now-playing
@@ -651,6 +693,36 @@ class MusicController
         }
         if (is_string($value) && is_numeric($value)) {
             return (int) $value;
+        }
+        return null;
+    }
+
+    /**
+     * Narrows a mixed value to float, or null when it is absent/non-numeric.
+     *
+     * S035b ReplayGain fields: the `music_tracks` DOUBLE columns (migration 139)
+     * arrive from Workerman\MySQL emulated prepares as numeric strings; the test
+     * seam may hand int/float/string directly. Values pass through UNCLAMPED —
+     * round-trip fidelity is the stored-value law — and the scanner already
+     * normalized exotic tag spellings (`'-8.42 dB'`, `'8,42 dB'`, unicode minus)
+     * at extraction time, so anything still unparseable here is a schema
+     * violation: reported as null ("no gain data"), never guessed.
+     *
+     * @param mixed $value Untrusted scalar value (often from DB rows).
+     */
+    private function toFloatOrNull(mixed $value): ?float
+    {
+        if (is_float($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return (float) $value;
+        }
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if (is_numeric($trimmed)) {
+                return (float) $trimmed;
+            }
         }
         return null;
     }
@@ -799,6 +871,21 @@ class MusicController
      * console, roku and tizen/windows never read it, and the mobile normalizer
      * defaults it to `''`.)
      *
+     * **S035b keys.** `replay_gain_track` / `replay_gain_album` carry the RAW
+     * per-track / per-album ReplayGain dB values persisted by the scan (migration
+     * 139 `music_tracks` DOUBLE columns), passed through UNCLAMPED — round-trip
+     * fidelity is the stored-value law and the server never applies them itself
+     * (posture note: `config/ffmpeg.php` loudness block). `has_lyrics` is a
+     * presence flag ONLY: the full lyric text (up to 1 MiB per row —
+     * {@see \Phlix\Media\Music\MusicLibraryScanner} `LYRICS_MAX_BYTES`) is
+     * deliberately NOT inlined. A tracks page is up to {@see PageLimit::MAX}
+     * rows and music JSON is buffered whole by the resident relay/HTTP workers
+     * (music is not in the streamed-prefix family; the embedded-rows doctrine
+     * caps payloads near ~1.4 MB), so inlining could drive one browse response
+     * toward ~100 MiB. Clients fetch the text per track from
+     * `GET /api/v1/music/{id}/lyrics` when this flag is true; stored `''` counts
+     * as no lyrics so the flag and the route can never disagree.
+     *
      * @param array<string, mixed> $track Joined track row from {@see MusicLibraryService}
      * @return array<string, mixed> Formatted track for response
      */
@@ -820,6 +907,7 @@ class MusicController
         }
 
         $artist = $this->toStringOrNull($track['artist_name'] ?? null);
+        $lyrics = $track['lyrics'] ?? null;
 
         return [
             'id' => $trackId !== '' ? $trackId : null,
@@ -834,6 +922,9 @@ class MusicController
             'duration_secs' => $this->toIntOrNull($track['duration_secs'] ?? null),
             'composer' => null,
             'stream_url' => $streamUrl,
+            'replay_gain_track' => $this->toFloatOrNull($track['replay_gain_track'] ?? null),
+            'replay_gain_album' => $this->toFloatOrNull($track['replay_gain_album'] ?? null),
+            'has_lyrics' => is_string($lyrics) && $lyrics !== '',
         ];
     }
 }

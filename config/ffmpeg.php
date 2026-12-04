@@ -225,6 +225,16 @@ return [
      * and every direct-play session bypass loudness normalization BY DESIGN —
      * you cannot apply an audio filter to a copied (non-decoded) stream. To
      * normalize such content it must be transcoded (audio re-encode), not copied.
+     *
+     * REPLAYGAIN POSTURE (S035b): the scan pipeline persists each track's RAW
+     * ReplayGain tags in `music_tracks.replay_gain_track` / `_album` (migration
+     * 139) and the music API exposes them verbatim for CLIENT-side normalization
+     * at playback time. That is the estate's only sanctioned gain path: this
+     * `loudness` block remains TRANSCODE-TIME ONLY, the server never applies the
+     * stored gains itself, and tag presence never triggers a re-encode nor
+     * flips `loudness.enabled`. The copy/`original` rungs above keep source
+     * levels by design — a client holding the tags restores perceived loudness
+     * per track without any server work.
      */
     'loudness' => [
         'enabled' => false,

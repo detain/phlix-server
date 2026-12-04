@@ -1737,7 +1737,9 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Unit/Media/Music/MusicScanLyricsReplayGainTest.php plus its
     // scanner double tests/Unit/Media/Music/LyricTagScanner.php (S-server-
     // once-35). Rotated from the phpunit red (2305), not predicted.
-    private const EXPECTED_PHP_FILES = 2305;
+    // +1 is tests/Unit/Server/Http/Controllers/MusicControllerLyricsReplayGainTest.php
+    // (S-server-once-35b). Rotated from the phpunit red (2306), not predicted.
+    private const EXPECTED_PHP_FILES = 2306;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2438,7 +2440,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests: declared-root $request->userId / $request->body seeds, two each,
     // file-set adjudicated against 7510c8ba). Rotated from the phpunit red
     // (1447), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1447;
+    // +1 is S-server-once-35b: the $request->userId fixture seed in
+    // tests/Unit/Server/Http/Controllers/MusicControllerLyricsReplayGainTest.php
+    // (declared-token seed on a Request-typed variable — the idiom this
+    // staircase has carried since its first re-pin). Rotated from the phpunit
+    // red (1448), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1448;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

@@ -3918,7 +3918,9 @@ paths:
       summary: "Set enabled"
       description: "Set enabled (put /api/v1/admin/sync/enable)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -3929,6 +3931,10 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/admin/sync/status":
@@ -3938,7 +3944,9 @@ paths:
       summary: "Get sync status"
       description: "Get sync status (get /api/v1/admin/sync/status)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -3947,6 +3955,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/admin/sync/trash-guides":
@@ -3956,7 +3968,9 @@ paths:
       summary: "Trigger sync"
       description: "Trigger sync (post /api/v1/admin/sync/trash-guides)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -3967,6 +3981,10 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/admin/telemetry/clients":
@@ -4565,7 +4583,9 @@ paths:
       summary: "Index"
       description: "Index (get /api/v1/admin/webhooks)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -4574,6 +4594,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
     post:
@@ -4582,7 +4606,9 @@ paths:
       summary: "Create"
       description: "Create (post /api/v1/admin/webhooks)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "201":
           description: "Created."
@@ -4593,6 +4619,10 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/admin/webhooks/deliveries":
@@ -4712,7 +4742,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -4721,6 +4753,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -4740,10 +4776,16 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "204":
           description: "No Content - resource deleted; response body is empty."
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -4764,7 +4806,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -4773,6 +4817,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -5240,7 +5288,9 @@ paths:
       summary: "Me"
       description: "Me (get /api/v1/auth/me)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -5249,6 +5299,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/auth/quick-connect/initiate":
@@ -5561,7 +5613,9 @@ paths:
       summary: "Start registration"
       description: "Start registration (post /api/v1/auth/webauthn/register/options)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -5572,6 +5626,8 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/auth/webauthn/register/verify":
@@ -5581,7 +5637,9 @@ paths:
       summary: "Finish registration"
       description: "Finish registration (post /api/v1/auth/webauthn/register/verify)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -5592,6 +5650,8 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/books":
@@ -6589,7 +6649,9 @@ paths:
       summary: "Index"
       description: "Index (get /api/v1/libraries)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -6598,6 +6660,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
     post:
@@ -6606,7 +6670,9 @@ paths:
       summary: "Create"
       description: "Create (post /api/v1/libraries)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "201":
           description: "Created."
@@ -6617,6 +6683,10 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/libraries/{id}":
@@ -6633,7 +6703,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -6642,6 +6714,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -6659,7 +6733,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -6668,6 +6744,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6687,7 +6767,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -6696,6 +6778,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6716,7 +6802,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6725,6 +6813,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6745,7 +6837,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6754,6 +6848,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6774,7 +6872,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6783,6 +6883,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6836,7 +6940,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6845,6 +6951,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6865,7 +6975,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6874,6 +6986,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6894,7 +7010,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6903,6 +7021,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6923,7 +7045,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6932,6 +7056,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6952,7 +7080,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6961,6 +7091,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -6981,7 +7115,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "202":
           description: "Accepted - asynchronous job queued (body: job_id, status)."
@@ -6990,6 +7126,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -7010,7 +7150,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7019,6 +7161,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -7037,7 +7183,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7046,6 +7194,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -7064,7 +7216,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7073,6 +7227,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -7090,7 +7246,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7099,6 +7257,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -7119,7 +7279,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7128,6 +7290,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -7173,8 +7337,10 @@ paths:
       tags: ["Sessions"]
       summary: "Get continue watching"
       description: "Get continue watching (get /api/v1/me/continue-watching)."
-      x-phlix-middleware: []
-      security: []
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7183,6 +7349,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/me/playback/preferences":
@@ -7323,8 +7491,10 @@ paths:
       tags: ["Sessions"]
       summary: "List sessions"
       description: "List sessions (get /api/v1/me/sessions)."
-      x-phlix-middleware: []
-      security: []
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7333,6 +7503,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/me/webauthn/credentials":
@@ -7342,7 +7514,9 @@ paths:
       summary: "List credentials"
       description: "List credentials (get /api/v1/me/webauthn/credentials)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7351,6 +7525,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/me/webauthn/credentials/{id}":
@@ -7367,7 +7543,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -7376,6 +7554,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -7389,6 +7569,131 @@ paths:
       summary: "Get media"
       description: "Get media (get /api/v1/media)."
       x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "search"
+          in: query
+          required: false
+          description: "Title/substring search term."
+          schema:
+            type: string
+        - name: "genres"
+          in: query
+          required: false
+          description: "Genre filter; PHP bracket-array wire (?genres[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "yearFrom"
+          in: query
+          required: false
+          description: "Inclusive release-year floor; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "yearTo"
+          in: query
+          required: false
+          description: "Inclusive release-year cap; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "ratings"
+          in: query
+          required: false
+          description: "Content-rating filter; PHP bracket-array wire (?ratings[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "types"
+          in: query
+          required: false
+          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
+        - name: "actors"
+          in: query
+          required: false
+          description: "Actor filter; PHP bracket-array wire (?actors[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "companies"
+          in: query
+          required: false
+          description: "Production-company/studio filter; PHP bracket-array wire (?companies[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "match"
+          in: query
+          required: false
+          description: "Metadata-match status filter; only matched or unmatched is honoured."
+          schema:
+            type: string
+            enum: [matched, unmatched]
+        - name: "sort"
+          in: query
+          required: false
+          description: "Sort field (name, year, rating, runtime, date_added, ...)."
+          schema:
+            type: string
+        - name: "order"
+          in: query
+          required: false
+          description: "Sort direction (asc or desc)."
+          schema:
+            type: string
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "parentId"
+          in: query
+          required: false
+          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
+          schema:
+            type: string
+        - name: "topLevel"
+          in: query
+          required: false
+          description: "Restrict to parent-less items; truthy spellings 1 or true."
+          schema:
+            type: boolean
+        - name: "minRating"
+          in: query
+          required: false
+          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
+          schema:
+            type: number
+        - name: "maxRating"
+          in: query
+          required: false
+          description: "Average-score cap; unrated items survive a cap."
+          schema:
+            type: number
       security:
         - bearerAuth: []
         - sessionCookie: []
@@ -7670,13 +7975,17 @@ paths:
           description: "Zero-based index."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success. Streams the media/binary resource."
           content:
             '*/*':
               schema: {}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -8136,7 +8445,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -8145,6 +8456,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -8165,7 +8480,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -8174,6 +8491,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -8326,13 +8647,19 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success. Streams the media/binary resource."
           content:
             '*/*':
               schema: {}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -8353,7 +8680,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -8362,6 +8691,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -8780,7 +9113,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -8789,6 +9124,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -9229,7 +9566,9 @@ paths:
       summary: "Callback"
       description: "Callback (get /api/v1/oauth/trakt/callback)."
       x-phlix-middleware: []
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "302":
           description: "Found - browser redirect to the application continuation route. No JSON body."
@@ -9238,6 +9577,10 @@ paths:
               description: "Application route carrying the handshake outcome."
               schema:
                 type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/photo/albums":
@@ -10448,8 +10791,10 @@ paths:
       tags: ["Sessions"]
       summary: "Create session"
       description: "Create session (post /api/v1/sessions)."
-      x-phlix-middleware: []
-      security: []
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "201":
           description: "Created."
@@ -10460,6 +10805,8 @@ paths:
                 additionalProperties: true
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   "/api/v1/sessions/{id}":
@@ -10468,7 +10815,7 @@ paths:
       tags: ["Sessions"]
       summary: "End session"
       description: "End session (delete /api/v1/sessions/{id})."
-      x-phlix-middleware: []
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -10476,7 +10823,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -10485,6 +10834,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -10497,7 +10848,7 @@ paths:
       tags: ["Sessions"]
       summary: "Complete playback"
       description: "Complete playback (post /api/v1/sessions/{id}/complete)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -10505,7 +10856,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -10514,6 +10867,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":
@@ -10526,7 +10881,7 @@ paths:
       tags: ["Sessions"]
       summary: "Get progress"
       description: "Get progress (get /api/v1/sessions/{id}/progress)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -10534,7 +10889,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -10543,6 +10900,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -10552,7 +10911,7 @@ paths:
       tags: ["Sessions"]
       summary: "Report progress"
       description: "Report progress (post /api/v1/sessions/{id}/progress)."
-      x-phlix-middleware: []
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -10560,7 +10919,9 @@ paths:
           description: "Resource id."
           schema:
             type: string
-      security: []
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       responses:
         "200":
           description: "Success."
@@ -10569,6 +10930,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "400":

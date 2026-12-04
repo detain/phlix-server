@@ -788,7 +788,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * Anti-vacuity leg (same discipline as {@see self::testAPlantedSuccessCodeReversionTurnsTheLegRed()}):
      * deleting the scheme or stripping the alternatives out of the parsed
      * document must be caught and NAMED by the same report helper — and the
-     * strip must demonstrably touch 319 operations, so the carrier law can never
+     * strip must demonstrably touch 365 operations, so the carrier law can never
      * be green-by-emptiness.
      */
     public function testPlantedCarrierReversionTurnsTheLegRed(): void
@@ -810,15 +810,74 @@ final class OpenapiSpecCurrencyTest extends TestCase
         [$stripped, $strippedCount] = $this->stripCookieAlternatives($committed);
         $report = $this->cookieCarrierReport($stripped);
         $this->assertSame(
-            319,
+            365,
             $strippedCount,
-            'the mutation must find exactly the bearer operation set (319) — other numbers mean vacuity'
+            'the mutation must find exactly the bearer operation set (365) — other numbers mean vacuity'
         );
         $named = array_values(array_filter(
             $report,
             static fn (string $line): bool => str_contains($line, 'lacks the sessionCookie alternative')
         ));
-        $this->assertCount(319, $named, 'every bearer-only operation must be named by the report');
+        $this->assertCount(365, $named, 'every bearer-only operation must be named by the report');
+    }
+
+    /**
+     * S-once-21 (finding phlix-server-once-010) — the media query-parameter leg.
+     *
+     * `GET /api/v1/media` documented ZERO parameters while the live handler read 17
+     * query keys, so every filter the portal toolbar offers (search/genres/ratings/
+     * types/actors/companies/match/sort/order/limit/offset/yearFrom/yearTo/parentId/
+     * topLevel/minRating/maxRating) was invisible to spec consumers. This leg derives
+     * the truth from the extractor's OWN source: every `$params['key'] =` assignment
+     * inside `WebPortalRouter::extractMediaQueryParams()` must appear, as a query
+     * parameter, in the committed spec — no hand-maintained list to rot. Rename or
+     * drop a key in the extractor and the sets stop matching; the leg reddens there,
+     * on the operation's block, naming the offending keys.
+     *
+     * The second in-file consumer of the extractor (the `/api/v1/media/index` closure)
+     * inherits the same parameter block and needs no separate leg; `GET /api/v1/media`
+     * itself is what the toolbar and every external client calls.
+     */
+    public function testMediaQueryParametersMatchTheLiveExtractor(): void
+    {
+        $extractor = new \ReflectionMethod(WebPortalRouter::class, 'extractMediaQueryParams');
+        $lines = (array) file((string) $extractor->getFileName());
+        $body = implode('', \array_slice(
+            $lines,
+            $extractor->getStartLine() - 1,
+            $extractor->getEndLine() - $extractor->getStartLine() + 1
+        ));
+
+        self::assertMatchesRegularExpression(
+            "/\\\$params\\['search'\\] *=/",
+            $body,
+            'extractMediaQueryParams must assign $params[\'search\'] for this leg to mean anything'
+        );
+
+        $live = [];
+        if (preg_match_all("/\\\$params\\['([a-zA-Z]+)'\\] *=/", $body, $matches) > 0) {
+            $live = array_values(array_unique($matches[1]));
+        }
+        self::assertNotEmpty(
+            $live,
+            'the extractor source yielded zero parameter keys — the regex or the handler moved'
+        );
+
+        $committed = Yaml::parseFile(self::SPEC);
+        $declared = [];
+        foreach (($committed['paths']['/api/v1/media']['get']['parameters'] ?? []) as $parameter) {
+            self::assertIsArray($parameter, 'GET /api/v1/media parameters must be mappings');
+            self::assertSame('query', $parameter['in'] ?? null, 'the media parameter leg only guards query parameters');
+            $declared[] = (string) $parameter['name'];
+        }
+
+        sort($live);
+        sort($declared);
+        self::assertSame(
+            $live,
+            $declared,
+            'GET /api/v1/media must document exactly the query keys the live extractor reads'
+        );
     }
 
     /**
@@ -896,9 +955,9 @@ final class OpenapiSpecCurrencyTest extends TestCase
             }
         }
 
-        if ($bearerOps !== 319) {
+        if ($bearerOps !== 365) {
             $problems[] = sprintf(
-                'expected 319 bearer-authenticated operations, saw %d — re-measure on a red and rotate (CP-002).',
+                'expected 365 bearer-authenticated operations, saw %d — re-measure on a red and rotate (CP-002).',
                 $bearerOps
             );
         }

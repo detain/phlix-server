@@ -7694,6 +7694,12 @@ paths:
           description: "Average-score cap; unrated items survive a cap."
           schema:
             type: number
+        - name: "libraryId"
+          in: query
+          required: false
+          description: "Restrict results to one library; absent or blank spans every library the caller can read."
+          schema:
+            type: string
       security:
         - bearerAuth: []
         - sessionCookie: []
@@ -7717,6 +7723,13 @@ paths:
       tags: ["Media"]
       summary: "Get media facets"
       description: "Get media facets (get /api/v1/media/facets)."
+      parameters:
+        - name: "libraryId"
+          in: query
+          required: false
+          description: "Restrict results to one library; absent or blank spans every library the caller can read."
+          schema:
+            type: string
       x-phlix-middleware: [AuthMiddleware]
       security:
         - bearerAuth: []
@@ -7741,6 +7754,145 @@ paths:
       tags: ["Media"]
       summary: "Index"
       description: "Index (get /api/v1/media/index)."
+      parameters:
+        - name: "search"
+          in: query
+          required: false
+          description: "Title/substring search term."
+          schema:
+            type: string
+        - name: "genres"
+          in: query
+          required: false
+          description: "Genre filter; PHP bracket-array wire (?genres[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "yearFrom"
+          in: query
+          required: false
+          description: "Inclusive release-year floor; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "yearTo"
+          in: query
+          required: false
+          description: "Inclusive release-year cap; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "ratings"
+          in: query
+          required: false
+          description: "Content-rating filter; PHP bracket-array wire (?ratings[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "types"
+          in: query
+          required: false
+          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
+        - name: "actors"
+          in: query
+          required: false
+          description: "Actor filter; PHP bracket-array wire (?actors[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "companies"
+          in: query
+          required: false
+          description: "Production-company/studio filter; PHP bracket-array wire (?companies[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "match"
+          in: query
+          required: false
+          description: "Metadata-match status filter; only matched or unmatched is honoured."
+          schema:
+            type: string
+            enum: [matched, unmatched]
+        - name: "sort"
+          in: query
+          required: false
+          description: "Sort field (name, year, rating, runtime, date_added, ...)."
+          schema:
+            type: string
+        - name: "order"
+          in: query
+          required: false
+          description: "Sort direction (asc or desc)."
+          schema:
+            type: string
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "parentId"
+          in: query
+          required: false
+          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
+          schema:
+            type: string
+        - name: "topLevel"
+          in: query
+          required: false
+          description: "Restrict to parent-less items; truthy spellings 1 or true."
+          schema:
+            type: boolean
+        - name: "minRating"
+          in: query
+          required: false
+          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
+          schema:
+            type: number
+        - name: "maxRating"
+          in: query
+          required: false
+          description: "Average-score cap; unrated items survive a cap."
+          schema:
+            type: number
+        - name: "libraryId"
+          in: query
+          required: false
+          description: "Restrict results to one library; absent or blank spans every library the caller can read."
+          schema:
+            type: string
+        - name: "field"
+          in: query
+          required: false
+          description: "Field the index buckets by; unknown values fall back to name."
+          schema:
+            type: string
+            enum: ["name", "year", "rating", "runtime", "date_added", "genre", "artist"]
+            default: "name"
       x-phlix-middleware: [AuthMiddleware]
       security:
         - bearerAuth: []
@@ -7765,6 +7917,137 @@ paths:
       tags: ["Media"]
       summary: "Get letter index"
       description: "Get letter index (get /api/v1/media/letter-index)."
+      parameters:
+        - name: "search"
+          in: query
+          required: false
+          description: "Title/substring search term."
+          schema:
+            type: string
+        - name: "genres"
+          in: query
+          required: false
+          description: "Genre filter; PHP bracket-array wire (?genres[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "yearFrom"
+          in: query
+          required: false
+          description: "Inclusive release-year floor; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "yearTo"
+          in: query
+          required: false
+          description: "Inclusive release-year cap; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "ratings"
+          in: query
+          required: false
+          description: "Content-rating filter; PHP bracket-array wire (?ratings[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "types"
+          in: query
+          required: false
+          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
+        - name: "actors"
+          in: query
+          required: false
+          description: "Actor filter; PHP bracket-array wire (?actors[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "companies"
+          in: query
+          required: false
+          description: "Production-company/studio filter; PHP bracket-array wire (?companies[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "match"
+          in: query
+          required: false
+          description: "Metadata-match status filter; only matched or unmatched is honoured."
+          schema:
+            type: string
+            enum: [matched, unmatched]
+        - name: "sort"
+          in: query
+          required: false
+          description: "Sort field (name, year, rating, runtime, date_added, ...)."
+          schema:
+            type: string
+        - name: "order"
+          in: query
+          required: false
+          description: "Sort direction (asc or desc)."
+          schema:
+            type: string
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "parentId"
+          in: query
+          required: false
+          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
+          schema:
+            type: string
+        - name: "topLevel"
+          in: query
+          required: false
+          description: "Restrict to parent-less items; truthy spellings 1 or true."
+          schema:
+            type: boolean
+        - name: "minRating"
+          in: query
+          required: false
+          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
+          schema:
+            type: number
+        - name: "maxRating"
+          in: query
+          required: false
+          description: "Average-score cap; unrated items survive a cap."
+          schema:
+            type: number
+        - name: "libraryId"
+          in: query
+          required: false
+          description: "Restrict results to one library; absent or blank spans every library the caller can read."
+          schema:
+            type: string
       x-phlix-middleware: [AuthMiddleware]
       security:
         - bearerAuth: []

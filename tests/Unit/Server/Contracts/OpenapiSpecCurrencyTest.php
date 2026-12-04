@@ -828,19 +828,22 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * query keys, so every filter the portal toolbar offers (search/genres/ratings/
      * types/actors/companies/match/sort/order/limit/offset/yearFrom/yearTo/parentId/
      * topLevel/minRating/maxRating) was invisible to spec consumers. This leg derives
-     * the truth from the extractor's OWN source: every `$params['key'] =` assignment
-     * inside `WebPortalRouter::extractMediaQueryParams()` must appear, as a query
-     * parameter, in the committed spec — no hand-maintained list to rot. Rename or
-     * drop a key in the extractor and the sets stop matching; the leg reddens there,
-     * on the operation's block, naming the offending keys.
+     * the truth from the handlers' OWN source — no hand-maintained list to rot:
      *
-     * The extractor serves THREE consumers in the handler file (`getMedia`,
-     * `getLetterIndex`, `getMediaIndex`), but the sibling `/api/v1/media/index` and
-     * `/api/v1/media/letter-index` operations declare NO parameters in the spec, so
-     * this leg does not cover them — nothing is inherited. Declaring their query
-     * surface is an open scope call for a future wave (once-21b), deliberately not
-     * taken here; `GET /api/v1/media` itself is what the toolbar and every external
-     * client calls, and is the operation this acceptance named.
+     *   - `getMedia`, `getLetterIndex` and `getMediaIndex` route through
+     *     `WebPortalRouter::extractMediaQueryParams()`; every `$params['key'] =`
+     *     assignment in that extractor must appear as a query parameter on all three
+     *     operations, plus each handler's own direct `$request->queryString('key')`
+     *     reads (`libraryId` everywhere, `field` on the index route).
+     *   - `getMediaFacets` bypasses the extractor and reads ONLY `?libraryId`; the
+     *     `/api/v1/media/facets` operation must document exactly that key.
+     *
+     * Part one left the sibling `/api/v1/media/index` and
+     * `/api/v1/media/letter-index` operations undeclared; once-21b declared their
+     * full query surface, so this leg now covers every consumer of the extractor —
+     * the scope call named in part one, taken. Rename or drop a key in the extractor
+     * and the sets stop matching on all three operations; the leg reddens there,
+     * naming the offending keys.
      */
     public function testMediaQueryParametersMatchTheLiveExtractor(): void
     {
@@ -858,30 +861,66 @@ final class OpenapiSpecCurrencyTest extends TestCase
             'extractMediaQueryParams must assign $params[\'search\'] for this leg to mean anything'
         );
 
-        $live = [];
+        $extractorKeys = [];
         if (preg_match_all("/\\\$params\\['([a-zA-Z]+)'\\] *=/", $body, $matches) > 0) {
-            $live = array_values(array_unique($matches[1]));
+            $extractorKeys = array_values(array_unique($matches[1]));
         }
         self::assertNotEmpty(
-            $live,
+            $extractorKeys,
             'the extractor source yielded zero parameter keys — the regex or the handler moved'
         );
 
-        $committed = Yaml::parseFile(self::SPEC);
-        $declared = [];
-        foreach (($committed['paths']['/api/v1/media']['get']['parameters'] ?? []) as $parameter) {
-            self::assertIsArray($parameter, 'GET /api/v1/media parameters must be mappings');
-            self::assertSame('query', $parameter['in'] ?? null, 'the media parameter leg only guards query parameters');
-            $declared[] = (string) $parameter['name'];
-        }
+        // Every direct $request->queryString('key') literal the handler itself reads.
+        $directReads = static function (string $method) use ($lines): array {
+            $reflection = new \ReflectionMethod(WebPortalRouter::class, $method);
+            $body = implode('', \array_slice(
+                $lines,
+                $reflection->getStartLine() - 1,
+                $reflection->getEndLine() - $reflection->getStartLine() + 1
+            ));
+            $keys = [];
+            if (preg_match_all("/queryString\\('([a-zA-Z]+)'/", $body, $matches) > 0) {
+                $keys = array_values(array_unique($matches[1]));
+            }
 
-        sort($live);
-        sort($declared);
-        self::assertSame(
-            $live,
-            $declared,
-            'GET /api/v1/media must document exactly the query keys the live extractor reads'
-        );
+            return $keys;
+        };
+
+        // Spec path => [live handler, routes through the shared extractor?]
+        $consumers = [
+            '/api/v1/media' => ['getMedia', true],
+            '/api/v1/media/facets' => ['getMediaFacets', false],
+            '/api/v1/media/index' => ['getMediaIndex', true],
+            '/api/v1/media/letter-index' => ['getLetterIndex', true],
+        ];
+
+        $committed = Yaml::parseFile(self::SPEC);
+
+        foreach ($consumers as $path => $consumer) {
+            [$handler, $viaExtractor] = $consumer;
+            $expected = $viaExtractor ? $extractorKeys : [];
+            foreach ($directReads($handler) as $key) {
+                if (!\in_array($key, $expected, true)) {
+                    $expected[] = $key;
+                }
+            }
+            self::assertNotEmpty($expected, "no expected query keys derived for {$path}");
+
+            $declared = [];
+            foreach (($committed['paths'][$path]['get']['parameters'] ?? []) as $parameter) {
+                self::assertIsArray($parameter, "{$path} parameters must be mappings");
+                self::assertSame('query', $parameter['in'] ?? null, 'the media legs guard query parameters only');
+                $declared[] = (string) $parameter['name'];
+            }
+
+            sort($expected);
+            sort($declared);
+            self::assertSame(
+                $expected,
+                $declared,
+                "GET {$path} must document exactly the query keys the live handler reads"
+            );
+        }
     }
 
     /**

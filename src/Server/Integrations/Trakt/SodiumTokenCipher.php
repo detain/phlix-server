@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Integrations\Trakt;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
+
 /**
  * libsodium-backed {@see TokenCipher} for encrypting OAuth tokens at rest
  * (step S1).
@@ -220,9 +223,9 @@ final class SodiumTokenCipher implements TokenCipher
             return;
         }
         self::$keyFileWarned = true;
-        error_log(
+        LoggerFactory::get(LogChannels::AUTH)->warning(
             'trakt: token encryption key file is unusable because ' . $reason
-            . '; continuing without it (logged once per worker).'
+            . '; continuing without it (logged once per worker).',
         );
     }
 
@@ -240,7 +243,7 @@ final class SodiumTokenCipher implements TokenCipher
             return;
         }
         self::$plaintextDegradeWarned = true;
-        error_log(sprintf(
+        LoggerFactory::get(LogChannels::AUTH)->warning(sprintf(
             'trakt: token encryption is OFF because %s; OAuth tokens will be stored in PLAINTEXT at rest '
             . '(logged once per worker). Set TRAKT_TOKEN_ENCRYPTION_KEY to a raw 32-byte, 64-char hex, '
             . 'or base64-of-32-bytes value to enable it.',
@@ -317,9 +320,9 @@ final class SodiumTokenCipher implements TokenCipher
         if (!str_starts_with($cipher, self::PREFIX)) {
             if (!self::$legacyPassthroughNoted) {
                 self::$legacyPassthroughNoted = true;
-                error_log(
+                LoggerFactory::get(LogChannels::AUTH)->notice(
                     'trakt: decrypt() received an untagged value and is passing it through as '
-                    . 'legacy plaintext (logged once per worker).'
+                    . 'legacy plaintext (logged once per worker).',
                 );
             }
             return $cipher;

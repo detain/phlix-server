@@ -12,6 +12,8 @@ declare(strict_types=1);
 namespace Phlix\Auth;
 
 use Phlix\Auth\Dto\UserRow;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Uuid;
 use Phlix\Common\Util\RowMap;
 use Phlix\Plugins\ThemeRegistryFleetSync;
@@ -1121,7 +1123,9 @@ class UserRepository
         try {
             $this->themeFleetSync->flushIfStale();
         } catch (\Throwable $e) {
-            error_log('settings: theme registry reconcile skipped: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'settings: theme registry reconcile skipped: ' . $e->getMessage(),
+            );
         }
     }
 

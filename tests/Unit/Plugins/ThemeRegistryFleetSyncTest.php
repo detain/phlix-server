@@ -494,7 +494,7 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         );
 
         // The fail-safe arm must stay fail-safe: the reconcile error is caught
-        // and traced to error_log, never rethrown into the settings write.
+        // and traced to the APPLICATION channel, never rethrown into the settings write.
         $this->assertStringContainsString(
             'theme registry reconcile skipped',
             $source,

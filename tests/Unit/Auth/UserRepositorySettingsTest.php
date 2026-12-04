@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Auth;
 use DateTimeImmutable;
 use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Plugins\InstalledPlugin;
 use Phlix\Plugins\Manifest;
 use Phlix\Plugins\PluginLoader;
@@ -36,7 +37,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
  * on a PEER worker validates even when this worker never served a themes GET
  * since), while a payload without `theme` never touches the plugin arm, and a
  * reconciliation that itself fails degrades to the stale registry with an
- * error_log trace instead of crashing the settings write.
+ * channel trace instead of crashing the settings write.
  */
 final class UserRepositorySettingsTest extends TestCase
 {
@@ -609,13 +610,27 @@ final class UserRepositorySettingsTest extends TestCase
         // Fail-safe law: the settings write must never crash because the
         // reconciliation's own durable read failed. Validation proceeds
         // against the process registry (pre-cure behavior) and the failure
-        // leaves an error_log trace — no wire change either way.
-        $errorLogFile = '/tmp/opencode/phlix-settings-reconcile-errorlog-probe.log';
-        if (file_exists($errorLogFile)) {
-            unlink($errorLogFile);
-        }
-        $previousErrorLog = ini_get('error_log');
-        ini_set('error_log', $errorLogFile);
+        // leaves an APPLICATION-channel trace — no wire change either way.
+        // S-server-once-26: capture points the shared factory at a scratch
+        // stream handler (DashControllerTest::captureHttpLog shape).
+        $logDir = sys_get_temp_dir() . '/phlix-once26-ure-' . uniqid('', true);
+        mkdir($logDir, 0775, true);
+        $errorLogFile = $logDir . '/channel.log';
+        file_put_contents(
+            $logDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($errorLogFile, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($logDir . '/logger.php');
 
         try {
             $loader = $this->createMock(PluginLoader::class);
@@ -641,7 +656,13 @@ final class UserRepositorySettingsTest extends TestCase
                 (string) file_get_contents($errorLogFile),
             );
         } finally {
-            ini_set('error_log', (string) $previousErrorLog);
+            LoggerFactory::reset();
+            foreach ([$errorLogFile, $logDir . '/logger.php'] as $scratch) {
+                if (is_file($scratch)) {
+                    unlink($scratch);
+                }
+            }
+            @rmdir($logDir);
         }
     }
 

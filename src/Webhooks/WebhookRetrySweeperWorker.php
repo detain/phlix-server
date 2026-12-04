@@ -173,6 +173,8 @@ final class WebhookRetrySweeperWorker
         try {
             $work();
         } catch (Throwable $e) {
+            // census: S-server-once-26 allow-list — belt-before-logger containment
+            // (finding plugins-020): stderr first so a logger failure still leaves a trace.
             error_log('WebhookRetrySweeperWorker: contained timer failure in ' . $context . ': ' . $e->getMessage());
             try {
                 $this->logger()->error('WebhookRetrySweeperWorker: contained timer failure', [

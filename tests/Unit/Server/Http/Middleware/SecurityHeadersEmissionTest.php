@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Server\Http\Middleware;
 
 use Phlix\Admin\SettingsRepository;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Middleware\SecurityHeaders;
 use Phlix\Server\Http\Middleware\SecurityHeadersPolicy;
 use Phlix\Server\Http\Response;
@@ -175,17 +176,16 @@ final class SecurityHeadersEmissionTest extends TestCase
 
     public function test_junk_declaration_warns_and_keeps_the_legacy_emission(): void
     {
-        $logFile = (string) tempnam(sys_get_temp_dir(), 'sh-junk-scheme-');
-        $previousLog = ini_get('error_log');
-        ini_set('error_log', $logFile);
-        try {
+        $headers = null;
+        $log = $this->captureErrorLog(function () use (&$headers): void {
             putenv(SecurityHeaders::ENV_PUBLIC_SCHEME . '=ftp');
 
-            $headers = $this->decorate(new SecurityHeaders());
-        } finally {
-            ini_set('error_log', is_string($previousLog) ? $previousLog : '');
-            putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
-        }
+            try {
+                $headers = $this->decorate(new SecurityHeaders());
+            } finally {
+                putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
+            }
+        });
 
         self::assertSame(
             'max-age=31536000; includeSubDomains',
@@ -195,11 +195,12 @@ final class SecurityHeadersEmissionTest extends TestCase
         );
         self::assertStringContainsString(
             'is neither https nor http',
-            (string) file_get_contents($logFile),
-            'The junk value is not swallowed silently (E-04 one-line warning idiom).',
+            $log,
+            'The junk value is not swallowed silently (E-04 one-line HTTP-channel '
+            . 'warning idiom).',
         );
-        @unlink($logFile);
     }
+
 
     public function test_undeclared_knob_keeps_the_legacy_emission(): void
     {
@@ -209,6 +210,48 @@ final class SecurityHeadersEmissionTest extends TestCase
         // a POSITIVE 'http' declaration, so the shipped default stays intact
         // for every un-migrated deployment.
         self::assertArrayHasKey('Strict-Transport-Security', $this->decorate(new SecurityHeaders()));
+    }
+
+/**
+     * Run $run with the shared LoggerFactory pointed at a scratch stream
+     * handler and return what the channel logged (S-server-once-26: the HSTS
+     * junk-scheme notice moved from raw stderr to the HTTP channel; same temp
+     * logger.php shape as DashControllerTest::captureHttpLog).
+     */
+    private function captureErrorLog(callable $run): string
+    {
+        $dir = sys_get_temp_dir() . '/phlix-once26-sh-' . uniqid('', true);
+        mkdir($dir, 0775, true);
+        $file = $dir . '/channel.log';
+        file_put_contents(
+            $dir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($file, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($dir . '/logger.php');
+
+        try {
+            $run();
+
+            return (string) file_get_contents($file);
+        } finally {
+            LoggerFactory::reset();
+            foreach ([$file, $dir . '/logger.php'] as $scratch) {
+                if (is_file($scratch)) {
+                    unlink($scratch);
+                }
+            }
+            @rmdir($dir);
+        }
     }
 
     // ---- helpers -------------------------------------------------------------

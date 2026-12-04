@@ -226,6 +226,8 @@ class StructuredLogger implements LoggerInterface
             // php://stderr sink so records keep flowing regardless.
             if (!self::$zeroHandlerNoticed) {
                 self::$zeroHandlerNoticed = true;
+                // census: S-server-once-26 allow-list — logging machinery; a channel
+                // logger from inside the logger would recurse.
                 error_log('[phlix-logger] zero-handler log config for channel '
                     . $this->channel
                     . ' — attaching one-time php://stderr fallback (further notices suppressed)');
@@ -417,6 +419,8 @@ class StructuredLogger implements LoggerInterface
             return;
         }
         self::$lastWriteFailureNoticeNs = $nowNs;
+        // census: S-server-once-26 allow-list — logging machinery; a channel
+        // logger from inside the logger would recurse.
         error_log('[phlix-logger] swallowed log-write failure: '
             . $throwable->getMessage()
             . ' (further failures suppressed for 60s)');

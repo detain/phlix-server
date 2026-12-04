@@ -14,6 +14,7 @@ namespace Phlix\Tests\Unit\Common\Database;
 use PDOException;
 use Phlix\Common\Database\PruneDeadline;
 use Phlix\Common\Database\RetentionPrune;
+use Phlix\Common\Logger\LoggerFactory;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Workerman\MySQL\Connection;
@@ -57,26 +58,46 @@ final class RetentionPruneTest extends TestCase
         $this->statements = [];
     }
 
-    /**
-     * Capture what the run writes to the error channel (estate idiom,
-     * {@see EnvConfigTest} — HUB-5.2 swallow must be LOUD on that channel).
-     *
-     * @param callable(): void $run
+/**
+     * Run $run with the shared LoggerFactory pointed at a scratch stream
+     * handler and return what the channel logged (S-server-once-26: the soft-fail
+     * line moved from raw stderr to the DATABASE channel; same temp logger.php
+     * shape as DashControllerTest::captureHttpLog — HUB-5.2: the swallow must
+     * stay LOUD).
      */
     private function captureErrorLog(callable $run): string
     {
-        $file = tempnam(sys_get_temp_dir(), 'd14log');
-        self::assertIsString($file);
-        $previous = (string) ini_get('error_log');
-        ini_set('error_log', $file);
+        $dir = sys_get_temp_dir() . '/phlix-once26-rp-' . uniqid('', true);
+        mkdir($dir, 0775, true);
+        $file = $dir . '/channel.log';
+        file_put_contents(
+            $dir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($file, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($dir . '/logger.php');
 
         try {
             $run();
 
             return (string) file_get_contents($file);
         } finally {
-            ini_set('error_log', $previous);
-            unlink($file);
+            LoggerFactory::reset();
+            foreach ([$file, $dir . '/logger.php'] as $scratch) {
+                if (is_file($scratch)) {
+                    unlink($scratch);
+                }
+            }
+            @rmdir($dir);
         }
     }
 

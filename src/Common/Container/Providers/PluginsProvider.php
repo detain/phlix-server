@@ -244,8 +244,10 @@ final class PluginsProvider implements ServiceProviderInterface
                             LoggerFactory::get(LogChannels::PLUGINS),
                         );
                     } catch (Throwable $e) {
-                        error_log('plugins: theme fleet sync unavailable; settings theme validation '
-                            . "falls back to this process' registry: " . $e->getMessage());
+                        LoggerFactory::get(LogChannels::PLUGINS)->error(
+                            'plugins: theme fleet sync unavailable; settings theme validation '
+                            . "falls back to this process' registry: " . $e->getMessage(),
+                        );
 
                         return null;
                     }

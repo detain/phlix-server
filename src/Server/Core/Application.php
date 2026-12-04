@@ -13,6 +13,8 @@ namespace Phlix\Server\Core;
 
 use Phlix\Common\Container\ContainerFactory;
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Version;
 use Phlix\Auth\RateLimitException;
 use Phlix\Hub\HubClient;
@@ -625,7 +627,9 @@ class Application
                     [$telemetryAdminMiddleware],
                 );
             } catch (\Throwable $e) {
-                error_log('routes: admin telemetry clients endpoint not registered: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'routes: admin telemetry clients endpoint not registered: ' . $e->getMessage(),
+                );
                 // Admin middleware unavailable — route not registered (same
                 // posture as every other admin loader in this class).
             }
@@ -716,7 +720,9 @@ class Application
                             // uncapped: storage layout of the parental filter is
                             // a safety property, not an optimization. denyAll()
                             // is static, so it resolves without the container.
-                            error_log('routes: search gate unavailable; degrading to deny-all: ' . $e->getMessage());
+                            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                                'routes: search gate unavailable; degrading to deny-all: ' . $e->getMessage(),
+                            );
                             $denyAll = \Phlix\Media\Library\RatingGate::denyAll();
                             $paramsArr['allowedRatings'] = $denyAll['allowedRatings'];
                             $paramsArr['allowUnrated'] = $denyAll['allowUnrated'];
@@ -963,7 +969,9 @@ class Application
                     [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
                 );
             } catch (\Throwable $e) {
-                error_log('routes: media watched/unwatched endpoints not registered: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'routes: media watched/unwatched endpoints not registered: ' . $e->getMessage(),
+                );
                 // MediaUserDataController not available — routes not registered
             }
         }
@@ -982,7 +990,9 @@ class Application
                     [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
                 );
             } catch (\Throwable $e) {
-                error_log('routes: media item action endpoints not registered: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'routes: media item action endpoints not registered: ' . $e->getMessage(),
+                );
                 // Controller unavailable — routes not registered
             }
         }
@@ -1001,7 +1011,9 @@ class Application
                     [$adminMiddleware]
                 );
             } catch (\Throwable $e) {
-                error_log('routes: media delete endpoint not registered: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'routes: media delete endpoint not registered: ' . $e->getMessage(),
+                );
                 // AdminMiddleware or controller unavailable — route not registered
             }
         }
@@ -1028,7 +1040,9 @@ class Application
                     [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
                 );
             } catch (\Throwable $e) {
-                error_log('routes: most-watched rail not registered: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'routes: most-watched rail not registered: ' . $e->getMessage(),
+                );
                 // Controller unavailable — route not registered
             }
         }
@@ -1229,7 +1243,9 @@ class Application
                 [$adminMiddleware],
             );
         } catch (\Throwable $e) {
-            error_log('routes: admin services endpoints not registered: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: admin services endpoints not registered: ' . $e->getMessage(),
+            );
             // Services wiring failed — the endpoints are absent; logged, never silent (M8).
         }
     }
@@ -1275,7 +1291,9 @@ class Application
                 [$adminMiddleware],
             );
         } catch (\Throwable $e) {
-            error_log('routes: admin backup endpoints not registered: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: admin backup endpoints not registered: ' . $e->getMessage(),
+            );
             // Backup wiring failed — the endpoints are absent; logged, never silent (M8).
         }
     }
@@ -1316,7 +1334,9 @@ class Application
                 }
             }
         } catch (\Throwable $e) {
-            error_log('dlna: CdsServer wiring failed; status reports disabled: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::DLNA)->error(
+                'dlna: CdsServer wiring failed; status reports disabled: ' . $e->getMessage(),
+            );
             // CdsServer unavailable — controller stays null; status() reports disabled.
         }
 
@@ -1333,7 +1353,9 @@ class Application
                 }
             }
         } catch (\Throwable $e) {
-            error_log('dlna: settings store wiring failed; toggle reports 503: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::DLNA)->error(
+                'dlna: settings store wiring failed; toggle reports 503: ' . $e->getMessage(),
+            );
             // Settings store unavailable — start()/stop() report 503.
         }
 
@@ -1347,7 +1369,9 @@ class Application
                 }
             }
         } catch (\Throwable $e) {
-            error_log('dlna: restart wiring failed; toggle persists unscheduled: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::DLNA)->error(
+                'dlna: restart wiring failed; toggle persists unscheduled: ' . $e->getMessage(),
+            );
             // Restart controller unavailable — toggle still persists, reloadScheduled=false.
         }
 
@@ -1418,7 +1442,9 @@ class Application
                 [$adminMiddleware],
             );
         } catch (\Throwable $e) {
-            error_log('routes: admin remote-access endpoints not registered: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: admin remote-access endpoints not registered: ' . $e->getMessage(),
+            );
             // Remote access wiring failed — admin remote routes come up ABSENT (404s).
             // Post-S211 this catch also swallows resolveConfigDir()'s throw on a
             // misconfigured (relative or root) hub.config_dir, instead of the pre-S211
@@ -1668,7 +1694,9 @@ class Application
                 [$adminMiddleware],
             );
         } catch (\Throwable $e) {
-            error_log('routes: admin LiveTV endpoints not registered: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: admin LiveTV endpoints not registered: ' . $e->getMessage(),
+            );
             // LiveTV admin wiring failed — the endpoints are absent; logged, never silent (M8).
         }
     }
@@ -2038,7 +2066,9 @@ class Application
             $controller = $this->container->get(\Phlix\Server\Http\Controllers\Admin\BackupController::class);
             return $controller;
         } catch (\Throwable $e) {
-            error_log('backup: container resolution failed; manual controller used: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'backup: container resolution failed; manual controller used: ' . $e->getMessage(),
+            );
             // Fall back to manual construction
             return \Phlix\Server\Http\Controllers\Admin\BackupController::createDefault();
         }
@@ -2104,7 +2134,9 @@ class Application
             try {
                 $override = $settings->getOverride($settingKey);
             } catch (\Throwable $e) {
-                error_log('lastfm: settings override ' . $settingKey . ' unreadable: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'lastfm: settings override ' . $settingKey . ' unreadable: ' . $e->getMessage(),
+                );
                 // A settings-store failure must never stop Last.fm from loading
                 // on its file config.
                 continue;
@@ -2136,7 +2168,9 @@ class Application
 
             return $settings;
         } catch (\Throwable $e) {
-            error_log('settings: SettingsRepository unavailable; env/file fallback: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'settings: SettingsRepository unavailable; env/file fallback: ' . $e->getMessage(),
+            );
             // Settings repository not available — fall back to env/file config.
             return null;
         }
@@ -2272,7 +2306,9 @@ class Application
                 $this->router->get('/api/v1/oauth/lastfm/callback', [$controller, 'apiCallback']);
             }
         } catch (\Throwable $e) {
-            error_log('routes: Last.fm OAuth endpoints not registered: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: Last.fm OAuth endpoints not registered: ' . $e->getMessage(),
+            );
             // Last.fm wiring failed — the endpoints are absent; logged, never silent (M8).
         }
     }
@@ -4544,7 +4580,9 @@ class Application
             /** @var \Phlix\Media\Music\MusicLibraryService $musicLibrary */
             $musicLibrary = $this->container->get(\Phlix\Media\Music\MusicLibraryService::class);
         } catch (\Throwable $e) {
-            error_log('media: MusicLibraryService unavailable; shuffle stays 404: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::MEDIA)->error(
+                'media: MusicLibraryService unavailable; shuffle stays 404: ' . $e->getMessage(),
+            );
             $musicLibrary = null;
         }
         return new \Phlix\Server\Http\Controllers\MediaItemController(
@@ -5629,14 +5667,18 @@ class Application
                 /** @var \Psr\Log\LoggerInterface */
                 $logger = $this->container->get(\Psr\Log\LoggerInterface::class);
             } catch (\Throwable $e) {
-                error_log('trakt: logger unavailable: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'trakt: logger unavailable: ' . $e->getMessage(),
+                );
                 // Logger not available — use null
             }
             try {
                 /** @var \Phlix\Admin\SettingsRepository $settings */
                 $settings = $this->container->get(\Phlix\Admin\SettingsRepository::class);
             } catch (\Throwable $e) {
-                error_log('trakt: settings repository unavailable: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'trakt: settings repository unavailable: ' . $e->getMessage(),
+                );
                 // Settings repository not available — fall back to env/file config.
                 $settings = null;
             }
@@ -5644,7 +5686,9 @@ class Application
                 /** @var \Phlix\Plugins\Repository\PluginRepository */
                 $plugins = $this->container->get(\Phlix\Plugins\Repository\PluginRepository::class);
             } catch (\Throwable $e) {
-                error_log('trakt: plugin repository unavailable: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'trakt: plugin repository unavailable: ' . $e->getMessage(),
+                );
                 // Plugin repository not available
             }
         }
@@ -5665,7 +5709,9 @@ class Application
                 $adminGate = static fn (\Phlix\Server\Http\Request $request): ?\Phlix\Server\Http\Response
                     => $adminMiddleware($request);
             } catch (\Throwable $e) {
-                error_log('trakt: admin middleware unavailable; callback fails closed: ' . $e->getMessage());
+                LoggerFactory::get(LogChannels::APPLICATION)->error(
+                    'trakt: admin middleware unavailable; callback fails closed: ' . $e->getMessage(),
+                );
                 // Admin middleware unavailable — leave the gate null so the
                 // callback fails closed instead of running ungated.
             }

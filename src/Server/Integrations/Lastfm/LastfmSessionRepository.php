@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Integrations\Lastfm;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Integrations\Trakt\TokenCipher;
 use Phlix\Shared\Database\UpsertSyntax;
 use Workerman\MySQL\Connection;
@@ -85,7 +87,9 @@ class LastfmSessionRepository
                 // corruption): report the user as not connected so the UI
                 // prompts a re-authorization, instead of shipping a raw
                 // 'v1:...' string to Last.fm as a session key (finding -043).
-                error_log('lastfm: stored session key failed to decrypt; the row requires re-authorization.');
+                LoggerFactory::get(LogChannels::AUTH)->warning(
+                    'lastfm: stored session key failed to decrypt; the row requires re-authorization.',
+                );
                 return null;
             }
             $sessionKey = $plain;

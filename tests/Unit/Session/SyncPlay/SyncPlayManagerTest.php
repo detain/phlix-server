@@ -1528,4 +1528,65 @@ class SyncPlayManagerTest extends TestCase
             'nudge unicast arm stays seconds (auth-052 owner-gated row)'
         );
     }
+
+    /**
+     * S-server-auth-26 fix1 / r1 MINOR-1: the LW-050 trust window's
+     * REFUSAL arm had no test (mutation M3 — accepting any magnitude >= 1
+     * as ms — kept the whole suite green).
+     *
+     * A grouped, authenticated member sends time_ping with out-of-window
+     * client_time magnitudes (monotonic-uptime shape, epoch-zero / absent,
+     * beyond both arm ceilings). The wire pong still echoes each stamp
+     * VERBATIM (the refusal is observation-side only); what must NOT happen
+     * is belief: neither the member's advisory estimator nor the
+     * process-wide aggregate may ingest the refused measurement, so the
+     * advisory answers the honest zero with no stability claim and the
+     * stats sample_count stays 0.
+     */
+    public function testOutOfRangeClientStampsAreRefusedNotBelieved(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-refuse-ws', 'user-a');
+        $pool->add($host);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Refusal Room',
+            'member_name' => 'A',
+        ]);
+
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_PING, 'client_time' => 500]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_PING, 'client_time' => 0]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_PING]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_PING, 'client_time' => 5_000_000_000]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_PING, 'client_time' => 40_000_000_000_000]);
+
+        $pongs = $host->framesOfType(Messages::TYPE_TIME_PONG);
+        $this->assertCount(
+            5,
+            $pongs,
+            'the pong arm answers every ping byte-identically — refusal is observation-side only'
+        );
+        $this->assertSame(
+            [500, 0, 0, 5_000_000_000, 40_000_000_000_000],
+            array_column($pongs, 'client_time'),
+            'client stamps echo verbatim whatever their magnitude'
+        );
+
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_SYNC]);
+        $advisory = $host->framesOfType(Messages::TYPE_TIME_SYNC)[0];
+        $this->assertSame(
+            0,
+            $advisory['offset_ms'],
+            'an unbelieved magnitude must feed NO estimator — the advisory stays at the honest zero'
+        );
+        $this->assertFalse($advisory['is_stable']);
+
+        $this->assertSame(
+            0,
+            $wire->getStats()['time_sync_status']['sample_count'],
+            'the process-wide aggregate is likewise never fed a refused observation'
+        );
+    }
 }

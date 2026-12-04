@@ -119,11 +119,19 @@ class SyncPlayManager
     /**
      * Per-member advisory estimators (S-server-auth-26 / auth-022).
      *
-     * One TimeSync instance per authenticated member id, keyed exactly like
-     * $memberToGroup and reaped at every $memberToGroup teardown site, so
-     * two members sharing a worker never share estimation state. Fed ONLY
-     * with what the server honestly observes on that member's own
-     * time_ping traffic (TimeSync::recordClockObservation()).
+     * One TimeSync instance per authenticated member id, so two members
+     * sharing a worker never share estimation state. Fed ONLY with what the
+     * server honestly observes on that member's own time_ping traffic
+     * (TimeSync::recordClockObservation()).
+     *
+     * Lifecycle, stated precisely: an entry is CREATED ON FIRST HONEST
+     * OBSERVATION for any authenticated pinger — group membership is not
+     * required, because handleTimePing observes without a group and only
+     * handleTimeSync answers with one — and is REAPED at every
+     * $memberToGroup teardown site. The key space is therefore a superset
+     * of the joined-member set (an authenticated pinger with no group holds
+     * an entry until it leaves through any indexed teardown path), bounded
+     * by the distinct authenticated user-ids on this worker.
      *
      * @var array<string, TimeSync>
      */

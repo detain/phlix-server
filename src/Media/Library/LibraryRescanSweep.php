@@ -58,7 +58,14 @@ use Phlix\Admin\SettingsRepository;
  * survives restart by construction. The persisted timestamp is the COMPLETION
  * time taken AFTER the fan-out callback returns, so a fan-out that throws
  * leaves the stale last-run in place and the next sweep retries — a failed
- * sweep is never recorded as a success.
+ * sweep is never recorded as a success. Callers that want to swallow a
+ * fan-out error (as `start.php` does, so a queue-store hiccup cannot take
+ * the worker's tick) catch INSIDE the callback; the last-run is then
+ * persisted on the callback's normal return, which is what production does:
+ * a failing sweep is retried after a full interval, not on every 60-second
+ * sweep. The class-level law (throw ⇒ nothing recorded) and the wired
+ * behaviour (inner catch ⇒ stamped ⇒ interval-paced retry) are two different
+ * mechanisms — the retry never pins the worker to sweep-cadence retries.
  *
  * ## What this class will never do
  *
@@ -137,6 +144,14 @@ final class LibraryRescanSweep
      * real repositories). It runs BEFORE the last-run is persisted, so a
      * fan-out that throws leaves the stale last-run in place and the next
      * sweep retries — a failed fan-out is never recorded as a success.
+     * Callers that want to swallow a fan-out error (as `start.php` does,
+     * with an inner catch around the enqueue so a queue-store failure
+     * cannot take the worker's tick) return normally from the callback;
+     * the last-run is then persisted on that normal return, so under the
+     * wired composition a failing sweep is retried after a full interval,
+     * not on every 60-second sweep. A test that injects a throwing
+     * callback directly exercises the CLASS contract (nothing recorded),
+     * which is the stronger guarantee the two mechanisms together preserve.
      *
      * @param SettingsRepository $settings        Server settings store (read + persist the last-run).
      * @param int                $intervalSeconds Steady-state rescan interval, seconds.

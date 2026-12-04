@@ -10,7 +10,7 @@
 
 Phlix is your own streaming service for the media you already own: it organizes your movies, shows, music, books and photos and plays them on every TV, phone and computer in the house — with watch parties for friends, kid-safe profiles, and cast-to-TV, all on hardware you control.
 
-Under the hood it is a comprehensive media server platform built with PHP 8.3+, featuring real-time WebSocket communication, HTTP REST APIs, and support for multiple client platforms including Roku, Samsung Tizen, and Windows.
+Under the hood it is a comprehensive media server platform built with PHP 8.3+, featuring real-time WebSocket communication, HTTP REST APIs, a first-class web portal (the `/app` SPA, served on the HTTP port at `http://<host>:8096/app`), and native clients for Roku, Samsung Tizen, Windows, iOS/Android mobile and a terminal console.
 
 ## Overview
 
@@ -20,14 +20,17 @@ Phlix Media Server provides a complete media management and streaming solution:
 - **User Authentication**: JWT-based auth with refresh tokens
 - **Real-time SyncPlay**: Watch content together with friends
 - **Live TV Support**: DVR and guide integration
-- **Cast to TV**: Chromecast, AirPlay, Roku and DLNA renderers — per-protocol device discovery plus
-  transport control (play/pause/seek/stop) on Chromecast, AirPlay and DLNA; Roku's server-side
-  surface is send-to-device, app launch and key-press routes (transport there is simulated on the
-  TV, not commanded by the server). Chromecast/AirPlay/Roku routes sit behind
-  `CastingEnabledMiddleware` on their `casting.<protocol>.enabled` switches; the DLNA renderer
-  routes are auth-gated only — DLNA is configured separately by `dlna.enabled` (SSDP
-  advertisement, applied at worker start) and `dlna.cds_enabled` (LAN content browsing, off by
-  default); triage in [A cast device is not found](#a-cast-device-is-not-found)
+- **Cast to TV**: Chromecast, AirPlay, Roku and DLNA renderers:
+  - Per-protocol device discovery, with transport control (play/pause/seek/stop) on
+    Chromecast, AirPlay and DLNA.
+  - Roku's server-side surface is send-to-device, app launch and key-press routes —
+    transport there is simulated on the TV, not commanded by the server.
+  - Chromecast/AirPlay/Roku routes sit behind `CastingEnabledMiddleware` on their
+    `casting.<protocol>.enabled` switches.
+  - The DLNA renderer routes are auth-gated only — DLNA is configured separately by
+    `dlna.enabled` (SSDP advertisement, applied at worker start) and `dlna.cds_enabled`
+    (LAN content browsing, off by default).
+  - Triage: [A cast device is not found](#a-cast-device-is-not-found).
 - **Transcoding**: On-the-fly media conversion via FFmpeg with automatic quality selection
 - **HLS Streaming**: Adaptive bitrate streaming for web clients with multi-quality playlists, normalized
   for browser playback — encoder-level detail under [HLS & transcoding](#hls--transcoding)
@@ -139,11 +142,11 @@ public/                 # no front controller — start.php serves everything (s
   `src/Common/Database/MigrationRunner.php`. They are performance-only, and 051
   supersedes the multi-valued one with a join table MariaDB builds natively, so
   no query or feature is lost — only those specific index scans stay slower.)
-- **PHP extensions**: the mandatory set lives in one place —
-  [`scripts/required-php-extensions.php`](scripts/required-php-extensions.php) — the derived
-  contract that `composer.json`'s 24 `ext-*` requires and its `config.platform` pins are held
-  identical to by `RequiredPhpExtensionsContractTest` (an entry whose symbol stops existing in
-  the cited file goes RED, so the list cannot rot silently).
+- **PHP extensions**: the server requires a fixed set of PHP extensions — the mandatory list
+  ships in [`scripts/required-php-extensions.php`](scripts/required-php-extensions.php).
+  `composer.json`'s 24 `ext-*` requires and its `config.platform` pins are held identical to
+  that list by `RequiredPhpExtensionsContractTest`; an entry whose symbol stops existing in the
+  cited file goes RED, so the list cannot rot silently.
 - **Swoole**: strongly recommended (the installer compiles it; the Alpine Docker image
   bundles it, while the hardware-accel variants — `Dockerfile.nvidia`,
   `Dockerfile.intel` — install PHP from apt without it, so pooled coroutines do not
@@ -254,7 +257,8 @@ Every environment variable the server process reads is inventoried in the defini
 - **Secure Password Hashing**: Argon2ID for password storage
 - **Multi-Device Sessions**: Track and manage sessions across devices
 - **User Profiles**: Multiple profiles per account with parental controls
-  - Up to 5 profiles per user account
+  - Up to 5 profiles per user account (the default; an admin can set 1–50 via the
+    `auth.max_profiles` setting, read live)
   - Profile-specific content rating restrictions (G, PG, PG-13, R, NC-17, X, UNRATED)
   - PIN protection (4 or 6 digits) for profile settings
   - Genre-based filtering (allowed/blocked genre lists)
@@ -345,7 +349,8 @@ the settings you keep; there is nothing to undo after a refusal).
   administrator** at least one usable sign-in factor: a password while password sign-in
   stays on, a registered passkey while WebAuthn stays on, or a linked identity for an
   external provider that stays on *and* remains configured. Refusal reason:
-  `admin_lockout`. Because any toggle change re-runs this probe, disabling the one
+  `admin_lockout`. Because any toggle change re-runs this probe — that re-probe leg is
+  what the response table below calls **R2-bis** — disabling the one
   method that was somebody's only factor is caught from either direction.
 
 The 422 body carries the machine-readable token in `reason` plus a human `message`, so an
@@ -385,8 +390,12 @@ slips into a fresh server just because it is reachable.
   `status='pending'` and **no tokens are issued**: the API replies `202`
   `{"status":"pending","message":"Your account is awaiting administrator approval.","user":null}`
   and the browser flow is redirected back to `/login` carrying that notice. A pending member
-  **cannot log in**: correct credentials still answer `403` with
-  `code: "auth.account_pending"` (and the OPDS HTTP-Basic path refuses them silently).
+  **cannot log in**: the `/api/v1/auth/login` route answers `403` with
+  `code: "auth.account_pending"`, while the OPDS HTTP-Basic path stays indistinguishable
+  from a wrong password — `AuthManager::verifyCredentials()` answers pending accounts with
+  its silent-`null` contract, so the middleware replies `401` with a fresh
+  `WWW-Authenticate: Basic` challenge (the `auth.required` envelope) and charges the
+  per-IP brute-force budget.
 - **The admin acts** — approve, disable or reject from the **Users** page of the `/app`
   admin SPA, over REST (`POST /api/v1/admin/users/{id}/approve|disable|reject`;
   `GET /api/v1/admin/users?status=pending` is the queue — see the table under
@@ -611,7 +620,8 @@ timer boot) includes it directly:
 | `auto_backup_interval_days` | `7` | Days between automatic backups; `0` disables scheduling |
 | `s3.enabled` / `s3.bucket` / `s3.region` / `s3.access_key` / `s3.secret_key` / `s3.endpoint` / `s3.prefix` | off; region `us-east-1`; prefix `backups/` | Optional S3-compatible destination; empty `endpoint` means AWS, set it for MinIO/Backblaze-style hosts |
 
-**What an archive holds** (`{label_}backup_<UTC-timestamp>.tar.gz`): a full database dump
+**What an archive holds** (filename `backup_<UTC-timestamp>.tar.gz`, optionally prefixed by a
+sanitized user label and an underscore — `<label>_backup_<UTC-timestamp>.tar.gz`): a full database dump
 (`mysqldump --single-transaction --quick --lock-tables=false`, run shell-less with the password
 supplied only via `MYSQL_PWD` so it never enters a world-readable process argv, and success
 requires both exit 0 *and* mysqldump's `-- Dump completed` trailer — a truncated dump fails loudly
@@ -917,8 +927,15 @@ first's fragment and rebuilds a combined config that routes by `Host:` header.
 
 ```bash
 # 1. Install phlix-hub first (with TLS).
-curl -fsSL https://raw.githubusercontent.com/detain/phlix-hub/master/scripts/install.sh \
-  | sudo bash -s -- --domain hub.example.com --admin-email you@example.com -y
+#    Supply-chain note: no phlix-hub release tag currently ships scripts/install.sh
+#    (the latest tag, v1.0.0, predates it), so this URL can only resolve on master.
+#    Download, read the script, then run the file you inspected — do not pipe
+#    an unpinned master URL straight into sudo bash.
+curl -fsSL -o /tmp/hub-install.sh \
+  https://raw.githubusercontent.com/detain/phlix-hub/master/scripts/install.sh
+less /tmp/hub-install.sh                      # read what you are about to run
+sudo bash /tmp/hub-install.sh \
+  --domain hub.example.com --admin-email you@example.com -y
 
 # 2. Install phlix-server, also with TLS, on a different hostname (pin the release tag).
 curl -fsSL https://raw.githubusercontent.com/detain/phlix-server/v1.2.3/scripts/install.sh \
@@ -1049,50 +1066,89 @@ composer install
 # idempotent-squelch set). Both host rows matter: a TCP connect to
 # 127.0.0.1 is matched as 'localhost' when reverse DNS resolves it
 # (default Ubuntu behavior).
-# Replace your_strong_password here and below — the two must match.
-sudo mysql <<'SQL'
-CREATE DATABASE IF NOT EXISTS `phlix` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS 'phlix'@'127.0.0.1' IDENTIFIED BY 'your_strong_password';
-CREATE USER IF NOT EXISTS 'phlix'@'localhost' IDENTIFIED BY 'your_strong_password';
-GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON `phlix`.* TO 'phlix'@'127.0.0.1';
-GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON `phlix`.* TO 'phlix'@'localhost';
+# Generate the two secrets here — nothing typed, nothing on any command
+# line, nothing in shell history. `openssl rand` prints to stdout only. If
+# you prefer your own DB password, prompt it hidden instead (`read -rs
+# DB_PASSWORD`) and avoid `'` — it would break the SQL quoting below.
+umask 077
+DB_PASSWORD=$(openssl rand -hex 24)
+JWT_SECRET=$(openssl rand -hex 32)
+printf 'PHLIX_ENV=production\nDB_PASSWORD=%s\nJWT_SECRET=%s\n' \
+    "$DB_PASSWORD" "$JWT_SECRET" > .phlix-env
+
+# Provision the database the shipped defaults expect: database `phlix`
+# and MySQL user `phlix` (config/database.php defaults). This mirrors the
+# create-half of scripts/install.sh's own SQL — run as MySQL root over the
+# local socket; the grant list is what migrations + runtime need — note it
+# MUST include DROP: several in-chain migrations swap indexes with
+# unconditional ALTER TABLE … DROP INDEX / DROP PRIMARY KEY, and without
+# the privilege the first run aborts with error 1142 (not in the
+# idempotent-squelch set). Both host rows matter: a TCP connect to
+# 127.0.0.1 is matched as 'localhost' when reverse DNS resolves it
+# (default Ubuntu behavior). The heredoc is unquoted so $DB_PASSWORD
+# expands from the shell variable above (MySQL identifier backticks are
+# escaped from the shell): the password is never typed or listed in argv.
+sudo mysql <<SQL
+CREATE DATABASE IF NOT EXISTS \`phlix\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'phlix'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD';
+CREATE USER IF NOT EXISTS 'phlix'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON \`phlix\`.* TO 'phlix'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP ON \`phlix\`.* TO 'phlix'@'localhost';
 FLUSH PRIVILEGES;
 SQL
 
-# Export the credentials — do NOT one-line-prefix them. `FOO=bar php ...`
-# sets the variable for that one command only, and config/database.php
-# falls back to an EMPTY password (`EnvConfig::text('DB_PASSWORD', '')`) for
-# every later process — which on the production tier (`PHLIX_ENV=production`,
-# the shipped systemd unit and the runtime Dockerfiles) now REFUSES the boot
-# outright (S-server-platform-16); `PHLIX_ALLOW_EMPTY_DB_PASSWORD=1` is the
+# Publish the env file where every later step looks for it:
+# scripts/bootstrap_env.php (required by bin/phlix and the maintenance
+# scripts) loads /etc/phlix/env without clobbering already-set variables,
+# and the systemd unit loads it as EnvironmentFile=. It is installed 0600
+# owned by the service user — narrower than install.sh's 0640 root:phlix —
+# so the daemon user can read it; if the `phlix` user does not exist yet,
+# create it (useradd -r phlix) or substitute your own service user here.
+# (Why a file at all, rather than exports or one-line `FOO=bar php ...`
+# prefixes: those set the variable for one process or one shell only, and
+# config/database.php falls back to an EMPTY password
+# (`EnvConfig::text('DB_PASSWORD', '')`) for every later process — which on
+# the production tier (`PHLIX_ENV=production`, the shipped systemd unit and
+# the runtime Dockerfiles) now REFUSES the boot outright
+# (S-server-platform-16); `PHLIX_ALLOW_EMPTY_DB_PASSWORD=1` is the
 # documented opt-out for deliberate Unix-socket/tunnel local installs.
-# start.php additionally refuses to boot at all
-# without JWT_SECRET: it signs the JWTs and derives the media signed-URL
-# key, so an empty, shipped-default (`default-secret-change-me`), or
-# publicly-known placeholder value is fatal on every path, and under 32
-# bytes is fatal outside development. `openssl rand -hex 32` (64 chars)
-# passes every check; setting PHLIX_ENV=dev relaxes ONLY the length
-# floor, never the non-empty rule.
-export DB_PASSWORD=your_strong_password
-export JWT_SECRET=$(openssl rand -hex 32)
+# start.php additionally refuses to boot at all without JWT_SECRET: it
+# signs the JWTs and derives the media signed-URL key, so an empty,
+# shipped-default (`default-secret-change-me`), or publicly-known
+# placeholder value is fatal on every path, and under 32 bytes is fatal
+# outside development. `openssl rand -hex 32` (64 chars) passes every
+# check; setting PHLIX_ENV=dev relaxes ONLY the length floor, never the
+# non-empty rule.)
+sudo install -d -m 755 /etc/phlix
+sudo install -m 600 -o phlix -g phlix .phlix-env /etc/phlix/env
+rm -f .phlix-env
+unset DB_PASSWORD JWT_SECRET
 
-# Run database migrations (reads config/database.php; password from DB_PASSWORD env var)
+# Run database migrations (reads config/database.php; password from the env file)
 php bin/phlix migrate    # or: php scripts/run-migrations.php
 
-# Start the server (HTTP :8096 + WebSocket :8097 workers; ports from config/server.php)
+# Start the server (HTTP :8096 + WebSocket :8097 workers; ports from config/server.php).
+# Run this as the service user (`sudo -u phlix -i`; a plain `sudo` would not
+# carry the environment). start.php does not bootstrap the env file itself,
+# so the daemon's environment comes from SOURCING it — no values typed:
+set -a; . /etc/phlix/env; set +a
 php start.php start
+
+# The web portal is now live: open http://<your-host>:8096/app in a browser.
+# The first account registered there becomes the active admin; every later
+# signup waits for that admin's approval. Roku / Tizen / Windows / mobile /
+# console clients and app pairing: docs/user/quickstart.md.
 ```
 
-The `export` lines cover this shell only. For a durable service the values must
-reach the process environment the same way the managed path does it:
-`scripts/install.sh` writes them (plus `PHLIX_ENV=production`) to
+The fence above leaves the durable service values in the same place the managed
+path does: `scripts/install.sh` writes them (plus `PHLIX_ENV=production`) to
 `/etc/phlix/env`, which the systemd unit loads as `EnvironmentFile=`. The PHP
 runtime never reads that file by itself — `scripts/bootstrap_env.php` loads it for
 the maintenance scripts under `scripts/` and for the hand-run `bin/phlix` CLI,
 never overriding already-set variables (so both documented migration
 paths see `/etc/phlix/env` alike) —
-so a hand-run `php start.php start` outside a login shell that exports the variables
-connects with no password and refuses to boot.
+so a hand-run `php start.php start` outside a shell that has sourced the file
+(like the `set -a` line above) connects with no password and refuses to boot.
 Every key, default, secret flag and restart semantics lives in the [environment
 variable census](#environment-variables) below; `DB_PASSWORD` + `JWT_SECRET` are
 its "most operators only set" minimum — the advertised poster/artwork fetching
@@ -1163,13 +1219,14 @@ socket/tunnel local installs (see the census rows below).
 This is the **definitive census**: every environment variable the
 server process reads, grouped by subsystem. The list was built by grepping
 every `getenv()`, `$_ENV[]` and constant-mediated read in `src/`, `config/`,
-`start.php`, `bin/` and `scripts/` — if a knob is not here, no in-repo PHP code reads
-it. (Externally vendored plugins may resolve additional knobs inside this process —
-the anidb plugin's `PHLIX_ANIDB_CACHE_DIR` is one such example: plugin code reads it,
-no in-repo PHP code does (the installer's shell paths seed and honor it — census rows
-enumerate PHP reads), so it deliberately has no row in this census.) The CI-only
-`MIN_COVERAGE` (`scripts/coverage-threshold-check.php:231`) is a further exception of
-the same kind: it lives in `scripts/` but is read only by the phpunit workflow's coverage
+`start.php`, `bin/` and `scripts/` — if a knob is not here, no in-repo PHP code
+reads it. Externally vendored plugins may still resolve additional knobs inside
+this process. The anidb plugin's `PHLIX_ANIDB_CACHE_DIR` is one such example:
+plugin code reads it while no in-repo PHP code does — the installer's shell
+paths seed and honor it — so it deliberately has no row here, because census
+rows enumerate PHP reads. The CI-only `MIN_COVERAGE`
+(`scripts/coverage-threshold-check.php:231`) is a further exception of the same
+kind: it lives in `scripts/` but is read only by the phpunit workflow's coverage
 gate, never by the server process, so it has no row here either. Most operators only set `DB_PASSWORD` and `JWT_SECRET`;
 everything else has a safe default. "Secret?" marks values that must never be
 logged or committed. The "Restart" column uses four values: **yes** =
@@ -1308,6 +1365,8 @@ breaks hls.js, and scale widths are forced even (`force_divisible_by=2` in the v
 | `PHLIX_SEGMENT_DIR` | `sys_get_temp_dir()/phlix_hls` | no | yes | `config/server.php` → `hls.segment_dir` — location of the HLS segment cache; see the persistence note below |
 | `PHLIX_SEGMENT_PREWARM_SEGMENTS` | `3` | no | yes | `config/server.php` → `hls.prewarm_segments` — how many top-rung segments a new job pre-generates in the background at creation; `0` disables the head start (segments are then built purely at read time, the pre-C6 behavior) |
 | `PHLIX_SEGMENT_ENCODE_THREADS` | `max(2, floor(cores / 3))` (cores via `nproc`, else `/proc/cpuinfo`, else 1) | no | yes | `config/ffmpeg.php` → `segment_encode_threads` → `TranscodeServicesProvider` → `FfmpegRunner::setSegmentEncodeThreads()` on the per-worker DI runner; emitted as `-threads N` on the software **libx264** segment branch only (never copy, audio or hw-accel builders). Precedence: wired config value (env > computed default) > the runner's own env > default chain — a hand-built runner with nothing wired re-reads the env each time it builds a segment command. `0` or a negative value **disables** the flag (x264 auto-sizing); the value is `(int)`-cast, so `12x` → 12 and a non-numeric string → `0` (= disabled). Contention fairness across concurrent encodes, not throughput — see the docblock in `config/ffmpeg.php` |
+| `PHLIX_SEGMENT_DECODE_THREADS` | `0` (off — decoder auto-sizes) | no | yes | `config/ffmpeg.php` → `segment_decode_threads` → `TranscodeServicesProvider` → `FfmpegRunner::setSegmentDecodeThreads()`; the input-side `-threads` cap on the software **decode** of a segment (the mirror of the encode knob on the input side). `0` or a negative value disables the flag; a positive value is clamped where read to `FfmpegRunner::MAX_SEGMENT_DECODE_THREADS` (64) so an absurd value cannot reach ffmpeg; `(int)`-cast like every integer knob (`abc` → 0 = off, `4x` → 4). Opt-in for hosts running many concurrent software encodes of 4K-class sources where the decoder's auto-sized pool contends — measure first (see the docblock in `config/ffmpeg.php`) |
+| `PHLIX_PROBE_CACHE_DIR` | `` (off — memo-only, no disk writes) | no | yes | `config/ffmpeg.php` → `probe_cache_dir` → `TranscodeServicesProvider` → `ProbeCache`. Opt-in cross-worker on-disk ffprobe cache: a non-empty **absolute** path enables one 0600 JSON file per media path (keyed by realpath, validated by size + mtime), so probes survive worker restarts and are shared across the HTTP pool. Entries over 64 KiB are not stored; a background timer prunes above 10000 entries down to 9000, one worker per interval. ffprobe tags are personal metadata, hence opt-in: a first scan can write ~655 MB worst case (10000 × 64 KiB). The cache is used only after a location trust check (real directory, not a symlink, owned by the effective uid, no group/other write bit, ancestors judged by target); a failed check disables the disk cache with one warning per worker, and an unwritable directory is a cache miss, never a request failure. Relative paths, or `.`/`..` segments, disable it. Point it at an operator-created directory owned by the service user (e.g. under `/var/phlix`). See the docblock in `config/ffmpeg.php` and `docs/dev/BLOCKING_IO_EXCEPTIONS.md` |
 | `PREFERRED_ACCELERATOR` | `` (auto) | no | yes | `config/transcoding.php` |
 | `TONE_MAPPING_MODE` | `none` | no | yes | `config/transcoding.php` |
 | `PREFER_HDR_OUTPUT` | `false` | no | yes | `config/transcoding.php` |
@@ -1499,32 +1558,21 @@ the next worker boot rather than the next request.
 > shared DB-backed rate-limit bucket table. Run `php bin/phlix migrate` (or `php scripts/run-migrations.php`) after
 > pulling — migrations are idempotent, so re-running is safe.
 
-> **No one-time cleanup needed for `media_items` any more.**
+> **Media path uniqueness is enforced by the migration chain.**
 > `migrations/096_path_hash_unique_index.sql` adds
 > `UNIQUE KEY idx_media_items_library_path_hash (library_id, path_hash)` as part of the
 > ordinary migration chain, so a fresh install gets the path-dedupe constraint from
-> `php bin/phlix migrate` alone. Before it, migration 072 deferred the index to
-> `migrations/cleanup_072.php` and migration 087 dropped it, so an install nobody
-> hand-finalized had **no** duplicate-path protection — and every scanner path lookup
-> lost the `const` plan. The migration is idempotent and refuses to touch a table that
+> `php bin/phlix migrate` alone. The migration is idempotent and refuses to touch a table that
 > still holds duplicates, failing instead with a message that names the remedy: run
 > `php migrations/cleanup_072.php` once to merge them, then re-run migrations. That
 > script now owns **de-duplication only**.
 
-> **No one-time cleanup needed for `playback_state` any more.**
+> **Playback-state upsert key is enforced by the migration chain.**
 > `migrations/097_playback_state_unique_key.sql` adds
 > `UNIQUE KEY uq_playback_state_session_media (session_id, media_item_id)` as part of the
 > ordinary migration chain, so a fresh install gets the progress-upsert constraint from
-> `php bin/phlix migrate` (or `php scripts/run-migrations.php`) alone. Before it,
-> migration 090 reserved the number but carried **no executable
-> statement at all** and deferred the key to the manual `migrations/cleanup_090.php`,
-> which neither `scripts/install.sh` nor the Docker entrypoint nor either migrate command
-> ever calls — so an install nobody hand-finalized had **no**
-> `(session_id, media_item_id)` constraint, the `ON DUPLICATE KEY UPDATE` in
-> `PlaybackController::reportProgress()` / `StreamManager::persistStreamState()` could
-> never fire, and every ~15 s progress tick inserted a new row instead of updating one
-> (finished episodes never left Continue Watching and `playback_state` grew without
-> bound). The migration is idempotent and refuses to touch a table that still holds
+> `php bin/phlix migrate` (or `php scripts/run-migrations.php`) alone. The migration is
+> idempotent and refuses to touch a table that still holds
 > duplicate rows, failing instead with a message that names the remedy: run
 > `php migrations/cleanup_090.php` once to merge them, then re-run migrations. That
 > script now owns **de-duplication only** — it is needed only on an existing install that
@@ -1702,44 +1750,50 @@ Event names are defined as constants in `src/Server/WebSocket/WebSocketEvents.ph
 (the full catalogue — 27 wire events — is below; `SYNCPLAY_PREFIX` in the same
 file is a name-building helper, not an event).
 
-**Connection Events:**
-- `connected` - Fired when a client successfully connects
-- `disconnected` - Fired when a client disconnects from the server
-- `client_disconnected` - Broadcast when an authenticated client disconnects
+#### Connection events
 
-**Authentication Events:**
-- `auth_request` - Client requests authentication
-- `auth_success` - Authentication was successful
-- `auth_failure` - Authentication failed
+- `connected` — Fired when a client successfully connects
+- `disconnected` — Fired when a client disconnects from the server
+- `client_disconnected` — Broadcast when an authenticated client disconnects
 
-**Session Events:**
-- `session_start` - A new playback session has started
-- `session_end` - A playback session has ended
-- `session_join` - Client joined a session
-- `session_leave` - Client left a session
+#### Authentication events
 
-**Playback Events:**
-- `playback_start` - Playback started
-- `playback_pause` - Playback paused
-- `playback_stop` - Playback stopped
-- `playback_progress` - Playback progress update
-- `playback_seek` - Playback seek performed
+- `auth_request` — Client requests authentication
+- `auth_success` — Authentication was successful
+- `auth_failure` — Authentication failed
 
-**SyncPlay Events:**
-- `syncplay_create_group` - Request to create a SyncPlay group
-- `syncplay_join_group` - Request to join a SyncPlay group
-- `syncplay_leave_group` - Request to leave a SyncPlay group
-- `syncplay_sync_state` - SyncPlay state synchronization
-- `syncplay_sync_request` - SyncPlay sync request
+#### Session events
 
-**General Events:**
-- `error` - General error event
-- `ping` - Ping request
-- `pong` - Pong response
-- `notification` - General notification
-- `library_updated` - Library content has been updated
-- `dashboard_now_playing` - Dashboard now-playing update broadcast
-- `subscribe_dashboard` - Client subscribes to dashboard now-playing updates
+- `session_start` — A new playback session has started
+- `session_end` — A playback session has ended
+- `session_join` — Client joined a session
+- `session_leave` — Client left a session
+
+#### Playback events
+
+- `playback_start` — Playback started
+- `playback_pause` — Playback paused
+- `playback_stop` — Playback stopped
+- `playback_progress` — Playback progress update
+- `playback_seek` — Playback seek performed
+
+#### SyncPlay events
+
+- `syncplay_create_group` — Request to create a SyncPlay group
+- `syncplay_join_group` — Request to join a SyncPlay group
+- `syncplay_leave_group` — Request to leave a SyncPlay group
+- `syncplay_sync_state` — SyncPlay state synchronization
+- `syncplay_sync_request` — SyncPlay sync request
+
+#### General events
+
+- `error` — General error event
+- `ping` — Ping request
+- `pong` — Pong response
+- `notification` — General notification
+- `library_updated` — Library content has been updated
+- `dashboard_now_playing` — Dashboard now-playing update broadcast
+- `subscribe_dashboard` — Client subscribes to dashboard now-playing updates
 
 ## Development
 
@@ -1787,10 +1841,13 @@ Integration suite through the parallel seam below against eight clone schemas
 
 CI does exactly this (`.github/workflows/phpunit.yml` provisions a `mysql:8.0`
 service and runs the migrations before the suite), so these tests are not
-decorative. Note that the network-dependent group is excluded by `phpunit.xml`
-on purpose: `Phlix\Plugins\OAuth2\OAuth2HttpClient` (the live OAuth2 transport)
-is driven by a fake in every provider test and is effectively uncovered — closing
-that gap needs a live HTTP fixture.
+decorative. Note that the root `phpunit.xml` excludes the `network` group via
+`<groups><exclude>` on purpose — that applies to every run using the shipped
+config, CI included, and no workflow leg ever runs it with `--group network`.
+Running those tests takes an explicit local `vendor/bin/phpunit --group
+network`; the live OAuth2 transport `Phlix\Plugins\OAuth2\OAuth2HttpClient` is
+driven by a fake in every provider test either way, so its real-socket path is
+effectively uncovered — closing that gap needs a live HTTP fixture.
 
 **CI does not run a single `phpunit` invocation, and neither should you for a
 full local pass.** The `phpunit.yml` job drives the two fast suites through
@@ -2004,37 +2061,39 @@ direct database write when none can.
 is a force-change-and-revoke button, not a reset the affected user can complete: it stores the
 hashed reset token, sets `must_change_password`, and kills the account's sessions — and **no
 shipped endpoint delivers or consumes that token**. While the flag is set the account is held —
-no route mints a new session — and the legs answer differently: a **password login** is refused
-by `PasswordChangeRequiredException`, and the served path answers the HTTP mapping the exception
-was written for: the distinct `403` + `{error, code}` envelope
-(`auth.password_change_required`) with no session minted. A token
-**refresh** is refused by a plain `InvalidArgumentException`, which `AuthController::refresh`
-catches and answers `401` + `{error}` (no code field). Provider sign-in through
-`AuthManager::loginWithProvider` is refused with `PasswordChangeRequiredException` **before any
-success bookkeeping**; an earlier fix moved that typed refusal ahead of
-the controller arm's generic `RuntimeException` catch, so the hold answers the same distinct
-`403` envelope instead of the mislabeled `provider_unavailable` (genuine provider failures
-still fail closed with a `503`, no token). The passkey entry point `WebAuthnController::finishAuthentication`
-no longer walks around the hold: like quick-connect approval and the profile switch, it mints
-through `AuthManager::buildAuthResponse()`, which consults `must_change_password` at the seam
-itself and mints nothing for a held account (WebAuthn ships **enabled** by default in
-`config/auth.php`, so this gate is load-bearing). **A follow-up rework** closed
-the legs that used to mint outside `AuthManager` entirely: the OIDC and GitHub browser callbacks
-now call the same shared guard — `PasswordChangeRequiredException::refuseIfHeld()` — before their
-mint and answer a held account with the refusal shape these surfaces already ship, a `302` back to
-the allowlisted return target carrying `?error=password_change_required` with no session cookies;
-and the hub-token exchange (`POST /api/v1/auth/hub-token`) refuses through the guard before
-issuing `server_session_token`; the `403` mapping never took this leg into its scope, so
-the typed refusal still answers the router's central `500` here (interim — unlike the passkey
-leg, which is mapped). The wall is now universal on the mint
+no route mints a new session — and the legs answer differently.
+**Password login:** a **password login** is refused by `PasswordChangeRequiredException`, and the
+served path answers the HTTP mapping the exception was written for: the distinct `403` +
+`{error, code}` envelope (`auth.password_change_required`) with no session minted.
+**Token refresh:** a token **refresh** is refused by a plain `InvalidArgumentException`, which
+`AuthController::refresh` catches and answers `401` + `{error}` (no code field).
+**Provider sign-in:** provider sign-in through `AuthManager::loginWithProvider` is refused with
+`PasswordChangeRequiredException` **before any success bookkeeping**; an earlier fix moved that
+typed refusal ahead of the controller arm's generic `RuntimeException` catch, so the hold answers
+the same distinct `403` envelope instead of the mislabeled `provider_unavailable` (genuine provider
+failures still fail closed with a `503`, no token).
+**Passkey — and likewise quick-connect approval and the profile switch:** the passkey entry point
+`WebAuthnController::finishAuthentication` no longer walks around the hold: it mints through
+`AuthManager::buildAuthResponse()`, which consults `must_change_password` at the seam itself and
+mints nothing for a held account (WebAuthn ships **enabled** by default in `config/auth.php`, so
+this gate is load-bearing).
+**Browser callbacks and the hub-token exchange:** a follow-up rework closed the legs that used to
+mint outside `AuthManager` entirely — the OIDC and GitHub browser callbacks now call the same
+shared guard, `PasswordChangeRequiredException::refuseIfHeld()`, before their mint and answer a
+held account with the refusal shape these surfaces already ship: a `302` back to the allowlisted
+return target carrying `?error=password_change_required` with no session cookies; and the hub-token
+exchange (`POST /api/v1/auth/hub-token`) refuses through the guard before issuing
+`server_session_token` — the `403` mapping never took this leg into its scope, so the typed refusal
+still answers the router's central `500` here (interim — unlike the passkey leg, which is mapped).
+The wall is now universal on the mint
 side: `MintSeamLawTripwireTest` enumerates every access-token and refresh-token call site in
-`src/` and turns red until any new one is gated behind the guard. The hold also covers the OPDS
-HTTP-Basic streaming surface: `AuthManager::verifyCredentials()` answers a held account with its
-contract's silent refusal, so the compromised password can neither mint nor keep streaming, and
-the refusal charges the per-IP brute-force budget exactly like any other failed check does (the
-throttling semantics disclosed above apply in full here too). These refusal legs landed across the
-review rounds the CHANGELOG tracks as SRV-M17 and SRV-M18. Full recovery is ONE CLI step:
-`user:reset-password` sets a new password AND clears
+`src/` and turns red until any new one is gated behind the guard.
+**OPDS HTTP-Basic streaming:** the hold also covers this surface — `AuthManager::verifyCredentials()`
+answers a held account with its contract's silent refusal, so the compromised password can neither
+mint nor keep streaming, and the refusal charges the per-IP brute-force budget exactly like any
+other failed check does (the throttling semantics disclosed above apply in full here too).
+These refusal legs landed across the review rounds the CHANGELOG tracks as SRV-M17 and SRV-M18.
+Full recovery is ONE CLI step: `user:reset-password` sets a new password AND clears
 `must_change_password` itself (live-session revocation rides the same
 `tokens_not_valid_after` stamp):
 

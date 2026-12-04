@@ -48,9 +48,9 @@ so strangers cannot slip in just because the port is reachable.
 
 What each person sees afterwards depends on who they are. The first account
 lands signed in as admin. Every later signup is **not** signed in: the portal
-sends them back to the sign-in page with a notice that the account is awaiting
-administrator approval, and correct credentials are refused until you approve
-them. Once approved they simply sign in. (An admin can change the mode to
+sends the new user back to the sign-in page with a notice that the account is
+awaiting administrator approval, and correct credentials are refused until you
+approve it. Once approved they simply sign in. (An admin can change the mode to
 `open` or `disabled` under the server settings; it applies live.)
 
 ## 3. Add your first library
@@ -93,7 +93,8 @@ form) and lands in the **pending** queue;
 you approve (or reject) them from **Admin → Users** — the queue is also reachable
 from the CLI (`user:list --status=pending`, `user:approve`). Then per account:
 
-- **Profiles** (Settings → Profiles): up to five per account, each with its own
+- **Profiles** (Settings → Profiles): up to five per account by default
+  (`auth.max_profiles`, 1–50, adjustable by an admin and read live), each with its own
   watch history, rating cap (G/PG/PG-13/R/NC-17/X/UNRATED), genre allow/block
   lists and an optional 4- or 6-digit PIN. This is where a shared living-room
   login becomes a kid-safe profile.

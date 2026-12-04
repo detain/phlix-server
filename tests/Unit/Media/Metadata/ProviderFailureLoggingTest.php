@@ -39,6 +39,9 @@ class ProviderFailureLoggingTest extends TestCase
      */
     private const HISTORICAL_MISS_PATTERN = '/: \w+ miss$/';
 
+    /** Shaped like a real v4 JWT; the mocked client never verifies it. */
+    private const TVDB_V4_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwaGxpeCJ9.dGVzdC1zaWduYXR1cmU';
+
     /** @var list<array{level: string, message: string, context: array<string, mixed>}> */
     private array $logs = [];
 
@@ -69,6 +72,19 @@ class ProviderFailureLoggingTest extends TestCase
         );
 
         return $logger;
+    }
+
+    /**
+     * A one-ceremony login transport for the v4 TvdbProvider: the mocked
+     * client in httpReturning() already answers the data calls, so these
+     * sites only need the JWT handshake to succeed hermetically.
+     */
+    private function tvdbLoginOk(): callable
+    {
+        return static fn (string $payload, int $timeout): array => [
+            'status' => 200,
+            'body' => ['data' => ['token' => self::TVDB_V4_JWT]],
+        ];
     }
 
     /**
@@ -241,7 +257,14 @@ class ProviderFailureLoggingTest extends TestCase
     {
         $http = $this->httpReturning(MetadataHttpResult::classify(200, ['data' => []]));
 
-        $results = (new TvdbProvider('valid-key', 'eng', $this->capturingLogger(), $http))->search('Nothing Here');
+        $provider = new TvdbProvider(
+            'valid-key',
+            'eng',
+            $this->capturingLogger(),
+            $http,
+            $this->tvdbLoginOk()
+        );
+        $results = $provider->search('Nothing Here');
 
         $this->assertSame([], $results);
         $this->assertSame([], $this->logsAtOrAbove('warning', 'error'));
@@ -252,7 +275,14 @@ class ProviderFailureLoggingTest extends TestCase
         // TVDB v3 phrases its 401 differently to TMDB.
         $http = $this->httpReturning(MetadataHttpResult::classify(401, ['Error' => 'Not Authorized']));
 
-        $results = (new TvdbProvider('bad-key', 'eng', $this->capturingLogger(), $http))->search('Breaking Bad');
+        $provider = new TvdbProvider(
+            'bad-key',
+            'eng',
+            $this->capturingLogger(),
+            $http,
+            $this->tvdbLoginOk()
+        );
+        $results = $provider->search('Breaking Bad');
 
         $this->assertSame([], $results);
         $escalated = $this->logsAtOrAbove('error');
@@ -268,7 +298,7 @@ class ProviderFailureLoggingTest extends TestCase
         // a silent failure here is what corrupted the 94.96% figure.
         $http = $this->httpReturning(MetadataHttpResult::classify(401, ['Error' => 'Not Authorized']));
 
-        $episodes = (new TvdbProvider('bad-key', 'eng', $this->capturingLogger(), $http))
+        $episodes = (new TvdbProvider('bad-key', 'eng', $this->capturingLogger(), $http, $this->tvdbLoginOk()))
             ->getSeasonEpisodes('81189', 1);
 
         $this->assertSame([], $episodes);

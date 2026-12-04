@@ -1180,4 +1180,90 @@ class DashboardServiceTest extends TestCase
             $this->assertSame($expected['completed'], $playback['details']['completed'], $label);
         }
     }
+
+    /**
+     * S-metadata-12 forwarding pins. This service's documented days=>null arm
+     * means all-time, so it must reach the collector as the explicit opt-in
+     * (limit, null, true); a finite days window still forwards as
+     * (limit, DateTime, false) and NEVER as the opt-in — the wire behavior of
+     * every DashboardService caller is byte-identical to pre-fix.
+     */
+    public function test_top_user_days_null_forwards_the_all_time_opt_in(): void
+    {
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')->willReturnCallback(
+            static fn(string $sql, array $params = []): array => []
+        );
+
+        $collector = $this->createMockStatsCollector();
+        $collector->expects($this->once())
+            ->method('getTopUsers')
+            ->with(10, null, true)
+            ->willReturn([]);
+
+        $service = new DashboardService(
+            $collector,
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $this->createMockItemRepository(),
+            $mockConnection
+        );
+
+        $this->assertSame([], $service->getTopUsers(10, null));
+    }
+
+    public function test_top_media_days_null_forwards_the_all_time_opt_in(): void
+    {
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')->willReturnCallback(
+            static fn(string $sql, array $params = []): array => []
+        );
+
+        $collector = $this->createMockStatsCollector();
+        $collector->expects($this->once())
+            ->method('getTopMedia')
+            ->with(10, null, true)
+            ->willReturn([]);
+
+        $service = new DashboardService(
+            $collector,
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $this->createMockItemRepository(),
+            $mockConnection
+        );
+
+        $this->assertSame([], $service->getTopMedia(10, null));
+    }
+
+    public function test_top_user_finite_days_forwards_a_window_and_never_the_opt_in(): void
+    {
+        $mockConnection = $this->createMockConnection();
+        $mockConnection->method('query')->willReturnCallback(
+            static fn(string $sql, array $params = []): array => []
+        );
+
+        $collector = $this->createMockStatsCollector();
+        $collector->expects($this->once())
+            ->method('getTopUsers')
+            ->with(
+                10,
+                $this->callback(
+                    static fn (mixed $d): bool => $d instanceof \DateTime
+                        && $d->format('Y-m-d') === (new \DateTime('-30 days'))->format('Y-m-d')
+                ),
+                false
+            )
+            ->willReturn([]);
+
+        $service = new DashboardService(
+            $collector,
+            $this->createMockSessionManager(),
+            $this->createMockStreamManager(),
+            $this->createMockItemRepository(),
+            $mockConnection
+        );
+
+        $this->assertSame([], $service->getTopUsers(10, 30));
+    }
 }

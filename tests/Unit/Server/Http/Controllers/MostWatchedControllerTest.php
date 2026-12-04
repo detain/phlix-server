@@ -219,7 +219,7 @@ final class MostWatchedControllerTest extends TestCase
         $stats = $this->createMock(StatsCollector::class);
         $stats->expects($this->once())
             ->method('getTopMedia')
-            ->with(20) // default rail size
+            ->with(20, null, false) // default rail size
             ->willReturn([
                 ['media_item_id' => 'm1', 'play_count' => 10, 'total_duration' => 100],
                 ['media_item_id' => 'm2', 'play_count' => 7,  'total_duration' => 70],
@@ -269,7 +269,7 @@ final class MostWatchedControllerTest extends TestCase
         $stats = $this->createMock(StatsCollector::class);
         $stats->expects($this->once())
             ->method('getTopMedia')
-            ->with(5)
+            ->with(5, null, false)
             ->willReturn([]);
 
         $items = $this->createMock(ItemRepository::class);
@@ -299,7 +299,7 @@ final class MostWatchedControllerTest extends TestCase
         $stats = $this->createMock(StatsCollector::class);
         $stats->expects($this->once())
             ->method('getTopMedia')
-            ->with(100) // 999 clamped down to PageLimit::MAX
+            ->with(100, null, false) // 999 clamped down to PageLimit::MAX
             ->willReturn([]);
 
         $items = $this->createMock(ItemRepository::class);
@@ -328,7 +328,7 @@ final class MostWatchedControllerTest extends TestCase
         $stats = $this->createMock(StatsCollector::class);
         $stats->expects($this->once())
             ->method('getTopMedia')
-            ->with(20)
+            ->with(20, null, false)
             ->willReturn([]);
 
         // With no IDs to hydrate, findByIds is called with an empty list.
@@ -367,7 +367,7 @@ final class MostWatchedControllerTest extends TestCase
         $stats = $this->createMock(StatsCollector::class);
         $stats->expects($this->once())
             ->method('getTopMedia')
-            ->with(20)
+            ->with(20, null, false)
             ->willReturn([
                 ['media_item_id' => 'zeta',  'play_count' => 50],
                 ['media_item_id' => 'alpha', 'play_count' => 40],
@@ -440,6 +440,114 @@ final class MostWatchedControllerTest extends TestCase
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
         $this->assertSame(['good-1', 'good-2'], array_column($body['items'], 'id'));
+    }
+
+    /**
+     * S-metadata-12: `?all_time=1` is the explicit opt-in — the collector must
+     * receive (limit, null, true) so it runs the legacy unbounded aggregate
+     * instead of the bounded default window.
+     */
+    public function testAllTimeQueryParamIsTheExplicitOptIn(): void
+    {
+        $stats = $this->createMock(StatsCollector::class);
+        $stats->expects($this->once())
+            ->method('getTopMedia')
+            ->with(20, null, true)
+            ->willReturn([]);
+
+        $items = $this->createMock(ItemRepository::class);
+        $items->method('findByIds')->willReturn([]);
+
+        $controller = new MostWatchedController($stats, $items, $this->unCappedGate());
+
+        $request = $this->signedInRequest();
+        $request->query = ['all_time' => '1'];
+
+        $response = $controller->mostWatched($request, []);
+        $this->assertSame(200, $response->statusCode);
+    }
+
+    /**
+     * The accepted truthy set is exactly {1,true,yes,on} case-insensitively;
+     * everything else (including 0/no/empty) keeps the bounded default.
+     */
+    public function testAllTimeAcceptsTheDocumentedTruthySetAndIgnoresTheRest(): void
+    {
+        foreach (['1', 'true', 'TRUE', 'yes', 'On'] as $truthy) {
+            $stats = $this->createMock(StatsCollector::class);
+            $stats->expects($this->once())
+                ->method('getTopMedia')
+                ->with(5, null, true)
+                ->willReturn([]);
+
+            $items = $this->createMock(ItemRepository::class);
+            $items->method('findByIds')->willReturn([]);
+
+            $request = $this->signedInRequest();
+            $request->query = ['limit' => '5', 'all_time' => $truthy];
+
+            $response = (new MostWatchedController($stats, $items, $this->unCappedGate()))->mostWatched($request, []);
+            $this->assertSame(200, $response->statusCode, 'truthy all_time=' . $truthy);
+        }
+
+        foreach (['0', 'no', '', 'false'] as $falsy) {
+            $stats = $this->createMock(StatsCollector::class);
+            $stats->expects($this->once())
+                ->method('getTopMedia')
+                ->with(5, null, false)
+                ->willReturn([]);
+
+            $items = $this->createMock(ItemRepository::class);
+            $items->method('findByIds')->willReturn([]);
+
+            $request = $this->signedInRequest();
+            $request->query = ['limit' => '5', 'all_time' => $falsy];
+
+            $response = (new MostWatchedController($stats, $items, $this->unCappedGate()))->mostWatched($request, []);
+            $this->assertSame(200, $response->statusCode, 'falsy all_time=' . $falsy);
+        }
+    }
+
+    /**
+     * The opt-in composes with the limit clamp: oversized limit + all_time both
+     * forward correctly (clamped limit, null since, true flag).
+     */
+    public function testAllTimeComposesWithTheClampedLimit(): void
+    {
+        $stats = $this->createMock(StatsCollector::class);
+        $stats->expects($this->once())
+            ->method('getTopMedia')
+            ->with(100, null, true)
+            ->willReturn([]);
+
+        $items = $this->createMock(ItemRepository::class);
+        $items->method('findByIds')->willReturn([]);
+
+        $request = $this->signedInRequest();
+        $request->query = ['limit' => '999', 'all_time' => 'true'];
+
+        $response = (new MostWatchedController($stats, $items, $this->unCappedGate()))->mostWatched($request, []);
+        $this->assertSame(200, $response->statusCode);
+    }
+
+    /**
+     * Absent all_time means bounded default: (limit, null, false) — held by the
+     * rotated pins above; named here so the rail's own file documents the law.
+     */
+    public function testAbsentAllTimeForwardsTheBoundedDefaultArm(): void
+    {
+        $stats = $this->createMock(StatsCollector::class);
+        $stats->expects($this->once())
+            ->method('getTopMedia')
+            ->with(20, null, false)
+            ->willReturn([]);
+
+        $items = $this->createMock(ItemRepository::class);
+        $items->method('findByIds')->willReturn([]);
+
+        $controller = new MostWatchedController($stats, $items, $this->unCappedGate());
+        $response = $controller->mostWatched($this->signedInRequest(), []);
+        $this->assertSame(200, $response->statusCode);
     }
 
     /**

@@ -47,7 +47,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(100, null)
+            ->with(100, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -62,7 +62,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopUsers')
-            ->with(100, null)
+            ->with(100, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -77,7 +77,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(100, null)
+            ->with(100, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -92,7 +92,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(7, null)
+            ->with(7, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -107,7 +107,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(25, null)
+            ->with(25, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -122,7 +122,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopUsers')
-            ->with(5, null)
+            ->with(5, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -137,7 +137,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(10, null)
+            ->with(10, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -151,7 +151,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(10, null)
+            ->with(10, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -166,7 +166,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopMedia')
-            ->with(1, null)
+            ->with(1, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -181,7 +181,7 @@ final class StatsControllerTest extends TestCase
         $collector = $this->mockCollector();
         $collector->expects($this->once())
             ->method('getTopUsers')
-            ->with(1, null)
+            ->with(1, null, false)
             ->willReturn([]);
 
         $request = new Request();
@@ -205,7 +205,7 @@ final class StatsControllerTest extends TestCase
             ->method('getTopMedia')
             ->with(10, $this->callback(
                 static fn (mixed $d): bool => $d instanceof DateTime && $d->format('Y-m-d') === '2024-01-01'
-            ))
+            ), false)
             ->willReturn([]);
 
         $request = new Request();
@@ -222,7 +222,7 @@ final class StatsControllerTest extends TestCase
             ->method('getTopUsers')
             ->with(10, $this->callback(
                 static fn (mixed $d): bool => $d instanceof DateTime && $d->format('Y-m-d') === '2024-01-01'
-            ))
+            ), false)
             ->willReturn([]);
 
         $request = new Request();
@@ -244,7 +244,7 @@ final class StatsControllerTest extends TestCase
             ->method('getTopMedia')
             ->with(10, $this->callback(
                 static fn (mixed $d): bool => $d instanceof DateTime && $d->format('Y-m-d') === '2024-02-02'
-            ))
+            ), false)
             ->willReturn([]);
 
         $request = new Request();
@@ -265,7 +265,7 @@ final class StatsControllerTest extends TestCase
             ->method('getTopMedia')
             ->with(10, $this->callback(
                 static fn (mixed $d): bool => $d instanceof DateTime && $d->format('Y-m-d') === '2024-01-01'
-            ))
+            ), false)
             ->willReturn([]);
 
         $request = new Request();
@@ -295,7 +295,7 @@ final class StatsControllerTest extends TestCase
                     }
                     return abs($d->getTimestamp() - time()) < 60;
                 }
-            ))
+            ), false)
             ->willReturn([]);
 
         $request = new Request();
@@ -433,6 +433,85 @@ final class StatsControllerTest extends TestCase
             ->willReturn([]);
 
         $response = (new StatsController($collector))->playback(new Request(), []);
+        $this->assertSame(200, $response->statusCode);
+    }
+
+    /**
+     * S-metadata-12: `since=all` (any case) is the explicit all-time opt-in.
+     * The sentinel must reach the collector as (limit, null, true) — never
+     * fed to parseDate — so the collector skips the bounded default window.
+     */
+    public function test_top_media_since_all_reaches_the_collector_as_the_opt_in(): void
+    {
+        $collector = $this->mockCollector();
+        $collector->expects($this->once())
+            ->method('getTopMedia')
+            ->with(10, null, true)
+            ->willReturn([]);
+
+        $request = new Request();
+        $request->query = ['since' => 'all'];
+
+        $response = (new StatsController($collector))->topMedia($request, []);
+        $this->assertSame(200, $response->statusCode);
+    }
+
+    public function test_top_users_since_uppercase_all_is_case_insensitive(): void
+    {
+        $collector = $this->mockCollector();
+        $collector->expects($this->once())
+            ->method('getTopUsers')
+            ->with(5, null, true)
+            ->willReturn([]);
+
+        $request = new Request();
+        $request->query = ['limit' => '5', 'since' => 'ALL'];
+
+        $response = (new StatsController($collector))->topUsers($request, []);
+        $this->assertSame(200, $response->statusCode);
+    }
+
+    /**
+     * The query-first/body-second law holds across the sentinel too: query
+     * 'all' outranks a contradictory body date and the body value is never
+     * parsed (the collector receives (limit, null, true), not a date).
+     */
+    public function test_top_media_query_since_all_outranks_a_body_date(): void
+    {
+        $collector = $this->mockCollector();
+        $collector->expects($this->once())
+            ->method('getTopMedia')
+            ->with(10, null, true)
+            ->willReturn([]);
+
+        $request = new Request();
+        $request->query = ['since' => 'all'];
+        $request->body = ['since' => '2020-01-01'];
+
+        $response = (new StatsController($collector))->topMedia($request, []);
+        $this->assertSame(200, $response->statusCode);
+    }
+
+    /**
+     * The bounded default is the ABSENT-since arm (the rotated (N, null, false)
+     * pins above hold that forwarding); an explicit real date still rides
+     * (limit, DateTime, false) so the user's window outranks the default.
+     * Pinned here once as the third-leg witness alongside 'all'.
+     */
+    public function test_top_media_explicit_since_date_still_wins_over_the_default_flag(): void
+    {
+        $collector = $this->mockCollector();
+        $collector->expects($this->once())
+            ->method('getTopMedia')
+            ->with(10, $this->callback(
+                static fn (mixed $d): bool => $d instanceof DateTime && $d->format('Y-m-d') === '2024-01-01'
+            ), false)
+            ->willReturn([]);
+
+        $request = new Request();
+        $request->query = ['since' => '2024-01-01'];
+
+        $response = (new StatsController($collector))->topMedia($request, []);
         $this->assertSame(200, $response->statusCode);
     }
 }

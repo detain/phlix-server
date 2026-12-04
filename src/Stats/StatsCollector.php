@@ -81,6 +81,21 @@ class StatsCollector
      */
     public const DEFAULT_RETENTION_DAYS = 90;
 
+    /**
+     * Default look-back window (days) applied to the top-user / top-media
+     * aggregates when no explicit `since` is supplied and the caller has NOT
+     * opted into the unbounded all-time scan (S-metadata-12).
+     *
+     * The two aggregates GROUP BY the whole of `stats_playback_events` — the
+     * one stats table {@see sweepRetention()} deliberately never sweeps — so
+     * an unbounded default is a scan that only grows with the table.
+     *
+     * Overridable via `config/stats.php` `'tops_window_days'`; the override is
+     * fail-safe coerced in {@see topsWindowDays()} — a missing/non-numeric/
+     * sub-1-day value falls back to this default, never to "scan everything".
+     */
+    public const DEFAULT_TOPS_WINDOW_DAYS = 90;
+
     /** Rows deleted per DELETE statement in the sweeper (batched, lock-friendly). */
     private const RETENTION_SWEEP_BATCH_SIZE = 1000;
 
@@ -1057,8 +1072,21 @@ class StatsCollector
      *
      * Returns users sorted by total watch duration within the given time window.
      *
+     * S-metadata-12: the default path is BOUNDED. With no explicit `$since`
+     * the aggregate is restricted to the last {@see topsWindowDays()} days
+     * (DB-clock cutoff, same law as the retention sweep), so the leaderboard
+     * never full-table GROUP BYs `stats_playback_events` — the one stats table
+     * {@see sweepRetention()} deliberately never sweeps. The historical
+     * all-time aggregate is an explicit opt-in: `$allTime = true` rebuilds the
+     * pre-fix query byte-identically (no WHERE clause at all). An explicit
+     * `$since` keeps its exact pre-fix `WHERE e.started_at >= ?` form and
+     * outranks the window flag.
+     *
      * @param int $limit Maximum number of users to return (default: 10)
-     * @param DateTimeInterface|null $since Only count activity since this date (default: all time)
+     * @param DateTimeInterface|null $since Only count activity since this date;
+     *        null means "use the $allTime posture" (default: null)
+     * @param bool $allTime Explicit opt-in to the unbounded all-time scan,
+     *        honored only when $since is null (default: false = bounded window)
      *
      * @return array<int, array{user_id: string, total_watch_time: int, play_count: int}>
      *
@@ -1067,7 +1095,7 @@ class StatsCollector
      * $topUsers = $collector->getTopUsers(10, new \DateTime('-30 days'));
      * ```
      */
-    public function getTopUsers(int $limit = 10, ?DateTimeInterface $since = null): array
+    public function getTopUsers(int $limit = 10, ?DateTimeInterface $since = null, bool $allTime = false): array
     {
         // INNER JOIN users so playback events belonging to a since-deleted
         // account are excluded at the query level (S14 orphan guard) — this
@@ -1086,6 +1114,12 @@ class StatsCollector
         if ($since !== null) {
             $sql .= " WHERE e.started_at >= ?";
             $params[] = $since->format('Y-m-d H:i:s');
+        } elseif (!$allTime) {
+            // S-metadata-12 bounded default: cutoff rides the DB clock
+            // (`DATE_SUB(NOW(), ...)`) exactly like the retention sweep, so a
+            // host/DB timezone split cannot skew the window.
+            $sql .= " WHERE e.started_at >= DATE_SUB(NOW(), INTERVAL ? DAY)";
+            $params[] = self::topsWindowDays();
         }
 
         $sql .= " GROUP BY e.user_id ORDER BY total_watch_time DESC LIMIT ?";
@@ -1108,8 +1142,19 @@ class StatsCollector
      *
      * Returns media items sorted by play count within the given time window.
      *
+     * S-metadata-12: the default path is BOUNDED — identical law to
+     * {@see getTopUsers()}: no explicit `$since` means the last
+     * {@see topsWindowDays()} days, `$allTime = true` is the explicit opt-in
+     * that rebuilds the pre-fix byte-identical all-time query, and an explicit
+     * `$since` keeps its exact pre-fix WHERE form. This is the aggregate the
+     * public "Most Watched" rail reads, so the rail's default scan is now
+     * window-bounded with `?all_time=1` as the opt-in.
+     *
      * @param int $limit Maximum number of items to return (default: 10)
-     * @param DateTimeInterface|null $since Only count plays since this date (default: all time)
+     * @param DateTimeInterface|null $since Only count plays since this date;
+     *        null means "use the $allTime posture" (default: null)
+     * @param bool $allTime Explicit opt-in to the unbounded all-time scan,
+     *        honored only when $since is null (default: false = bounded window)
      *
      * @return array<int, array{media_item_id: string, play_count: int, total_duration: int}>
      *
@@ -1118,7 +1163,7 @@ class StatsCollector
      * $topMedia = $collector->getTopMedia(10, new \DateTime('-30 days'));
      * ```
      */
-    public function getTopMedia(int $limit = 10, ?DateTimeInterface $since = null): array
+    public function getTopMedia(int $limit = 10, ?DateTimeInterface $since = null, bool $allTime = false): array
     {
         // INNER JOIN media_items so plays of a since-deleted item are excluded
         // at the query level (S14 orphan guard) — this keeps blank / no-title
@@ -1136,6 +1181,12 @@ class StatsCollector
         if ($since !== null) {
             $sql .= " WHERE e.started_at >= ?";
             $params[] = $since->format('Y-m-d H:i:s');
+        } elseif (!$allTime) {
+            // S-metadata-12 bounded default: cutoff rides the DB clock
+            // (`DATE_SUB(NOW(), ...)`) exactly like the retention sweep, so a
+            // host/DB timezone split cannot skew the window.
+            $sql .= " WHERE e.started_at >= DATE_SUB(NOW(), INTERVAL ? DAY)";
+            $params[] = self::topsWindowDays();
         }
 
         $sql .= " GROUP BY e.media_item_id ORDER BY play_count DESC LIMIT ?";
@@ -1176,6 +1227,36 @@ class StatsCollector
         $days = (int) $raw;
         if ($days < 1) {
             return self::DEFAULT_RETENTION_DAYS;
+        }
+
+        return min($days, 36500);
+    }
+
+    /**
+     * Resolved look-back window in days for the bounded top-user / top-media
+     * aggregates (S-metadata-12).
+     *
+     * Reads `config/stats.php` `'tops_window_days'` through the memoised
+     * {@see \Phlix\Config\EffectiveConfig::file()} loader — same live-read
+     * posture as {@see isEnabled()} and {@see retentionDays()}. Fail-safe
+     * coercion table:
+     *   - missing / null / non-numeric      → DEFAULT_TOPS_WINDOW_DAYS (90)
+     *   - numeric < 1 (0, -5)               → DEFAULT_TOPS_WINDOW_DAYS (90)
+     *   - numeric > 36500 (100 years)       → clamped to 36500
+     *   - anything else numeric             → int value
+     * A typo in the config can therefore never turn into an unbounded scan.
+     */
+    public static function topsWindowDays(): int
+    {
+        $raw = \Phlix\Config\EffectiveConfig::file('stats')['tops_window_days'] ?? null;
+
+        if (!is_numeric($raw)) {
+            return self::DEFAULT_TOPS_WINDOW_DAYS;
+        }
+
+        $days = (int) $raw;
+        if ($days < 1) {
+            return self::DEFAULT_TOPS_WINDOW_DAYS;
         }
 
         return min($days, 36500);

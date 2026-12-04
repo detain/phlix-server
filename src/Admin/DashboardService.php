@@ -186,7 +186,11 @@ class DashboardService
     public function getTopUsers(int $limit = 10, ?int $days = 30): array
     {
         $since = $days !== null ? new DateTime("-{$days} days") : null;
-        $statsData = $this->stats->getTopUsers($limit, $since);
+        // S-metadata-12: $days === null means all-time on THIS service's
+        // documented contract, so it forwards as the collector's explicit
+        // opt-in — the wire behavior of every DashboardService caller is
+        // byte-identical to pre-fix.
+        $statsData = $this->stats->getTopUsers($limit, $since, $days === null);
 
         // S-platform-12: the prefetch face of the leaderboard — one username
         // IN-query and one avatar IN-query instead of the historical per-row
@@ -243,7 +247,11 @@ class DashboardService
     public function getTopMedia(int $limit = 10, ?int $days = 30): array
     {
         $since = $days !== null ? new DateTime("-{$days} days") : null;
-        $statsData = $this->stats->getTopMedia($limit, $since);
+        // S-metadata-12: $days === null means all-time on THIS service's
+        // documented contract, so it forwards as the collector's explicit
+        // opt-in — the wire behavior of every DashboardService caller is
+        // byte-identical to pre-fix.
+        $statsData = $this->stats->getTopMedia($limit, $since, $days === null);
 
         // M10 (srphp major 3): one batched hydrate instead of findById per
         // stats row. The S14 orphan guard is unchanged in law and order:

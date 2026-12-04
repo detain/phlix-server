@@ -23,8 +23,9 @@ use Phlix\Stats\StatsCollector;
  *
  * Exposes the GLOBAL "trending" aggregate — the media items most-watched
  * across the WHOLE server — to signed-in users, reusing
- * {@see StatsCollector::getTopMedia()} (the same all-time, cross-user
- * aggregate the admin Top Media report reads). This is a server-wide
+ * {@see StatsCollector::getTopMedia()} (the same cross-user aggregate the
+ * admin Top Media report reads; S-metadata-12: bounded default window,
+ * all-time behind the explicit `?all_time=1` opt-in). This is a server-wide
  * trending rail, NOT a per-user history (a deliberate product decision:
  * the rail shows the same "popular on this server" list to everyone).
  *
@@ -85,6 +86,11 @@ final class MostWatchedController
      * Returns the server-wide most-watched media items, shaped for the SPA
      * exactly like `GET /api/v1/media` (`{ items, total, limit, offset }`).
      *
+     * S-metadata-12: the rail now reads the BOUNDED default window
+     * ({@see StatsCollector::getTopMedia()}) instead of the unbounded all-time
+     * aggregate; `?all_time=1` (also `true`/`yes`/`on`) is the explicit
+     * opt-in restoring the historical all-time list byte-identically.
+     *
      * The `limit` is clamped to the hard server-side ceiling
      * ({@see \Phlix\Common\Http\PageLimit::MAX}) via
      * {@see Request::queryPageSize()} so an unbounded `?limit=` cannot exhaust a
@@ -104,9 +110,17 @@ final class MostWatchedController
     {
         $limit = $request->queryPageSize('limit', self::DEFAULT_LIMIT);
 
-        // GLOBAL, all-time trending aggregate (since = null): the SAME cross-user
-        // list the admin Top Media report reads. Ordered by play_count DESC.
-        $topMedia = $this->stats->getTopMedia($limit);
+        // GLOBAL cross-user trending aggregate — the SAME list the admin Top
+        // Media report reads. S-metadata-12: the default is now the bounded
+        // window (the never-swept stats_playback_events must not be full-GROUP
+        // BYed on a public route); `?all_time=1` is the explicit opt-in that
+        // restores the historical all-time aggregate byte-identically.
+        $allTime = in_array(
+            strtolower((string) $request->queryString('all_time', '')),
+            ['1', 'true', 'yes', 'on'],
+            true
+        );
+        $topMedia = $this->stats->getTopMedia($limit, null, $allTime);
 
         // Extract the media-item IDs, preserving the play-count-descending order.
         $ids = [];

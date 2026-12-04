@@ -88,8 +88,11 @@ final class StatsController
      * body-second (SRV-3 review: the doc example and phlix-console-client
      * both build `?since=`, and a body-only read made it dead-on-arrival).
      * Its PARSING is unchanged: whatever channel supplies the value,
-     * {@see self::parseDate()} keeps its documented leniency, and an absent
-     * param on both channels means no filter.
+     * {@see self::parseDate()} keeps its documented leniency. AN ABSENT
+     * `since` no longer means "no filter": S-metadata-12 bounded the default
+     * to the last `tops_window_days` days (see
+     * {@see StatsCollector::getTopUsers()}), and `since=all` (any case) is the
+     * explicit opt-in that restores the historical all-time aggregate.
      *
      * @param Request              $request The HTTP request (`limit`/`since` read query-first, body-second)
      * @param array<string,string> $params  Path parameters (unused)
@@ -100,9 +103,14 @@ final class StatsController
     {
         $limit = PageLimit::clamp($this->rawParam($request, 'limit'), 10);
         $since = $this->rawParam($request, 'since');
-        $sinceDate = $since !== null ? $this->parseDate($since) : null;
+        // S-metadata-12: `since=all` is the explicit all-time opt-in; an
+        // absent since leaves $sinceDate null and the collector applies the
+        // bounded default window. `!$allTime` on the parse leg keeps the
+        // sentinel from ever reaching parseDate's ~now leniency.
+        $allTime = is_string($since) && strcasecmp($since, 'all') === 0;
+        $sinceDate = $since !== null && !$allTime ? $this->parseDate($since) : null;
 
-        $topUsers = $this->collector->getTopUsers($limit, $sinceDate);
+        $topUsers = $this->collector->getTopUsers($limit, $sinceDate, $allTime);
 
         return (new Response())->json(['data' => $topUsers]);
     }
@@ -116,7 +124,9 @@ final class StatsController
      * The `limit` is clamped by {@see PageLimit::clamp()} for the same
      * resident-worker law documented on {@see self::topUsers()}. `since`
      * follows the same query-first, body-second channel law documented there,
-     * with {@see self::parseDate()}'s semantics untouched.
+     * with {@see self::parseDate()}'s semantics untouched — and the same
+     * S-metadata-12 posture: an absent `since` now means the bounded default
+     * window, `since=all` is the explicit all-time opt-in.
      *
      * @param Request              $request The HTTP request (`limit`/`since` read query-first, body-second)
      * @param array<string,string> $params  Path parameters (unused)
@@ -127,9 +137,11 @@ final class StatsController
     {
         $limit = PageLimit::clamp($this->rawParam($request, 'limit'), 10);
         $since = $this->rawParam($request, 'since');
-        $sinceDate = $since !== null ? $this->parseDate($since) : null;
+        // S-metadata-12: see topUsers() for the sentinel/bounded-default law.
+        $allTime = is_string($since) && strcasecmp($since, 'all') === 0;
+        $sinceDate = $since !== null && !$allTime ? $this->parseDate($since) : null;
 
-        $topMedia = $this->collector->getTopMedia($limit, $sinceDate);
+        $topMedia = $this->collector->getTopMedia($limit, $sinceDate, $allTime);
 
         return (new Response())->json(['data' => $topMedia]);
     }

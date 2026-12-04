@@ -48,4 +48,22 @@ return [
      * so a typo can never turn into mass-deletion.
      */
     'retention_days' => 90,
+
+    /**
+     * Look-back window in days for the top-user / top-media aggregates when no
+     * explicit `since` is supplied (S-metadata-12). The admin "Top Users" /
+     * "Top Media" reports and the public "Most Watched" rail GROUP BY
+     * `stats_playback_events`, the one stats table the retention sweeper
+     * deliberately never sweeps, so the DEFAULT scan is now window-bounded
+     * instead of growing with the table. The historical all-time aggregate
+     * stays reachable as an explicit opt-in: `?since=all` on the admin stats
+     * endpoints, `?all_time=1` on the rail.
+     *
+     * File-only knob (no admin setting key, no env): read live per query via
+     * EffectiveConfig::file('stats'), fail-safe coerced by
+     * {@see \Phlix\Stats\StatsCollector::topsWindowDays()} — a missing,
+     * non-numeric or sub-1 value falls back to DEFAULT_TOPS_WINDOW_DAYS (90),
+     * so a typo can never turn into an unbounded scan.
+     */
+    'tops_window_days' => 90,
 ];

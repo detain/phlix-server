@@ -243,4 +243,114 @@ class TimeSyncTest extends TestCase
 
         $this->assertEquals($timeSync->getDriftRate(), $newTimeSync->getDriftRate());
     }
+
+    /**
+     * S-server-auth-26 (auth-052, pong arm): time_pong's server_time is
+     * EPOCH MILLISECONDS on both carriers — SPEC §4 names it OUTSIDE the
+     * :8097 seconds exception. Window pin keeps the scale honest.
+     */
+    public function testProcessPingStampIsEpochMilliseconds(): void
+    {
+        $timeSync = new TimeSync();
+
+        $pong = $timeSync->processPing(['client_time' => 1700000000000]);
+
+        $this->assertGreaterThanOrEqual(1_000_000_000_000, $pong['server_time'], 'ms scale, not seconds');
+        $this->assertLessThan(4_000_000_000_000, $pong['server_time'], 'still a plausible epoch-ms magnitude');
+    }
+
+    /**
+     * S-server-auth-26 (auth-037): the drift interval is measured on the
+     * monotonic clock, so a 1,000-second wall-clock NTP step between two
+     * samples cannot dilute it. hrtime says 1s elapsed with a 1000ms offset
+     * delta ⇒ drift = 1000ms/s ⇒ rate 1.1; a wall-derived interval would
+     * report 1.0001 (or nothing at all on a step BACKWARD).
+     */
+    public function testDriftIntervalSurvivesWallClockStep(): void
+    {
+        $wallMs = 1_700_000_000_000;
+        $monoNs = 0;
+        $timeSync = new TimeSync(
+            static function () use (&$wallMs): int {
+                $value = $wallMs;
+                // Wall clock JUMPS 1,000 seconds between samples.
+                $wallMs += 1_000_000;
+                return $value;
+            },
+            static function () use (&$monoNs): int {
+                $value = $monoNs;
+                // Monotonic clock advances exactly 1 second.
+                $monoNs += 1_000_000_000;
+                return $value;
+            }
+        );
+
+        $timeSync->recordClockObservation(0);
+        $timeSync->recordClockObservation(1000);
+
+        $this->assertEqualsWithDelta(
+            1.1,
+            $timeSync->getDriftRate(),
+            0.000000001,
+            'drift interval must come from hrtime, not the stepped wall clock'
+        );
+    }
+
+    /**
+     * S-server-auth-26 (auth-022): recordClockObservation() is the honest
+     * server-side feed — apparent offsets admitted, stability computed,
+     * latency held at its honest zero (the server cannot measure the path).
+     */
+    public function testRecordClockObservationFeedsWindowAndStability(): void
+    {
+        $timeSync = new TimeSync();
+
+        for ($i = 0; $i < 5; $i++) {
+            $timeSync->recordClockObservation(5000);
+        }
+
+        $this->assertTrue($timeSync->isSyncStable());
+        $this->assertEquals(5000, $timeSync->getTimeOffset());
+        $this->assertEquals(0, $timeSync->getEstimatedLatency(), 'rtt is never invented server-side');
+        $this->assertSame(5, $timeSync->getStatus()['sample_count']);
+    }
+
+    /**
+     * S-server-auth-26 (auth-022): estimation state is per-instance — a
+     * second TimeSync starts empty while the first holds its series. The
+     * wire-level twin of the manager's per-member estimator law.
+     */
+    public function testTwoInstancesKeepDistinctEstimationStates(): void
+    {
+        $first = new TimeSync();
+        $second = new TimeSync();
+
+        for ($i = 0; $i < 5; $i++) {
+            $first->recordClockObservation(5000);
+        }
+
+        $this->assertTrue($first->isSyncStable());
+        $this->assertFalse($second->isSyncStable(), 'a fresh estimator shares nothing');
+        $this->assertEquals(0, $second->getTimeOffset());
+    }
+
+    /**
+     * S-server-auth-26 (auth-037): the monotonic stamp is REQUIRED to
+     * re-admit a serialized sample — legacy (wall-only) shapes are dropped
+     * exactly like every other malformed field, never silently trusted.
+     */
+    public function testUnserializeDropsSamplesWithoutMonotonicStamp(): void
+    {
+        $timeSync = new TimeSync();
+
+        $timeSync->unserialize([
+            'offset_samples' => [
+                ['offset' => 10, 'rtt' => 5, 'timestamp' => 1700000000.0],
+            ],
+            'drift_rate' => 1.0,
+            'last_sync' => 0.0,
+        ]);
+
+        $this->assertSame(0, $timeSync->getStatus()['sample_count'], 'wall-only legacy sample must not be admitted');
+    }
 }

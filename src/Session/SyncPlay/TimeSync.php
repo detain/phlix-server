@@ -20,10 +20,23 @@ namespace Phlix\Session\SyncPlay;
  * ## Time Synchronization Protocol
  *
  * The protocol works as follows:
- * 1. Client sends ping with its local timestamp (client_time)
- * 2. Server responds with pong containing both timestamps
- * 3. Client calculates round-trip time (RTT) and one-way latency
+ * 1. Client sends ping with its local timestamp (client_time, t1)
+ * 2. Server responds with pong; its server_time is t2, the server RECEIVE
+ *    instant in epoch MILLISECONDS on both carriers (SPEC §4.5 — the §4
+ *    seconds exception does NOT cover time_pong)
+ * 3. Client calculates round-trip time (RTT) from t1 and its own pong
+ *    receive instant (t4): the wire carries NO t3/server_receive_time
+ *    field, and SPEC instructs the client to pass t3 = t2 to the sampler
  * 4. Client calculates clock offset: offset = server_time - client_time + latency
+ *    NOTE (S-server-auth-26 / finding auth-057): with t3 = t2 this shape
+ *    overcounts the true NTP offset by one half-RTT. The standard form
+ *    θ = ((t2 − t1) + (t3 − t4)) / 2 requires the pong to stamp BOTH t2
+ *    (receive) and t3 (send) — a wire-shape amendment of SPEC §4.5,
+ *    which names THIS file as the mirror authority. The math below is
+ *    deliberately byte-kept until that amendment ships, because the
+ *    out-of-repo `@phlix/syncplay` client port mirrors it. The client
+ *    estimation path (processPong() onward) is @internal port reference;
+ *    estimation authority for live clients is that tested library
  * 5. Multiple samples are averaged to reduce noise
  *
  * ## Drift Correction
@@ -36,7 +49,9 @@ namespace Phlix\Session\SyncPlay;
  *
  * Time sync is considered "stable" when:
  * - At least OFFSET_SAMPLE_COUNT samples have been collected
- * - The variance of recent offset samples is less than 50ms
+ * - The variance of recent offset samples is less than 50 — in SQUARE
+ *   milliseconds (a σ of ≈ 7.07 ms), not "50 ms"; the comparison is
+ *   honestly documented at isSyncStable() (auth-057 doc currency)
  *
  * @author Phlix Development Team
  *
@@ -57,7 +72,13 @@ class TimeSync
     /** Drift correction factor (lower = smoother but slower to adapt) */
     private const DRIFT_CORRECTION_FACTOR = 0.1;
 
-    /** @var array<int, array{offset: int, rtt: int, timestamp: float}> Recent offset samples */
+    /**
+     * Recent offset samples. `timestamp` is a WALL display stamp only;
+     * interval arithmetic reads `hrtime_ns` (auth-037 — repo monotonic
+     * law: never microtime/time() for intervals).
+     *
+     * @var array<int, array{offset: int, rtt: int, timestamp: float, hrtime_ns: int}>
+     */
     private array $offsetSamples = [];
 
     /** @var float Unix timestamp of last sync operation */
@@ -65,6 +86,12 @@ class TimeSync
 
     /** @var float Local clock drift rate (1.0 = no drift, >1 = gaining, <1 = losing) */
     private float $localDriftRate = 1.0;
+
+    /** @var \Closure():(int) Epoch-millisecond wall clock (default microtime) */
+    private \Closure $wallClockMs;
+
+    /** @var \Closure():(int) Nanosecond monotonic clock (default hrtime) */
+    private \Closure $monotonicNs;
 
     /**
      * Create a new TimeSync instance.
@@ -75,9 +102,26 @@ class TimeSync
      * were vestigial of the deleted standalone :8098 time-sync worker
      * (removed in 22ce232c) and carried zero production readers; they
      * were retired with this note as the tombstone.
+     *
+     * S-server-auth-26 adds two clock seams. Wall-clock readings (t2/t4
+     * wire stamps, sample display timestamps, synchronized-time
+     * prediction) go through $wallClockMs; INTERVAL arithmetic goes
+     * through $monotonicNs — nanoseconds since an arbitrary boot origin,
+     * whose absolute value is meaningless and only differences are —
+     * per the repo-wide monotonic law (finding auth-037). Defaults are
+     * the production clocks; tests inject steppable ones.
+     *
+     * @param (callable(): int)|null $wallClockMs Epoch-millisecond wall clock seam
+     * @param (callable(): int)|null $monotonicNs Nanosecond monotonic clock seam
      */
-    public function __construct()
+    public function __construct(?callable $wallClockMs = null, ?callable $monotonicNs = null)
     {
+        $this->wallClockMs = $wallClockMs !== null
+            ? \Closure::fromCallable($wallClockMs)
+            : static fn (): int => (int) (microtime(true) * 1000);
+        $this->monotonicNs = $monotonicNs !== null
+            ? \Closure::fromCallable($monotonicNs)
+            : static fn (): int => hrtime(true);
     }
 
     /**
@@ -96,6 +140,11 @@ class TimeSync
      * Called by the server when receiving a time sync ping from a client.
      * Records the server receive time to calculate round-trip time later.
      *
+     * The returned server_time (t2) doubles as the reference instant for
+     * the manager's per-connection clock-offset observation
+     * (S-server-auth-26 honest advisory feed, see
+     * {@see SyncPlayManager::handleTimePing()}).
+     *
      * @param array<string, mixed> $payload The ping payload containing client_time
      * @return array{type: string, client_time: int, server_time: int, protocol_version: int} Pong response
      *
@@ -108,7 +157,7 @@ class TimeSync
     public function processPing(array $payload): array
     {
         $clientTimestamp = self::intFromMixed($payload['client_time'] ?? 0);
-        $serverReceiveTime = (int)(microtime(true) * 1000);
+        $serverReceiveTime = ($this->wallClockMs)();
 
         return [
             'type' => 'pong',
@@ -125,7 +174,24 @@ class TimeSync
      * Calculates the round-trip time, one-way latency, and clock offset.
      * Results are stored internally and returned for immediate use.
      *
-     * @param array<string, mixed> $payload The pong payload containing client_time, server_time, server_receive_time
+     * @internal Reference port material for the `@phlix/syncplay` client
+     *           library — the SERVER never calls this method (its advisory
+     *           estimator is fed via {@see recordClockObservation()}).
+     *           Disclosure (finding auth-057): the live wire pong carries
+     *           NO server_receive_time/t3 field (SPEC §4.5 names t2 as the
+     *           only stamp and instructs the client to pass t3 = t2), so a
+     *           caller that feeds raw pong payloads with the ??0 fallback
+     *           derives an epoch-span rtt and the MAX_ACCEPTABLE_RTT guard
+     *           rejects every sample. The math below is the documented
+     *           reference kept byte-identical for the port; the standard
+     *           NTP θ = ((t2 − t1) + (t3 − t4)) / 2 form (and the pong
+     *           t2/t3 stamping pair it needs) is gated on a SPEC §4.5
+     *           amendment — see the class header.
+     *
+     * @param array<string, mixed> $payload The pong payload as the CLIENT assembles it:
+     *                                      client_time (t1), server_time (t2), and
+     *                                      server_receive_time — absent on the wire;
+     *                                      SPEC tells clients to pass t3 = t2
      * @return array{offset: int, latency: int, rtt: int, is_stable: bool} Time sync result
      *
      * @example
@@ -142,7 +208,7 @@ class TimeSync
         $clientSendTime = self::intFromMixed($payload['client_time'] ?? 0);
         $serverTime = self::intFromMixed($payload['server_time'] ?? 0);
         $serverReceiveTime = self::intFromMixed($payload['server_receive_time'] ?? 0);
-        $clientReceiveTime = (int)(microtime(true) * 1000);
+        $clientReceiveTime = ($this->wallClockMs)();
 
         // Calculate round-trip time
         $rtt = $clientReceiveTime - $clientSendTime - ($serverReceiveTime - $serverTime);
@@ -172,6 +238,13 @@ class TimeSync
      * Samples with RTT above MAX_ACCEPTABLE_RTT are discarded as unreliable.
      * The collection is maintained as a rolling buffer of up to 2x sample count.
      *
+     * S-server-auth-26 (finding auth-037): every sample additionally carries
+     * `hrtime_ns`, the monotonic instant of admission. Drift INTERVALS are
+     * measured from it, never from the wall `timestamp` — that stamp stays a
+     * display/compat field only (the repo monotonic law forbids wall clocks
+     * for interval arithmetic; unlike the wire-stamp sites, this one had no
+     * adjudication note until now).
+     *
      * @param int $offset Calculated time offset in milliseconds
      * @param int $rtt Measured round-trip time in milliseconds
      * @return void
@@ -191,7 +264,8 @@ class TimeSync
         $this->offsetSamples[] = [
             'offset' => $offset,
             'rtt' => $rtt,
-            'timestamp' => microtime(true),
+            'timestamp' => ($this->wallClockMs)() / 1000,
+            'hrtime_ns' => ($this->monotonicNs)(),
         ];
 
         // Keep only recent samples
@@ -205,6 +279,11 @@ class TimeSync
      *
      * Uses exponential moving average of recent offset changes to estimate
      * how fast the local clock drifts relative to the server.
+     *
+     * S-server-auth-26 (finding auth-037): the per-second interval is taken
+     * from the monotonic `hrtime_ns` stamps, so an NTP correction or VM
+     * resume between samples can no longer teleport the drift interval (a
+     * wall-clock step used to divide the offset delta by a fake duration).
      *
      * @return void
      */
@@ -223,7 +302,9 @@ class TimeSync
         $first = $recent[0];
         $last = $recent[count($recent) - 1];
 
-        $timeDelta = $last['timestamp'] - $first['timestamp'];
+        // Monotonic elapsed seconds — never the wall 'timestamp'
+        // (AGENTS.md monotonic-time law; auth-037).
+        $timeDelta = ($last['hrtime_ns'] - $first['hrtime_ns']) / 1_000_000_000;
         if ($timeDelta <= 0) {
             return;
         }
@@ -234,6 +315,29 @@ class TimeSync
 
         // Smooth the drift rate with EMA
         $this->localDriftRate = 1.0 + (self::DRIFT_CORRECTION_FACTOR * $driftRate / 1000);
+    }
+
+    /**
+     * Feed the estimator one honestly-measured server-side clock observation.
+     *
+     * S-server-auth-26 (finding auth-022): the SyncPlay advisory must answer
+     * from REAL state instead of a process-wide estimator nobody ever fed.
+     * The only clock quantity the server can measure from a `time_ping`
+     * WITHOUT inventing wire fields is the apparent offset between the
+     * client's own supplied stamp and the server receive instant:
+     *   apparentOffsetMs = t2 (server_time of the pong) - client_time (t1)
+     * — i.e. the client-supplied measurement echoed honestly. It rides the
+     * same rolling window as client-side samples with rtt = 0: the network
+     * path is NOT server-measurable, so latency stays an honest zero
+     * (see getEstimatedLatency()).
+     *
+     * @param int $apparentOffsetMs Server clock minus client clock at ping arrival, milliseconds
+     * @return void
+     */
+    public function recordClockObservation(int $apparentOffsetMs): void
+    {
+        $this->addOffsetSample($apparentOffsetMs, 0);
+        $this->updateDriftRate();
     }
 
     /**
@@ -268,6 +372,12 @@ class TimeSync
     /**
      * Get the estimated one-way latency to server.
      *
+     * Honest-zero contract (S-server-auth-26): observations admitted via
+     * {@see recordClockObservation()} carry rtt = 0 because the SERVER
+     * cannot measure the client's network path; an advisory estimator fed
+     * only server-side observations therefore correctly reports 0 — that
+     * zero is a truth, not a placeholder.
+     *
      * @return int Estimated latency in milliseconds
      */
     public function getEstimatedLatency(): int
@@ -293,8 +403,10 @@ class TimeSync
      * Check if time synchronization is stable.
      *
      * Time sync is considered stable when at least OFFSET_SAMPLE_COUNT
-     * samples have been collected and the variance of recent offsets
-     * is less than 50ms.
+     * samples have been collected and the variance of recent offsets is
+     * less than 50 (auth-057 currency: the comparison is over squared
+     * milliseconds, so the threshold is ≈ 7.07 ms σ — NOT 50 ms; the
+     * math is the ported reference and stays as documented-by-SPEC).
      *
      * @return bool True if synchronization is stable
      */
@@ -316,7 +428,8 @@ class TimeSync
         }
         $variance = $varianceSum / count($offsets);
 
-        // Consider stable if variance is less than 50ms
+        // Consider stable if variance is less than 50 SQUARE milliseconds
+        // (≈ 7.07 ms σ) — see the method docblock (auth-057 unit honesty).
         return $variance < 50;
     }
 
@@ -341,7 +454,7 @@ class TimeSync
      */
     public function getSynchronizedTime(): int
     {
-        $localTime = (int)(microtime(true) * 1000);
+        $localTime = ($this->wallClockMs)();
         return $localTime + $this->getTimeOffset();
     }
 
@@ -388,6 +501,17 @@ class TimeSync
      *
      * Adjusts a local playback position based on current time synchronization
      * state to account for clock drift since playback started.
+     *
+     * @internal Reference port material for the `@phlix/syncplay` client
+     *           library; zero server-side callers (verified src-wide,
+     *           S-server-auth-26). Disclosure (finding auth-057): the
+     *           "driftAdjustment" term is dominated by the CLOCK-OFFSET
+     *           difference (synchronized − local), not the drift
+     *           multiplier, so this method adds clock skew into a media
+     *           POSITION — a skew-vs-drift conflation. The math is kept
+     *           byte-identical because SPEC names this file as the mirror
+     *           authority the out-of-repo port mirrors; estimation
+     *           authority for live clients is that tested library.
      *
      * @param int $playbackPosition Local playback position in milliseconds
      * @param int $mediaDuration Total media duration in milliseconds
@@ -469,15 +593,17 @@ class TimeSync
             foreach ($rawSamples as $sample) {
                 if (
                     is_array($sample)
-                    && isset($sample['offset'], $sample['rtt'], $sample['timestamp'])
+                    && isset($sample['offset'], $sample['rtt'], $sample['timestamp'], $sample['hrtime_ns'])
                     && is_int($sample['offset'])
                     && is_int($sample['rtt'])
                     && (is_float($sample['timestamp']) || is_int($sample['timestamp']))
+                    && is_int($sample['hrtime_ns'])
                 ) {
                     $samples[] = [
                         'offset' => $sample['offset'],
                         'rtt' => $sample['rtt'],
                         'timestamp' => (float) $sample['timestamp'],
+                        'hrtime_ns' => $sample['hrtime_ns'],
                     ];
                 }
             }

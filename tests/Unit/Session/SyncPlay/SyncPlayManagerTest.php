@@ -1135,4 +1135,397 @@ class SyncPlayManagerTest extends TestCase
             'at-cap queue items must be accepted (one item, id intact)'
         );
     }
+
+    /* ----------------------------------------------------------------
+     * S-server-auth-26 (finding auth-022): honest per-member advisory
+     * estimation, and (finding auth-052) the per-arm server_time scale
+     * matrix. The advisory's FIELD SET is unchanged (SPEC §4.5) — only
+     * the values become real, and each member's values describe THAT
+     * member's own observed clock, never a process-wide constant.
+     * ---------------------------------------------------------------- */
+
+    public function testTwoMembersOnOneWorkerGetDistinctAdvisoryEstimates(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-host-ws', 'user-a');
+        $member = $this->authedConnection('auth26-member-ws', 'user-b');
+        $pool->add($host);
+        $pool->add($member);
+
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Advisory Room',
+            'member_name' => 'A',
+        ]);
+        $groupId = $host->framesOfType(Messages::TYPE_GROUP_STATE)[0]['group']['group_id'];
+
+        $wire->publicHandleMessage($member, [
+            'type' => Messages::TYPE_GROUP_JOIN,
+            'group_id' => $groupId,
+            'member_name' => 'B',
+        ]);
+
+        // The host has observed NOTHING yet: its estimator must be fresh —
+        // zero offset, no stability claim — proving it does not inherit the
+        // member's state (the pre-fix singleton answered identically to all).
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_SYNC]);
+        $fresh = $host->framesOfType(Messages::TYPE_TIME_SYNC)[0];
+        $this->assertSame(0, $fresh['offset_ms'], 'a silent member must not inherit another member\'s clock state');
+        $this->assertFalse($fresh['is_stable']);
+
+        // member-b's clock runs 7 s BEHIND the server: the honest
+        // server-side measurement is the apparent offset t2 − t1 from the
+        // member's own time_ping (the one-way path delay stays inside that
+        // uncertainty — the advisory now discloses, never invents, it).
+        $wire->publicHandleMessage($member, [
+            'type' => Messages::TYPE_TIME_PING,
+            'client_time' => (int) (microtime(true) * 1000) - 7000,
+        ]);
+        // member-a (the host) measures its OWN different skew, ahead of server.
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_TIME_PING,
+            'client_time' => (int) (microtime(true) * 1000) + 4000,
+        ]);
+
+        $wire->publicHandleMessage($member, ['type' => Messages::TYPE_TIME_SYNC]);
+        $memberAdvisory = $member->framesOfType(Messages::TYPE_TIME_SYNC)[0];
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_SYNC]);
+        $hostAdvisory = $host->framesOfType(Messages::TYPE_TIME_SYNC)[1];
+
+        $this->assertEqualsCanonicalizing(
+            [
+                'type',
+                'protocol_version',
+                'timestamp',
+                'member_id',
+                'group_id',
+                'server_time',
+                'offset_ms',
+                'latency_ms',
+                'drift_rate',
+                'is_stable',
+            ],
+            array_keys($memberAdvisory),
+            'the advisory reply field set is unchanged (SPEC §4.5 — finding auth-022)'
+        );
+        $this->assertSame('user-b', $memberAdvisory['member_id']);
+        $this->assertSame($groupId, $memberAdvisory['group_id']);
+        $this->assertEqualsWithDelta(
+            7000,
+            $memberAdvisory['offset_ms'],
+            250,
+            'the advisory now carries the REAL apparent offset of this member'
+        );
+        $this->assertEqualsWithDelta(
+            -4000,
+            $hostAdvisory['offset_ms'],
+            250,
+            'two members on one worker answer from their OWN estimators'
+        );
+        $this->assertNotSame(
+            $memberAdvisory['offset_ms'],
+            $hostAdvisory['offset_ms'],
+            'the pre-fix bug was ONE constant for every member — distinctness is the cure'
+        );
+        $this->assertSame(
+            0,
+            $memberAdvisory['latency_ms'],
+            'path latency is not server-measurable — the honest zero stays, disclosed in the docblock'
+        );
+        $this->assertFalse($memberAdvisory['is_stable'], 'one observation must not claim stability');
+        // auth-052 matrix, time_sync arm: the advisory keeps its §4-named
+        // UNIX-SECONDS server_time; changing the scale is the OWNER-GATED
+        // decision row (additive server_time_s vs dated SPEC ms-flip).
+        $this->assertGreaterThanOrEqual(1_000_000_000, $memberAdvisory['server_time']);
+        $this->assertLessThan(4_000_000_000, $memberAdvisory['server_time']);
+    }
+
+    public function testFiveObservationsFromOneMemberMakeTheAdvisoryReportStability(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-stable-ws', 'user-a');
+        $pool->add($host);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Stability Room',
+            'member_name' => 'A',
+        ]);
+
+        for ($i = 0; $i < 5; $i++) {
+            $wire->publicHandleMessage($host, [
+                'type' => Messages::TYPE_TIME_PING,
+                'client_time' => (int) (microtime(true) * 1000) - 300,
+            ]);
+        }
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_SYNC]);
+        $advisory = $host->framesOfType(Messages::TYPE_TIME_SYNC)[0];
+
+        $this->assertTrue($advisory['is_stable'], 'five coherent observations must legitimately report stability');
+        $this->assertEqualsWithDelta(300, $advisory['offset_ms'], 250);
+    }
+
+    public function testHonestObservationsAlsoFeedTheProcessWideAggregateForStats(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-stats-ws', 'user-s');
+        $pool->add($host);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Stats Room',
+            'member_name' => 'S',
+        ]);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_TIME_PING,
+            'client_time' => (int) (microtime(true) * 1000) - 1500,
+        ]);
+
+        $stats = $wire->getStats();
+        $this->assertGreaterThanOrEqual(
+            1,
+            $stats['time_sync_status']['sample_count'],
+            'observations aggregate for the ops-facing stats scaffolding (SPEC §4.5: stats, not a §4 wire frame)'
+        );
+        $this->assertEqualsWithDelta(1500, $stats['time_sync_status']['offset'], 250);
+    }
+
+    public function testAdvisoryEstimatorIsReapedWhenMemberLeaves(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-reap-ws', 'user-a');
+        $anchor = $this->authedConnection('auth26-reap-anchor-ws', 'user-c');
+        $pool->add($host);
+        $pool->add($anchor);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Reap Room',
+            'member_name' => 'A',
+        ]);
+        $groupId = $host->framesOfType(Messages::TYPE_GROUP_STATE)[0]['group']['group_id'];
+        // Anchor member keeps the room alive across the host's leave/rejoin.
+        $wire->publicHandleMessage($anchor, [
+            'type' => Messages::TYPE_GROUP_JOIN,
+            'group_id' => $groupId,
+            'member_name' => 'C',
+        ]);
+
+        for ($i = 0; $i < 5; $i++) {
+            $wire->publicHandleMessage($host, [
+                'type' => Messages::TYPE_TIME_PING,
+                'client_time' => (int) (microtime(true) * 1000) - 5000,
+            ]);
+        }
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_SYNC]);
+        $this->assertTrue(
+            $host->framesOfType(Messages::TYPE_TIME_SYNC)[0]['is_stable'],
+            'seed: stable before the leave'
+        );
+
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_GROUP_LEAVE]);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_JOIN,
+            'group_id' => $groupId,
+            'member_name' => 'A',
+        ]);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_TIME_PING,
+            'client_time' => (int) (microtime(true) * 1000) - 5000,
+        ]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_TIME_SYNC]);
+        $afterRejoin = $host->framesOfType(Messages::TYPE_TIME_SYNC)[1];
+
+        $this->assertFalse(
+            $afterRejoin['is_stable'],
+            'the reaped estimator must start fresh (lifecycle mirrors memberToGroup)'
+        );
+        $this->assertEqualsWithDelta(5000, $afterRejoin['offset_ms'], 250, 'only the post-leave observation counts');
+    }
+
+    /* ----------------------------------------------------------------
+     * S-server-auth-26 (finding auth-052): per-arm server_time SCALE
+     * MATRIX pins. Each arm keeps the scale SPEC §4's named exception
+     * documents; changing any of them is the routed owner decision, so
+     * these tests are the honest-disclosure delivery (cross-referenced
+     * from the docblocks at the four emission sites).
+     * ---------------------------------------------------------------- */
+
+    public function testServerTimeScaleMatrixPongArmCarriesMilliseconds(): void
+    {
+        $wire = $this->wireManager();
+        // Pong rides for unauthenticated connections byte-identically
+        // (SPEC §4.5 named exception); the wire stamp is ms on BOTH
+        // carriers — NOT the :8097 seconds exception.
+        $connection = new TestConnection('auth26-pong-ws');
+        $wire->publicHandleMessage($connection, [
+            'type' => Messages::TYPE_TIME_PING,
+            'client_time' => 1_700_000_000_000,
+        ]);
+        $frames = $connection->framesOfType(Messages::TYPE_TIME_PONG);
+        $this->assertCount(1, $frames);
+        $this->assertSame(1_700_000_000_000, $frames[0]['client_time'], 'the client stamp echoes verbatim (t1)');
+        $this->assertGreaterThanOrEqual(
+            1_000_000_000_000,
+            $frames[0]['server_time'],
+            'pong server_time (t2) must be epoch MILLISECONDS'
+        );
+        $this->assertLessThan(100_000_000_000_000, $frames[0]['server_time']);
+    }
+
+    public function testServerTimeScaleMatrixPlayPauseSeek(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+        $host = $this->authedConnection('auth26-scale-host-ws', 'user-a');
+        $pool->add($host);
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Scale Room',
+            'member_name' => 'A',
+        ]);
+        $this->assertNotEmpty(
+            $host->framesOfType(Messages::TYPE_GROUP_STATE),
+            'seed: create must answer with group_state'
+        );
+
+        // Fallback arm (no sender stamp): the server WRITES time() — UNIX
+        // SECONDS, the SPEC §4 named exception, pinned until owner decides.
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_PLAYBACK_PLAY, 'position' => 1000]);
+        $fallback = $host->framesOfType(Messages::TYPE_PLAYBACK_PLAY)[0];
+        $this->assertGreaterThanOrEqual(1_000_000_000, $fallback['server_time']);
+        $this->assertLessThan(
+            4_000_000_000,
+            $fallback['server_time'],
+            'playback_play fallback arm stays seconds (auth-052 owner-gated row)'
+        );
+
+        // Sender-supplied ms stamp: echoed VERBATIM (scale follows the sender).
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_PLAYBACK_PLAY,
+            'position' => 2000,
+            'server_time' => 1_700_000_000_000,
+        ]);
+        $echo = $host->framesOfType(Messages::TYPE_PLAYBACK_PLAY)[1];
+        $this->assertSame(
+            1_700_000_000_000,
+            $echo['server_time'],
+            'the echo arm is verbatim — the sender\'s pair to keep same-instant'
+        );
+
+        // REAL WIRE ASYMMETRY, pinned honestly: unlike play/seek, pause has
+        // NO direct host confirmation — the echo goes out via broadcast with
+        // the sender excluded, so the fallback-seconds arm is read where it
+        // actually lands: another member. A solo host receives NOTHING.
+        $member = $this->authedConnection('auth26-scale-member-ws', 'user-c');
+        $pool->add($member);
+        $groupId = $host->framesOfType(Messages::TYPE_GROUP_STATE)[0]['group']['group_id'];
+        $wire->publicHandleMessage($member, [
+            'type' => Messages::TYPE_GROUP_JOIN,
+            'group_id' => $groupId,
+            'member_name' => 'C',
+        ]);
+
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_PLAYBACK_PAUSE]);
+        $this->assertSame(
+            [],
+            $host->framesOfType(Messages::TYPE_PLAYBACK_PAUSE),
+            'pause carries no direct host confirm (broadcast exclude-self) — real asymmetry'
+        );
+        $pause = $member->framesOfType(Messages::TYPE_PLAYBACK_PAUSE)[0];
+        $this->assertGreaterThanOrEqual(1_000_000_000, $pause['server_time']);
+        $this->assertLessThan(4_000_000_000, $pause['server_time']);
+
+        // Seek shares pause's asymmetry: broadcast exclude-self, no direct
+        // host confirm — the verbatim-ms arm lands on the other member.
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_PLAYBACK_SEEK,
+            'to_position' => 3000,
+            'server_time' => 1_700_000_000_500,
+        ]);
+        $seek = $member->framesOfType(Messages::TYPE_PLAYBACK_SEEK)[0];
+        $this->assertSame(1_700_000_000_500, $seek['server_time']);
+    }
+
+    public function testServerTimeScaleMatrixSyncEcho(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-sync-host-ws', 'user-a');
+        $member = $this->authedConnection('auth26-sync-member-ws', 'user-b');
+        $pool->add($host);
+        $pool->add($member);
+
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Sync Scale',
+            'member_name' => 'A',
+        ]);
+        $groupId = $host->framesOfType(Messages::TYPE_GROUP_STATE)[0]['group']['group_id'];
+        $wire->publicHandleMessage($member, [
+            'type' => Messages::TYPE_GROUP_JOIN,
+            'group_id' => $groupId,
+            'member_name' => 'B',
+        ]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_PLAYBACK_PLAY, 'position' => 5000]);
+
+        // In-sync member report: the group echo carries the server-stamped
+        // SECONDS stamp beside the ms position (SPEC §4 named exception; the
+        // same-instant ≤1s gap is the OPEN §4 deviation, not this step's row).
+        $wire->publicHandleMessage($member, ['type' => Messages::TYPE_PLAYBACK_SYNC, 'position' => 5500]);
+        $echo = $host->framesOfType(Messages::TYPE_PLAYBACK_SYNC)[0];
+        $this->assertSame('user-a', $echo['member_id'], 'the echo names the host');
+        $this->assertGreaterThanOrEqual(1_000_000_000, $echo['server_time']);
+        $this->assertLessThan(
+            4_000_000_000,
+            $echo['server_time'],
+            'playback_sync echo arm stays seconds (auth-052 owner-gated row)'
+        );
+    }
+
+    public function testServerTimeScaleMatrixNudge(): void
+    {
+        $pool = ConnectionPool::getInstance();
+        $wire = $this->wireManager();
+
+        $host = $this->authedConnection('auth26-nudge-host-ws', 'user-a');
+        $member = $this->authedConnection('auth26-nudge-member-ws', 'user-b');
+        $pool->add($host);
+        $pool->add($member);
+
+        $wire->publicHandleMessage($host, [
+            'type' => Messages::TYPE_GROUP_CREATE,
+            'group_name' => 'Nudge Scale',
+            'member_name' => 'A',
+        ]);
+        $groupId = $host->framesOfType(Messages::TYPE_GROUP_STATE)[0]['group']['group_id'];
+        $wire->publicHandleMessage($member, [
+            'type' => Messages::TYPE_GROUP_JOIN,
+            'group_id' => $groupId,
+            'member_name' => 'B',
+        ]);
+        $wire->publicHandleMessage($host, ['type' => Messages::TYPE_PLAYBACK_PLAY, 'position' => 5000]);
+
+        // Out-of-sync report (1000 vs authoritative 5000): the nudge unicast
+        // keeps its server-stamped SECONDS scale (auth-052 matrix, nudge arm).
+        $wire->publicHandleMessage($member, ['type' => Messages::TYPE_PLAYBACK_SYNC, 'position' => 1000]);
+        $nudges = array_values(array_filter(
+            $member->framesOfType(Messages::TYPE_PLAYBACK_SYNC),
+            static fn (array $frame): bool => array_key_exists('nudge', $frame)
+        ));
+        $this->assertCount(1, $nudges, 'seed: the drifting member must receive exactly one nudge');
+        $this->assertArrayHasKey('drift_ms', $nudges[0]['nudge']);
+        $this->assertGreaterThanOrEqual(1_000_000_000, $nudges[0]['server_time']);
+        $this->assertLessThan(
+            4_000_000_000,
+            $nudges[0]['server_time'],
+            'nudge unicast arm stays seconds (auth-052 owner-gated row)'
+        );
+    }
 }

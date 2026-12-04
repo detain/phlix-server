@@ -105,8 +105,29 @@ class SyncPlayManager
     /** @var array<string, string> Connection ID to member ID reverse mapping */
     private array $connectionToMember = [];
 
-    /** @var TimeSync Time synchronization handler for playback sync */
+    /**
+     * Process-wide aggregate estimator. The live wire advisory replies use
+     * the PER-MEMBER estimators below (S-server-auth-26 / auth-022); this
+     * instance exists for getStats() scaffolding (SPEC §4.5: stats, not a
+     * §4 wire frame) and is fed the same honest observations so its snapshot
+     * describes real measurements across all members.
+     *
+     * @var TimeSync Time synchronization handler for playback sync
+     */
     private TimeSync $timeSync;
+
+    /**
+     * Per-member advisory estimators (S-server-auth-26 / auth-022).
+     *
+     * One TimeSync instance per authenticated member id, keyed exactly like
+     * $memberToGroup and reaped at every $memberToGroup teardown site, so
+     * two members sharing a worker never share estimation state. Fed ONLY
+     * with what the server honestly observes on that member's own
+     * time_ping traffic (TimeSync::recordClockObservation()).
+     *
+     * @var array<string, TimeSync>
+     */
+    private array $memberTimeSyncs = [];
 
     /** @var MessageHandler|null WebSocket message handler for broadcasts */
     private ?MessageHandler $messageHandler = null;
@@ -438,6 +459,7 @@ class SyncPlayManager
                 }
                 $existing->removeMember($memberId);
                 unset($this->memberToGroup[$memberId]);
+                unset($this->memberTimeSyncs[$memberId]);
                 if (is_string($connectionId) && ($this->connectionToMember[$connectionId] ?? null) === $memberId) {
                     unset($this->connectionToMember[$connectionId]);
                 }
@@ -505,6 +527,7 @@ class SyncPlayManager
             $memberId = (string) $memberId;
             if (($this->memberToGroup[$memberId] ?? null) === $groupId) {
                 unset($this->memberToGroup[$memberId]);
+                unset($this->memberTimeSyncs[$memberId]);
             }
             $connectionId = $member['connection_id'] ?? null;
             if (is_string($connectionId) && ($this->connectionToMember[$connectionId] ?? null) === $memberId) {
@@ -991,6 +1014,7 @@ class SyncPlayManager
 
         if ($group === null) {
             unset($this->memberToGroup[$memberId]);
+            unset($this->memberTimeSyncs[$memberId]);
             return ['success' => true];
         }
 
@@ -1001,6 +1025,7 @@ class SyncPlayManager
 
         $group->removeMember($memberId);
         unset($this->memberToGroup[$memberId]);
+        unset($this->memberTimeSyncs[$memberId]);
         if ($connectionId !== null) {
             unset($this->connectionToMember[$connectionId]);
         }
@@ -1151,6 +1176,10 @@ class SyncPlayManager
         }
 
         $position = self::intFromMixed($payload['position'] ?? 0);
+        // SPEC §4 named exception, auth-052 scale matrix: a sender-supplied
+        // ms stamp is echoed VERBATIM (the sender's same-instant pair); when
+        // absent, this server-stamped fallback carries UNIX SECONDS. Both
+        // arms pinned per-scale by testServerTimeScaleMatrixPlayPauseSeek.
         $serverTime = self::intFromMixed($payload['server_time'] ?? time());
 
         $group->updatePlayback(GroupState::STATE_PLAYING, $position);
@@ -1203,6 +1232,10 @@ class SyncPlayManager
         }
 
         $position = self::intFromMixed($payload['position'] ?? 0);
+        // SPEC §4 named exception, auth-052 scale matrix: a sender-supplied
+        // ms stamp is echoed VERBATIM (the sender's same-instant pair); when
+        // absent, this server-stamped fallback carries UNIX SECONDS. Both
+        // arms pinned per-scale by testServerTimeScaleMatrixPlayPauseSeek.
         $serverTime = self::intFromMixed($payload['server_time'] ?? time());
 
         $group->updatePlayback(GroupState::STATE_PAUSED, $position);
@@ -1250,6 +1283,10 @@ class SyncPlayManager
 
         $fromPosition = self::intFromMixed($payload['from_position'] ?? 0);
         $toPosition = self::intFromMixed($payload['to_position'] ?? 0);
+        // SPEC §4 named exception, auth-052 scale matrix: a sender-supplied
+        // ms stamp is echoed VERBATIM (the sender's same-instant pair); when
+        // absent, this server-stamped fallback carries UNIX SECONDS. Both
+        // arms pinned per-scale by testServerTimeScaleMatrixPlayPauseSeek.
         $serverTime = self::intFromMixed($payload['server_time'] ?? time());
 
         $group->setPlaybackPosition($toPosition);
@@ -1447,6 +1484,17 @@ class SyncPlayManager
      * Processes the ping and returns a pong with server timestamp for
      * calculating network latency and clock offset.
      *
+     * S-server-auth-26 (auth-022) — after the byte-identical send, the
+     * server additionally makes its OWN honest per-connection observation:
+     * the apparent clock offset between this worker's receive stamp and the
+     * client's own t1 stamp, fed into that member's advisory estimator
+     * (and the process-wide aggregate). Nothing measured here is invented:
+     * the observation is exactly t2 − t1 for this connection's traffic, the
+     * rtt component stays unmeasured server-side (TimeSync::getEstimated
+     * Latency() honest-zero contract), and connections without server-
+     * derived member identity observe nothing — the pong stays byte-
+     * identical for every sender, authenticated or not.
+     *
      * @param ConnectionInterface $connection The WebSocket connection
      * @param array<string, mixed> $payload Payload containing client_time
      * @return void
@@ -1458,6 +1506,74 @@ class SyncPlayManager
         $pong = $this->timeSync->processPing($payload);
         $message = Messages::timePong($pong['client_time'], $pong['server_time']);
         $connection->send($message);
+
+        $this->observeClientClock($connection, $pong);
+    }
+
+    /**
+     * The advisory estimator for one member, created lazily on first use.
+     *
+     * S-server-auth-26 (auth-022): two members on one worker MUST get
+     * distinct estimation states, so each server-derived member id owns its
+     * instance; teardown mirrors every $memberToGroup removal site.
+     *
+     * @param string $memberId Server-derived member identity
+     */
+    private function estimatorFor(string $memberId): TimeSync
+    {
+        return $this->memberTimeSyncs[$memberId] ??= new TimeSync();
+    }
+
+    /**
+     * Record the server-side honest clock observation for one time_ping.
+     *
+     * Apparent offset = pong t2 (this worker's receive stamp, ms) − client
+     * t1 (the sender's own stamp, normalized to ms inside the consumer-
+     * boundary trust window the @phlix/syncplay library applies at parse —
+     * magnitudes outside it are not believed, finding LW-050's rule). The
+     * observation is advisory truth for THIS connection: two members with
+     * different clock skews produce different series; a connection without
+     * server-derived identity, or a stamp outside the trust window, feeds
+     * nothing.
+     *
+     * @param ConnectionInterface $connection The member's connection
+     * @param array{type: string, client_time: int, server_time: int,
+     *               protocol_version: int} $pong The just-sent pong data
+     */
+    private function observeClientClock(ConnectionInterface $connection, array $pong): void
+    {
+        $memberId = $connection->getUserId();
+        if ($memberId === null) {
+            return;
+        }
+
+        $clientMs = self::clientTimeToMs($pong['client_time']);
+        if ($clientMs === null) {
+            return;
+        }
+
+        $apparentOffsetMs = $pong['server_time'] - $clientMs;
+        $this->estimatorFor($memberId)->recordClockObservation($apparentOffsetMs);
+        $this->timeSync->recordClockObservation($apparentOffsetMs);
+    }
+
+    /**
+     * Normalize a client-supplied epoch stamp to milliseconds inside the
+     * trust window (>= 1e12 accepted as ms; [1e9, 4e9) accepted as seconds
+     * and scaled; anything else — e.g. a monotonic-uptime magnitude — is
+     * refused). Mirrors the single consumer-boundary rule the TS client
+     * library applies at parse (SPEC §4 delivery policy / LW-050).
+     */
+    private static function clientTimeToMs(int $clientTime): ?int
+    {
+        if ($clientTime >= 1_000_000_000_000 && $clientTime < 20_000_000_000_000) {
+            return $clientTime;
+        }
+        if ($clientTime >= 1_000_000_000 && $clientTime < 4_000_000_000) {
+            return $clientTime * 1000;
+        }
+
+        return null;
     }
 
     /**
@@ -1616,6 +1732,10 @@ class SyncPlayManager
         $hostId = $group->getHostId();
         $currentMediaId = $group->getCurrentMediaId();
         $isPlaying = $group->isPlaying();
+        // SPEC §4 named exception, auth-052 scale matrix: server-AUTHORED
+        // :8097 server_time is UNIX SECONDS (position beside it is ms — the
+        // documented ≤1s same-instant deviation, OPEN owner row). Pinned by
+        // testServerTimeScaleMatrixSyncEcho.
         $serverTime = time();
 
         // S446 — ingest the reporter's own position before echoing state, so the
@@ -1701,6 +1821,8 @@ class SyncPlayManager
             'current_media_id' => $group->getCurrentMediaId(),
             'position' => $authoritative,
             'is_playing' => $group->isPlaying(),
+            // SPEC §4 named exception, auth-052 matrix: seconds stamp
+            // (nudge leg), pinned by testServerTimeScaleMatrixNudge.
             'server_time' => time(),
             'nudge' => [
                 'drift_ms' => $driftMs,
@@ -1791,11 +1913,19 @@ class SyncPlayManager
             return;
         }
 
-        $timeStatus = $this->timeSync->getStatus();
+        // S-server-auth-26 (auth-022) — the advisory describes THIS member:
+        // their own estimator, fed only by their own time_ping traffic. The
+        // reply field set is UNCHANGED; the values become real. server_time
+        // keeps its SPEC §4 named seconds stamp on this verbatim arm (the
+        // library delivers it as unit-named serverTimeSec).
+        $timeStatus = $this->estimatorFor($memberId)->getStatus();
 
         $connection->send(Messages::frame(Messages::TYPE_TIME_SYNC, [
             'member_id' => $memberId,
             'group_id' => $groupId,
+            // SPEC §4 named exception, auth-052 matrix: verbatim seconds
+            // advisory arm (delivered as serverTimeSec), pinned by
+            // testTwoMembersOnOneWorkerGetDistinctAdvisoryEstimates.
             'server_time' => time(),
             'offset_ms' => $timeStatus['offset'],
             'latency_ms' => $timeStatus['latency'],
@@ -2150,6 +2280,12 @@ class SyncPlayManager
      * The TimeSync component handles NTP-style time synchronization to ensure
      * accurate playback position calculation across network latency.
      *
+     * S-server-auth-26 (auth-022): this is the process-wide AGGREGATE
+     * instance (fed by every member's honest observations, read by
+     * getStats()); the per-member advisory surface lives in
+     * $memberTimeSyncs and is not exposed — advisory state is per-member
+     * truth, not shared property.
+     *
      * @return TimeSync The time synchronization handler
      *
      * @see TimeSync For time synchronization details
@@ -2248,6 +2384,11 @@ class SyncPlayManager
 
     /**
      * Get statistics about the SyncPlay subsystem.
+     *
+     * SPEC §4.5 names time_sync_status stats SCAFFOLDING, not a §4 wire
+     * frame: it reports the process-wide aggregate estimator (all members'
+     * honest observations combined), not any one member's advisory — the
+     * per-member surface is the time_sync unicast in handleTimeSync().
      *
      * @return array{total_groups: int, total_members: int, time_sync_status: array{offset: int, latency: int,
      * drift_rate: float, is_stable: bool, sample_count: int, last_sync: float}} Statistics

@@ -1052,16 +1052,17 @@ class ItemRepositoryTest extends TestCase
         );
 
         // id, library_id, parent_id, name, type, path, canonical_key,
-        // sort_title, content_rating, metadata_json
+        // version_group, sort_title, content_rating, metadata_json (S-once-36)
         $this->assertIsArray($captured);
-        $this->assertCount(10, $captured);
+        $this->assertCount(11, $captured);
         $this->assertSame('lib-1', $captured[1]);
         $this->assertSame('Test Movie', $captured[3]);
         $this->assertSame('movie', $captured[4]);
         $this->assertSame('/movies/test.mkv', $captured[5]);
         $this->assertNull($captured[6]);            // no canonical_key in metadata → column NULL
-        $this->assertSame('Test Movie', $captured[7]); // sort_title (no leading article)
-        $this->assertNull($captured[8]);            // no rating in metadata → column NULL
+        $this->assertNull($captured[7]);            // no twin → version_group NULL (S-once-36)
+        $this->assertSame('Test Movie', $captured[8]); // sort_title (no leading article)
+        $this->assertNull($captured[9]);            // no rating in metadata → column NULL
     }
 
     public function testCreateWritesCanonicalKeyColumnFromMetadataArray(): void
@@ -1092,12 +1093,14 @@ class ItemRepositoryTest extends TestCase
         $this->assertIsString($capturedSql);
         $this->assertStringContainsString('canonical_key', $capturedSql);
         $this->assertIsArray($capturedParams);
-        // Bound order (migration 050): id, library_id, parent_id, name, type,
-        // path, canonical_key(6), sort_title(7), content_rating(8), blob(9).
+        // Bound order (migration 050 + S-once-36): id, library_id, parent_id,
+        // name, type, path, canonical_key(6), version_group(7), sort_title(8),
+        // content_rating(9), blob(10).
         $this->assertSame('hunterxhunter', $capturedParams[6]);
-        $this->assertSame('Hunter x Hunter', $capturedParams[7]); // sort_title (no leading article)
-        $this->assertIsString($capturedParams[9]);
-        $this->assertStringContainsString('hunterxhunter', $capturedParams[9]); // blob still carries it
+        $this->assertNull($capturedParams[7]);                    // first copy → ungrouped
+        $this->assertSame('Hunter x Hunter', $capturedParams[8]); // sort_title (no leading article)
+        $this->assertIsString($capturedParams[10]);
+        $this->assertStringContainsString('hunterxhunter', $capturedParams[10]); // blob still carries it
     }
 
     public function testCreateDerivesCanonicalKeyColumnFromRawJsonStringMetadata(): void
@@ -1290,10 +1293,11 @@ class ItemRepositoryTest extends TestCase
 
         $this->assertIsArray($capturedParams);
         // Bound order: id, library_id, parent_id, name(3), type, path,
-        // canonical_key(6), sort_title(7), content_rating(8), blob(9).
+        // canonical_key(6), version_group(7), sort_title(8), content_rating(9), blob(10).
         $this->assertSame('The Matrix', $capturedParams[3]); // display name preserved
-        $this->assertSame('Matrix', $capturedParams[7]);     // sort_title = article-STRIPPED
-        $this->assertSame('R', $capturedParams[8]);          // content_rating materialized
+        $this->assertNull($capturedParams[7]);               // first copy → ungrouped
+        $this->assertSame('Matrix', $capturedParams[8]);     // sort_title = article-STRIPPED
+        $this->assertSame('R', $capturedParams[9]);          // content_rating materialized
     }
 
     public function testUpdateMaterializesStrippedSortTitleOnArticleLeadingNameChange(): void

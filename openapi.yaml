@@ -8211,7 +8211,7 @@ paths:
       operationId: "get_api_v1_media_id"
       tags: ["Media"]
       summary: "Get media item"
-      description: "Get media item (get /api/v1/media/{id})."
+      description: "Get media item (get /api/v1/media/{id}). S-once-36: when the item belongs to a version group (alternate encodes of the same title, migration 140), the item gains an additive `sources[]` list — one entry per group member in title order: {media_item_id, name, current, quality: {width, height, video_codec, audio_codec, bitrate, duration_seconds}, constraints: {hevc, av1}} from persisted stream rows. `constraints.meets_playback_constraints` appears only when the request carried S-once-31 playback constraints (excludeHevc/forceTranscode) and reports the exclude_hevc verdict for that member's video track (force_transcode never excludes a source). Ungrouped items carry no `sources` key at all. A version pick is the client requesting the chosen sibling's own id through this same endpoint family — no separate route."
       x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"

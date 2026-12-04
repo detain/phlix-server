@@ -1739,7 +1739,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // once-35). Rotated from the phpunit red (2305), not predicted.
     // +1 is tests/Unit/Server/Http/Controllers/MusicControllerLyricsReplayGainTest.php
     // (S-server-once-35b). Rotated from the phpunit red (2306), not predicted.
-    private const EXPECTED_PHP_FILES = 2311;
+    // +2 are S-server-once-36: tests/Unit/Media/Library/
+    // ItemRepositoryVersionGroupTest.php (the create() twin-probe pins) plus
+    // tests/Integration/Media/VersionGroupRealDbTest.php (migration-140 and
+    // group-law proofs). Measured from the phpunit red (2313), not predicted.
+    private const EXPECTED_PHP_FILES = 2313;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

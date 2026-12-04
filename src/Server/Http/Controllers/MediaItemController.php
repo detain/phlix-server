@@ -262,6 +262,33 @@ class MediaItemController
             );
         }
 
+        // S-once-36 (finding phlix-server-once-034): alternate-version sources
+        // view for grouped items. ADD-ONLY — ungrouped items (and the first
+        // copy of a title whose sibling has not arrived) respond byte-
+        // identically, no `sources` key. Version PICK is the client
+        // requesting the chosen sibling's own id — that item's detail /
+        // playback-info / stream_url is its play entry; no new routes.
+        $versionGroup = is_string($item['version_group'] ?? null) ? $item['version_group'] : null;
+        if ($versionGroup !== null && $versionGroup !== '') {
+            $members = $this->itemRepository->findByVersionGroup($versionGroup);
+            $memberIds = [];
+            foreach ($members as $member) {
+                $memberId = is_string($member['id'] ?? null) ? $member['id'] : null;
+                if ($memberId !== null && $memberId !== '') {
+                    $memberIds[] = $memberId;
+                }
+            }
+
+            if ($memberIds !== []) {
+                $shaped['sources'] = $this->buildVersionSources(
+                    $members,
+                    $this->itemRepository->streamsForItems($memberIds),
+                    $itemId,
+                    $this->playbackConstraintsFromQuery($request)
+                );
+            }
+        }
+
         return (new Response())->json(['item' => $shaped]);
     }
 
@@ -439,6 +466,105 @@ class MediaItemController
         }
 
         return $constraints === [] ? null : $constraints;
+    }
+
+    /**
+     * S-once-36 (finding phlix-server-once-034): shape a version group's
+     * members into the detail response's `sources[]` view.
+     *
+     * Per-member facts, all sourced from PERSISTED rows (no probing):
+     *  - `quality` reads the stored media_streams rows — the video row is the
+     *    TALLEST one (the same pick the transcode ladder's cap uses), the
+     *    audio row the lowest-indexed; every field stays null when no row
+     *    carries it. `duration_seconds` comes from the item's metadata blob
+     *    (top level or the A1 `source` sub-blob), null when unscanned.
+     *  - `constraints.hevc`/`.av1` state the member's video codec family.
+     *  - `meets_playback_constraints` is add-only per the S-once-31 echo
+     *    discipline: present ONLY when the request carried playback
+     *    constraints, and it reports the one constraint that excludes direct
+     *    play outright (exclude_hevc on an HEVC source). force_transcode
+     *    never excludes a source — transcoded play is still playable — so it
+     *    is intentionally NOT folded in here.
+     *
+     * @param list<array<string, mixed>>                    $members        Hydrated group rows (listing order).
+     * @param array<string, list<array<string, mixed>>>     $streamsByItem  Bulk stream rows keyed by item id.
+     * @param string                                        $currentItemId  The id this detail response is for.
+     * @param array<string, bool>|null                      $constraints    Parsed request constraints, or null.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function buildVersionSources(
+        array $members,
+        array $streamsByItem,
+        string $currentItemId,
+        ?array $constraints
+    ): array {
+        $sources = [];
+        foreach ($members as $member) {
+            $memberId = is_string($member['id'] ?? null) ? $member['id'] : '';
+            if ($memberId === '') {
+                continue;
+            }
+
+            $video = null;
+            $audio = null;
+            foreach ($streamsByItem[$memberId] ?? [] as $stream) {
+                $streamType = $stream['stream_type'] ?? null;
+                if ($streamType === 'video') {
+                    $streamHeight = is_numeric($stream['height'] ?? null) ? (int) $stream['height'] : 0;
+                    $videoHeight = $video !== null && is_numeric($video['height'] ?? null) ? (int) $video['height'] : 0;
+                    if ($video === null || $streamHeight > $videoHeight) {
+                        $video = $stream;
+                    }
+                } elseif ($streamType === 'audio' && $audio === null) {
+                    $audio = $stream;
+                }
+            }
+
+            $videoCodec = is_string($video['codec'] ?? null) ? strtolower($video['codec']) : '';
+            $hevc = in_array($videoCodec, ['hevc', 'h265', 'hvc1', 'hev1'], true);
+            $av1 = $videoCodec === 'av1';
+
+            $durationSeconds = null;
+            $metadata = is_array($member['metadata'] ?? null) ? $member['metadata'] : [];
+            $sourceBlob = is_array($metadata['source'] ?? null) ? $metadata['source'] : [];
+            foreach (
+                [
+                    $metadata['duration_seconds'] ?? null,
+                    $metadata['duration'] ?? null,
+                    $sourceBlob['duration_seconds'] ?? null,
+                    $sourceBlob['duration'] ?? null,
+                ] as $candidate
+            ) {
+                if (is_numeric($candidate)) {
+                    $durationSeconds = (int) $candidate;
+                    break;
+                }
+            }
+
+            $constraintView = ['hevc' => $hevc, 'av1' => $av1];
+            if ($constraints !== null) {
+                $constraintView['meets_playback_constraints'] =
+                    !($constraints['exclude_hevc'] ?? false) || !$hevc;
+            }
+
+            $sources[] = [
+                'media_item_id' => $memberId,
+                'name' => $member['name'] ?? null,
+                'current' => $memberId === $currentItemId,
+                'quality' => [
+                    'width' => $video['width'] ?? null,
+                    'height' => $video['height'] ?? null,
+                    'video_codec' => $video['codec'] ?? null,
+                    'audio_codec' => $audio['codec'] ?? null,
+                    'bitrate' => $video['bitrate'] ?? null,
+                    'duration_seconds' => $durationSeconds,
+                ],
+                'constraints' => $constraintView,
+            ];
+        }
+
+        return $sources;
     }
 
     /**

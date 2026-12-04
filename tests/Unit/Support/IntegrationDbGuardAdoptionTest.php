@@ -650,7 +650,16 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // acceptance leg — MarkerService::upsert() run twice against the migrated
     // scratch table lands EXACTLY one row; it composes `use UsesScratchDatabase;`.
     // Measured from the phpunit red (99), not predicted.
-    private const EXPECTED_ADOPTERS = 99;
+    // 101 since S-once-36's `tests/Integration/Media/VersionGroupRealDbTest.php`
+    // — the migration-140 fresh-apply/replay proofs plus the real create()
+    // twin-grouping, the watched group READ law through the real
+    // UserItemDataRepository, and the sources[] projection: none of those can
+    // be decided by doubles (self-joining media_items and upserting
+    // user_item_data are exactly what the in-memory fakes ignore). The 100th
+    // adopter was `tests/Integration/Media/Music/UuidSeedReplayPkCollisionIntegrationTest.php`,
+    // which bab33ff2 added without moving this pin; S-once-36 absorbs that
+    // drift here so the count is once again the measured truth.
+    private const EXPECTED_ADOPTERS = 101;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

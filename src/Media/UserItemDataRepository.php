@@ -134,17 +134,30 @@ class UserItemDataRepository
         );
 
         $row = UserRow::firstFromMixed($result);
-        if ($row === null) {
-            return null;
-        }
-
-        return [
+        $data = $row === null ? null : [
             'favorite' => (bool) UserRow::int($row, 'favorite', 0),
             'rating' => $this->coerceRating($row['rating'] ?? null),
             'like_level' => UserRow::int($row, 'like_level', 0),
             // NULL/absent watched → false (the column is nullable; migration 045).
             'watched' => (bool) UserRow::int($row, 'watched', 0),
         ];
+
+        // S-once-36 (finding phlix-server-once-034): group law read-projection.
+        // Only unwatched/absent own rows need the probe (a watched own row is
+        // already watched); ungrouped items never match, so detail responses
+        // for single copies stay byte-identical, null rows included.
+        if ($data === null || $data['watched'] === false) {
+            if (array_key_exists($itemId, $this->groupWatchedIds($userId, $scope, [$itemId]))) {
+                $data = [
+                    'favorite' => $data['favorite'] ?? false,
+                    'rating' => $data['rating'] ?? null,
+                    'like_level' => $data['like_level'] ?? 0,
+                    'watched' => true,
+                ];
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -366,11 +379,12 @@ class UserItemDataRepository
             return [];
         }
 
+        $scope = $this->scope($userId, $profileId);
         $placeholders = implode(',', array_fill(0, count($itemIds), '?'));
         $result = $this->db->query(
             "SELECT item_id, watched FROM user_item_data
              WHERE user_id = ? AND profile_id = ? AND item_id IN ({$placeholders})",
-            array_merge([$userId, $this->scope($userId, $profileId)], array_values($itemIds))
+            array_merge([$userId, $scope], array_values($itemIds))
         );
 
         $map = [];
@@ -380,7 +394,75 @@ class UserItemDataRepository
                 $map[$id] = (bool) UserRow::int($row, 'watched', 0);
             }
         }
+
+        // S-once-36 (finding phlix-server-once-034): the group law is a READ
+        // projection — a member of a version group that this profile watched
+        // elsewhere makes the group watched here. Items this profile already
+        // watched individually need no probe, and ungrouped items can never
+        // match the projection, so single-copy behavior stays byte-identical
+        // (one extra batched SELECT, at most, per list render).
+        $unwatched = [];
+        foreach ($itemIds as $candidate) {
+            if (is_string($candidate) && $candidate !== '' && empty($map[$candidate])) {
+                $unwatched[] = $candidate;
+            }
+        }
+
+        foreach ($this->groupWatchedIds($userId, $scope, $unwatched) as $groupMemberId => $watched) {
+            $map[$groupMemberId] = $watched;
+        }
+
         return $map;
+    }
+
+    /**
+     * S-once-36 (finding phlix-server-once-034): the requested ids whose
+     * VERSION GROUP has a watched row for this profile/user pair.
+     *
+     * One batched self-join: `media_items` twice (requested row and sibling
+     * row sharing the group value) plus the sibling's `user_item_data` row.
+     * `r.version_group IS NOT NULL` makes ungrouped items structurally
+     * unmatchable, and the requested row itself is always one of its group's
+     * siblings, so the caller only probes candidates whose own row is absent
+     * or unwatched.
+     *
+     * @param string       $userId    Authenticated account UUID.
+     * @param string       $profileId Scope-resolved profile UUID.
+     * @param list<string> $itemIds   Candidate ids (own rows unwatched/absent).
+     *
+     * @return array<string, true> Map of requested item id => group-watched.
+     */
+    private function groupWatchedIds(string $userId, string $profileId, array $itemIds): array
+    {
+        if ($itemIds === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($itemIds), '?'));
+        $result = $this->db->query(
+            "SELECT r.id AS requested_id
+             FROM media_items r
+             JOIN media_items sib ON sib.version_group = r.version_group
+             JOIN user_item_data sib_w
+                 ON sib_w.item_id = sib.id
+                AND sib_w.user_id = ?
+                AND sib_w.profile_id = ?
+                AND sib_w.watched = 1
+             WHERE r.version_group IS NOT NULL
+               AND r.id IN ({$placeholders})
+             GROUP BY r.id",
+            array_merge([$userId, $profileId], array_values($itemIds))
+        );
+
+        $ids = [];
+        foreach (RowMap::listFromMixed($result) as $row) {
+            $id = $row['requested_id'] ?? null;
+            if (is_string($id) && $id !== '') {
+                $ids[$id] = true;
+            }
+        }
+
+        return $ids;
     }
 
     /**

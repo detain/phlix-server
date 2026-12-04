@@ -17,6 +17,7 @@ use Phlix\Common\Util\RowMap;
 use Phlix\Plugins\ThemeRegistryFleetSync;
 use Phlix\Shared\Auth\PasswordHasher as SharedHasher;
 use Phlix\Shared\Database\UpsertSyntax;
+use Phlix\Shared\Database\WriteResult;
 use Phlix\Shared\Security\CredentialDigest;
 use Phlix\Theming\BuiltInThemes;
 use Phlix\Theming\ThemeSourceRegistry;
@@ -1860,6 +1861,38 @@ class UserRepository
 
         // Invalidate cache for this user
         $this->forgetUserRow($userId);
+    }
+
+    /**
+     * Atomically consume a live reset token and install the new password.
+     *
+     * S-server-once-33 (finding phlix-server-once-002): the redemption leg of
+     * the admin-issued reset flow. ONE statement carries the whole law:
+     * the new hash lands, the account hold (`must_change_password`) clears,
+     * the session family dies (`tokens_not_valid_after = NOW()`, the same
+     * revocation stamp {@see self::update()} applies to every password
+     * write — this is the second and final writer of that column), and the
+     * token is burned (both columns NULLed). The WHERE clause re-checks the
+     * expiry server-side, so a concurrent redeem can never double-consume:
+     * the loser's statement matches no row and returns false.
+     *
+     * @param string $userId        Account id (UUID string).
+     * @param string $plainPassword New password; hashed here at the choke point.
+     *
+     * @return bool True when this call consumed the token and set the password.
+     */
+    public function completePasswordReset(string $userId, string $plainPassword): bool
+    {
+        $result = $this->db->query(
+            "UPDATE users SET password_hash = ?, tokens_not_valid_after = NOW(), must_change_password = 0, "
+            . "password_reset_token = NULL, password_reset_expires_at = NULL "
+            . "WHERE id = ? AND password_reset_token IS NOT NULL AND password_reset_expires_at > UNIX_TIMESTAMP()",
+            [PasswordHasher::hash($plainPassword), $userId],
+        );
+
+        $this->forgetUserRow($userId);
+
+        return WriteResult::affectedRows($result) >= 1;
     }
 
     /**

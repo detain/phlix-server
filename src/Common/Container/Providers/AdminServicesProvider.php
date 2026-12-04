@@ -17,6 +17,7 @@ use Phlix\Admin\DashboardService;
 use Phlix\Admin\Maintenance\MaintenanceJobRepository;
 use Phlix\Admin\Maintenance\MaintenanceQueueWorker;
 use Phlix\Admin\Maintenance\MaintenanceTaskRunner;
+use Phlix\Admin\PasswordResetMailer;
 use Phlix\Admin\SettingsRepository;
 use Phlix\Admin\WatchHistoryService;
 use Phlix\Auth\AuthManager;
@@ -46,6 +47,7 @@ use Phlix\Server\Http\Controllers\Admin\FsBrowseController;
 use Phlix\Server\Http\Controllers\Admin\LogController;
 use Phlix\Server\Http\Controllers\Admin\MaintenanceController;
 use Phlix\Server\Http\Controllers\Admin\WatchHistoryController;
+use Phlix\Server\Http\Controllers\Auth\PasswordResetController;
 use Phlix\Server\Http\Controllers\MostWatchedController;
 use Phlix\Server\Http\Controllers\Stats\MetricsController;
 use Phlix\Server\Http\Controllers\Stats\StatsController;
@@ -226,7 +228,48 @@ final class AdminServicesProvider implements ServiceProviderInterface
             // AuthManager's in-worker user-status cache — a status change
             // would then only ever take effect after the cache TTL elapses,
             // even for a request landing on the SAME worker that made it.
+            // S-server-once-33: the mailer rides the same named-parameter rule
+            // as authManager (optional class-typed defaults are skipped during
+            // autowiring — without the bind the controller would always see a
+            // null mailer and the endpoint would always refuse).
             AdminUserController::class => autowire()
+                ->constructorParameter('authManager', get(AuthManager::class))
+                ->constructorParameter('mailer', get(PasswordResetMailer::class)),
+
+            // S-server-once-33: password-reset mailer for the admin
+            // reset-password endpoint. Config source matches the newsletter
+            // timer verbatim: app.config's `newsletter` section, with the same
+            // hub.public_url fallback for base_url so reset mail points at the
+            // same public host as every other leg. Ships unconfigured
+            // (from_email => null): the mailer's isConfigured() answer then
+            // keeps the endpoint fail-closed — no token is ever minted into an
+            // undeliverable state.
+            PasswordResetMailer::class => factory(static function (ContainerInterface $c): PasswordResetMailer {
+                /** @var array<string, mixed> $appConfig */
+                $appConfig = $c->get('app.config');
+                $newsletter = is_array($appConfig['newsletter'] ?? null) ? $appConfig['newsletter'] : [];
+                $baseUrl = $newsletter['base_url'] ?? '';
+                if ((!is_string($baseUrl) || $baseUrl === '')) {
+                    $hubConfig = is_array($appConfig['hub'] ?? null) ? $appConfig['hub'] : [];
+                    $hubPublicUrl = $hubConfig['public_url'] ?? null;
+                    if (is_string($hubPublicUrl) && $hubPublicUrl !== '') {
+                        $newsletter['base_url'] = $hubPublicUrl;
+                    }
+                }
+                $templateDir = 'public/templates';
+                if (is_string($newsletter['template_dir'] ?? null)) {
+                    $templateDir = $newsletter['template_dir'];
+                }
+
+                return new PasswordResetMailer($newsletter, $templateDir);
+            }),
+
+            // S-server-once-33: public token redemption + authenticated self
+            // password change. `authManager` is named explicitly for the same
+            // PHP-DI optional-param reason as AdminUserController above, so
+            // password validation uses the live auth.password.min_length
+            // policy rather than the eight-character default.
+            PasswordResetController::class => autowire()
                 ->constructorParameter('authManager', get(AuthManager::class)),
 
             // Filesystem browse endpoint (Step 0.6) — roots come from config/filesystem.php.

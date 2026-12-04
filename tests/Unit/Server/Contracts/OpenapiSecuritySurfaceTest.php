@@ -97,10 +97,11 @@ final class OpenapiSecuritySurfaceTest extends TestCase
 
     /**
      * Measured size of the committed `security: []` set after the S-once-21 honest-security
-     * flip (101 ops to 45+1 flipped to 55 remaining). Rotate ONLY from a measured red, in the
+     * flip (101 ops to 45+1 flipped to 55 remaining); 56 after S-server-once-33 registered the
+     * public redeem op POST /api/v1/auth/reset-password. Rotate ONLY from a measured red, in the
      * commit that moves the set — the same law as the bearer-carrier pin next door.
      */
-    private const ANONYMOUS_OPERATIONS = 55;
+    private const ANONYMOUS_OPERATIONS = 56;
 
     private string $tempDir = '';
 

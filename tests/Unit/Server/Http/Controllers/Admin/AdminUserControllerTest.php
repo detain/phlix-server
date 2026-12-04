@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Http\Controllers\Admin;
 
+use Phlix\Admin\PasswordResetMailer;
 use Phlix\Auth\AuthManager;
+use Phlix\Auth\PasswordHasher;
 use Phlix\Auth\UserRepository;
 use Phlix\Server\Http\Controllers\Admin\AdminUserController;
 use Phlix\Server\Http\Request;
@@ -37,6 +39,39 @@ final class AdminUserControllerTest extends TestCase
     private function setCurrentUser(string $userId): void
     {
         RequestContext::setUserId($userId);
+    }
+
+    /**
+     * A password-reset mailer whose transport records wires instead of
+     * calling mail() (S-server-once-33). Config governs isConfigured() for
+     * real — blank/missing from_email takes the refuse arm through the
+     * mailer's own law, exactly as production would.
+     *
+     * @param array<int, array<string, string>> $wires
+     */
+    private function mailer(array &$wires, bool $configured, bool $deliver): PasswordResetMailer
+    {
+        $templateDir = dirname(__DIR__, 6) . '/public/templates';
+        return new class ($wires, $configured, $deliver, $templateDir) extends PasswordResetMailer {
+            /** @var array<int, array<string, string>> */
+            public array $capture;
+
+            public bool $deliver;
+
+            /** @param array<int, array<string, string>> $wires */
+            public function __construct(array &$wires, bool $configured, bool $deliver, string $templateDir)
+            {
+                $this->capture = &$wires;
+                $this->deliver = $deliver;
+                parent::__construct($configured ? ['from_email' => 'phlix@example.test'] : [], $templateDir);
+            }
+
+            protected function transportMail(array $wire): bool
+            {
+                $this->capture[] = $wire;
+                return $this->deliver;
+            }
+        };
     }
 
     /**
@@ -586,53 +621,186 @@ final class AdminUserControllerTest extends TestCase
     // ─────────────────────────────────────────────────────────────────
 
     /**
-     * S7+F1: resetPassword() no longer returns a plaintext password.
-     * Instead it issues a one-time reset token (hashed at rest, with expiry)
-     * and sets the must_change_password flag so the user must change before access.
-     *
-     * @since S7+F1
+     * S-server-once-33 (finding phlix-server-once-002): the happy path now
+     * EMAILS the single-use token. The pre-33 era pinned the dead state —
+     * 'reset token issued' as the whole story with the plaintext token never
+     * leaving the process — which was a lockout trap and is gone. This pins
+     * the shipped truth: hashed token + ~15-min expiry + latch at rest, the
+     * SAME plaintext token inside the delivered wire (hash-to-wire verified),
+     * revocation deferred until after confirmed delivery, message-only body.
      */
-    public function testResetPasswordHappyPath(): void
+    public function testResetPasswordEmailsTheTokenAndLatchesTheAccount(): void
     {
         $user = ['id' => '1', 'username' => 'alice', 'email' => 'alice@example.com', 'is_admin' => 1];
+        $wires = [];
+        $storedHash = null;
 
         $repo = $this->createMock(UserRepository::class);
-        $repo->expects($this->once())
-            ->method('findById')
-            ->with('1')
-            ->willReturn($user);
-
-        // S7+F1: No longer calls update() with a password.
-        // Instead calls setPasswordResetToken() with a hashed token + expiry,
-        // and setMustChangePassword(true) to force a password change.
+        $repo->expects($this->once())->method('findById')->with('1')->willReturn($user);
         $repo->expects($this->once())
             ->method('setPasswordResetToken')
             ->with(
                 '1',
-                $this->callback(function (string $hashedToken): bool {
-                    // Token should be hashed with Argon2ID (starts with $argon2id$)
+                $this->callback(function (string $hashedToken) use (&$storedHash): bool {
+                    $storedHash = $hashedToken;
                     return str_starts_with($hashedToken, '$argon2id$');
                 }),
                 $this->callback(function (int $expiresAt): bool {
-                    // Expiry should be ~15 minutes (900 seconds) from now
                     return $expiresAt > time() + 800 && $expiresAt <= time() + 900;
                 })
             );
+        $repo->expects($this->once())->method('setMustChangePassword')->with('1', true);
+        // Delivery succeeded: there is nothing to unwind.
+        $repo->expects($this->never())->method('clearPasswordResetToken');
 
-        $repo->expects($this->once())
-            ->method('setMustChangePassword')
-            ->with('1', true);
+        $authManager = $this->createMock(AuthManager::class);
+        $authManager->expects($this->once())
+            ->method('revokeUserTokens')
+            ->with('1', 'password_reset_issued');
 
-        $controller = new AdminUserController($repo);
+        $controller = new AdminUserController($repo, $authManager, $this->mailer($wires, true, true));
         $response = $controller->resetPassword($this->makeRequest(), ['id' => '1']);
 
         $this->assertSame(200, $response->statusCode);
         /** @var array{message: string} $body */
         $body = json_decode($response->body, true);
         $this->assertArrayHasKey('message', $body);
-        // S7+F1: new_password must NOT be in the response (security fix)
         $this->assertArrayNotHasKey('new_password', $body);
-        $this->assertStringContainsString('reset token issued', $body['message']);
+        $this->assertStringContainsString('Password reset email sent', $body['message']);
+
+        $this->assertCount(1, $wires, 'the token must reach exactly one delivered wire');
+        $this->assertSame('alice@example.com', $wires[0]['envelope_to']);
+        $sections = explode("\r\n\r\n", (string) $wires[0]['body']);
+        $section = (string) ($sections[1] ?? '');
+        $cut = strpos($section, "\r\n--");
+        if ($cut !== false) {
+            $section = substr($section, 0, $cut);
+        }
+        $plain = (string) base64_decode(str_replace(["\r\n", "\n", ' ', "\t"], '', $section), true);
+        $this->assertNotSame('', $plain, 'the plain MIME part must strict-decode');
+        $this->assertStringContainsString('/api/v1/auth/reset-password', $plain, 'the email must name the redeem endpoint');
+        $this->assertSame(1, preg_match('/^ {4}(\S+)$/m', $plain, $tokenMatch), 'the plain part must carry the token line');
+        $this->assertTrue(
+            PasswordHasher::verify($tokenMatch[1], (string) $storedHash),
+            'the emailed token must be exactly the secret that was hashed at rest'
+        );
+    }
+
+    /**
+     * S-server-once-33 fail-closed law, arm 1: an unconfigured sender makes
+     * the endpoint REFUSE before any state change — no latch, no token, no
+     * revocation. This is the structural end of the lockout trap.
+     */
+    public function testResetPasswordRefusesWithoutLatchingWhenSenderUnconfigured(): void
+    {
+        $user = ['id' => '1', 'username' => 'alice', 'email' => 'alice@example.com'];
+        $wires = [];
+
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findById')->willReturn($user);
+        $repo->expects($this->never())->method('setPasswordResetToken');
+        $repo->expects($this->never())->method('setMustChangePassword');
+
+        $authManager = $this->createMock(AuthManager::class);
+        $authManager->expects($this->never())->method('revokeUserTokens');
+
+        $controller = new AdminUserController($repo, $authManager, $this->mailer($wires, false, true));
+        $response = $controller->resetPassword($this->makeRequest(), ['id' => '1']);
+
+        $this->assertSame(500, $response->statusCode);
+        /** @var array{error: string} $body */
+        $body = json_decode($response->body, true);
+        $this->assertStringContainsString('newsletter.from_email', $body['error']);
+        $this->assertStringContainsString('bin/phlix user:reset-password', $body['error']);
+        $this->assertSame([], $wires);
+    }
+
+    /**
+     * Same refuse law with the mailer entirely absent (no-container fallback
+     * shape — PHP-DI skips the optional parameter): the answer still names
+     * the fix, and still changes nothing.
+     */
+    public function testResetPasswordRefusesWithoutMailerBound(): void
+    {
+        $user = ['id' => '1', 'username' => 'alice', 'email' => 'alice@example.com'];
+
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findById')->willReturn($user);
+        $repo->expects($this->never())->method('setPasswordResetToken');
+        $repo->expects($this->never())->method('setMustChangePassword');
+
+        $controller = new AdminUserController($repo);
+        $response = $controller->resetPassword($this->makeRequest(), ['id' => '1']);
+
+        $this->assertSame(500, $response->statusCode);
+        /** @var array{error: string} $body */
+        $body = json_decode($response->body, true);
+        $this->assertStringContainsString('newsletter.from_email', $body['error']);
+    }
+
+    /**
+     * Fail-closed law, arm 2: a configured sender but no address ON FILE is
+     * equally undeliverable — refuse with the CLI pointer, persist nothing.
+     */
+    public function testResetPasswordRefusesWhenUserHasNoEmailOnFile(): void
+    {
+        $user = ['id' => '1', 'username' => 'alice', 'email' => null];
+        $wires = [];
+
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findById')->willReturn($user);
+        $repo->expects($this->never())->method('setPasswordResetToken');
+        $repo->expects($this->never())->method('setMustChangePassword');
+
+        $controller = new AdminUserController($repo, null, $this->mailer($wires, true, true));
+        $response = $controller->resetPassword($this->makeRequest(), ['id' => '1']);
+
+        $this->assertSame(500, $response->statusCode);
+        /** @var array{error: string} $body */
+        $body = json_decode($response->body, true);
+        $this->assertStringContainsString('no email address on file', $body['error']);
+        $this->assertSame([], $wires);
+    }
+
+    /**
+     * Fail-closed law, arm 3 (the unwind): the transport refused the wire
+     * AFTER the latch writes ran — both writes must be reversed, the answer
+     * is 500, and session revocation must NOT have fired (a reset that did
+     * not happen never kills live sessions).
+     */
+    public function testResetPasswordUnwindsWhenDeliveryFails(): void
+    {
+        $user = ['id' => '1', 'username' => 'alice', 'email' => 'alice@example.com'];
+        $wires = [];
+        $latchWrites = [];
+
+        $repo = $this->createMock(UserRepository::class);
+        $repo->method('findById')->willReturn($user);
+        $repo->expects($this->once())->method('setPasswordResetToken');
+        $repo->expects($this->exactly(2))
+            ->method('setMustChangePassword')
+            ->willReturnCallback(function (string $id, bool $value) use (&$latchWrites): void {
+                $latchWrites[] = [$id, $value];
+            });
+        $repo->expects($this->once())->method('clearPasswordResetToken')->with('1');
+
+        $authManager = $this->createMock(AuthManager::class);
+        $authManager->expects($this->never())->method('revokeUserTokens');
+
+        $controller = new AdminUserController($repo, $authManager, $this->mailer($wires, true, false));
+        $response = $controller->resetPassword($this->makeRequest(), ['id' => '1']);
+
+        $this->assertSame(500, $response->statusCode);
+        /** @var array{error: string} $body */
+        $body = json_decode($response->body, true);
+        $this->assertStringContainsString('could not be delivered', $body['error']);
+        $this->assertStringContainsString('bin/phlix user:reset-password alice', $body['error']);
+        $this->assertSame(
+            [['1', true], ['1', false]],
+            $latchWrites,
+            'the latch must be set for the send and unwound after the failure, in that order'
+        );
+        $this->assertCount(1, $wires, 'the failed transport attempt is itself the evidence');
     }
 
     public function testResetPasswordNotFound(): void

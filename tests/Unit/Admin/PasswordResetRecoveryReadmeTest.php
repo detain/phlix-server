@@ -68,6 +68,18 @@ use ReflectionMethod;
  * include it), which now carries the paragraph-level 500 presence pin that the
  * login sentence no longer does.
  *
+ * S-server-once-33 (finding phlix-server-once-002): the dead state this file
+ * cure-pinned shipped away. The admin endpoint now EMAILS the single-use
+ * token and a public POST /api/v1/auth/reset-password consumes it in one
+ * atomic write, with a fail-closed refusal/unwind when delivery is impossible.
+ * The two r2 truth-pins that stated the old dead state ("no mailer leg and no
+ * reset-completion endpoint", "the plaintext $token is never sent") became
+ * fictions themselves and moved INTO the anti-fiction loop; the cure plane
+ * re-pins the shipped email/redemption/fail-closed truth, the endpoint row
+ * gains presence-pins for the redeem path, and the refusal-classifier,
+ * CLI-latch and CLI-table arms stay untouched because those legs are still
+ * exactly as documented. Historical paragraphs above stay verbatim.
+ *
  * @package Phlix\Tests\Unit\Admin
  */
 final class PasswordResetRecoveryReadmeTest extends TestCase
@@ -158,6 +170,20 @@ final class PasswordResetRecoveryReadmeTest extends TestCase
             'the retired passkey/provider bypass disclosure must not re-enter the endpoint row'
         );
 
+        // S-server-once-33 presence pins: the row must advertise the real
+        // exit path — the token leaves by email and is consumed at the
+        // public redeem endpoint.
+        $this->assertStringContainsString(
+            '/api/v1/auth/reset-password',
+            $flatRow,
+            'the endpoint row must name the public redeem endpoint the token is consumed at'
+        );
+        $this->assertStringContainsString(
+            'emails the single-use token',
+            $flatRow,
+            'the endpoint row must state that delivery is by email'
+        );
+
         $classDoc = (string) (new ReflectionClass(AdminUserController::class))->getDocComment();
         $this->assertStringNotContainsString(
             'generate a new password',
@@ -184,10 +210,21 @@ final class PasswordResetRecoveryReadmeTest extends TestCase
 
         // Rider R-SERVER-04: the anti-fiction loop must scan the FLATTENED
         // source, exactly like the truth-pins below. Checking the raw
-        // $methodSource let a line-wrapped re-entry ("sent to the user via\n//
-        // email") slip through while every truth-pin stayed green — the exact
-        // pin-blindness family this file's r4 round was about.
-        foreach (['reset-password form', 'sent to the user via email', 'generate a new password'] as $fiction) {
+        // $methodSource let a line-wrapped re-entry slip through while every
+        // truth-pin stayed green — the exact pin-blindness family this file's
+        // r4 round was about. S-server-once-33 rotation: 'sent to the user via
+        // email' retired from the fiction list (delivery shipped); the two
+        // retired-state sentences that used to be cure-plane TRUTH joined it —
+        // re-growing them would re-document the dead mint, so they must stay
+        // structurally convictable here.
+        foreach (
+            [
+                'reset-password form',
+                'generate a new password',
+                'no mailer leg and no reset-completion endpoint',
+                'the plaintext $token is never sent',
+            ] as $fiction
+        ) {
             $this->assertStringNotContainsString(
                 $fiction,
                 $flatSource,
@@ -196,14 +233,29 @@ final class PasswordResetRecoveryReadmeTest extends TestCase
         }
 
         $this->assertStringContainsString(
-            'no mailer leg and no reset-completion endpoint',
+            'EMAIL it to them',
             $flatSource,
-            'the handler docblock must keep stating that delivery/consumption never shipped (r2 cure plane)'
+            'the handler docblock must state that the token is emailed (S-server-once-33 cure plane)'
         );
         $this->assertStringContainsString(
-            'the plaintext $token is never sent',
+            'completePasswordReset',
             $flatSource,
-            'the handler body note must keep stating the token never leaves the server (r2 cure plane)'
+            'the handler docblock must cite the single-statement redemption write'
+        );
+        $this->assertStringContainsString(
+            'Fail-closed delivery law',
+            $flatSource,
+            'the handler docblock must state the fail-closed delivery law'
+        );
+        $this->assertStringContainsString(
+            'Password reset email sent',
+            $flatSource,
+            'the handler body must answer with the shipped success copy'
+        );
+        $this->assertStringContainsString(
+            'Deferred past the send',
+            $flatSource,
+            'the revocation must stay documented as deferred past confirmed delivery'
         );
 
         // r4 disclosure (review remedy 1, code plane): the docblock must name

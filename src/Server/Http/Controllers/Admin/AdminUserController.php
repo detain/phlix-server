@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Controllers\Admin;
 
+use Phlix\Admin\PasswordResetMailer;
 use Phlix\Auth\AuthManager;
 use Phlix\Auth\Dto\UserRow;
 use Phlix\Auth\PasswordHasher;
@@ -31,7 +32,8 @@ use Phlix\Server\Http\Response;
  * - PUT    /api/v1/admin/users/{id}     — update an existing user
  * - DELETE /api/v1/admin/users/{id}    — delete a user
  * - POST   /api/v1/admin/users/{id}/set-admin — promote or demote admin status
- * - POST   /api/v1/admin/users/{id}/reset-password — force a password change (no password is returned)
+ * - POST   /api/v1/admin/users/{id}/reset-password — email a single-use reset
+ *   token and force a password change (no password is returned)
  * - POST   /api/v1/admin/users/{id}/approve — approve a pending signup (S1)
  * - POST   /api/v1/admin/users/{id}/disable — disable a user (S1)
  * - POST   /api/v1/admin/users/{id}/reject  — reject (delete) a pending signup (S1)
@@ -57,10 +59,16 @@ final class AdminUserController
      *                         for that user rather than waiting out the
      *                         cache TTL. Null in unit tests / legacy callers,
      *                         in which case only the TTL bounds staleness.
+     * @param PasswordResetMailer|null $mailer S-server-once-33: delivers the
+     *                         admin-issued reset token. Null (or unconfigured)
+     *                         makes the reset endpoint REFUSE before minting
+     *                         anything — the account is never left holding an
+     *                         undeliverable token.
      */
     public function __construct(
         private readonly UserRepository $userRepository,
         private readonly ?AuthManager $authManager = null,
+        private readonly ?PasswordResetMailer $mailer = null,
     ) {
     }
 
@@ -272,7 +280,7 @@ final class AdminUserController
      *
      * @param Request $req Request with username, email, password, and optional is_admin
      *
-     * @return Response 201 { user_id: int, message: string } | 400 { error, field_errors?: object }
+     * @return Response 201 { user_id: string (UUID), message: string } | 400 { error, field_errors?: object }
      */
     public function create(Request $req): Response
     {
@@ -501,10 +509,10 @@ final class AdminUserController
     }
 
     /**
-     * Issue a one-time password reset token for a user.
+     * Issue a one-time password reset token for a user and EMAIL it to them
+     * (S-server-once-33, finding phlix-server-once-002 — real redemption).
      *
-     * S7+F1: Instead of returning a plaintext password (which is a security
-     * risk), this method generates a cryptographically secure random token,
+     * This endpoint generates a cryptographically secure random token,
      * stores it as a hash in the database with a 15-minute expiry, and sets
      * the `must_change_password` flag — an ACCOUNT HOLD: every token-minting
      * path refuses while it is set (SRV-M18, review server__pm). Password
@@ -525,17 +533,28 @@ final class AdminUserController
      * AND streaming. A `tests/Unit/Auth/MintSeamLawTripwireTest` scan pins
      * the enumeration: any new token-minting site reddens it until gated.
      *
-     * M-SERVER-33 (docs truth): no shipped surface delivers or consumes this
-     * token — there is no mailer leg and no reset-completion endpoint. The
-     * endpoint is therefore a force-change-and-revoke action, NOT a user-
-     * completable reset; recovery is the single CLI step: `bin/phlix user:reset-
-     * password` re-hashes the password and — since rider R-SERVER-02 — lifts
-     * the flag itself (README, "Bad days: recovery from the CLI").
+     * The hold is survivable, in this order:
+     * - The plaintext token is emailed to the account address and consumed
+     *   at the public `POST /api/v1/auth/reset-password` endpoint, which
+     *   installs the new password and clears the flag in one statement
+     *   (`UserRepository::completePasswordReset`).
+     * - The account holder can change their own password at the
+     *   authenticated `POST /api/v1/auth/me/password` once signed in.
+     * - Operators keep the single CLI step: `bin/phlix user:reset-password`
+     *   re-hashes the password and — since rider R-SERVER-02 — lifts the
+     *   flag itself (README, "Bad days: recovery from the CLI").
+     *
+     * Fail-closed delivery law: when no sender address is configured, or the
+     * user has no email on file, or the transport refuses the wire, the
+     * endpoint changes NOTHING (or unwinds its own writes) and answers 500
+     * with fix instructions — the printed-but-undeliverable state that made
+     * the old mint a lockout trap is structurally impossible now. Sessions
+     * are revoked only after the email is confirmed delivered.
      *
      * @param Request               $request The HTTP request (unused body).
      * @param array<string, string> $params  Path parameters ({id} — a UUID string).
      *
-     * @return Response 200 { message } | 404
+     * @return Response 200 { message } | 404 { error } | 500 { error }
      */
     public function resetPassword(Request $request, array $params): Response
     {
@@ -543,6 +562,26 @@ final class AdminUserController
         $user = $this->userRepository->findById($id);
         if ($user === null) {
             return (new Response())->status(404)->json(['error' => 'User not found']);
+        }
+
+        // Delivery must be possible BEFORE the latch: minting a token nobody
+        // can receive would reproduce the lockout trap (finding once-002).
+        if ($this->mailer === null || !$this->mailer->isConfigured()) {
+            $refusal = $this->mailer?->refusalMessage()
+                ?? 'Password reset email could not be sent: no sender address is configured '
+                    . 'on this server (set newsletter.from_email). Use the CLI reset instead: '
+                    . 'bin/phlix user:reset-password <username>.';
+            return (new Response())->status(500)->json(['error' => $refusal]);
+        }
+
+        $email = UserRow::string($user, 'email');
+        $username = UserRow::string($user, 'username') ?? '';
+        if ($email === null || $email === '') {
+            return (new Response())->status(500)->json([
+                'error' => 'Password reset email could not be sent: this user has no email '
+                    . 'address on file. Use the CLI reset instead: bin/phlix user:reset-password '
+                    . $username . '.',
+            ]);
         }
 
         // Mint the reset secret through the named Token policy: 32 bytes,
@@ -555,22 +594,32 @@ final class AdminUserController
         $this->userRepository->setPasswordResetToken($id, $hashedToken, $expiresAt);
         $this->userRepository->setMustChangePassword($id, true);
 
+        try {
+            $this->mailer->send($email, $username, $token, $expiresAt);
+        } catch (\RuntimeException $failure) {
+            // The token never reached the user. Unwind NOW, before any
+            // revocation ran: clear the burned-in latch and drop the token,
+            // so no undeliverable state persists and the account's login
+            // path stays open on its current password.
+            $this->userRepository->clearPasswordResetToken($id);
+            $this->userRepository->setMustChangePassword($id, false);
+            return (new Response())->status(500)->json([
+                'error' => 'Password reset email could not be delivered (' . $failure->getMessage() . '). '
+                    . 'No state was changed — the account can still sign in with its current password. '
+                    . 'Use the CLI reset instead: bin/phlix user:reset-password ' . $username . '.',
+            ]);
+        }
+
         // M-1 (security audit 2026-09-29): a reset token being issued means the
         // account's password is considered compromised-or-about-to-be. Kill
-        // every outstanding JWT pair NOW, not only when the new password
-        // lands — must_change_password blocks re-mints but access tokens
-        // would otherwise ride out their hour.
+        // every outstanding JWT pair NOW — must_change_password already blocks
+        // re-mints, and access tokens would otherwise ride out their hour.
+        // Deferred past the send so a transport failure never kills live
+        // sessions for a reset that did not happen.
         $this->authManager?->revokeUserTokens($id, 'password_reset_issued');
 
-        // NOTE (M-SERVER-33 truth pass): the plaintext $token is never sent
-        // anywhere — no email/notification leg ships, and no endpoint consumes
-        // the hashed token. It is recorded, and nothing more: the account
-        // stays force-changed until an operator runs the CLI reset, which —
-        // since rider R-SERVER-02 — lifts the flag alongside the new hash
-        // (README, "Bad days: recovery from the CLI").
-
         return (new Response())->json([
-            'message' => 'Password reset token issued. The user must change their password before accessing content.',
+            'message' => 'Password reset email sent. The user must change their password before accessing content.',
         ]);
     }
 

@@ -1690,7 +1690,7 @@ absence; a route missing from `openapi.yaml` turns CI red.
 | PUT | `/api/v1/admin/users/{id}` | Update a user (username, email, password) — admin-only |
 | DELETE | `/api/v1/admin/users/{id}` | Delete a user — admin-only |
 | POST | `/api/v1/admin/users/{id}/set-admin` | Promote or demote a user — admin-only |
-| POST | `/api/v1/admin/users/{id}/reset-password` | Issue a **forced password change**: stores a hashed reset token server-side, sets `must_change_password`, and revokes the account's sessions — the response carries only `{message}`; **no new password is returned**. No shipped surface delivers or consumes the token, and while the flag is set the account is **held** — no route mints a new session: password sign-in and refresh are refused, and provider sign-in plus the passkey (WebAuthn), quick-connect and profile-switch mints all refuse at `AuthManager`'s token seam; a follow-up rework closed the legs that mint outside `AuthManager` too — the OIDC and GitHub browser callbacks (answered a `?error=password_change_required` redirect with no cookies) and the hub-token exchange refuse through the same shared guard, and OPDS HTTP-Basic streaming is refused for a held account ([Bad days: recovery from the CLI](#bad-days-recovery-from-the-cli)) — admin-only |
+| POST | `/api/v1/admin/users/{id}/reset-password` | Issue a **forced password change**: stores a hashed reset token server-side, sets `must_change_password`, and **emails the single-use token with redemption instructions** to the address on file — the account redeems it at `POST /api/v1/auth/reset-password` (public while latched, single-use, 15-minute expiry; clears the hold and sets the new password). On successful delivery the account's sessions are revoked; the response carries only `{message}` — **no new password is returned**. Delivery is fail-closed: with no sender configured, or when the mail transport fails, the endpoint answers `500` and persists no latch — the account keeps its current password and the CLI escape hatch. While the flag is set the account is **held** — no route mints a new session: password sign-in and refresh are refused, and provider sign-in plus the passkey (WebAuthn), quick-connect and profile-switch mints all refuse at `AuthManager`'s token seam; a follow-up rework closed the legs that mint outside `AuthManager` too — the OIDC and GitHub browser callbacks (answered a `?error=password_change_required` redirect with no cookies) and the hub-token exchange refuse through the same shared guard, and OPDS HTTP-Basic streaming is refused for a held account ([Bad days: recovery from the CLI](#bad-days-recovery-from-the-cli)) — admin-only |
 | POST | `/api/v1/admin/users/{id}/approve` | Approve a pending signup (`status` → `active`); `200 {message}`, `404` unknown id — admin-only |
 | POST | `/api/v1/admin/users/{id}/disable` | Disable an account — revokes its tokens; `400` when it is your own account or the last admin — admin-only |
 | POST | `/api/v1/admin/users/{id}/reject` | Reject a still-pending signup (hard delete); `400` if the account is not pending — admin-only |
@@ -2076,9 +2076,11 @@ settings toggle — reach the setting via the admin section whenever any admin c
 direct database write when none can.
 
 **Locked by the admin `reset-password` endpoint.** `POST /api/v1/admin/users/{id}/reset-password`
-is a force-change-and-revoke button, not a reset the affected user can complete: it stores the
-hashed reset token, sets `must_change_password`, and kills the account's sessions — and **no
-shipped endpoint delivers or consumes that token**. While the flag is set the account is held —
+is a force-change button with a real exit path: it stores the hashed reset token, sets
+`must_change_password`, **emails the plaintext token once with redemption instructions**, and —
+on successful delivery — kills the account's sessions. The latched account redeems the token at
+`POST /api/v1/auth/reset-password` (public, single-use, 15-minute expiry; one atomic write sets
+the new password, clears the hold and drops the token). While the flag is set the account is held —
 no route mints a new session — and the legs answer differently.
 **Password login:** a **password login** is refused by `PasswordChangeRequiredException`, and the
 served path answers the HTTP mapping the exception was written for: the distinct `403` +
@@ -2111,9 +2113,10 @@ answers a held account with its contract's silent refusal, so the compromised pa
 mint nor keep streaming, and the refusal charges the per-IP brute-force budget exactly like any
 other failed check does (the throttling semantics disclosed above apply in full here too).
 These refusal legs landed across the review rounds the CHANGELOG tracks as SRV-M17 and SRV-M18.
-Full recovery is ONE CLI step: `user:reset-password` sets a new password AND clears
-`must_change_password` itself (live-session revocation rides the same
-`tokens_not_valid_after` stamp):
+The CLI escape hatch stays one step even when mail is unavailable: `user:reset-password` sets a
+new password AND clears `must_change_password` itself (live-session revocation rides the same
+`tokens_not_valid_after` stamp), and an unconfigured sender makes the admin endpoint refuse with
+the fix sentence naming this very command:
 
 ```bash
 php bin/phlix user:reset-password alice            # new hash + latch cleared; strong password printed

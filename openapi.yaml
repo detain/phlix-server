@@ -4420,7 +4420,15 @@ paths:
       operationId: "post_api_v1_admin_users_id_reset_password"
       tags: ["Administration"]
       summary: "Reset password"
-      description: "Reset password (post /api/v1/admin/users/{id}/reset-password)."
+      description: >-
+        Reset password (post /api/v1/admin/users/{id}/reset-password).
+        S-server-once-33: mints a single-use reset token, latches the account's
+        must-change flag, and emails the token with redemption instructions to
+        the address on file (redeem via post /api/v1/auth/reset-password).
+        Delivery is fail-closed: with no sender configured, or when the mail
+        transport fails, the endpoint answers 500 and persists no latch — the
+        account keeps its current password and the CLI escape hatch. Successful
+        issue also revokes the account's existing JWTs.
       x-phlix-middleware: [AdminMiddleware]
       parameters:
         - name: "id"
@@ -5303,6 +5311,37 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/auth/me/password":
+    post:
+      operationId: "post_api_v1_auth_me_password"
+      tags: ["Authentication"]
+      summary: "Change own password"
+      description: >-
+        Change the signed-in account's password (post /api/v1/auth/me/password).
+        S-server-once-33: body carries current_password (verified against the
+        stored argon2id hash) and password (checked against the live
+        auth.password.min_length policy). Success rewrites the hash through the
+        repository choke point, which revokes every JWT and session family on
+        the account — the caller's own credentials included — and answers
+        without a session mint: sign in again with the new password. Wrong
+        current_password answers 401; a too-short new password answers 400 with
+        field_errors.
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   "/api/v1/auth/quick-connect/initiate":
     post:
       operationId: "post_api_v1_auth_quick_connect_initiate"
@@ -5441,6 +5480,35 @@ paths:
           description: "Logged out; the cookie jar is cleared; no body."
         "403":
           $ref: "#/components/responses/Forbidden"
+  "/api/v1/auth/reset-password":
+    post:
+      operationId: "post_api_v1_auth_reset_password"
+      tags: ["Authentication"]
+      summary: "Redeem a password reset token"
+      description: >-
+        Redeem an admin-issued password reset token (post
+        /api/v1/auth/reset-password). S-server-once-33: public by necessity —
+        the account is latched while the reset hold is set — and safe because
+        possession of the single-use 256-bit token emailed by the admin
+        reset-password endpoint is the credential; only its argon2id hash is
+        stored and it expires with the row. Body carries identifier (username
+        or email), token and password. Unknown account, missing/expired token,
+        and token-hash mismatch all answer the identical 400 (no enumeration
+        oracle); a policy-rejected new password answers 400 with field_errors
+        only after the token verifies. Success clears the hold and the token in
+        one atomic write and revokes prior JWTs; it never mints a session.
+      x-phlix-middleware: []
+      security: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
   "/api/v1/auth/sessions":
     get:
       operationId: "get_api_v1_auth_sessions"

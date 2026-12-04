@@ -518,6 +518,14 @@ class Application
         $this->router->post('/api/v1/auth/logout', [$authController, 'logoutJson']);
         $this->router->get('/api/v1/auth/me', [$authController, 'me']);
 
+        // S-server-once-33: redemption of admin-issued reset tokens. Public by
+        // necessity (the account is latched while the hold is set), and safe
+        // because possession of the 256-bit token is the credential — it is
+        // stored only as an argon2id hash and expires with the row. The
+        // handler never mints a session; it swaps the token for a new password.
+        $resetController = $this->getPasswordResetController();
+        $this->router->post('/api/v1/auth/reset-password', [$resetController, 'redeem']);
+
         // Browser-form aliases for the login / register / refresh
         // endpoints. A browser page submits form-encoded data to
         // `/auth/login` and `/auth/register` without the `/api/v1` prefix —
@@ -540,9 +548,15 @@ class Application
         // legacy `/api/v1/me/sessions` playback-device registry.
         $this->router->group(
             '',
-            function (Router $r) use ($authController): void {
+            function (Router $r) use ($authController, $resetController): void {
                 $r->get('/api/v1/auth/sessions', [$authController, 'listTokenSessions']);
                 $r->delete('/api/v1/auth/sessions/{id}', [$authController, 'revokeTokenSession']);
+                // S-server-once-33: authenticated self-service password change.
+                // Guarded (AuthMiddleware) — it proves the CURRENT password and
+                // rewrites the hash through the repository choke point, which
+                // revokes every JWT/session family on the account, caller's own
+                // credentials included.
+                $r->post('/api/v1/auth/me/password', [$resetController, 'changePassword']);
             },
             [new \Phlix\Server\Http\Middleware\AuthMiddleware()]
         );
@@ -3928,6 +3942,41 @@ class Application
 
         /** @var \Phlix\Server\Http\Controllers\Auth\QuickConnectController */
         $controller = $this->container->get(\Phlix\Server\Http\Controllers\Auth\QuickConnectController::class);
+        return $controller;
+    }
+
+    /**
+     * Returns the S-server-once-33 password-reset redemption controller.
+     *
+     * Container path first (DI binds the shared UserRepository and the
+     * AuthManager whose password policy is the SSOT for minimum length). The
+     * no-container fallback mirrors {@see self::getAuthController()}'s degraded
+     * venue — never used in a real deployment, which always has the container.
+     */
+    private function getPasswordResetController(): \Phlix\Server\Http\Controllers\Auth\PasswordResetController
+    {
+        if ($this->container === null) {
+            $db = new \Phlix\Common\Database\PhlixMySQLConnection(
+                '127.0.0.1',
+                3306,
+                'phlix',
+                'root',
+                'password'
+            );
+            $userRepo = new \Phlix\Auth\UserRepository($db);
+            $auditLogger = new \Phlix\Common\Logger\AuditLogger(
+                new \Phlix\Common\Logger\StructuredLogger('audit', [])
+            );
+            $authManager = new \Phlix\Auth\AuthManager(
+                $userRepo,
+                new \Phlix\Auth\JwtHandler('fallback-secret-for-tests'),
+                $auditLogger
+            );
+            return new \Phlix\Server\Http\Controllers\Auth\PasswordResetController($userRepo, $authManager);
+        }
+
+        /** @var \Phlix\Server\Http\Controllers\Auth\PasswordResetController */
+        $controller = $this->container->get(\Phlix\Server\Http\Controllers\Auth\PasswordResetController::class);
         return $controller;
     }
 

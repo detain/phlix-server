@@ -22,9 +22,19 @@ use PHPUnit\Framework\TestCase;
  * explicitly not shipped (see the AuthManager login-path comment). A member
  * hitting this wall was pointed at phantom UI.
  *
- * The shipped copy directs the member to their administrator — the only
- * actor that can lift `must_change_password` today. The stable code
- * (auth.password_change_required) is wire contract and stays pinned here.
+ * The shipped copy directs the member to their administrator. The stable
+ * code (auth.password_change_required) is wire contract and stays pinned
+ * here.
+ *
+ * S-server-once-33 era note: the member-side completion flow is now
+ * shipped — an admin reset EMAILS the single-use token and it is redeemed
+ * at POST /api/v1/auth/reset-password (the hold and the token clear in one
+ * atomic write; the CLI stays the operator escape hatch). The message copy
+ * is UNCHANGED: an account latched by an admin still needs that admin to
+ * start the reset, so 'ask your server administrator to reset it' remains
+ * the correct first instruction, and no version of this copy may promise a
+ * self-serve reset LINK (there is no form; the redeem rail is an API
+ * endpoint the emailed token drives).
  *
  * @package Phlix\Tests\Unit\Auth
  */

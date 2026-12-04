@@ -45,8 +45,10 @@ What actually governs interop today:
    version gate on relay registration. The only runtime version floor that
    *is* enforced is plugin → server: `PluginLoader` validates each
    manifest's `phlix_min_server_version` against `Version::STRING`.
-   `composer.json`'s `extra.phlix.minHubVersion` is a declared floor with
-   no read sites — a statement of intent, not an enforcement point.
+   `composer.json` no longer carries `extra.phlix.minHubVersion` /
+   `maxHubVersion`: they had zero read sites (S-server-once-29 deleted them per
+   the estate dead-config posture), and *this prose is where the intent now
+   lives* — a server↔hub compatibility floor, not an enforcement point.
 
 ## Release channels
 
@@ -136,9 +138,12 @@ The script refuses to release from a tree where those sources disagree, and
 `tests/Unit/Server/Updates/VersionSourcesAgreeTest.php` +
 `tests/Unit/Scripts/ReleaseScriptTest.php` keep any drift red in CI.
 
-`extra.phlix.minHubVersion` in `composer.json` is a compatibility floor, not a
-version of this package — bump it only when the server actually starts
-requiring a newer hub.
+Hub-compatibility intent (the floor a server release implicitly requires of its
+hub peer) is recorded in the "Version advertisement, not version enforcement"
+item above, not in `composer.json`: `extra.phlix.minHubVersion`/`maxHubVersion`
+were declared-but-unread and were deleted in S-server-once-29. If a future
+change makes the server actually require a newer hub, enforce it with a live
+reader + test and describe the floor here — do not reintroduce dead keys.
 
 ### 3. Update changelog
 

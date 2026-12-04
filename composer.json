@@ -36,18 +36,15 @@
         "justinrainbow/json-schema": "^6.0",
         "monolog/monolog": "^3.0",
         "php-di/php-di": "^7.0",
-        "phpseclib/phpseclib": "^4.0",
         "psr/container": "^2.0",
         "psr/event-dispatcher": "^1.0",
         "smarty/smarty": "^5.0",
         "symfony/process": "^7.0",
-        "symfony/yaml": "^7.0",
         "web-auth/webauthn-lib": "^5.0",
         "web-token/jwt-framework": "^4.1",
         "webman/console": "^2.2",
         "workerman/http-client": "^3.1",
         "workerman/mysql": "^1.0",
-        "workerman/redis": "^2.0",
         "workerman/webman-framework": "~2.2",
         "workerman/workerman": "~5.1"
     },
@@ -122,11 +119,10 @@
     },
     "extra": {
         "phlix": {
-            "minHubVersion": "1.0.0",
-            "maxHubVersion": "1.9.9",
             "minPhpVersion": "8.3",
             "staticsPinNote": "conflict illuminate/collections >=13.32.0: v13.32.0+ carries '@phpstan-this-out ($key is null ? static<TKey|int, TValue> : $this)' on Collection::pull(); vimeo/psalm 6.5.0 (highest resolvable under config.platform.php=8.3.0) crashes with TypeParseTreeException on deep-scan via the autoload file graph, and v13.39.0 still offends (no upward cure). Remove only together with a psalm >=6.20 bump, which requires an owner decision to raise platform php to >=8.3.16. Evidence: .reviews/fixlog/M-SERVER-CSFIX__fix.md",
-            "testkitPinNote": "detain/phlix-testkit enablement (28806e7d: require-dev path repo, dev-master@dev, symlink:false, mirroring the local kit tree) was UNPINNED 2026-11-20: a /home/sites path repository is unresolvable on hosted runners — composer install died at the testkit node (PathDownloader exit 1, every CI job) once the retrofit-era master cluster was pushed. Zero src/tests/scripts references existed at removal, so the pin was pure groundwork. Honest form today: the kit is unpublished (no tag exists, origin carries only a stale pre-split scaffold, anonymous archive URLs 404). Release pinning rides a future tag — at cut-over the dependency returns in the estate zipball-sha form used by detain/phlix-shared and NO repositories path entry is added (precedent: 3260bf75 path-era -> 9fe18fa9 drop-dev-path)."
+            "testkitPinNote": "detain/phlix-testkit enablement (28806e7d: require-dev path repo, dev-master@dev, symlink:false, mirroring the local kit tree) was UNPINNED 2026-11-20: a /home/sites path repository is unresolvable on hosted runners — composer install died at the testkit node (PathDownloader exit 1, every CI job) once the retrofit-era master cluster was pushed. Zero src/tests/scripts references existed at removal, so the pin was pure groundwork. Honest form today: the kit is unpublished (no tag exists, origin carries only a stale pre-split scaffold, anonymous archive URLs 404). Release pinning rides a future tag — at cut-over the dependency returns in the estate zipball-sha form used by detain/phlix-shared and NO repositories path entry is added (precedent: 3260bf75 path-era -> 9fe18fa9 drop-dev-path).",
+            "tokensPinNote": "detain/phlix-tokens (S228 guard artifact) dist is pinned in immutable commit-sha form (archive/<full-40>.tar.gz + reference + shasum), restoring the e74cdc88 original that the c8eba18a/080cb724 tag-idiom bumps had regressed. The commit is the peeled head of the v0.2.3 tag; shasum is sha1 of the codeload bytes composer verifies on install. Law: codeload archive bytes are deterministic; tag-form and api.github.com tarball bytes are NOT the same stream (S-server-once-29, finding once-019)."
         }
     },
     "repositories": [
@@ -138,7 +134,9 @@
                 "description": "Phlix design tokens (@phlix/tokens) \u2014 vendored ONLY so tests can diff BuiltInThemes against the real colors.css (S228).",
                 "dist": {
                     "type": "tar",
-                    "url": "https://github.com/detain/phlix-tokens/archive/refs/tags/v0.2.3.tar.gz"
+                    "url": "https://github.com/detain/phlix-tokens/archive/cfae43fd1a666f648efd8b1593ddedbcbb9b37d3.tar.gz",
+                    "reference": "cfae43fd1a666f648efd8b1593ddedbcbb9b37d3",
+                    "shasum": "37755c98bb6292e09be81e9ddab0b4cc920719c8"
                 }
             }
         }

@@ -31,8 +31,10 @@ use PHPUnit\Framework\TestCase;
  * every check here parses THAT FILE. The chain of custody is
  *
  *   colors.css @ cfae43fd (tag v0.2.3, phlix-tokens)
- *     -> tag-archive tarball (archive/refs/tags/v0.2.3.tar.gz since the v0.2.1
- *        pin idiom), fetched by `composer install` and recorded in composer.lock
+ *     -> commit-sha archive tarball (archive/cfae43fd...tar.gz — the immutable
+ *        dist form restored in S-server-once-29; the v0.2.1-era tag-idiom URL
+ *        could silently roll), fetched by `composer install` with the shasum
+ *        verified and recorded in composer.lock
  *        (the stylesheet bytes are identical v0.2.0 == v0.2.1 == v0.2.2 ==
  *        v0.2.3 — the sha below has held across all three bumps; the v0.2.3
  *        train moved dist/ and the TS roster, never src/css/colors.css)

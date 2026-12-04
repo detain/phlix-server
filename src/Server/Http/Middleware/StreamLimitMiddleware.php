@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Server\Http\Middleware;
 
 use Phlix\Access\StreamSessionService;
+use Phlix\Auth\SignedUrl;
 use Phlix\Auth\UserProfileManager;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
@@ -26,14 +27,21 @@ use Phlix\Server\Http\Response;
  * a new stream can be started based on the profile's max_concurrent_streams.
  *
  * Behaviour:
- *  - No userId in context (not authenticated) → continue (let AuthMiddleware handle)
+ *  - No userId in context (not authenticated) → a signature-verified BOUND
+ *    stream token is counted against the profile it is bound to; a legacy
+ *    UNBOUND token passes under the documented expiry-only posture
+ *    (S-server-stream-24, finding phlix-server-stream-017 — pre-fix every
+ *    token-only request returned uncounted, so one leaked playlist signature
+ *    fanned unlimited concurrent streams outside every per-profile cap).
  *  - Stream limit exceeded → 429 JSON with StreamLimitExceeded error
  *  - Stream registered successfully → continue routing
  *  - Authenticated stream WITHOUT a session id → counted under a synthetic,
  *    stable `(profileId, deviceId)` bucket (M-3, scan @9e765895 — the pre-fix
  *    pass-through let any client dodge the cap by omitting `session_id`).
- *    Only a request with no device name at all (no X-Device-ID, no UA) still
- *    passes unregistered.
+ *    Only a SESSION request with no device name at all (no X-Device-ID, no
+ *    UA) still passes unregistered; a bound TOKEN with no device name is
+ *    counted under {@see self::UNIDENTIFIED_DEVICE_ID} instead (twin law,
+ *    PreRouterFastPaths::registerDirectPlaySlot).
  *
  * Heartbeat: A background timer is registered that calls heartbeat() every
  * 30 seconds for the duration of the streaming request. This is handled via
@@ -64,15 +72,18 @@ final class StreamLimitMiddleware
      */
     public function __invoke(Request $request): ?Response
     {
-        // If no user is authenticated, let the request continue.
-        // AuthMiddleware will handle the 401 response.
+        // S-server-stream-24 (finding phlix-server-stream-017): a signed-URL
+        // request that passed the SignedUrlMiddleware earlier in this chain
+        // carries NO session identity but DOES carry a profile binding the
+        // HMAC verified. Count it before letting the request through; only a
+        // request with nothing to count (legacy unbound token) continues on.
         if (!RequestContext::hasUserId()) {
-            return null;
+            return $this->registerVerifiedTokenSlot($request);
         }
 
         $userId = RequestContext::getUserId();
         if ($userId === null) {
-            return null;
+            return $this->registerVerifiedTokenSlot($request);
         }
 
         // S80: prefer the profile THIS SESSION is running as. Concurrent-stream
@@ -152,6 +163,75 @@ final class StreamLimitMiddleware
     }
 
     /**
+     * Count a signature-verified BOUND stream token against its profile budget.
+     *
+     * S-server-stream-24 (finding phlix-server-stream-017): the /hls, /dash and
+     * /livetv stream group runs SignedUrlMiddleware before this middleware, and
+     * a token-validated request reached here with a null userId — pre-fix both
+     * no-session guards returned immediately, so one shared playlist signature
+     * (prefix-scoped over the whole job directory, DEFAULT_TTL 6 h) fanned
+     * unlimited concurrent segments outside every per-profile cap. The
+     * direct-play twin already counts exactly this case
+     * ({@see \Phlix\Server\Http\FastPath\PreRouterFastPaths::checkSignedStreamLimit()});
+     * this closes the router-side half under the SAME laws:
+     *
+     *  - The profile is the token's own binding: SignedUrl::signature() folds
+     *    `pid` into the HMAC and the preceding SignedUrlMiddleware verified it
+     *    against this exact resource, so a pid reaching this method was minted
+     *    for this path and profile (swapping, adding or stripping pid fails
+     *    verification with the 401 the caller already saw). The
+     *    {@see SignedUrl::isValidProfileId()} re-check is a belt for a future
+     *    mount WITHOUT the verifier: such a value was never mintable (mint
+     *    refuses unsafe pids), so it reads as "not counted" — the legacy
+     *    posture — rather than inventing a denial shape or a 500.
+     *  - NO pid means a legacy unbound token: documented expiry-only residual
+     *    (PreRouterFastPaths::serveMediaStream carries the same comment). It
+     *    passes rather than being charged to a shared anonymous bucket, which
+     *    would bill one stranger's leaked playlist to the next holder;
+     *    tightening legacy tokens is an owner-visible rollout decision.
+     *  - A BOUND request without any device name must NOT skip the cap (twin
+     *    law, PreRouterFastPaths::registerDirectPlaySlot docblock): it is
+     *    counted under the shared {@see self::UNIDENTIFIED_DEVICE_ID} bucket,
+     *    so all segments of one leaked playlist still occupy exactly one slot.
+     *  - The session-id ladder applies unchanged — explicit ids win, omissions
+     *    fall to {@see self::syntheticSessionBucket()} — so the token path and
+     *    the direct-play path converge on the SAME active_streams row for the
+     *    same stream.
+     *  - Denials reuse this middleware's existing 429 envelope byte-identically
+     *    (zero-new-wire-codes law): same fields, same copy, profile_id from the
+     *    token binding the requester already holds in their own URL.
+     *
+     * @param Request $request Incoming token-only request (no session identity).
+     *
+     * @return Response|null 429 to short-circuit on limit exceeded; null to continue.
+     */
+    private function registerVerifiedTokenSlot(Request $request): ?Response
+    {
+        $profileId = $request->queryString(SignedUrl::PROFILE_PARAM);
+        if ($profileId === null || $profileId === '' || !SignedUrl::isValidProfileId($profileId)) {
+            // Legacy unbound token (or a verifier-less mount): documented
+            // expiry-only pass-through, symmetric with the direct-play twin.
+            return null;
+        }
+
+        $deviceId = $this->getDeviceId($request) ?? self::UNIDENTIFIED_DEVICE_ID;
+        $sessionId = $this->getSessionId($request)
+            ?? self::syntheticSessionBucket($profileId, $deviceId);
+
+        if (!$this->streamSessionService->registerStream($profileId, $deviceId, $sessionId)) {
+            return (new Response())->error(429, 'stream.limit_exceeded', 'StreamLimitExceeded', [
+                'denial_type' => 'stream_limit_exceeded',
+                'message' => \Phlix\Server\Http\Controllers\ControllerCopy::STREAM_LIMIT_MESSAGE,
+                'profile_id' => $profileId,
+            ]);
+        }
+
+        $this->streamSessionService->registerHeartbeatTimer($sessionId);
+
+        return null;
+    }
+
+    /**
      * The synthetic session id for an authenticated stream with no session id.
      *
      * SINGLE SOURCE OF TRUTH for the M-3 derivation — {@see self::__invoke()}
@@ -171,6 +251,20 @@ final class StreamLimitMiddleware
 
     /** The VARCHAR(100) width of the active_streams session_id / device_id columns. */
     public const MAX_TRACKED_ID_LENGTH = 100;
+
+    /**
+     * Shared device bucket for a COUNTED stream that carried no device name at
+     * all — the bound-token arm of S-server-stream-24 (a token whose signature
+     * already binds a profile must not dodge the cap by sending no headers,
+     * unlike the session path's documented UA-less pass-through).
+     *
+     * Value law: byte-identical to PreRouterFastPaths::UNIDENTIFIED_DEVICE_ID
+     * (private const — that file is deconflict-locked against other lanes), so
+     * one leaked playlist occupies the SAME unidentified bucket on the direct-
+     * play path and the router path. StreamLimitSignedTokenCountingTest pins
+     * the equality by reflection; a rename on one side alone reddens CI.
+     */
+    public const UNIDENTIFIED_DEVICE_ID = 'unidentified-device';
 
     /**
      * Boundary cap for a client-declared stream-tracking id (S-server-http-035).

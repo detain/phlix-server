@@ -2432,6 +2432,9 @@ class Application
         // (see SignedUrl::canonicalResource), so a single signature on the master
         // playlist URL authorises every variant playlist and segment under it.
         // StreamLimitMiddleware enforces per-profile concurrent stream limits (P5-S3).
+        // S-server-stream-24: token-only requests that pass the signature check above
+        // are counted against the profile their `pid` binding is verified for (shared
+        // playlist signatures no longer fan uncounted concurrent segments).
         $middleware = [new \Phlix\Server\Http\Middleware\SignedUrlMiddleware()];
         $hasStreamLimit = $this->container !== null
             && $this->container->has(\Phlix\Server\Http\Middleware\StreamLimitMiddleware::class);

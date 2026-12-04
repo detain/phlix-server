@@ -40,10 +40,13 @@ use RuntimeException;
  * Carries a stable error code so the HTTP boundary can return a distinct
  * 403 with `{error: "...", code: "auth.password_change_required"}` that
  * the client UI can interpret as "this account is on hold — contact your
- * server administrator for a reset". The shipped posture is admin-reset: the
- * hold is cleared by an administrator (`bin/phlix user:reset-password`;
- * AdminUserController::resetPassword only force-changes and revokes), there is no
- * self-service change-password path for a held account. That
+ * server administrator for a reset". The shipped posture is email redemption
+ * (S-server-once-33): AdminUserController::resetPassword mints a single-use
+ * token and EMAILS it, revoking every live session once delivery succeeds, and
+ * the member clears the hold by redeeming that token at
+ * POST /api/v1/auth/reset-password — a public route, so no session is needed.
+ * The operator escape hatch (`bin/phlix user:reset-password`) sets the
+ * password directly and lifts the latch itself. That
  * boundary mapping is SHIPPED (SRV-M17): the password-login, LDAP-login,
  * passkey-finish, quick-connect-token and profile-switch legs catch this
  * exception at the controller edge and answer exactly that 403 envelope —

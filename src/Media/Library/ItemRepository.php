@@ -1892,20 +1892,24 @@ class ItemRepository
      * innodb_lock_wait_timeout and surface error 1205. Neither error
      * corrupts state — the loser leaves no partial row and the group
      * invariant survives — but callers that run create() (directly, or via
-     * upsertByPath(), which delegates here) concurrently must treat
-     * 1205/1213 as retryable. No bounded retry is added inside create() by
-     * choice: retry policy belongs to whoever schedules concurrent creates
-     * (r1 review option (a) — prose over code, minimal blast radius).
+     * upsertByPath()/batchCreate(), which both delegate here per row)
+     * concurrently must treat 1205/1213 as retryable. No bounded retry is
+     * added inside create() by choice: retry policy belongs to whoever
+     * schedules concurrent creates (r1 review option (a) — prose over code,
+     * minimal blast radius).
      *
      * The probe seeds on ORDER BY id, so when more than one legacy ungrouped
      * twin exists the same one is picked on every run — deterministic seed
      * choice, not a wire change.
      *
-     * `upsertByPath()` delegates here through {@see self::create()} and
-     * inherits the hook; `batchCreate()` is the deliberate exception — it
-     * inserts in bulk without the per-row twin probe and is left unhooked (a
-     * batch of first-copies should not pay one probe per row; rescans that
-     * produce genuine duplicates arrive via upsertByPath).
+     * `upsertByPath()` and `batchCreate()` both delegate here through
+     * {@see self::create()} and therefore inherit the hook per row:
+     * batchCreate() is a per-item create() loop, not a bulk insert, so
+     * batched duplicate twins join a single group exactly like
+     * sequentially created ones — and batchCreate() callers are bound by the
+     * LOCK-WAIT CONTRACT above just like upsertByPath() callers. (The earlier
+     * revision of this note claimed batchCreate() was 'left unhooked'; that
+     * prose never matched the code — corrected by S-server-once-36bb.)
      *
      * @param string|null $canonicalKey The materialized canonical key of the new row.
      * @param string|null $libraryId    The new row's library id.

@@ -9724,7 +9724,7 @@ paths:
       operationId: "get_api_v1_music_tracks"
       tags: ["Music & Books"]
       summary: "List tracks"
-      description: "List tracks (get /api/v1/music/tracks)."
+      description: "List tracks (get /api/v1/music/tracks). Track objects carry replay_gain_track and replay_gain_album (raw ReplayGain dB offsets from the scan, null when never tagged) plus has_lyrics, which pairs with GET /api/v1/music/{id}/lyrics."
       x-phlix-middleware: [AuthMiddleware]
       security:
         - bearerAuth: []
@@ -9748,7 +9748,40 @@ paths:
       operationId: "get_api_v1_music_tracks_id"
       tags: ["Music & Books"]
       summary: "Get track"
-      description: "Get track (get /api/v1/music/tracks/{id})."
+      description: "Get track (get /api/v1/music/tracks/{id}). The track object carries replay_gain_track and replay_gain_album (raw ReplayGain dB offsets from the scan, null when never tagged) plus has_lyrics, which pairs with GET /api/v1/music/{id}/lyrics."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/music/{id}/lyrics":
+    get:
+      operationId: "get_api_v1_music_id_lyrics"
+      tags: ["Music & Books"]
+      summary: "Get track lyrics"
+      description: "Get track lyrics (get /api/v1/music/{id}/lyrics). `{id}` is the same media_items UUID the track endpoints use. Serves {'track_id': string, 'lyrics': string|null}; the embedded SYLT/USLT text captured at scan time (phlix-server-once-035), null when the track carries none — a false `has_lyrics` on a track DTO and a null here cannot disagree."
       x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"

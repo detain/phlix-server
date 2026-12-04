@@ -748,6 +748,57 @@ inside a worker.
 | Measurement (2026-12-03, birth certificate) | Stall-after-connect harness on this dev host — a one-shot listener that accepts and answers nothing for 20 s, driven pre-fix-identically (`fsockopen(5s)` + `fwrite` + `fread`, no `stream_set_timeout`) and then through `RaopClient` with an injected 2 s read bound: ```text php=8.3.37 cli (dev host) OLD silent-peer  elapsed=20,000.3ms status=none body_len=0 (only ended because the responder chose to close) NEW silent-peer  elapsed=2,002.3ms  result={"acked":false,"status":0} C  refused-peer  elapsed=0.1ms     result={"acked":false,"status":0} ``` The OLD row is the finding: the client had no ceiling of its own — the read ended when the DEVICE decided. The NEW row is the cure firing at the injected bound; the refused-port control shows transport failure returning instantly with the same honest empty envelope. **Retake whenever the RAOP socket choreography changes.** |
 | Regression guards | `tests/Unit/AirPlay/RaopClientReadTimeoutTest.php` (NEW: the stall-after-connect pin above as an executable conviction — injected 2 s bound abandons under a 4.5 s wall ceiling while an un-armed read would still be sitting at ~8 s; plus constant-value pins keeping the doc and the code from drifting, and a parse-don't-validate refusal of a sub-second bound); `tests/Unit/Casting/CastPollBudgetTest.php` (cap admits exactly `MAX_ACTIVE_POLLS` then refuses without consuming a slot; release re-opens; `end()` cannot dip below zero); `tests/Unit/Dlna/PlayToSessionTest.php::testPollBudgetExhaustionSkipsTickWithoutChargingStrike` (a skipped tick never reaches the client and charges no strike; the first admitted tick does, and the budget leaves balanced); `tests/Unit/Chromecast/CastApiClientBoundedFetchTest.php` + `tests/Unit/Roku/RokuEcpClientBoundedFetchTest.php` (size-cap arms of the Chromecast/Roku bounds, from devices-001). The 10 s SOAP bound's citation stays Exception 6's; `tests/Unit/Dlna/RendererControlClientTest.php` remains the `@group network` live-renderer file and guards nothing by default. |
 
+---
+
+## Exception 20 — LiveTv guide and playlist fetches over PHP streams (`SdApiClient::request()` / `M3UParser::fetchOneHopViaStream()` / `XmlTvParser::fetchOneHopViaStream()`, registered 2026-12-03, S-server-stream-11)
+
+Three fetch families on the LiveTv admin/scan/tune/guide paths dial external
+servers through plain PHP stream contexts on resident workers. Each leg carried
+a shipped timeout and byte cap when the finding was filed; what was missing was
+this register entry. The finding listed five sites — the two in the HLS relay
+island are **gone**: `src/LiveTv/Relay/` was deleted by S-server-stream-10b, and
+`grep -rn 'HlsRelayManager\|HlsSegmentPrefetcher' src/` returns zero hits on
+origin/master at registration. No exception is kept for them.
+
+| | |
+|---|---|
+| Site — Schedules Direct | `src/LiveTv/Epg/SchedulesDirect/SdApiClient.php::request()` — every SD call (token, lineup, schedules, programs) funnels through `get()`/`post()` (`:331`/`:344`) into ONE `@fopen()` (`:402`) under a `stream_context` whose `http` section declares `'timeout' => $this->timeoutSecs` (`:381`) with `DEFAULT_TIMEOUT = 30` (`:36`, constructor-injectable, `:77`) and `ignore_errors` true. The context declares no `follow_location`/`max_redirects`, so redirects ride PHP's default policy (at most 2 hops) — unlike the two parser walks below. The response is read through `BoundedBodyReader::read($handle, self::MAX_RESPONSE_BYTES)` (`:415`), `MAX_RESPONSE_BYTES = 128 * 1024 * 1024` (`:48`): an oversized body is refused (`:427`), never buffered. Reached from admin-triggered guide paths on the HTTP workers: `AdminLiveTvController::refreshGuide` → `LiveTvManager::syncSdEpG()` (service built lazily via `SdEpgServiceFactory::build`, `LiveTvManager.php:1020`) and the lineup authorize/feed legs through `SdLineupHandler`. |
+| Site — M3U playlist | `src/LiveTv/Tuners/Iptv/M3UParser.php::fetchOneHopViaStream()` — the hop walk `fetchViaStream()` (`:408`) dials it once per hop: `StreamUrlGuard::assertTunable()` runs BEFORE each dial (`:416`) and every `Location` target is re-jailed (`assertRedirectTarget`, `:440`). Context: `'timeout' => $timeoutSecs` (`:460`), default **10 s** from `parseUrl()` (`:241`); `follow_location = 0` + `max_redirects = 1` (`:462`/`:466`) — the walk IS the redirect policy; `ignore_errors` true, UA `Phlix/1.0 (M3U Parser)`; ssl verify on. Body read capped by `BoundedBodyReader` at `DEFAULT_MAX_BYTES = 8 * 1024 * 1024` (`:54`, cap + 1 over-read). At most `1 + MAX_REDIRECTS = 6` dials (`:61`); the 6th redirect throws (redirect budget exhausted, `:431`). Reached from `IptvTunerDriver::loadEntries()` (`:291`): playlist import on tuner scan (`POST /api/v1/admin/livetv/tuners/scan`), the tune path (`LiveTvManager::tuneToChannel` → admin tune at `AdminLiveTvController:376`), and scheduled-recording start (`Recorder.php:1656` → `buildStreamUrlForChannel`). Parsed playlists are cached per process for `DEFAULT_PLAYLIST_CACHE_TTL_SECS = 300` (`IptvTunerDriver.php:31`) — a cache-hit tune pays nothing. |
+| Site — XMLTV guide | `src/LiveTv/Tuners/Iptv/XmlTvParser.php::fetchOneHopViaStream()` — same walk shape (`fetchBounded()` `:299`, pre-dial `assertTunable` `:308`, per-hop re-jail `:331`): `'timeout' => $timeoutSecs` (`:350`), default **30 s** from `parseUrl()` (`:264`); `follow_location = 0` + `max_redirects = 1` (`:352`/`:356`); UA `Phlix/1.0 (XMLTV Parser)`; ssl verify + SNI. Byte cap `DEFAULT_MAX_BYTES = 64 * 1024 * 1024` (`:46`); at most `1 + maxRedirects` dials, `maxRedirects` default **3** (config key `max_redirects`) — 4 dials by default. Reached from `IptvTunerDriver::scanChannels()` (`:186`, the configured `epgUrl`) — admin-triggered device/guide import on the HTTP workers. |
+| Why it is sync | Each fetch's payload is the input to a blocking parser (SD JSON, M3U text, XML via `LIBXML_NONET`), and the whole family runs on operator actions, not the media hot path — the driver's own cache docblock: parsing "runs on operator/admin actions, not the media hot path". S-server-stream-07/08 hardened the walks (per-hop jail, hop budget, byte caps) instead of migrating them to async, and S-server-stream-10b deleted the only event-loop client the estate had for exactly this shape (the relay island). Migrating three admin-path fetch families to a coroutine HTTP client was declined as ceremony the file's header warns against; the honest remedy is this register. |
+| Bound | Per-dial: `http.timeout` **10 s** (M3U), **30 s** (XMLTV), **30 s** (SD) — bounds the connect and EACH read gap, not the whole transfer: the drip caveat of Exceptions 4/5/17 applies. Unlike Exception 17's uncapped read, all three here are **hard byte-capped** (`8 MiB` / `64 MiB` / `128 MiB`), so a trickling peer's extension is finite (max bytes ÷ trickle rate), not unbounded. Per-call hop ceiling: M3U ≤ 6 dials (`MAX_REDIRECTS = 5`, enforced throw), XMLTV ≤ 1 + config (default 3), SD ≤ 3 (PHP default redirect policy). The timeout values' FIRING is measured below; the hop-budget and cap firings are pinned executable (M3U 6th-redirect-fatal test, cap +1 over-read tests). |
+| Cost and blast radius | An admin guide refresh is a SYNCHRONOUS multi-leg walk — `refreshGuide` answers only after `syncSdEpG` completes, so one click stacks per-leg bounds (each ≤ 30 s × ≤ 3 dials, 128 MiB per response) on ONE HTTP worker (≈ 1/14 of HTTP capacity for that duration); every other request on that worker waits — in a coroutine the installed stream hooks make the fetch yield instead (Exception 2's behavioural probe class; outside a coroutine it freezes). An IPTV scan costs ≤ 6 × 10 s (playlist) + ≤ 4 × 30 s (XMLTV) per cold fetch; steady-state tunes hit the 300 s playlist cache; the recording-start leg (Recorder) pays the M3U bound on the worker path, off the HTTP pool. SD's 128 MiB cap sits above legitimate multi-day program batches by construction (guard below), so healthy responses never approach the drip-extension zone. |
+
+### Measurement (2026-12-03, birth certificate)
+
+Each site's context is a VERBATIM copy of its options array on disk
+(`/tmp/opencode/phlix-exec-1124/scratch/S-server-stream-11/harness/`), driven
+over plain `http://` at a one-shot listener that accepts and answers nothing, so
+the timed wait is the unanswered read (the `ssl` sections copy along but are
+inert on a plain-HTTP dial; the connect completes through the listen backlog).
+The probes replay each site's `@fopen($url, 'r', false, $context)` choreography
+— they measure the bound firing, not the production code path:
+
+```text
+php=8.3.37 cli (dev host; swoole stream hooks not in play)
+m3u    silent-peer  timeout=10  elapsed=10,010.4ms status=none body_len=0
+xmltv  silent-peer  timeout=30  elapsed=30,030.3ms status=none body_len=0
+sd     silent-peer  timeout=30  elapsed=30,030.3ms status=none body_len=0
+m3u    refused-peer             elapsed=0.1ms      status=none body_len=0
+xmltv  refused-peer             elapsed=0.2ms      status=none body_len=0
+```
+
+Each silent-peer row reproduces its site's shipped timeout (measured value =
+bound plus select granularity); the refused-port controls show transport failure
+returning instantly with `fopen` false — which each site already surfaces as its
+own honest error arm. On production HTTP workers these calls run under the stream
+hooks and yield instead of freezing; this probe says nothing about coroutine
+scheduling either way. **Retake whenever the stream options change.**
+
+| | |
+|---|---|
+| Regression guards | `tests/Unit/LiveTv/Tuners/Iptv/M3UParserTest.php`: `testParseUrlThrowsOversizedWhenBodyExceedsCap`, `testParseUrlAcceptsBodyExactlyAtCapAndParses`, `testFetcherReceivesTheConfiguredCap` (the 8 MiB cap); `testParseUrlRefusesNonHttpPlaylistBeforeFetching`; stream-07 hop section — `testDefaultFetchRefusesRedirectHopToDeniedCidrBeforeDiallingIt`, `testDefaultFetchRefusesRedirectHopToFileScheme`, `testDefaultFetchFollowsReJailedRelativeHopAndParses`, `testDefaultFetchRedirectBudgetExhausted` (entry + `MAX_REDIRECTS` followed hops, the 6th redirect fatal — the hop-budget bound firing in CI), `testDefaultFetchSurfacesHttpErrorStatus`. `tests/Unit/LiveTv/Tuners/Iptv/XmlTvParserMaxBytesTest.php`: `test_payload_under_limit_parses_normally`, `test_payload_over_limit_throws`, `test_transport_never_reads_past_the_configured_cap_plus_one`, `test_default_max_bytes_constant_is_64_mib` (keeps this doc's numbers pinned to code). `tests/Unit/LiveTv/Epg/SchedulesDirect/SdApiClientTest.php` F-5: `test_station_path_identity_for_canonical_sd_ids`, `test_station_path_refuses_non_bare_token`, `test_response_cap_is_above_legitimate_batch_sizes` (`MAX_RESPONSE_BYTES` 64–256 MiB band). `tests/Unit/LiveTv/Tuners/Iptv/StreamUrlGuardTest.php` guards the jail both walks dial through. No test shows the TIMEOUT values firing — the measurement above is that evidence. |
+
 
 ## Pending owner decision — direct-play and playlist file reads on the event loop (registered 2026-11-17, UNMEASURED)
 

@@ -62,8 +62,12 @@ use function str_starts_with;
  *     forwarded-trust header family and the relay marker, and pins
  *     `RELAY_REMOTE_IP` before this class dispatches it;
  *   - the raw-byte pipe path (CLIENT_CONNECT/DATA frames) is NOT terminated —
- *     bytes are a live client stream and terminating would break WebSocket
- *     upgrades, which legitimately ride the same tunnel. It instead passes a
+ *     bytes are a live client stream and terminating would break opaque
+ *     tunnelled streams (CONNECT), the only shape that legitimately rides the
+ *     tunnel unframed. WebSocket handshakes ride the hub's OWN terminated
+ *     WebSocket link, never this byte pipe (phlix-hub
+ *     {@see \Phlix\Relay\ClientConnection::onMessage()} forwards only tunnel
+ *     TYPE_DATA payloads as channel bytes). It instead passes a
  *     request-HEAD FIREWALL in {@see RelayConsumer::screenChannelPayload()}
  *     (added by S-server-devices-11): each HTTP request head spotted in the
  *     stream is checked against {@see self::isRelayDenied()} — a denied path is
@@ -73,10 +77,17 @@ use function str_starts_with;
  *     pipe is genuinely this host's loopback listener, so no remote-address
  *     re-pinning is needed there.
  *
- * Residual, by design: a pipe channel that has gone opaque (chunked bodies,
- * CONNECT, `Upgrade:` requests, or non-HTTP leading bytes) forwards its bytes
- * verbatim — exactly the exposure the pipe had before the firewall existed. The
- * firewall covers request heads, not tunnelled WebSocket frames within them.
+ * Residual, by design: a pipe channel that has gone opaque — ONLY a CONNECT
+ * tunnel, or leading bytes that can never form an HTTP request line — forwards
+ * its bytes verbatim, exactly as the pipe did before the firewall existed.
+ * Chunked bodies do NOT opt out (S-server-devices-11 r2, reviewer MAJOR-1):
+ * they stay under scan control via tracked chunk framing (size line, data plus
+ * CRLF, trailer) and the head scan re-arms at the terminating 0-chunk, so a
+ * chunked head cannot smuggle forged keep-alive follow-ups past the firewall;
+ * unparsable framing closes the channel fail-loud. `Upgrade:` heads likewise
+ * never opt out — no producer terminates a WebSocket handshake on pipe bytes
+ * (hub evidence above), so treating one as an ordinary screened head costs
+ * nothing legitimate.
  *
  * @package Phlix\Hub
  * @since 0.10.0

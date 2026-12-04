@@ -4408,12 +4408,106 @@ class RelayConsumerTest extends TestCase
         $this->sendDataToChannel(1, 'hold-one');
         $this->assertSame(['hold-one'], $local->sent);
 
-        // Documented residual: an opaque channel never re-enters the scan —
-        // exactly the exposure the pipe had before the firewall existed.
-        $this->sendDataToChannel(1, "GET /dlna/x HTTP/1.1\r\nHost: srv\r\n\r\n");
-        $this->assertCount(2, $local->sent);
-        $this->assertSame("GET /dlna/x HTTP/1.1\r\nHost: srv\r\n\r\n", $local->sent[1]);
+        // Opaque is reached ONLY by bytes that can never form a request line
+        // (r2 re-scope, reviewer MAJOR-1): once opaque, the stream legitimately
+        // keeps the pre-firewall verbatim behavior. Chunked and Upgrade heads no
+        // longer route here — the frame-tracked scan pins cover them.
+        $this->sendDataToChannel(1, 'more-stuck-bytes');
+        $this->assertSame('more-stuck-bytes', $local->sent[1]);
         $this->assertFalse($local->closed);
+    }
+
+    /**
+     * r1-review MAJOR-1 regression (probe A): a chunked first head used to flip
+     * the channel opaque, letting a denied keep-alive head follow it verbatim.
+     * Chunk framing must be tracked and the scan RE-ARMED at the 0-chunk.
+     */
+    public function test_chunked_poison_keepalive_cannot_smuggle_a_denied_head_past_the_firewall(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "POST /api/v1/keep HTTP/1.1\r\nHost: srv\r\nTransfer-Encoding: chunked\r\nX-Forwarded-For: 1.1.1.1\r\n\r\n0\r\n\r\n");
+        $this->assertFalse($local->closed, 'a completed empty chunked body must not close the channel');
+        $this->assertCount(1, $local->sent);
+        $this->assertStringNotContainsStringIgnoringCase('X-Forwarded-For', $local->sent[0]);
+
+        $this->sendDataToChannel(1, "GET /dlna/browse HTTP/1.1\r\nHost: srv\r\nX-Forwarded-For: 8.8.8.8\r\n\r\n");
+
+        $this->assertCount(1, $local->sent, 'the denied keep-alive head after a chunked body must never reach the listener');
+        $this->assertTrue($local->closed);
+
+        $denialSeen = false;
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            if ($frame !== null && $frame->type === RelayFrameType::DATA && $frame->payload === self::PIPE_DENIED_404) {
+                $denialSeen = true;
+            }
+        }
+        $this->assertTrue($denialSeen, 'the hub must see the synthetic 404 for the smuggled head');
+    }
+
+    /**
+     * r1-review MAJOR-1 regression (probe B): no hub producer ever terminates a
+     * WebSocket handshake on pipe bytes, so an Upgrade head must NOT open a
+     * verbatim opt-out — a forged follow-up head is still scanned and denied.
+     */
+    public function test_upgrade_head_does_not_open_a_verbatim_opt_out_for_forged_follow_ups(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "GET /ws HTTP/1.1\r\nHost: srv\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Real-IP: 9.9.9.9\r\n\r\n");
+        $this->assertCount(1, $local->sent, 'the upgrade head itself rides on sanitized');
+        $this->assertStringNotContainsStringIgnoringCase('X-Real-IP', $local->sent[0]);
+
+        $this->sendDataToChannel(1, "POST /cds/control HTTP/1.1\r\nHost: srv\r\nX-Phlix-Relay-User: forged\r\nContent-Length: 2\r\n\r\nhi");
+
+        $this->assertCount(1, $local->sent, 'the forged-control follow-up after an Upgrade head must be denied, not piped');
+        $this->assertTrue($local->closed);
+
+        $denialSeen = false;
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            if ($frame !== null && $frame->type === RelayFrameType::DATA && $frame->payload === self::PIPE_DENIED_404) {
+                $denialSeen = true;
+            }
+        }
+        $this->assertTrue($denialSeen);
+    }
+
+    /**
+     * Tracker soundness: real chunk framing (size lines, data, terminating
+     * 0-chunk + final CRLF) crosses DATA-frame boundaries byte-exact, stays
+     * sanitized only on the head, and the scan re-arms on the keep-alive head
+     * that follows the body.
+     */
+    public function test_chunked_body_frames_flow_verbatim_then_keepalive_head_is_scanned_again(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $head = "POST /api/v1/upload HTTP/1.1\r\nHost: srv\r\nTransfer-Encoding: chunked\r\nX-Forwarded-For: 2.2.2.2\r\n\r\n";
+        $this->sendDataToChannel(1, $head . "5\r\nhel");
+        $this->sendDataToChannel(1, "lo\r\n3\r\nxy");
+        $this->sendDataToChannel(1, "z\r\n0\r\n\r\nGET /api/v1/ping HTTP/1.1\r\nHost: srv\r\nX-Real-IP: 3.3.3.3\r\n\r\n");
+
+        $this->assertFalse($local->closed);
+        $this->assertStringStartsWith('POST /api/v1/upload', $local->sent[0]);
+        $this->assertStringNotContainsStringIgnoringCase('X-Forwarded-For', $local->sent[0]);
+
+        $joinedBody = implode('', array_slice($local->sent, 1));
+        $this->assertStringContainsString("5\r\nhello\r\n3\r\nxyz\r\n0\r\n\r\n", $joinedBody, 'chunk framing crosses frame boundaries byte-exact');
+        $this->assertStringNotContainsStringIgnoringCase('X-Real-IP', $joinedBody, 'the keep-alive head after the 0-chunk is scanned and stripped');
     }
 
     public function test_oversized_pipe_head_is_refused_by_close_without_a_denial_frame(): void

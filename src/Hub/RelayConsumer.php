@@ -212,6 +212,14 @@ final class RelayConsumer
     private const MAX_RELAY_HEAD_SCAN_BYTES = 65536;
 
     /**
+     * Bytes the chunked-body framing tracker will buffer while hunting a chunk
+     * size or trailer line ({@see screenChannelPayload()}). Such lines are short
+     * by spec; a line still unterminated past this bound is unparsable framing,
+     * which the firewall refuses by closing the channel rather than buffering.
+     */
+    private const MAX_RELAY_CHUNK_LINE_BYTES = 4096;
+
+    /**
      * Wire bytes the pipe firewall answers a denied channel request with, on the
      * channel itself before closing it (raw-HTTP client on the hub side expects
      * an HTTP response, not a frame). Body 'Not found' is byte-identical to the
@@ -432,10 +440,15 @@ final class RelayConsumer
      * forwarded sanitized — forwarded-trust headers stripped — or refused).
      * mode 'body': a Content-Length body is being drained (remaining_body bytes
      * still to pass) before the channel returns to 'scan' for the next
-     * keep-alive request. mode 'opaque': the channel carries something the
-     * firewall cannot bound (a CONNECT/Upgrade/chunked request, a non-HTTP
-     * first stream, or an unparsable head) — bytes flow verbatim, as they did
-     * before this firewall existed. Forgotten with the channel.
+     * keep-alive request. modes 'chunk-size'/'chunk-data'/'chunk-trailer': an
+     * HTTP/1.1 chunked body under tracked framing — size line, body bytes plus
+     * their CRLF, then trailer lines to the terminating empty line, at which
+     * point the head scan re-arms (r2: chunked bodies never opt out of the
+     * firewall; unparsable framing closes the channel fail-loud). mode
+     * 'opaque': the channel carries something the firewall cannot bound — a
+     * CONNECT tunnel, or a first stream whose bytes can never form an HTTP
+     * request line — bytes flow verbatim, as they did before this firewall
+     * existed. Forgotten with the channel.
      *
      * @var array<int, array{mode: string, buffer: string, remaining_body: int}>
      */
@@ -1769,14 +1782,17 @@ final class RelayConsumer
      * Screen one hub->local DATA payload through the channel's HTTP request-head
      * state machine (S-devices-11, devices-004).
      *
-     * The firewall inspects ONLY request heads; it never buffers bodies beyond a
-     * Content-Length countdown, and it degrades to verbatim passthrough ('opaque'
-     * mode) rather than breaking traffic it cannot bound: chunked uploads,
-     * CONNECT, Upgrade (WebSocket) requests, non-HTTP streams, and unparsable
-     * heads all pass through exactly as they did before this screen existed.
-     * The bytes held for a still-incomplete head are bounded by
-     * {@see MAX_RELAY_HEAD_SCAN_BYTES}; exceeding it closes the channel fail-loud
-     * instead of growing the scan buffer.
+     * The firewall inspects request heads; Content-Length bodies are counted down
+     * and chunked bodies are FRAME-TRACKED (modes 'chunk-size'/'chunk-data'/
+     * 'chunk-trailer', {@see self::screenChunkedPayload()}) with the head scan
+     * re-arming after the terminating 0-chunk. Exactly two shapes degrade to
+     * verbatim passthrough ('opaque' mode): CONNECT tunnels, and bytes that can
+     * never grow into an HTTP request head. `Upgrade:` heads do NOT opt out
+     * (S-devices-11 r2: no hub producer terminates a WebSocket handshake inside
+     * the pipe bytes — phlix-hub ClientConnection forwards only tunnel TYPE_DATA
+     * payloads as channel bytes). The bytes held for a still-incomplete head are
+     * bounded by {@see MAX_RELAY_HEAD_SCAN_BYTES}; exceeding it closes the
+     * channel fail-loud instead of growing the scan buffer.
      *
      * @param int    $channelId Owning channel id.
      * @param string $bytes     Raw client bytes (non-empty).
@@ -1791,6 +1807,11 @@ final class RelayConsumer
 
         if ($screen['mode'] === 'opaque') {
             return $bytes;
+        }
+
+        if (str_starts_with($screen['mode'], 'chunk')) {
+            // HTTP chunked-body framing is frame-tracked, never opted out (r2).
+            return $this->screenChunkedPayload($channelId, $bytes);
         }
 
         if ($screen['mode'] === 'body') {
@@ -1854,7 +1875,8 @@ final class RelayConsumer
             // The request line is the head's FIRST line; anchoring the method-line
             // test against the whole multi-line head would make every genuine head
             // fail the end-anchor and wrongly degrade to opaque.
-            $requestLineText = substr($head, 0, strpos($head, "\r\n"));
+            $requestLineEnd = strpos($head, "\r\n");
+            $requestLineText = $requestLineEnd === false ? $head : substr($head, 0, $requestLineEnd);
 
             $requestLinePattern = '#^([A-Z]+)[ \t]+(\S+)(?:[ \t]+HTTP/\d(?:\.\d)?)?[ \t]*$#';
             if (preg_match($requestLinePattern, $requestLineText, $requestLine) !== 1) {
@@ -1881,7 +1903,22 @@ final class RelayConsumer
             $forward .= $sanitized;
             $screen['buffer'] = $rest;
 
-            if ($method === 'CONNECT' || $this->headForcesOpaqueMode($sanitized)) {
+            if ($this->headIsChunkedTransfer($sanitized)) {
+                // Chunked body: track the framing to the terminating 0-chunk, then
+                // re-arm the head scan (r2 MAJOR-1 — this used to be an opt-out).
+                $this->channelScreen[$channelId] = ['mode' => 'chunk-size', 'buffer' => $rest, 'remaining_body' => 0];
+
+                return $forward;
+            }
+
+            if ($method === 'CONNECT') {
+                // The one verbatim opt-out besides bytes that can never form a
+                // request line: CONNECT retunes the channel into a raw TCP tunnel
+                // where no further HTTP head exists to screen. (S-devices-11 r2:
+                // the Upgrade/chunked opt-outs came out — chunked bodies are now
+                // frame-tracked, and no hub producer ends a WebSocket handshake
+                // inside pipe bytes: phlix-hub src/Relay/ClientConnection.php
+                // forwards only tunnel TYPE_DATA payloads as channel bytes.)
                 $this->channelScreen[$channelId] = ['mode' => 'opaque', 'buffer' => '', 'remaining_body' => 0];
 
                 return $forward . $rest;
@@ -1990,28 +2027,162 @@ final class RelayConsumer
     }
 
     /**
-     * Whether a sanitized head puts its channel into opaque mode: a non-empty
-     * Upgrade header or a chunked Transfer-Encoding means the firewall cannot
-     * predict where this message ends (or what follows) — pass the rest through.
+     * Whether a sanitized head uses HTTP chunked transfer-encoding.
+     *
+     * (S-devices-11 r2, reviewer MAJOR-1: this used to force opaque mode, which
+     * let any client that prepends a single chunked request switch the whole
+     * channel to unscanned passthrough. Chunked bodies are now frame-tracked by
+     * {@see self::screenChunkedPayload()} and the head scan re-arms after the
+     * terminating 0-chunk instead.)
      */
-    private function headForcesOpaqueMode(string $head): bool
+    private function headIsChunkedTransfer(string $head): bool
     {
         foreach (explode("\r\n", $head) as $line) {
             $colon = strpos($line, ':');
             if ($colon === false) {
                 continue;
             }
-            $name = strtolower(trim(substr($line, 0, $colon)));
-            $value = trim(substr($line, $colon + 1));
-            if ($name === 'upgrade' && $value !== '') {
-                return true;
+            if (strtolower(trim(substr($line, 0, $colon))) !== 'transfer-encoding') {
+                continue;
             }
-            if ($name === 'transfer-encoding' && stripos($value, 'chunked') !== false) {
+            if (stripos(trim(substr($line, $colon + 1)), 'chunked') !== false) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Parse one HTTP/1.1 chunk size line: hex digits with optional `;ext`
+     * parameters. Null means the line can never be a valid chunk header —
+     * unparsable framing closes the channel rather than guessing at boundaries.
+     */
+    private function parseRelayChunkSize(string $line): ?int
+    {
+        $size = trim(explode(';', $line, 2)[0]);
+        if ($size === '' || strlen($size) > 15 || ctype_xdigit($size) === false) {
+            return null;
+        }
+
+        return (int) hexdec($size);
+    }
+
+    /**
+     * Advance the tracked chunked-body framing state machine for one channel
+     * (mode 'chunk-size' ↔ 'chunk-data' per chunk, then 'chunk-trailer' once the
+     * 0-size chunk arrives, ending at its terminating empty line). Body bytes are
+     * re-emitted byte-identically; the head scan re-arms on whatever follows the
+     * last CRLF (keep-alive after a chunked POST) by recursing into
+     * {@see self::screenChannelPayload()}. Unparsable or overlong framing closes
+     * the channel fail-loud.
+     */
+    private function screenChunkedPayload(int $channelId, string $bytes): ?string
+    {
+        $screen = $this->channelScreen[$channelId];
+        $screen['buffer'] .= $bytes;
+        $forward = '';
+
+        while (true) {
+            if ($screen['mode'] === 'chunk-size') {
+                $lineEnd = strpos($screen['buffer'], "\r\n");
+                if ($lineEnd === false) {
+                    if (strlen($screen['buffer']) > self::MAX_RELAY_CHUNK_LINE_BYTES) {
+                        return $this->refuseChunkedFraming($channelId);
+                    }
+
+                    break; // park; wait for the rest of the size line
+                }
+
+                $line = substr($screen['buffer'], 0, $lineEnd);
+                $screen['buffer'] = substr($screen['buffer'], $lineEnd + 2);
+                $size = $this->parseRelayChunkSize($line);
+                if ($size === null) {
+                    return $this->refuseChunkedFraming($channelId);
+                }
+
+                $forward .= $line . "\r\n";
+                if ($size > 0) {
+                    $screen['mode'] = 'chunk-data';
+                    $screen['remaining_body'] = $size;
+                    continue;
+                }
+
+                $screen['mode'] = 'chunk-trailer';
+                continue;
+            }
+
+            if ($screen['mode'] === 'chunk-data') {
+                $available = strlen($screen['buffer']);
+                if ($available === 0) {
+                    break; // park; body bytes are flow-controlled by the backlog caps
+                }
+
+                $take = min($screen['remaining_body'], $available);
+                $forward .= substr($screen['buffer'], 0, $take);
+                $screen['buffer'] = substr($screen['buffer'], $take);
+                $screen['remaining_body'] -= $take;
+                if ($screen['remaining_body'] > 0) {
+                    break; // park mid-chunk
+                }
+
+                if (!str_starts_with($screen['buffer'], "\r\n")) {
+                    if (strlen($screen['buffer']) < 2) {
+                        break; // park until the chunk-terminator CRLF decides
+                    }
+
+                    return $this->refuseChunkedFraming($channelId);
+                }
+
+                $forward .= "\r\n";
+                $screen['buffer'] = substr($screen['buffer'], 2);
+                $screen['mode'] = 'chunk-size';
+                continue;
+            }
+
+            // 'chunk-trailer': CRLF-terminated trailer lines until the empty one.
+            $lineEnd = strpos($screen['buffer'], "\r\n");
+            if ($lineEnd === false) {
+                if (strlen($screen['buffer']) > self::MAX_RELAY_CHUNK_LINE_BYTES) {
+                    return $this->refuseChunkedFraming($channelId);
+                }
+
+                break; // park
+            }
+
+            $line = substr($screen['buffer'], 0, $lineEnd);
+            $screen['buffer'] = substr($screen['buffer'], $lineEnd + 2);
+            $forward .= $line . "\r\n";
+            if ($line !== '') {
+                continue;
+            }
+
+            $this->channelScreen[$channelId] = ['mode' => 'scan', 'buffer' => $screen['buffer'], 'remaining_body' => 0];
+            $tail = $this->screenChannelPayload($channelId, '');
+
+            return $tail === null ? null : $forward . $tail;
+        }
+
+        $this->channelScreen[$channelId] = $screen;
+
+        return $forward;
+    }
+
+    /**
+     * Close a channel whose chunked framing cannot be parsed (overlong size or
+     * trailer line, non-hex size, missing chunk-terminator CRLF). The refusal
+     * makes no promise about bytes that never formed a parsable chunk boundary;
+     * the channel simply stops being served.
+     */
+    private function refuseChunkedFraming(int $channelId): null
+    {
+        $this->logger->warning('RelayConsumer: chunked relay pipe framing is unparsable — closing channel', [
+            'channel_id' => $channelId,
+        ]);
+        unset($this->channelScreen[$channelId]);
+        $this->closeLocalConnection($channelId);
+
+        return null;
     }
 
     /**

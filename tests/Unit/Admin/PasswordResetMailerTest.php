@@ -183,4 +183,40 @@ final class PasswordResetMailerTest extends TestCase
         // host+path form of the redeem endpoint, not a signed URL.
         $this->assertStringContainsString('phlix.example.test/api/v1/auth/reset-password', $plain);
     }
+    /**
+     * r1 minor (S-server-once-33-r1): the delivered HTML is an injection
+     * surface — usernames are charset-unconstrained (AuthManager only bounds
+     * length) and base_url is free-form config — yet createSmarty() carries no
+     * default_modifiers, so every dynamic var must be escaped AT THE TEMPLATE,
+     * matching newsletter.tpl's house idiom. This pin renders hostile-but-valid
+     * values and asserts the wire only ever carries escaped forms; it is red
+     * against the unescaped template by construction.
+     */
+    public function testTemplateEscapesHtmlBearingDynamicVars(): void
+    {
+        $mailer = new PasswordResetMailer(
+            ['from_email' => 'phlix@example.test', 'base_url' => 'https://portal.example.test/<x>&y'],
+            self::TEMPLATE_DIR
+        );
+
+        $html = $mailer->renderEmail('H4x <script>alert(1)</script>', 'TKN', 15)['html_body'];
+
+        $this->assertStringNotContainsString(
+            '<script>alert(1)</script>',
+            $html,
+            'raw username markup must never reach the wire'
+        );
+        $this->assertStringContainsString('H4x &lt;script&gt;alert(1)&lt;/script&gt;', $html);
+        $this->assertStringNotContainsString(
+            'https://portal.example.test/<x>&y',
+            $html,
+            'raw portal_url markup must never reach the wire'
+        );
+        $this->assertStringContainsString('href="https://portal.example.test/&lt;x&gt;&amp;y/login"', $html);
+        $this->assertStringContainsString('>https://portal.example.test/&lt;x&gt;&amp;y/login<', $html);
+
+        $template = (string) file_get_contents(self::TEMPLATE_DIR . '/emails/password_reset.tpl');
+        $this->assertStringContainsString('{' . '$username|escape:' . "'html'}", $template);
+        $this->assertSame(2, substr_count($template, '{' . '$portal_url|escape:' . "'html'}"));
+    }
 }

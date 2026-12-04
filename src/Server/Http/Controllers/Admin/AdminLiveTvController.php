@@ -358,9 +358,10 @@ final class AdminLiveTvController
      * GET /api/v1/admin/livetv/channels/{id}/stream
      *
      * This is a pure test probe: nothing calls stopTuning() after the
-     * redirect, so the tune arms LiveTvManager::PROBE_TUNE_TTL_SECONDS and
-     * the manager releases the tuner (DB row back to 'idle') once the
-     * deadline passes (phlix-server-stream-015).
+     * redirect, so the tune arms LiveTvManager::PROBE_TUNE_TTL_SECONDS; the
+     * tuner is released (DB row back to 'idle') when the deadline has passed
+     * and the next tuneToChannel()/explicit releaseExpiredTunes() sweep runs
+     * (phlix-server-stream-015).
      *
      * @param Request              $request Unused.
      * @param array<string, string> $params  Must contain 'id'.

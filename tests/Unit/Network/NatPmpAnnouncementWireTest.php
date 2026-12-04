@@ -54,7 +54,8 @@ use Workerman\Worker;
  * answered instantly from memory. Only loopback UDP leaves the process.
  *
  * Assertion-escape discipline (mirrors SsdpMSearchListenerTest): the loop
- * callbacks only poll; every assertion runs after `run()` returns.
+ * callbacks only poll and issue the ledger-gated (assertion-free) send;
+ * every assertion runs after `run()` returns.
  */
 final class NatPmpAnnouncementWireTest extends TestCase
 {
@@ -65,6 +66,9 @@ final class NatPmpAnnouncementWireTest extends TestCase
     private const ROGUE_IP = '127.0.0.1';
 
     private const LOOP_BUDGET_SECONDS = 3.0;
+
+    /** Pump tick for the ledger-gated sends and the outcome poll (S-devices-18). */
+    private const SEND_PUMP_SECONDS = 0.005;
 
     private string $tmpDir;
 
@@ -307,9 +311,10 @@ final class NatPmpAnnouncementWireTest extends TestCase
      * Drive ONE exchange through the real socket + real Workerman loop.
      *
      * Mirrors Worker::run() ordering (listen → start-of-service → resumeAccept)
-     * exactly, installs the Select loop as $globalEvent, sends the datagram(s)
-     * from a raw socket bound to $fromIp, then polls the outcome ledger from a
-     * delayed callback until N outcomes land or the budget expires.
+     * exactly, installs the Select loop as $globalEvent, then drives the
+     * exchange from a single pump: datagram N+1 is sent from a raw socket bound
+     * to $fromIp only after datagram N's outcome is in the ledger, until N
+     * outcomes land or the budget expires.
      *
      * @return array{outcomes: list<string>, warnings: list<string>, joined: bool}
      */
@@ -364,19 +369,47 @@ final class NatPmpAnnouncementWireTest extends TestCase
 
             $worker->resumeAccept();
 
-            for ($i = 0; $i < $sendCopies; $i++) {
-                $this->send($datagram, $fromIp, $port, $toMulticastGroup, $multicastIfIndex);
-                // Space retransmits a hair apart so arrival order matches send
-                // order deterministically for the outcome-sequence assertion.
-                if ($i + 1 < $sendCopies) {
-                    usleep(30_000);
+            // S-devices-18 (phlix-server-devices-042): datagram N+1 is sent only
+            // after datagram N's outcome is in the ledger — outcome ordering is
+            // enforced by the exchange itself, not inferred from a fixed 30 ms
+            // send spacing that merely hopes to outrun kernel delivery (a bet
+            // that closes under K=24 sibling load). The pump callback stays
+            // assertion-free (class discipline): send failures are collected and
+            // asserted once the loop returns.
+            $nextSend = 0;
+            $sendFailures = [];
+
+            $gate = static function () use (
+                $worker,
+                $datagram,
+                $fromIp,
+                $port,
+                $toMulticastGroup,
+                $multicastIfIndex,
+                $sendCopies,
+                &$nextSend,
+                &$sendFailures
+            ): void {
+                if ($nextSend < $sendCopies && count($worker->announceOutcomes()) >= $nextSend) {
+                    $failure = self::trySend($datagram, $fromIp, $port, $toMulticastGroup, $multicastIfIndex);
+                    if ($failure !== null) {
+                        $sendFailures[] = 'datagram #' . ($nextSend + 1) . ": {$failure}";
+                    }
+                    ++$nextSend;
                 }
-            }
+            };
 
             $this->runLoopUntil(
                 $select,
                 static fn (): bool => count($worker->announceOutcomes()) >= $sendCopies,
-                self::LOOP_BUDGET_SECONDS
+                self::LOOP_BUDGET_SECONDS,
+                $gate
+            );
+
+            self::assertSame(
+                [],
+                $sendFailures,
+                'Gate-pump datagram sends must succeed: ' . implode(' | ', $sendFailures)
             );
 
             return [
@@ -406,13 +439,17 @@ final class NatPmpAnnouncementWireTest extends TestCase
     }
 
     /**
+     * Run the loop until $done (or the budget) trips, ticking $onGate once per
+     * pump interval. $onGate must stay assertion-free (class discipline): it
+     * runs inside the event-loop callback.
+     *
      * @param float $budgetSeconds
      */
-    private function runLoopUntil(Select $select, callable $done, float $budgetSeconds): void
+    private function runLoopUntil(Select $select, callable $done, float $budgetSeconds, ?callable $onGate = null): void
     {
         $deadline = hrtime(true) + (int) ($budgetSeconds * 1_000_000_000);
 
-        $poll = static function () use (&$poll, $select, $done, $deadline): void {
+        $poll = static function () use (&$poll, $select, $done, $deadline, $onGate): void {
             if ($done()) {
                 $select->stop();
                 return;
@@ -421,32 +458,63 @@ final class NatPmpAnnouncementWireTest extends TestCase
                 $select->stop();
                 return;
             }
-            $select->delay(0.02, $poll);
+            if ($onGate !== null) {
+                $onGate();
+            }
+            $select->delay(self::SEND_PUMP_SECONDS, $poll);
         };
-        $select->delay(0.02, $poll);
+        $select->delay(self::SEND_PUMP_SECONDS, $poll);
 
         $select->run();
     }
 
-    private function send(string $payload, string $fromIp, int $port, ?string $group, ?int $mcastIfIndex): void
-    {
+    /**
+     * One raw-socket datagram, assertion-free (it runs from the loop pump):
+     * returns null on success or a failure description the caller asserts on
+     * after `run()` returns.
+     */
+    private static function trySend(
+        string $payload,
+        string $fromIp,
+        int $port,
+        ?string $group,
+        ?int $mcastIfIndex
+    ): ?string {
         $sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
-        self::assertNotFalse($sock, 'socket_create failed.');
-        self::assertTrue(@socket_bind($sock, $fromIp, 0), "socket_bind to {$fromIp} failed.");
-
-        if ($group !== null) {
-            self::assertNotFalse(@socket_set_option($sock, IPPROTO_IP, IP_MULTICAST_TTL, 1));
-            self::assertNotFalse(@socket_set_option($sock, IPPROTO_IP, IP_MULTICAST_LOOP, 1));
-            // 0 means "kernel routes it" — do NOT push an explicit IF of 0.
-            if ($mcastIfIndex !== null && $mcastIfIndex > 0) {
-                self::assertNotFalse(@socket_set_option($sock, IPPROTO_IP, IP_MULTICAST_IF, $mcastIfIndex));
-            }
-            self::assertNotFalse(@socket_sendto($sock, $payload, strlen($payload), 0, $group, $port));
-        } else {
-            self::assertNotFalse(@socket_sendto($sock, $payload, strlen($payload), 0, '127.0.0.1', $port));
+        if ($sock === false) {
+            return 'socket_create failed (' . socket_strerror(socket_last_error()) . ')';
         }
 
-        socket_close($sock);
+        if (!@socket_bind($sock, $fromIp, 0)) {
+            socket_close($sock);
+            return "socket_bind to {$fromIp} failed";
+        }
+
+        try {
+            if ($group !== null) {
+                if (@socket_set_option($sock, IPPROTO_IP, IP_MULTICAST_TTL, 1) === false) {
+                    return 'socket_set_option IP_MULTICAST_TTL failed';
+                }
+                if (@socket_set_option($sock, IPPROTO_IP, IP_MULTICAST_LOOP, 1) === false) {
+                    return 'socket_set_option IP_MULTICAST_LOOP failed';
+                }
+                // 0 means "kernel routes it" — do NOT push an explicit IF of 0.
+                if ($mcastIfIndex !== null && $mcastIfIndex > 0) {
+                    if (@socket_set_option($sock, IPPROTO_IP, IP_MULTICAST_IF, $mcastIfIndex) === false) {
+                        return 'socket_set_option IP_MULTICAST_IF failed';
+                    }
+                }
+                if (@socket_sendto($sock, $payload, strlen($payload), 0, $group, $port) === false) {
+                    return "socket_sendto to {$group}:{$port} failed";
+                }
+            } elseif (@socket_sendto($sock, $payload, strlen($payload), 0, '127.0.0.1', $port) === false) {
+                return 'socket_sendto to 127.0.0.1 failed';
+            }
+        } finally {
+            socket_close($sock);
+        }
+
+        return null;
     }
 
     /**

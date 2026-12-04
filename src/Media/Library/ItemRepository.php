@@ -1773,8 +1773,11 @@ class ItemRepository
             // S-once-36 (finding phlix-server-once-034): join an existing
             // version group when this row duplicates a same-(library, type,
             // canonical_key) title. Runs INSIDE the transaction so a twin that
-            // was mid-create-rollback is never adopted, and so the twin's own
-            // group mint below rolls back with the insert on any 1062.
+            // was mid-create-rollback is never adopted. The 1062 rollback cover
+            // exists only for a same-id PK collision — the canonical-key index
+            // is deliberately non-unique (migration 043) — so the twin probe's
+            // concurrent-create race is bounded and documented at
+            // {@see self::resolveVersionGroupForInsert()} instead.
             $versionGroup = $this->resolveVersionGroupForInsert(
                 $canonicalKey,
                 is_string($data['library_id'] ?? null) ? $data['library_id'] : null,
@@ -1847,8 +1850,25 @@ class ItemRepository
      *    this row automatically, since membership IS the shared value).
      *  - twin exists but ungrouped  →  mint a fresh group UUID, stamp it onto
      *    the twin (one write site per mint) and return it so the caller's
-     *    INSERT carries the same value. Group members therefore always number
-     *    at least two; a lone row is never grouped.
+     *    INSERT carries the same value. By design a group numbers at least two
+     *    members; a lone row is never grouped.
+     *
+     * RACE BOUNDARY (S-server-once-36 r1 review): the twin probe and the twin
+     * stamp are a consistent-read/blind-UPDATE pair, not a locking protocol —
+     * the (library_id, type, canonical_key) lookup index is deliberately
+     * NON-unique (migration 043), so a 1062 rollback never fires across
+     * canonical duplicates. Two concurrent creates of the same ungrouped twin
+     * can therefore each mint, and the second blind stamp overwrites the
+     * first's group value on the twin, transiently stranding a single-member
+     * group. The consequence is bounded: sources[] merely lists that member
+     * alone, and the next duplicate create finds a grouped twin, adopts it and
+     * re-merges the remainder. Determinizing the adoption (SELECT ... FOR
+     * UPDATE on the twin probe, or a compare-and-set stamp) is DEFERRED to
+     * the follow-up part of this step.
+     *
+     * The probe seeds on ORDER BY id, so when more than one legacy ungrouped
+     * twin exists the same one is picked on every run — deterministic seed
+     * choice, not a lock and not a wire change.
      *
      * `upsertByPath()` delegates here through {@see self::create()} and
      * inherits the hook; `batchCreate()` is the deliberate exception — it
@@ -1876,6 +1896,7 @@ class ItemRepository
         $twinRows = $this->db->query(
             "SELECT id, version_group FROM media_items
              WHERE library_id = ? AND type = ? AND canonical_key = ? AND id <> ?
+             ORDER BY id
              LIMIT 1",
             [$libraryId, $type, $canonicalKey, $newId]
         );

@@ -13,8 +13,13 @@
 -- title, keeps NULL, so all current readers behave byte-identically. The group
 -- id is minted by the repository (ItemRepository::resolveVersionGroupForInsert)
 -- when a second row with the SAME (library_id, type, canonical_key) is
--- created: the twin that lacks a group adopts a freshly minted UUID and the new
--- insert shares it, so the join table never contains half a group.
+-- created: the twin that lacks a group adopts a freshly minted UUID and the
+-- new insert shares it, so a row is never SPLIT across two group values.
+-- A concurrent double-mint can transiently strand a single-member group — the
+-- (library_id, type, canonical_key) index is non-unique by design (043), so
+-- the stamps are not serialized; the next duplicate create adopts a grouped
+-- twin and the group re-merges. See the RACE BOUNDARY note in
+-- ItemRepository::resolveVersionGroupForInsert (S-server-once-36 r1 review).
 --
 -- Shape mirrors 136_media_streams_item_index_unique.sql (same family): each
 -- schema step behind an INFORMATION_SCHEMA guard with PREPARE/EXECUTE, replaying

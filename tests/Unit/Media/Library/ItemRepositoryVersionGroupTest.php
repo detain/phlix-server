@@ -103,15 +103,21 @@ final class ItemRepositoryVersionGroupTest extends TestCase
             );
         }
         $probe = null;
+        $probeSql = null;
         foreach ($seen as $statement) {
             if (str_contains($statement['sql'], 'SELECT id, version_group FROM media_items')) {
                 $probe = $statement['params'];
+                $probeSql = $statement['sql'];
             }
         }
         $this->assertSame(
             ['lib-1', 'movie', 'movie:tt0000001', 'new-1'],
             $probe,
             'the probe is scoped to library+type+key and excludes the new id'
+        );
+        $this->assertTrue(
+            str_contains((string) $probeSql, 'ORDER BY id'),
+            'the twin probe seeds deterministically (S-server-once-36 r1: no arbitrary LIMIT-1 pick)'
         );
     }
 

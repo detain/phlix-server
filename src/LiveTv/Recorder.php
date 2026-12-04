@@ -36,8 +36,8 @@ use Workerman\MySQL\Connection;
  *
  * ```
  * SCHEDULED → RECORDING → COMPLETED
- *    ↓            ↓
- * CANCELLED    FAILED
+ *    ↓            ↓    ↘ INTERRUPTED
+ * CANCELLED    FAILED   (capture process died before the scheduled stop)
  * ```
  *
  * ## Storage Management
@@ -146,6 +146,21 @@ class Recorder
      * @var string
      */
     public const STATUS_CANCELLED = 'cancelled';
+
+    /**
+     * The capture process died before the scheduled stop — the timeout
+     * wrapper killed it, it crashed, or it was reaped (OOM). A truncated
+     * capture is NOT a success (S-server-stream-02).
+     *
+     * Deliberately absent from every "good capture" roster: dedup windows
+     * ({@see isDuplicate()}), the playback/serve gate, and storage
+     * accounting all keep counting only completed captures, so an
+     * interrupted row neither blocks a re-record nor masquerades as
+     * watchable media.
+     *
+     * @var string
+     */
+    public const STATUS_INTERRUPTED = 'interrupted';
 
     /**
      * A persisted pid whose /proc cmdline still carries this recording's
@@ -609,6 +624,13 @@ class Recorder
         $endTime = is_int($recording['end_time'] ?? null) ? $recording['end_time'] : 0;
         $channelId = is_string($recording['channel_id'] ?? null) ? $recording['channel_id'] : '';
 
+        // S-server-stream-02: the capture window drives the wrapper timeout.
+        // effectiveEndTime() applies post-padding exactly like the timed-stop
+        // authority (endRecording()), so the timeout wrapper can never kill a
+        // capture that the scheduler still considers live.
+        $postPadding = is_int($recording['post_padding_seconds'] ?? null) ? $recording['post_padding_seconds'] : 60;
+        $scheduledEnd = $endTime > 0 ? $this->effectiveEndTime($endTime, $postPadding) : 0;
+
         $effectiveStart = $startTime - $prePadding;
 
         // Check available storage (real disk check)
@@ -670,7 +692,7 @@ class Recorder
         $logDir = $this->storagePath;
         $outputPath = $this->getRecordingPath($recordingId);
 
-        $pid = $this->spawnRecording($streamUrl, $outputPath, $logDir, $recordingId);
+        $pid = $this->spawnRecording($streamUrl, $outputPath, $logDir, $recordingId, $scheduledEnd);
 
         if ($pid <= 0) {
             $this->updateRecordingStatus($recordingId, self::STATUS_FAILED, 'Failed to spawn ffmpeg recording process');
@@ -1004,7 +1026,10 @@ class Recorder
      *
      * Sends SIGTERM to the ffmpeg process group (via {@see terminateRecording()}),
      * waits up to 5 seconds for graceful exit, then SIGKILLs if needed.
-     * Updates recording status to COMPLETED and records the actual
+     * Updates recording status to COMPLETED — or INTERRUPTED when the capture
+     * process was already dead before this call (S-server-stream-02: a
+     * wrapper-killed / crashed capture is a truncated capture, never a
+     * silent success) — and records the actual
      * duration and file size. Fires post-complete callbacks (comskip,
      * media-item registration).
      *
@@ -1033,6 +1058,12 @@ class Recorder
         $pid = $this->activeRecordings[$recordingId]['pid'] ?? null;
         $logDir = $this->activeRecordings[$recordingId]['log_dir'] ?? $this->storagePath;
 
+        // S-server-stream-02: probe liveness BEFORE terminating — a pid that
+        // is already gone means the capture died mid-flight (timeout wrapper
+        // kill, crash, OOM). Sampling after terminateRecording() could never
+        // tell that case apart from a normal manual stop.
+        $captureState = $this->completionStateForCapture(is_int($pid) ? $pid : null);
+
         // Terminate the ffmpeg process (SIGTERM → SIGKILL fallback).
         if ($pid !== null && $pid > 0) {
             $this->terminateRecording($pid);
@@ -1054,9 +1085,12 @@ class Recorder
         // once regardless of timing.
         $affected = $this->db->query(
             "UPDATE livetv_recordings
-             SET status = ?, end_time = ?, storage_size = ?, updated_at = NOW()
+             SET status = ?, end_time = ?, storage_size = ?, error_message = ?, updated_at = NOW()
              WHERE recording_id = ? AND status = ?",
-            [self::STATUS_COMPLETED, time(), $fileSize, $recordingId, self::STATUS_RECORDING]
+            [
+                $captureState['status'], time(), $fileSize, $captureState['error_message'],
+                $recordingId, self::STATUS_RECORDING,
+            ]
         );
 
         // Cancel any armed one-shot stop timer for this recording regardless of
@@ -1069,6 +1103,18 @@ class Recorder
                 'recording_id' => $recordingId,
             ]);
             return false;
+        }
+
+        if ($captureState['status'] === self::STATUS_INTERRUPTED) {
+            $this->logger->warning(
+                'Capture process died before the scheduled stop; recording finalised as interrupted',
+                [
+                    'recording_id' => $recordingId,
+                    'pid' => $pid,
+                    'duration' => $duration,
+                    'size' => $fileSize,
+                ]
+            );
         }
 
         $this->logger->info('Recording stopped', [
@@ -1144,6 +1190,13 @@ class Recorder
         // S-server-stream-03 identity gate, so a recycled pid is never
         // signalled — and finalise the row so the scan does not loop on it.
         if ($recording['status'] === self::STATUS_RECORDING) {
+            // S-server-stream-02: sample the stored pid's liveness BEFORE the
+            // identity-gated terminate — a dead pid here is the same truncated
+            // capture signal the live stop path reads, so an orphan finalised
+            // by the safety-net scan is likewise marked INTERRUPTED, not
+            // silently COMPLETED.
+            $captureState = $this->completionStateForCapture(self::asPid($recording['pid'] ?? null));
+
             $this->terminateStoredRecordingProcess($recordingId, $recording);
 
             $filePath = $this->getRecordingPath($recordingId);
@@ -1155,9 +1208,12 @@ class Recorder
             // orphaned row cannot double-complete it.
             $affected = $this->db->query(
                 "UPDATE livetv_recordings
-                 SET status = ?, end_time = ?, storage_size = ?, updated_at = NOW()
+                 SET status = ?, end_time = ?, storage_size = ?, error_message = ?, updated_at = NOW()
                  WHERE recording_id = ? AND status = ?",
-                [self::STATUS_COMPLETED, time(), $fileSize, $recordingId, self::STATUS_RECORDING]
+                [
+                    $captureState['status'], time(), $fileSize, $captureState['error_message'],
+                    $recordingId, self::STATUS_RECORDING,
+                ]
             );
 
             if (!is_int($affected) || $affected < 1) {
@@ -1249,9 +1305,13 @@ class Recorder
      * PHP worker returning does not kill the child. Returns the real
      * child PID which is persisted to the DB for recovery on restart.
      *
-     * SV-4.2: The command is wrapped in `timeout <transcode_timeout>` so
-     * long-running recordings are killed automatically. PIDs are tracked
-     * in $activeRecordings for cleanup on disconnect/timeout.
+     * SV-4.2 / S-server-stream-02: The command is wrapped in `timeout` with a
+     * SCHEDULE-DERIVED window — (end_time + post_padding) - now + margin — so
+     * a scheduled capture can never outlive its own programme slot and, just
+     * as importantly, a capture longer than the old flat 7200 s backstop is no
+     * longer SIGTERM'd mid-flight. With no scheduled end the config
+     * transcode_timeout backstop still applies. PIDs are tracked in
+     * $activeRecordings for cleanup on disconnect/timeout.
      *
      * Log files are written to $logDir/ffmpeg_<recordingId>.log so
      * {@see terminateRecording()} can find them during cleanup.
@@ -1260,14 +1320,21 @@ class Recorder
      * @param string $outputPath Absolute path to the output .ts file
      * @param string $logDir Directory for the ffmpeg log file
      * @param string $recordingId Recording identifier used for the per-recording log name
+     * @param int $scheduledEnd Unix second of the effective capture end (0 = no scheduled window)
      *
      * @return int The child PID (0 if spawn failed)
      *
      * @since SV-3.1
      * @since SV-4.2 Applies transcode_timeout wrapper, tracks PIDs for cleanup.
+     * @since S-server-stream-02 Wrapper window derived from the schedule.
      */
-    private function spawnRecording(string $streamUrl, string $outputPath, string $logDir, string $recordingId): int
-    {
+    private function spawnRecording(
+        string $streamUrl,
+        string $outputPath,
+        string $logDir,
+        string $recordingId,
+        int $scheduledEnd = 0
+    ): int {
         $ffmpegPath = $this->ffmpegPath;
 
         $cmd = sprintf(
@@ -1293,7 +1360,7 @@ class Recorder
         $safeId = preg_replace('/[^A-Za-z0-9._-]/', '_', $recordingId) ?? $recordingId;
         $logFile = $logDir . '/ffmpeg_' . $safeId . '.log';
 
-        $pid = $this->launchDetached($cmd, $logFile);
+        $pid = $this->launchDetached($cmd, $logFile, $this->captureWrapperTimeout($scheduledEnd));
         if ($pid <= 0) {
             $this->logger->error('Failed to spawn ffmpeg recording process');
             return 0;
@@ -1378,8 +1445,10 @@ class Recorder
      * Launch a shell command DETACHED and return the child PID.
      *
      * Shared by {@see spawnRecording()} and {@see spawnTimeShiftBuffer()}: wraps
-     * the command in `timeout -k <grace> -s TERM <transcode_timeout>` (when
-     * configured) so a leaked capture cannot hold a tuner forever, then
+     * the command in `timeout -k <grace> -s TERM <secs>` (when configured) so a
+     * leaked capture cannot hold a tuner forever. Scheduled recordings pass an
+     * explicit schedule-derived window (S-server-stream-02); callers that pass
+     * none fall back to the config transcode_timeout backstop. Then
      * `nohup setsid … & echo $!` so SIGHUP on PHP-shell exit does not kill the
      * child, the real PID is returned, and the spawn owns a process group that
      * {@see terminateRecording()} can signal whole. The
@@ -1392,18 +1461,26 @@ class Recorder
      *
      * @param string $ffmpegCmd The fully-escaped ffmpeg command to run
      * @param string $logFile   Absolute path for the combined stdout/stderr log
+     * @param int|null $wrapperTimeoutSeconds Explicit timeout-wrapper window;
+     *                                        null = fall back to config
+     *                                        transcode_timeout (legacy shape —
+     *                                        the 2-argument call path is
+     *                                        byte-identical to pre-S-02)
      *
      * @return int The child PID (0 if the spawn failed)
      *
      * @since SV-3.1 f-b
+     * @since S-server-stream-02 Optional schedule-derived wrapper window.
      *
      * @see \Phlix\Common\Process\Detached::buildLaunch() E-12 canonical grammar.
      */
-    protected function launchDetached(string $ffmpegCmd, string $logFile): int
+    protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
     {
-        // SV-4.2: wrap in timeout to enforce transcode_timeout (7200s default) so
-        // a never-stopped capture cannot hold a tuner / run unbounded.
-        $timeoutSecs = $this->getTranscodeTimeout();
+        // SV-4.2: wrap in timeout so a never-stopped capture cannot hold a
+        // tuner / run unbounded. S-server-stream-02: scheduled captures pass
+        // a window derived from their own programme slot (never shorter than
+        // it); everything else keeps the flat transcode_timeout backstop.
+        $timeoutSecs = $wrapperTimeoutSeconds ?? $this->getTranscodeTimeout();
 
         // E-12: the nohup/timeout/`echo $!` grammar is the shared spawn SSOT.
         // This site deliberately stays SENTINELESS: $sentinelOutDir is not passed,
@@ -1536,6 +1613,78 @@ class Recorder
             is_string($timeoutSecs) && is_numeric($timeoutSecs) => (int) $timeoutSecs,
             default => 0,
         };
+    }
+
+    /**
+     * Slack added to the schedule-derived capture-wrapper window.
+     *
+     * The timeout wrapper must never win a race against the authoritative
+     * timed stop (the one-shot timer / safety-net scan calling
+     * {@see endRecording()}): the margin gives the scheduler a head start so
+     * a normally-finishing capture is finalised COMPLETED by the stop path,
+     * and the wrapper only ever fires as the backstop for a scheduler that
+     * is itself stuck. A stale far-future `end_time` therefore simply yields
+     * a far-future wrapper — the stop path still governs the real end.
+     *
+     * @var int
+     */
+    private const CAPTURE_WRAPPER_MARGIN_SECONDS = 300;
+
+    /**
+     * Timeout-wrapper seconds for a spawned capture (S-server-stream-02).
+     *
+     * With a scheduled window the wrapper is derived from the capture
+     * itself — (effective end − now) + margin — which is ≥ the programme
+     * length by construction, so the old flat 7200 s ceiling no longer
+     * SIGTERM's multi-hour captures mid-flight (finding
+     * phlix-server-stream-002). Without a window (time-shift buffers,
+     * rows whose end_time is 0) the config transcode_timeout backstop
+     * still applies, keeping every window-less spawn byte-identical.
+     *
+     * @param int $scheduledEnd Effective capture end (unix seconds; 0 = none)
+     * @return int Wrapper seconds (0 disables the wrapper, config semantics)
+     *
+     * @since S-server-stream-02
+     */
+    private function captureWrapperTimeout(int $scheduledEnd): int
+    {
+        if ($scheduledEnd <= 0) {
+            return $this->getTranscodeTimeout();
+        }
+
+        return max($scheduledEnd - time() + self::CAPTURE_WRAPPER_MARGIN_SECONDS, self::CAPTURE_WRAPPER_MARGIN_SECONDS);
+    }
+
+    /**
+     * Terminal status for a capture being finalised RIGHT NOW
+     * (S-server-stream-02, finding phlix-server-stream-002).
+     *
+     * The pre-fix stop paths flipped every finalisation to COMPLETED whether
+     * or not ffmpeg was still alive at the moment of the stop — a wrapper
+     * kill, crash, or OOM reap in the middle of a programme was recorded as
+     * a success. Callers probe liveness BEFORE terminating: a positive pid
+     * that is no longer alive can only have died on its own, which is an
+     * INTERRUPTED capture, not a completed one. A null pid (no process was
+     * ever recorded) and pid 0 are not evidence of death and keep the
+     * legacy COMPLETED flip — preserving the concurrent-race and
+     * never-spawned shapes the existing pins assert.
+     *
+     * @param int|null $pid Capture process pid as known to the caller
+     *
+     * @return array{status: string, error_message: string|null}
+     *
+     * @since S-server-stream-02
+     */
+    private function completionStateForCapture(?int $pid): array
+    {
+        if ($pid !== null && $pid > 0 && !$this->isPidAlive($pid)) {
+            return [
+                'status' => self::STATUS_INTERRUPTED,
+                'error_message' => 'Capture process exited before the scheduled stop',
+            ];
+        }
+
+        return ['status' => self::STATUS_COMPLETED, 'error_message' => null];
     }
 
     /**

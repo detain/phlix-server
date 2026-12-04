@@ -1710,7 +1710,27 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // to 2294 at e1ecd2ab (git diff-tree c675587a..e1ecd2ab: the sole A leg; the
     // gate test evidently did not run on that lane). Measured from the phpunit red
     // (2296), not predicted.
-    private const EXPECTED_PHP_FILES = 2296;
+    // S-server-stream-02 (2026-12-06) +5 2296->2301, split attribution as the
+    // S431 silence-law demands. +1 is THIS step: tests/Unit/LiveTv/
+    // RecorderInterruptedCaptureTest.php (the truncated-stop INTERRUPTED pins +
+    // schedule-derived wrapper window pins; harness drives the launchDetached/
+    // isPidAlive seams, touches no Request root — counted in this denominator
+    // because it is tracked in the commit carrying this re-pin, the same
+    // commit-leg mechanism that counted src/Webhooks/
+    // WebhookRetentionSweepTest.php. +4 are PRE-EXISTING foreign
+    // origin drift joined unrotated: b7548867 +1 tests/Unit/LiveTv/
+    // RecorderMonotonicClockTest.php, 6abf50d6 +1 tests/Unit/LiveTv/
+    // FakeClockLiveTvManager.php, b6528587 +1 tests/Unit/Server/Http/
+    // Middleware/StreamLimitSignedTokenCountingTest.php (throwaway-worktree
+    // probes in 88150c61..8ae9d36d: the writes leg measured 1437-green at
+    // 88150c61; git ls-tree at f35efd66 counts 2299 tracked .php), and 659a32eb
+    // (S-server-once-21) +1 tests/Unit/Server/Contracts/
+    // OpenapiSecuritySurfaceTest.php joined unrotated at the 4d0ca2f6 tip this
+    // step is rebased onto. Their adding commits are pushed and
+    // rewrite-forbidden; the rotation rides the first lawful carrier and each
+    // owes its own ledger row. Measured from the phpunit red (2301) at the push
+    // tree 4d0ca2f6, not predicted.
+    private const EXPECTED_PHP_FILES = 2301;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2390,7 +2410,21 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // the controller's $request->body READ only (+1 on the READS leg, rotated
     // above; the diff walk added zero literal write sites). Rotated from the
     // phpunit red (1437), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1437;
+    // S-server-stream-02 (2026-12-06) +6 1437->1443: INHERITED drift, not this
+    // step's lines — a throwaway detached worktree at origin 8ae9d36d (pristine,
+    // no step edits) measures 1443 against the 1437 pin, while the same leg is
+    // green (1437) at 88150c61: all six joined unrotated in that window. +2 are
+    // the once-31 cluster (1ce7ba68 + 63b34845) — tests/Unit/Server/Http/
+    // Controllers/MediaItemControllerTest.php gained a $request->query and a
+    // $hevcRequest->query fixture seed (the token scanner counts any T_VARIABLE
+    // typed Request, declared-member seeds, the idiom this staircase has carried
+    // since its first re-pin); +4 are b6528587 (S-server-stream-24) —
+    // tests/Unit/Server/Http/Middleware/
+    // StreamLimitSignedTokenCountingTest.php:132-135 $request->method/path/
+    // headers/query. This step's Recorder/config delta writes no Request root;
+    // the READS leg (531) and both posture zeros passed unmodified in the
+    // confirming run. Rotated from the phpunit red (1443), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1443;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

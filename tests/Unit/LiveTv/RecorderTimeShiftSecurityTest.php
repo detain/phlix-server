@@ -77,7 +77,7 @@ final class RecorderTimeShiftSecurityTest extends TestCase
         ) extends Recorder {
             public string $capturedCommand = '';
 
-            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 // Capture the fully-built command WITHOUT executing a shell.
                 $this->capturedCommand = $ffmpegCmd;

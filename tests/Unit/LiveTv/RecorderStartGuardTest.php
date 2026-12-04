@@ -153,7 +153,7 @@ final class RecorderStartGuardTest extends TestCase
                 $this->sink = $sink;
             }
 
-            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->sink->append(['cmd' => $ffmpegCmd, 'log' => $logFile]);
 

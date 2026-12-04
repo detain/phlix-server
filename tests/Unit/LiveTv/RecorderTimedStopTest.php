@@ -17,7 +17,9 @@ use Workerman\MySQL\Connection;
  *   - effectiveEndTime() applies post_padding (= the single padding formula).
  *   - getRecordingsDueToStop() expresses that formula in the scan SQL.
  *   - endRecording() applies the padding authoritatively and transitions the
- *     row to completed (including the orphan-reconcile safety net).
+ *     row to completed — or INTERRUPTED when the stored capture process is
+ *     already dead (S-server-stream-02) — including the orphan-reconcile
+ *     safety net.
  *
  *
  * @since SV-3.1c
@@ -146,12 +148,17 @@ final class RecorderTimedStopTest extends TestCase
     }
 
     /**
-     * SV-3.1c: endRecording() is authoritative — for an in-progress row with no
-     * in-memory handle on this worker (e.g. a timer lost across a restart) it
-     * reconciles the row to COMPLETED and fires the onComplete callbacks, so the
-     * safety-net scan cannot loop on it forever.
+     * S-server-stream-02: endRecording() is authoritative — for an
+     * in-progress row with no in-memory handle on this worker (e.g. a timer
+     * lost across a restart) it reconciles the row and fires the onComplete
+     * callbacks, so the safety-net scan cannot loop on it forever. When the
+     * stored pid is already DEAD the capture was truncated (wrapper kill /
+     * crash), and the row must land INTERRUPTED with a reason — the pre-fix
+     * silent COMPLETED flip was finding phlix-server-stream-002's other half.
+     * The alive-process completion counterpart lives in
+     * {@see RecorderInterruptedCaptureTest::testReconcileWithAliveProcessCompletes()}.
      */
-    public function testEndRecordingReconcilesOverdueRecordingToCompleted(): void
+    public function testEndRecordingReconcilesOverdueDeadCaptureToInterrupted(): void
     {
         $db = $this->createMock(Connection::class);
         $logger = $this->createMock(StructuredLogger::class);
@@ -197,17 +204,23 @@ final class RecorderTimedStopTest extends TestCase
         $this->assertTrue($result, 'overdue recording is reconciled');
         $this->assertSame(['rec-overdue'], $fired, 'onComplete fires on reconcile');
 
-        // Exactly one UPDATE, transitioning the row to COMPLETED, guarded by a
-        // conditional WHERE ... status='recording' (the atomic completion CAS).
+        // Exactly one UPDATE, transitioning the row to INTERRUPTED (the dead
+        // stored pid), guarded by a conditional WHERE ... status='recording'
+        // (the atomic completion CAS).
         $updates = array_values(array_filter(
             $calls,
             static fn (array $c): bool => stripos($c['sql'], 'UPDATE') === 0
         ));
         $this->assertCount(1, $updates, 'exactly one UPDATE (the completion write)');
         $this->assertContains(
-            Recorder::STATUS_COMPLETED,
+            Recorder::STATUS_INTERRUPTED,
             $updates[0]['params'],
-            'the recording is transitioned to completed'
+            'a dead capture process is finalised as interrupted, not silently completed'
+        );
+        $this->assertContains(
+            'Capture process exited before the scheduled stop',
+            $updates[0]['params'],
+            'the truncation reason is persisted'
         );
         $this->assertStringContainsString(
             'status = ?',

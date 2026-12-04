@@ -67,7 +67,7 @@ final class RecorderSpawnLogTest extends TestCase
             /** @var array{cmd: string, log: string}|array<never, never> */
             public array $launchCapture = [];
 
-            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->launchCapture = ['cmd' => $ffmpegCmd, 'log' => $logFile];
                 return 4242;
@@ -150,7 +150,7 @@ final class RecorderSpawnLogTest extends TestCase
         ) extends Recorder {
             public string $capturedCmd = '';
 
-            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->capturedCmd = $ffmpegCmd;
 
@@ -213,7 +213,7 @@ final class RecorderSpawnLogTest extends TestCase
         ) extends Recorder {
             public string $capturedCmd = '';
 
-            protected function launchDetached(string $ffmpegCmd, string $logFile): int
+            protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->capturedCmd = $ffmpegCmd;
 

@@ -37,6 +37,13 @@ return [
     // until a segment is requested. The real encode ceiling is
     // server.hls.max_concurrent_segments (HLS_MAX_CONCURRENT_SEGMENTS, default 8).
     'max_concurrent_transcodes' => 4,
+    // Flat backstop (seconds; 0 disables the wrapper) for spawns WITHOUT a
+    // scheduled window: the rolling time-shift buffer and FfmpegRunner's
+    // detached transcode jobs. Scheduled DVR captures no longer take it —
+    // since S-server-stream-02 their `timeout` wrapper is derived from the
+    // programme's own effective end (end_time + post_padding) plus margin,
+    // so captures longer than this value are not SIGTERM'd mid-flight while
+    // a stuck capture still cannot hold a tuner forever.
     'transcode_timeout' => 7200,
     // Watchdog for detached on-demand SEGMENT encodes (SegmentProcessRegistry::sweep()).
     // A segment is 6 s of content. A healthy CMAF encode advances its progress

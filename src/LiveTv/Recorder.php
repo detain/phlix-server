@@ -71,7 +71,7 @@ class Recorder
     /** @var int Maximum storage in bytes (0 = unlimited) */
     private int $maxStorageBytes;
 
-    /** @var array<string, array{id:string, started_at:int, channel_id:string, stream_url:string, effective_start?:int, pid?:int|null, log_dir?:string}> Currently active recordings */
+    /** @var array<string, array{id:string, started_at:int, started_at_ns:int, channel_id:string, stream_url:string, effective_start?:int, pid?:int|null, log_dir?:string}> Currently active recordings */
     private array $activeRecordings = [];
 
     /** @var array<string, array{id:string, session_id:string, channel_id:string, started_at:int, buffer_start:int, buffer_end:int, buffer_dir?:string, pid?:int|null, current_position?:int}> Active time-shift sessions */
@@ -237,6 +237,15 @@ class Recorder
      * @var int
      */
     public const DEFAULT_RECORDINGS_TIME_WINDOW = 2592000;
+
+    /**
+     * Grace period in seconds a terminated recording gets between SIGTERM
+     * and SIGKILL. Measured on the monotonic clock, never wall time
+     * ([S-server-stream-22]).
+     *
+     * @var int
+     */
+    private const TERMINATE_GRACE_SECONDS = 5;
 
     /**
      * Creates a new Recorder instance.
@@ -682,6 +691,9 @@ class Recorder
         $this->activeRecordings[$recordingId] = [
             'id' => $recordingId,
             'started_at' => time(),
+            // [S-server-stream-22] Monotonic companion to started_at: the
+            // wall value stays for display/DB posture, durations measure here.
+            'started_at_ns' => hrtime(true),
             'effective_start' => $effectiveStart,
             'channel_id' => $channelId,
             'stream_url' => "/livetv/recording/$recordingId/stream",
@@ -783,6 +795,7 @@ class Recorder
                 $this->activeRecordings[$recordingId] = [
                     'id' => $recordingId,
                     'started_at' => time(),
+                    'started_at_ns' => hrtime(true),
                     'effective_start' => $startTime,
                     'channel_id' => $channelId,
                     'stream_url' => "/livetv/recording/{$recordingId}/stream",
@@ -1011,7 +1024,12 @@ class Recorder
             return false;
         }
 
-        $duration = time() - $this->activeRecordings[$recordingId]['started_at'];
+        // [S-server-stream-22] Duration is measured on the monotonic clock:
+        // a backward NTP step mid-recording used to report negative duration.
+        $duration = intdiv(
+            $this->monotonicNanos() - $this->activeRecordings[$recordingId]['started_at_ns'],
+            1_000_000_000
+        );
         $pid = $this->activeRecordings[$recordingId]['pid'] ?? null;
         $logDir = $this->activeRecordings[$recordingId]['log_dir'] ?? $this->storagePath;
 
@@ -1521,6 +1539,25 @@ class Recorder
     }
 
     /**
+     * Read the monotonic clock, in nanoseconds.
+     *
+     * A seam so terminate-grace deadlines can be driven by a fake clock in
+     * tests instead of real wall time. Production reads {@see hrtime()}, the
+     * monotonic clock every interval in this class is measured on
+     * ([S-server-stream-22]; the repo's Monotonic Time law, as practised by
+     * {@see \Phlix\Media\Streaming\StreamState} and
+     * {@see \Phlix\LiveTv\ComskipRunner}).
+     *
+     * @return int Monotonic nanoseconds
+     *
+     * @since S-server-stream-22
+     */
+    protected function monotonicNanos(): int
+    {
+        return hrtime(true);
+    }
+
+    /**
      * Terminate a running recording process.
      *
      * First sends SIGTERM (graceful) and waits up to 5 seconds for the
@@ -1557,9 +1594,11 @@ class Recorder
         // Step 1: graceful SIGTERM (group-wide when the pid leads its group)
         $this->signalRecording($pid, SIGTERM, 'kill -TERM');
 
-        // Wait up to 5 seconds for graceful exit
-        $deadline = time() + 5;
-        while (time() < $deadline) {
+        // Wait up to 5 seconds for graceful exit. [S-server-stream-22] The
+        // deadline is measured on the monotonic clock — a wall-clock step
+        // during the grace window used to skip SIGKILL or fire it early.
+        $graceDeadlineNanos = $this->monotonicNanos() + (self::TERMINATE_GRACE_SECONDS * 1_000_000_000);
+        while ($this->monotonicNanos() < $graceDeadlineNanos) {
             if (!$this->isPidAlive($pid)) {
                 $this->logger->debug('Recording process exited gracefully', ['pid' => $pid]);
                 return;

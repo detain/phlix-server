@@ -310,11 +310,12 @@ final class RecorderTimedStopTest extends TestCase
         $active = new \ReflectionProperty(Recorder::class, 'activeRecordings');
         $active->setValue($recorderA, [
             'rec-live' => [
-                'id'          => 'rec-live',
-                'started_at'  => time(),
-                'channel_id'  => 'ch-1',
-                'stream_url'  => '',
-                'pid'         => 0,
+                'id'            => 'rec-live',
+                'started_at'    => time(),
+                'started_at_ns' => hrtime(true),
+                'channel_id'    => 'ch-1',
+                'stream_url'    => '',
+                'pid'           => 0,
             ],
         ]);
         $stoppedA = [];

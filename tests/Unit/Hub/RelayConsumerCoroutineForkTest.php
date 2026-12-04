@@ -203,4 +203,83 @@ final class RelayConsumerCoroutineForkTest extends TestCase
         $this->assertNotNull($result, 'a throwing dispatcher must yield the 500 sentinel, not null');
         $this->assertSame(500, $result->statusCode);
     }
+
+    /**
+     * S-devices-019 / S-server-devices-11 — the 504 timeout arm no longer just
+     * orphans the launched encode: exactly like the HTTP_CANCEL path, it calls
+     * `SegmentProcessRegistry::killGroup((string) $requestId)`, and the registry
+     * itself owns the waiter-aware defer (it never signals a pid whose waiter is
+     * mid-defer; SV-4.2 semantics). Group '42' is what dispatch() uses.
+     */
+    public function test_coroutine_deadline_504_reaps_the_tracked_encode(): void
+    {
+        if (!extension_loaded('swoole')) {
+            $this->markTestSkipped('ext-swoole is required to execute the coroutine deadline arm.');
+        }
+
+        /** @var list<int> $signalled */
+        $signalled = [];
+        $registry = new \Phlix\Media\Transcoding\SegmentProcessRegistry(
+            null,
+            static function (int $pid, int $signal) use (&$signalled): void {
+                $signalled[] = $pid;
+            },
+            static fn (int $pid): bool => false,
+            0.01,
+            static function (string $key): void {
+            },
+        );
+
+        $dispatcher = static function (): Response {
+            \Swoole\Coroutine::sleep(2.0);
+
+            return (new Response())->status(200)->text('far too late');
+        };
+        $consumer = $this->buildConsumer($dispatcher, deadlineSeconds: 1);
+        $consumer->setSegmentProcessRegistry($registry);
+        $registry->register('/tmp/hls/job/seg-deadline.ts', 9191, '42');
+
+        $result = $this->runInCoroutine(fn () => $this->dispatch($consumer));
+
+        $this->assertNull($result, 'the parent still returns null on a deadline overrun');
+        $this->assertContains(9191, $signalled, 'the 504 deadline arm must reap the abandoned encode (S-devices-019)');
+        $this->assertSame(0, $registry->registeredKeyCount(), 'the reaped encode leaves the registry');
+    }
+
+    /**
+     * The reap must NOT become a blanket kill: a dispatcher that answers inside
+     * its deadline leaves the tracked encode untouched (no signal, still
+     * registered) — only the timeout arm reaps.
+     */
+    public function test_in_time_dispatch_does_not_reap_the_tracked_encode(): void
+    {
+        /** @var list<int> $signalled */
+        $signalled = [];
+        $registry = new \Phlix\Media\Transcoding\SegmentProcessRegistry(
+            null,
+            static function (int $pid, int $signal) use (&$signalled): void {
+                $signalled[] = $pid;
+            },
+            static fn (int $pid): bool => false,
+            0.01,
+            static function (string $key): void {
+            },
+        );
+
+        $dispatcher = static function (): Response {
+            return (new Response())->status(200)->text('in time');
+        };
+        $consumer = $this->buildConsumer($dispatcher, deadlineSeconds: 1);
+        $consumer->setSegmentProcessRegistry($registry);
+        $registry->register('/tmp/hls/job/seg-keep.ts', 9292, '42');
+
+        // Outside a coroutine: the fallback arm returns the response unchanged,
+        // and the timeout arm's reap never runs.
+        $result = $this->dispatch($consumer);
+
+        $this->assertNotNull($result);
+        $this->assertSame(200, $result->statusCode);
+        $this->assertSame([], $signalled, 'an in-time dispatch must not signal the encode');
+        $this->assertSame(1, $registry->registeredKeyCount());
+    }
 }

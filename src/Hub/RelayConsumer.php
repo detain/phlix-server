@@ -180,6 +180,51 @@ final class RelayConsumer
      */
     private const MAX_PENDING_LOCAL_BYTES = 4194304;
 
+    /**
+     * Hard cap on bytes queued for ONE channel's saturated local connection
+     * ({@see queueLocalData()}).
+     *
+     * The global cap above bounds the whole worker, but until S-devices-11 the
+     * punish-close picked the channel that happened to write the over-cap byte,
+     * letting one client's stall be paid for by another's connection. With a
+     * per-channel cap, a single client cannot park more than this many bytes
+     * regardless of how much headroom the global cap still has; on EITHER breach
+     * the channel holding the TRUE maximum backlog is the one closed.
+     */
+    private const MAX_PENDING_LOCAL_BYTES_PER_CHANNEL = 1048576;
+
+    /**
+     * Idle bound for an in-flight chunked-request accumulator (S-devices-11,
+     * devices-032). A stalled upload that never sends its END chunk previously
+     * pinned its head + partial body for the life of the worker (or until an
+     * explicit cancel/teardown). Every chunk arrival sweeps accumulators whose
+     * last-touch hrtime stamp is older than this: they are discarded (with a 408
+     * so the browser learns) instead of waiting for a cancel that may never come.
+     */
+    private const REQUEST_ACCUMULATOR_IDLE_SECONDS = 60;
+
+    /**
+     * Maximum bytes the channel request-head firewall will buffer while hunting
+     * a terminating CRLFCRLF ({@see screenChannelPayload()}). A first head that
+     * does not complete within this budget closes the channel fail-loud — the
+     * firewall must never grow an unbounded per-channel scan buffer.
+     */
+    private const MAX_RELAY_HEAD_SCAN_BYTES = 65536;
+
+    /**
+     * Wire bytes the pipe firewall answers a denied channel request with, on the
+     * channel itself before closing it (raw-HTTP client on the hub side expects
+     * an HTTP response, not a frame). Body 'Not found' is byte-identical to the
+     * dispatcher's envelope-path denial ({@see RelayRequestDispatcher::dispatch()}).
+     */
+    private const RELAY_CHANNEL_DENIED_RESPONSE =
+        "HTTP/1.1 404 Not Found\r\n"
+        . "Content-Type: text/plain; charset=utf-8\r\n"
+        . "Content-Length: 9\r\n"
+        . "Connection: close\r\n"
+        . "\r\n"
+        . 'Not found';
+
     /** @var RelayConfig */
     private RelayConfig $config;
 
@@ -380,6 +425,23 @@ final class RelayConsumer
     private int $pendingLocalBytes = 0;
 
     /**
+     * Pipe request-head firewall state per channel (S-devices-11, devices-004).
+     *
+     * mode 'scan': hunting for the terminating CRLFCRLF of an HTTP request head
+     * in the buffered bytes; nothing is forwarded until a head completes (it is
+     * forwarded sanitized — forwarded-trust headers stripped — or refused).
+     * mode 'body': a Content-Length body is being drained (remaining_body bytes
+     * still to pass) before the channel returns to 'scan' for the next
+     * keep-alive request. mode 'opaque': the channel carries something the
+     * firewall cannot bound (a CONNECT/Upgrade/chunked request, a non-HTTP
+     * first stream, or an unparsable head) — bytes flow verbatim, as they did
+     * before this firewall existed. Forgotten with the channel.
+     *
+     * @var array<int, array{mode: string, buffer: string, remaining_body: int}>
+     */
+    private array $channelScreen = [];
+
+    /**
      * Whether hub tunnel recv is paused by the local-backlog gate
      * ({@see recomputeTunnelRecvGate()}).
      */
@@ -408,7 +470,7 @@ final class RelayConsumer
      * teardown so a producer that never sends END cannot leak memory in the
      * resident worker.
      *
-     * @var array<int, array{head: RelayHttpRequestHead, body: string, size: int}>
+     * @var array<int, array{head: RelayHttpRequestHead, body: string, size: int, last_seen_ns: int}>
      */
     private array $requestAccumulators = [];
 
@@ -1666,25 +1728,318 @@ final class RelayConsumer
             return; // Empty pipe write — nothing to deliver or account for.
         }
 
+        // S-devices-11 (devices-004): pipe-path firewall. The channel bytes used
+        // to flow verbatim, which let a relay client reach RELAY_DENIED_PREFIXES
+        // paths and carry x-forwarded-* trust headers into the loopback listener
+        // (whose genuine 127.0.0.1 peer defeats TrustedProxyResolver's gate).
+        // Every byte now passes the request-head screen: denied paths get a
+        // synthetic 404 and the channel closes; request heads get the same
+        // forwarded-trust + relay-marker strip the JSON-envelope path applies.
+        // See {@see screenChannelPayload()} for the residual opaque arms.
+        $forwarded = $this->screenChannelPayload($channelId, $frame->payload);
+        if ($forwarded === null) {
+            return; // Channel refused (denied path / oversized head) and closed.
+        }
+        if ($forwarded === '') {
+            return; // Bytes parked in the head-scan buffer awaiting CRLFCRLF.
+        }
+
         // M2: saturation is read from the channel's armed onBufferFull mirror
         // BEFORE offering bytes, never inferred from send()===false after
         // Workerman dropped the packet. A flagged-full (or already-backlogged)
         // channel queues its bytes and the tunnel recv gate stops the inflow;
         // the channel's drain handler flushes the backlog and reopens the gate.
         if (isset($this->localBufferFull[$channelId]) || isset($this->pendingLocalData[$channelId])) {
-            $this->queueLocalData($channelId, $frame->payload);
+            $this->queueLocalData($channelId, $forwarded);
             return;
         }
 
-        if ($local->send($frame->payload, true) === false) {
+        if ($local->send($forwarded, true) === false) {
             // With the saturation check above having routed every full case to
             // the queue, false here can only mean the local socket is dying —
             // the channel's own close path cleans it up.
             $this->logger->warning('RelayConsumer: local send failed (connection closing), dropping', [
                 'channel_id' => $channelId,
-                'payload_len' => strlen($frame->payload),
+                'payload_len' => strlen($forwarded),
             ]);
         }
+    }
+
+    /**
+     * Screen one hub->local DATA payload through the channel's HTTP request-head
+     * state machine (S-devices-11, devices-004).
+     *
+     * The firewall inspects ONLY request heads; it never buffers bodies beyond a
+     * Content-Length countdown, and it degrades to verbatim passthrough ('opaque'
+     * mode) rather than breaking traffic it cannot bound: chunked uploads,
+     * CONNECT, Upgrade (WebSocket) requests, non-HTTP streams, and unparsable
+     * heads all pass through exactly as they did before this screen existed.
+     * The bytes held for a still-incomplete head are bounded by
+     * {@see MAX_RELAY_HEAD_SCAN_BYTES}; exceeding it closes the channel fail-loud
+     * instead of growing the scan buffer.
+     *
+     * @param int    $channelId Owning channel id.
+     * @param string $bytes     Raw client bytes (non-empty).
+     *
+     * @return string|null Bytes safe to forward to the local connection ('' when
+     *                     everything is still parked in the scan buffer), or null
+     *                     when the channel was refused and closed.
+     */
+    private function screenChannelPayload(int $channelId, string $bytes): ?string
+    {
+        $screen = $this->channelScreen[$channelId] ?? ['mode' => 'scan', 'buffer' => '', 'remaining_body' => 0];
+
+        if ($screen['mode'] === 'opaque') {
+            return $bytes;
+        }
+
+        if ($screen['mode'] === 'body') {
+            $screen['remaining_body'] -= strlen($bytes);
+            if ($screen['remaining_body'] > 0) {
+                $this->channelScreen[$channelId] = $screen;
+
+                return $bytes;
+            }
+            if ($screen['remaining_body'] === 0) {
+                $this->channelScreen[$channelId] = ['mode' => 'scan', 'buffer' => '', 'remaining_body' => 0];
+
+                return $bytes;
+            }
+            // Body ended mid-payload: the tail is the next request's bytes and must
+            // re-enter the scan (keep-alive framing), never pass through unscanned.
+            $split = strlen($bytes) + $screen['remaining_body'];
+            $this->channelScreen[$channelId] = ['mode' => 'scan', 'buffer' => '', 'remaining_body' => 0];
+
+            return substr($bytes, 0, $split) . $this->screenChannelPayload($channelId, substr($bytes, $split));
+        }
+
+        // mode 'scan'
+        $screen['buffer'] .= $bytes;
+        $forward = '';
+
+        while (true) {
+            $end = strpos($screen['buffer'], "\r\n\r\n");
+            if ($end === false) {
+                if (strlen($screen['buffer']) > self::MAX_RELAY_HEAD_SCAN_BYTES) {
+                    $this->logger->warning('RelayConsumer: channel request head exceeds scan bound — closing channel', [
+                        'channel_id' => $channelId,
+                        'buffered_bytes' => strlen($screen['buffer']),
+                        'bound_bytes' => self::MAX_RELAY_HEAD_SCAN_BYTES,
+                    ]);
+                    unset($this->channelScreen[$channelId]);
+                    $this->closeLocalConnection($channelId);
+
+                    return null;
+                }
+                if (self::isPlausibleRelayHeadPrefix($screen['buffer']) !== true) {
+                    // These bytes can no longer grow into an HTTP request head — the
+                    // stream is not head-parseable from here (binary preface, lowercase
+                    // method, bare-LF line endings, …). Forward everything buffered and
+                    // stop inspecting this channel: exactly the pre-firewall verbatim
+                    // pipe, never withheld mid-stream.
+                    $this->channelScreen[$channelId] = ['mode' => 'opaque', 'buffer' => '', 'remaining_body' => 0];
+
+                    return $forward . $screen['buffer'];
+                }
+                // Still a plausible head prefix: park (frame-boundary-safe — a head
+                // split across DATA frames must not smuggle past the deny/strip test).
+                $this->channelScreen[$channelId] = $screen;
+
+                return $forward;
+            }
+
+            $head = substr($screen['buffer'], 0, $end + 4);
+            $rest = substr($screen['buffer'], $end + 4);
+
+            // The request line is the head's FIRST line; anchoring the method-line
+            // test against the whole multi-line head would make every genuine head
+            // fail the end-anchor and wrongly degrade to opaque.
+            $requestLineText = substr($head, 0, strpos($head, "\r\n"));
+
+            $requestLinePattern = '#^([A-Z]+)[ \t]+(\S+)(?:[ \t]+HTTP/\d(?:\.\d)?)?[ \t]*$#';
+            if (preg_match($requestLinePattern, $requestLineText, $requestLine) !== 1) {
+                // Not a recognizable request head — forward what we have and stop
+                // inspecting this channel (the old verbatim behaviour for this
+                // byte stream, made explicit).
+                $this->channelScreen[$channelId] = ['mode' => 'opaque', 'buffer' => '', 'remaining_body' => 0];
+
+                return $forward . $head . $rest;
+            }
+
+            $method = $requestLine[1];
+            $path = explode('?', $requestLine[2], 2)[0];
+
+            if (RelayRequestDispatcher::isRelayDenied($path)) {
+                $this->refuseRelayChannelPath($channelId, $path);
+                // The channel is closed and the refusal already wrote its 404 to the
+                // hub; anything PERMITTED earlier in this very payload is not part of
+                // the refusal and rides out (send on the closed conn is a no-op).
+                return $forward === '' ? null : $forward;
+            }
+
+            $sanitized = $this->sanitizeRequestHeadForPipe($head);
+            $forward .= $sanitized;
+            $screen['buffer'] = $rest;
+
+            if ($method === 'CONNECT' || $this->headForcesOpaqueMode($sanitized)) {
+                $this->channelScreen[$channelId] = ['mode' => 'opaque', 'buffer' => '', 'remaining_body' => 0];
+
+                return $forward . $rest;
+            }
+
+            $contentLength = $this->requestHeadContentLength($sanitized);
+            if ($contentLength > 0) {
+                if ($contentLength > strlen($rest)) {
+                    $this->channelScreen[$channelId] = [
+                        'mode' => 'body',
+                        'buffer' => '',
+                        'remaining_body' => $contentLength - strlen($rest),
+                    ];
+
+                    return $forward . $rest;
+                }
+                // Whole body already rode this head's payload: forward it verbatim and
+                // re-arm the scan loop on whatever follows it (keep-alive after POST).
+                $forward .= substr($rest, 0, $contentLength);
+                $screen['buffer'] = substr($rest, $contentLength);
+                continue;
+            }
+            // No body (GET/HEAD/DELETE/…) — a keep-alive follow-up request head
+            // may already sit in $rest; the loop re-arms and scans it.
+        }
+    }
+
+    /**
+     * Whether a still-headless scan buffer could yet grow into an HTTP request
+     * head: an (optional) uppercase method token, optional space-separated
+     * target/version fragments, then any number of completed CRLF header lines
+     * and a trailing partial line (optionally a split CRLF). Anything else —
+     * lowercase leading bytes, embedded control characters other than CR/LF,
+     * bare-LF line endings, binary prefaces — is refuted: the firewall stops
+     * pretending the stream is head-parseable and passes bytes verbatim,
+     * preserving the raw-pipe contract for non-HTTP and oversized-frame traffic
+     * (S-devices-11; see the class header's two-transport note).
+     */
+    private static function isPlausibleRelayHeadPrefix(string $buffer): bool
+    {
+        return preg_match('#\A[A-Z]*(?:[ \t][^ \t\r\n]*)*(?:\r\n[ -~]*)*(?:\r)?\z#', $buffer) === 1;
+    }
+
+    /**
+     * Close the pipe firewall verdict onto a denied channel: answer the raw-HTTP
+     * client with a 404 on the tunnel (same body as the dispatcher's envelope-path
+     * denial), then tear the channel down. Nothing reaches the local listener.
+     */
+    private function refuseRelayChannelPath(int $channelId, string $path): void
+    {
+        $this->logger->warning('RelayConsumer: relay pipe request denied by relay policy — 404 + close', [
+            'channel_id' => $channelId,
+            'path' => $path,
+        ]);
+        $this->sendTunnelFrame(RelayFrameType::DATA, $channelId, self::RELAY_CHANNEL_DENIED_RESPONSE);
+        $this->closeLocalConnection($channelId);
+    }
+
+    /**
+     * Strip the trust headers from a raw HTTP/1.x request head destined for the
+     * loopback listener: the same x-forwarded-* family + x-real-ip + relay
+     * marker the JSON-envelope path drops in {@see buildRequest()} (mirrored
+     * predicates; the pipe path has no DTO to drop them in). Returns the head
+     * byte-identical when nothing matched, so verbatim passthrough stays exact.
+     */
+    private static function sanitizeRequestHeadForPipe(string $head): string
+    {
+        if (strpbrk(strtolower($head), ':') === false) {
+            return $head;
+        }
+
+        $lines = explode("\r\n", $head);
+        $out = [];
+        $dropping = false;
+
+        foreach ($lines as $index => $line) {
+            if ($index === 0) {
+                $out[] = $line; // request line
+                continue;
+            }
+            if ($line === '') {
+                $out[] = $line; // terminator (the trailing empty element of the CRLFCRLF)
+                $dropping = false;
+                continue;
+            }
+            if ($line[0] === ' ' || $line[0] === "\t") {
+                if ($dropping) {
+                    continue; // obs-fold continuation of a dropped header
+                }
+                $out[] = $line;
+                continue;
+            }
+
+            $name = trim(substr($line, 0, (int) strpos($line, ':')));
+            if (self::isForwardedTrustHeader($name) || self::isRelayTrustMarker($name)) {
+                $dropping = true;
+                continue;
+            }
+            $dropping = false;
+            $out[] = $line;
+        }
+
+        $rebuilt = implode("\r\n", $out);
+
+        return $rebuilt === $head ? $head : $rebuilt;
+    }
+
+    /**
+     * Whether a sanitized head puts its channel into opaque mode: a non-empty
+     * Upgrade header or a chunked Transfer-Encoding means the firewall cannot
+     * predict where this message ends (or what follows) — pass the rest through.
+     */
+    private function headForcesOpaqueMode(string $head): bool
+    {
+        foreach (explode("\r\n", $head) as $line) {
+            $colon = strpos($line, ':');
+            if ($colon === false) {
+                continue;
+            }
+            $name = strtolower(trim(substr($line, 0, $colon)));
+            $value = trim(substr($line, $colon + 1));
+            if ($name === 'upgrade' && $value !== '') {
+                return true;
+            }
+            if ($name === 'transfer-encoding' && stripos($value, 'chunked') !== false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The head's Content-Length when it is a plain non-negative integer; any
+     * other shape (missing, garbage, huge, multi-valued) reads as 0 — that is,
+     * "assume no body", matching how the listener's own parser treats an absent
+     * or invalid length for keep-alive framing.
+     */
+    private function requestHeadContentLength(string $head): int
+    {
+        foreach (explode("\r\n", $head) as $line) {
+            $colon = strpos($line, ':');
+            if ($colon === false) {
+                continue;
+            }
+            if (strtolower(trim(substr($line, 0, $colon))) !== 'content-length') {
+                continue;
+            }
+            $value = trim(substr($line, $colon + 1));
+            if (preg_match('/^\d+$/', $value) !== 1) {
+                return 0;
+            }
+            $length = (int) $value;
+
+            return $length > 0 && $length < PHP_INT_MAX ? $length : 0;
+        }
+
+        return 0;
     }
 
     /**
@@ -1702,16 +2057,37 @@ final class RelayConsumer
         $this->pendingLocalData[$channelId] = ($this->pendingLocalData[$channelId] ?? '') . $payload;
         $this->pendingLocalBytes += strlen($payload);
 
-        if ($this->pendingLocalBytes > self::MAX_PENDING_LOCAL_BYTES) {
-            $this->logger->error('RelayConsumer: local backlog cap exceeded — closing channel to bound memory', [
-                'channel_id' => $channelId,
+        $channelBytes = strlen($this->pendingLocalData[$channelId]);
+        if (
+            $this->pendingLocalBytes > self::MAX_PENDING_LOCAL_BYTES
+            || $channelBytes > self::MAX_PENDING_LOCAL_BYTES_PER_CHANNEL
+        ) {
+            // S-devices-11 (devices-033): close the channel holding the TRUE
+            // maximum backlog, not whichever channel happened to write the byte
+            // that tripped the cap — one client's stalled socket must not cost
+            // another client its connection. Ties resolve to the writer.
+            $holder = $channelId;
+            $holderBytes = $channelBytes;
+            foreach ($this->pendingLocalData as $pendingChannel => $data) {
+                $length = strlen($data);
+                if ($length > $holderBytes) {
+                    $holder = $pendingChannel;
+                    $holderBytes = $length;
+                }
+            }
+
+            $this->logger->error('RelayConsumer: local backlog cap exceeded — closing max-backlog holder', [
+                'writing_channel_id' => $channelId,
+                'closed_channel_id' => $holder,
+                'holder_bytes' => $holderBytes,
                 'pending_bytes' => $this->pendingLocalBytes,
-                'cap_bytes' => self::MAX_PENDING_LOCAL_BYTES,
+                'global_cap_bytes' => self::MAX_PENDING_LOCAL_BYTES,
+                'channel_cap_bytes' => self::MAX_PENDING_LOCAL_BYTES_PER_CHANNEL,
             ]);
             // closeLocalConnection() tears the backlog down with the channel
             // (recv gate recomputed there) — losing one stalled client beats
             // growing an unbounded resident worker.
-            $this->closeLocalConnection($channelId);
+            $this->closeLocalConnection($holder);
             return;
         }
 
@@ -1823,6 +2199,12 @@ final class RelayConsumer
      */
     private function onHttpRequestChunk(int $requestId, string $payload): void
     {
+        // S-devices-11 (devices-032): a stalled chunked upload that never sends
+        // END used to pin its accumulator until an explicit cancel or tunnel
+        // teardown. Age-sweep on every chunk arrival so abandoned assemblies are
+        // reclaimed while the worker is alive, not just when it next dies.
+        $this->sweepIdleRequestAccumulators();
+
         try {
             $chunk = RelayHttpRequestCodec::decode($payload);
         } catch (Throwable $e) {
@@ -1862,6 +2244,7 @@ final class RelayConsumer
                     'head' => $head,
                     'body' => '',
                     'size' => 0,
+                    'last_seen_ns' => hrtime(true),
                 ];
                 return;
 
@@ -1888,6 +2271,7 @@ final class RelayConsumer
 
                 $this->requestAccumulators[$requestId]['body'] .= $chunk->body;
                 $this->requestAccumulators[$requestId]['size'] = $newSize;
+                $this->requestAccumulators[$requestId]['last_seen_ns'] = hrtime(true);
                 return;
 
             case RelayHttpRequestChunk::KIND_END:
@@ -1941,6 +2325,42 @@ final class RelayConsumer
     private function discardRequestAccumulator(int $requestId): void
     {
         unset($this->requestAccumulators[$requestId]);
+    }
+
+    /**
+     * Reclaim chunked-request assemblies idle longer than
+     * {@see REQUEST_ACCUMULATOR_IDLE_SECONDS} (S-devices-11, devices-032).
+     *
+     * Runs at chunk arrival (and on every HEARTBEAT, so a quiet worker still
+     * sweeps): a HEAD without a following END — an abandoned or broken upload —
+     * previously held its head + partial body bytes for the worker's lifetime.
+     * The map is capped at {@see MAX_CONCURRENT_REQUEST_ASSEMBLIES}, so the scan
+     * is trivially bounded. Each swept id gets a 408 so a browser still holding
+     * the request learns the assembly died; late chunks for a swept id hit the
+     * existing BODY/END-before-HEAD 400 arms, which are now the honest verdict.
+     */
+    private function sweepIdleRequestAccumulators(): void
+    {
+        if ($this->requestAccumulators === []) {
+            return;
+        }
+
+        $ageLimitNs = self::REQUEST_ACCUMULATOR_IDLE_SECONDS * 1_000_000_000;
+        $nowNs = hrtime(true);
+
+        foreach ($this->requestAccumulators as $requestId => $accumulator) {
+            if (($nowNs - $accumulator['last_seen_ns']) <= $ageLimitNs) {
+                continue;
+            }
+
+            $this->logger->warning('RelayConsumer: discarding idle chunked-request accumulator', [
+                'request_id' => $requestId,
+                'idle_seconds' => (int) round(($nowNs - $accumulator['last_seen_ns']) / 1_000_000_000),
+                'accumulated_bytes' => $accumulator['size'],
+            ]);
+            $this->discardRequestAccumulator($requestId);
+            $this->sendHttpError((int) $requestId, 408, 'relay request assembly idle');
+        }
     }
 
     /**
@@ -2088,6 +2508,24 @@ final class RelayConsumer
                         'deadline_seconds' => $deadline,
                     ]);
                     $this->sendHttpError($requestId, 504, 'relay request timed out');
+
+                    // S-devices-11 (devices-019): the orphaned child may have
+                    // launched an on-demand segment encode registered under this
+                    // request id as its cancel group (published by
+                    // dispatchWithDeadline/SV-4.2); before this, only an explicit
+                    // HTTP_CANCEL reaped it, so a deadline-abandoned scrub burned
+                    // CPU to completion. Same waiter-aware killGroup call as
+                    // onHttpCancel() — the registry itself defers a key that
+                    // still has another live waiter; no-op when nothing is
+                    // tracked for this id.
+                    $killed = $this->segmentRegistry?->killGroup((string) $requestId) ?? 0;
+                    if ($killed > 0) {
+                        $this->logger->info('RelayConsumer: killed abandoned encode(s) on dispatch deadline', [
+                            'request_id' => $requestId,
+                            'killed' => $killed,
+                        ]);
+                    }
+
                     return null;
                 }
 
@@ -2733,6 +3171,11 @@ final class RelayConsumer
      */
     private function onHeartbeat(): void
     {
+        // S-devices-11 (devices-032): heartbeats arrive on the tunnel's own
+        // cadence even when no client traffic does, so an otherwise-quiet worker
+        // still reclaims idle chunked-request assemblies.
+        $this->sweepIdleRequestAccumulators();
+
         $this->sendFrame(RelayFrameType::HEARTBEAT, '');
     }
 
@@ -2917,6 +3360,9 @@ final class RelayConsumer
     {
         unset($this->pausedForTunnelDrain[$channelId]);
         unset($this->localBufferFull[$channelId]);
+        // S-devices-11: the head-scan buffer (bytes between requests) dies with
+        // the channel too, so a stalled half-sent head cannot pin memory.
+        unset($this->channelScreen[$channelId]);
 
         $backlog = $this->pendingLocalData[$channelId] ?? null;
         if ($backlog !== null) {
@@ -2992,6 +3438,7 @@ final class RelayConsumer
             $this->localBufferFull = [];
             $this->pendingLocalData = [];
             $this->pendingLocalBytes = 0;
+            $this->channelScreen = [];
         } finally {
             $this->relayStateWritesSuspended = false;
         }
@@ -3325,6 +3772,7 @@ final class RelayConsumer
         $this->localBufferFull = [];
         $this->pendingLocalData = [];
         $this->pendingLocalBytes = 0;
+        $this->channelScreen = [];
         $this->tunnelRecvPaused = false;
     }
 

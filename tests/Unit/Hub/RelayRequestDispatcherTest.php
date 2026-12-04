@@ -239,4 +239,23 @@ final class RelayRequestDispatcherTest extends TestCase
         self::assertSame(200, $response->statusCode);
         self::assertSame('SERVED-BY-THE-PORTAL', $response->body);
     }
+
+    /**
+     * S-devices-004 / S-server-devices-11 — the deny predicate is now a PUBLIC
+     * oracle shared by the envelope path (dispatch) and the raw-byte pipe
+     * firewall in RelayConsumer::screenChannelPayload(). Widening the visibility
+     * is safe; the never-URL-decoded matching law is unchanged on both callers.
+     */
+    public function test_is_relay_denied_is_the_shared_public_oracle(): void
+    {
+        self::assertTrue((new \ReflectionMethod(RelayRequestDispatcher::class, 'isRelayDenied'))->isPublic());
+
+        self::assertTrue(RelayRequestDispatcher::isRelayDenied('/dlna'));
+        self::assertTrue(RelayRequestDispatcher::isRelayDenied('/dlna/browse'));
+        self::assertTrue(RelayRequestDispatcher::isRelayDenied('/cds/control'));
+        self::assertTrue(RelayRequestDispatcher::isRelayDenied('/scpd/x.xml'));
+        self::assertTrue(RelayRequestDispatcher::isRelayDenied('/description.xml'));
+        self::assertFalse(RelayRequestDispatcher::isRelayDenied('/api/v1/media'));
+        self::assertFalse(RelayRequestDispatcher::isRelayDenied('/media/7/stream'));
+    }
 }

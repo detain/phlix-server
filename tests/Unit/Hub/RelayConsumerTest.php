@@ -3479,12 +3479,16 @@ class RelayConsumerTest extends TestCase
 
     public function test_local_backlog_cap_fails_loud_by_closing_the_offending_channel(): void
     {
-        // R-3: MAX_PENDING_LOCAL_BYTES (4 MiB) cap arm of queueLocalData —
-        // over-cap must close ONLY the offending channel, release its backlog
-        // accounting, and reopen the gate (a bounded resident worker beats an
-        // unbounded stalled upload).
-        $cap = (new \ReflectionClass(RelayConsumer::class))->getConstant('MAX_PENDING_LOCAL_BYTES');
-        $this->assertIsInt($cap);
+        // R-3 (re-aimed by S-devices-033): the backlog cap arms of queueLocalData —
+        // over-cap must close ONLY the offending channel (here it is also the one
+        // and only max-backlog holder), release its backlog accounting, and reopen
+        // the gate (a bounded resident worker beats an unbounded stalled upload).
+        // A LONE writer now trips the 1 MiB per-channel cap long before the 4 MiB
+        // global one; the global arm, and its max-holder-not-writer close policy,
+        // are pinned by
+        // {@see test_global_backlog_cap_closes_the_max_holder_not_the_small_writer}.
+        $channelCap = (new \ReflectionClass(RelayConsumer::class))->getConstant('MAX_PENDING_LOCAL_BYTES_PER_CHANNEL');
+        $this->assertIsInt($channelCap);
         $chunk = str_repeat('u', 65535);
 
         $consumer = $this->createConsumer();
@@ -3494,14 +3498,15 @@ class RelayConsumerTest extends TestCase
         $bystander = $this->openChannel(2);
         $guilty->fireBufferFull();
 
-        // Fill to the largest whole-chunk total AT OR UNDER the cap: still
-        // queued (the arm is a STRICT > test, so exactly-cap stays open).
-        $fills = intdiv($cap, strlen($chunk));
+        // Fill to EXACTLY the per-channel cap: still queued (both cap arms are
+        // STRICT > tests, so exactly-cap stays open).
+        $fills = intdiv($channelCap, strlen($chunk));
         for ($i = 0; $i < $fills; $i++) {
             $this->sendDataToChannel(1, $chunk);
         }
+        $this->sendDataToChannel(1, str_repeat('u', $channelCap - $fills * strlen($chunk)));
         $this->assertFalse($guilty->closed, 'at-cap backlog must stay queued, not close the channel');
-        $this->assertLessThanOrEqual($cap, $this->consumerState($consumer, 'pendingLocalBytes'));
+        $this->assertLessThanOrEqual($channelCap, $this->consumerState($consumer, 'pendingLocalBytes'));
 
         // One more crosses the cap → fail loud: channel closed, bytes released.
         $this->sendDataToChannel(1, $chunk);
@@ -4278,5 +4283,259 @@ class RelayConsumerTest extends TestCase
 
         $this->assertNotNull($captured);
         $this->assertSame([], $captured->body);
+    }
+
+    // -----------------------------------------------------------------------
+    // S-devices-004 / S-server-devices-11 — the raw-byte pipe (CLIENT_CONNECT/
+    // DATA) now passes a request-HEAD firewall: denied paths get a synthetic
+    // 404 + channel close, forwarded-trust headers are stripped, keep-alive
+    // heads and content-length bodies re-arm the scan across frames. Non-HTTP
+    // streams (and opaque channels) keep the verbatim passthrough they always
+    // had — documented residual.
+    // -----------------------------------------------------------------------
+
+    private const PIPE_DENIED_404 =
+        "HTTP/1.1 404 Not Found\r\n"
+        . "Content-Type: text/plain; charset=utf-8\r\n"
+        . "Content-Length: 9\r\n"
+        . "Connection: close\r\n"
+        . "\r\n"
+        . 'Not found';
+
+    public function test_piped_dlna_head_is_denied_with_synthetic_404_and_closed_channel(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "GET /dlna/browse HTTP/1.1\r\nHost: renderer\r\nX-Forwarded-For: 8.8.8.8\r\n\r\n");
+
+        $this->assertSame([], $local->sent, 'a denied path must never reach the local listener');
+        $this->assertTrue($local->closed, 'the denied channel is closed after the refusal');
+
+        $denial = null;
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue; // HELLO JSON text
+            }
+            $frame = $this->codec->decode($raw);
+            if ($frame !== null && $frame->type === RelayFrameType::DATA) {
+                $denial = $frame;
+                break;
+            }
+        }
+
+        $this->assertNotNull($denial, 'the hub receives a raw-HTTP 404 refusal on the channel');
+        $this->assertSame(1, $denial->channelId());
+        $this->assertSame(self::PIPE_DENIED_404, $denial->payload);
+    }
+
+    public function test_piped_request_head_reaches_local_listener_with_forwarded_trust_headers_stripped(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "GET /api/v1/media?q=1 HTTP/1.1\r\nHost: srv\r\nX-Forwarded-For: 1.2.3.4\r\nX-Real-IP: 5.6.7.8\r\nX-Phlix-Relay-User: forged\r\nAccept: */*\r\n\r\n");
+
+        $this->assertCount(1, $local->sent);
+        $head = $local->sent[0];
+        $this->assertStringStartsWith("GET /api/v1/media?q=1 HTTP/1.1\r\n", $head, 'the request line itself is never rewritten');
+        $this->assertStringContainsString("Host: srv\r\n", $head);
+        $this->assertStringContainsString("Accept: */*\r\n", $head);
+        $this->assertStringNotContainsStringIgnoringCase('X-Forwarded-For', $head);
+        $this->assertStringNotContainsStringIgnoringCase('X-Real-IP', $head);
+        $this->assertStringNotContainsStringIgnoringCase('X-Phlix-Relay-User', $head);
+        $this->assertFalse($local->closed);
+    }
+
+    public function test_keepalive_second_piped_head_in_one_payload_is_scanned_and_denied(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "GET /media/7/stream HTTP/1.1\r\nHost: srv\r\n\r\nGET /cds/control HTTP/1.1\r\nHost: evil\r\nX-Forwarded-For: 9.9.9.9\r\n\r\n");
+
+        $this->assertCount(1, $local->sent, 'the first head forwards; the denied second head in the same payload must not');
+        $this->assertStringContainsString('/media/7/stream', $local->sent[0]);
+        $this->assertTrue($local->closed, 'the refusal closes the channel');
+
+        $denialSeen = false;
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            if ($frame?->type === RelayFrameType::DATA && $frame->payload === self::PIPE_DENIED_404) {
+                $denialSeen = true;
+            }
+        }
+        $this->assertTrue($denialSeen, 'the keep-alive denial answers with the same synthetic 404');
+    }
+
+    public function test_piped_content_length_body_flows_verbatim_and_the_next_head_rescans(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        // Head (XFF stripped on forward) + 5-byte body split across three frames…
+        $this->sendDataToChannel(1, "POST /api/v1/upload HTTP/1.1\r\nHost: srv\r\nContent-Length: 5\r\nX-Forwarded-For: 2.2.2.2\r\n\r\nAB");
+        $this->sendDataToChannel(1, 'CD');
+        $this->sendDataToChannel(1, 'E');
+
+        $this->assertCount(3, $local->sent);
+        $this->assertStringNotContainsStringIgnoringCase('X-Forwarded-For', $local->sent[0]);
+        $this->assertStringContainsString("Content-Length: 5\r\n", $local->sent[0]);
+        $this->assertStringEndsWith("AB", $local->sent[0]);
+        $this->assertSame('CD', $local->sent[1], 'body bytes pass verbatim, unsanitized');
+        $this->assertSame('E', $local->sent[2]);
+        $this->assertFalse($local->closed);
+
+        // …and once the body is accounted, the keep-alive head behind it is scanned again.
+        $this->sendDataToChannel(1, "GET /dlna/x HTTP/1.1\r\nHost: srv\r\n\r\n");
+        $this->assertCount(3, $local->sent, 'the post-body head was scanned — the denied one is never forwarded');
+        $this->assertTrue($local->closed);
+    }
+
+    public function test_non_http_pipe_bytes_keep_the_legacy_verbatim_passthrough(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, 'hold-one');
+        $this->assertSame(['hold-one'], $local->sent);
+
+        // Documented residual: an opaque channel never re-enters the scan —
+        // exactly the exposure the pipe had before the firewall existed.
+        $this->sendDataToChannel(1, "GET /dlna/x HTTP/1.1\r\nHost: srv\r\n\r\n");
+        $this->assertCount(2, $local->sent);
+        $this->assertSame("GET /dlna/x HTTP/1.1\r\nHost: srv\r\n\r\n", $local->sent[1]);
+        $this->assertFalse($local->closed);
+    }
+
+    public function test_oversized_pipe_head_is_refused_by_close_without_a_denial_frame(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        // Plausible-but-unterminated request line past the scan bound, in two
+        // frames (the framer itself bounds a payload to 65,535 bytes).
+        $this->sendDataToChannel(1, "GET /" . str_repeat('x', 65530));
+        $this->sendDataToChannel(1, str_repeat('x', 32));
+
+        $this->assertSame([], $local->sent, 'a head that never completes within the bound is never forwarded');
+        $this->assertTrue($local->closed, 'the oversized scan fails loud by closing the channel');
+
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            $this->assertTrue(
+                $frame === null || $frame->payload !== self::PIPE_DENIED_404,
+                'the scan-bound refusal is a close-only arm — no request path was ever parsed to deny',
+            );
+        }
+    }
+
+    public function test_idle_chunked_accumulator_is_swept_on_heartbeat_with_408(): void
+    {
+        $dispatcher = static fn (\Phlix\Server\Http\Request $req): \Phlix\Server\Http\Response => (new \Phlix\Server\Http\Response())->json(['ok' => true]);
+        $consumer = $this->createConsumer(null, $dispatcher);
+        $this->activate($consumer);
+
+        $requestId = 88;
+        $head = new \Phlix\Shared\Relay\RelayHttpRequestHead('POST', '/api/v1/upload', '', []);
+        $this->hub->fireMessage($this->codec->encode(
+            RelayFrameType::HTTP_REQUEST,
+            $requestId,
+            \Phlix\Shared\Relay\RelayHttpRequestCodec::encodeHead($head),
+        ));
+        $this->assertSame(1, $this->pendingAccumulatorCount($consumer));
+
+        // Age the stamp past the idle bound; the next tunnel activity sweeps it.
+        $prop = new \ReflectionProperty(RelayConsumer::class, 'requestAccumulators');
+        $accs = $prop->getValue($consumer);
+        $accs[$requestId]['last_seen_ns'] = hrtime(true) - 61_000_000_000;
+        $prop->setValue($consumer, $accs);
+
+        $sentBefore = count($this->hub->sent);
+        $this->hub->fireMessage($this->codec->encode(RelayFrameType::HEARTBEAT, 0, ''));
+
+        $this->assertSame(0, $this->pendingAccumulatorCount($consumer), 'the idle sweep discards the stale assembly');
+
+        $status = 0;
+        $body = '';
+        for ($i = $sentBefore; $i < count($this->hub->sent); $i++) {
+            $frame = $this->codec->decode($this->hub->sent[$i]);
+            $this->assertNotNull($frame);
+            if ($frame->type !== RelayFrameType::HTTP_RESPONSE) {
+                continue;
+            }
+            $this->assertSame($requestId, $frame->channelId());
+            $chunk = \Phlix\Shared\Relay\RelayHttpResponseCodec::decode($frame->payload);
+            if ($chunk->kind === RelayHttpResponseChunk::KIND_HEAD && $chunk->head !== null) {
+                $status = $chunk->head->status;
+            } elseif ($chunk->kind === RelayHttpResponseChunk::KIND_BODY) {
+                $body .= $chunk->body;
+            }
+        }
+
+        $this->assertSame(408, $status, 'the swept assembly must answer 408 Request Timeout');
+        $this->assertStringContainsString('idle', $body);
+    }
+
+    public function test_global_backlog_cap_closes_the_max_holder_not_the_small_writer(): void
+    {
+        $ref = new \ReflectionClass(RelayConsumer::class);
+        $globalCap = $ref->getConstant('MAX_PENDING_LOCAL_BYTES');
+        $channelCap = $ref->getConstant('MAX_PENDING_LOCAL_BYTES_PER_CHANNEL');
+        $fill = str_repeat('a', 65535); // opaque instantly (lowercase → non-HTTP)
+
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+
+        // Open channels 1..5 in id order so the locals map the helper's keying
+        // (connection order == id order), then park channels 1, 3, 4, 5 each at
+        // EXACTLY the per-channel cap (they are the true holders) and channel 2
+        // as a one-byte writer; the writer's byte tips the GLOBAL cap over —
+        // the largest holder, not the writer, is the one closed (S-devices-033).
+        $holders = [1, 3, 4, 5];
+        foreach ([1, 2, 3, 4, 5] as $id) {
+            $this->openChannel($id)->fireBufferFull();
+        }
+        $writer = $this->local(1);
+        $fills = intdiv($channelCap, 65535);
+        $tail = $channelCap - $fills * 65535;
+        foreach ($holders as $id) {
+            for ($k = 0; $k < $fills; $k++) {
+                $this->sendDataToChannel($id, $fill);
+            }
+            if ($tail > 0) {
+                $this->sendDataToChannel($id, str_repeat('t', $tail));
+            }
+        }
+
+        $this->sendDataToChannel(2, 'z');
+
+        $guilty = $this->local(0); // channel 1 (first holder, argmax wins ties by insertion order)
+        $this->assertTrue($guilty->closed, 'the max-backlog holder is closed to bound memory');
+        $this->assertFalse($writer->closed, 'the small writing channel is NOT the punished one');
+
+        $pending = $this->consumerState($consumer, 'pendingLocalData');
+        $this->assertArrayNotHasKey(1, $pending);
+        foreach ([2, 3, 4, 5] as $id) {
+            $this->assertArrayHasKey($id, $pending);
+        }
+        $this->assertSame(
+            count($holders) * $channelCap + 1 - $channelCap,
+            $this->consumerState($consumer, 'pendingLocalBytes'),
+            'the closed holder backlog leaves the global counter with it',
+        );
+        $this->assertTrue($this->consumerState($consumer, 'tunnelRecvPaused'), 'other backlogs keep the gate shut');
     }
 }

@@ -53,6 +53,31 @@ use function str_starts_with;
  * {@see self::RELAY_DENIED_PREFIXES} for why the IP allowlist cannot be trusted
  * on this transport.
  *
+ * ## The two relay transports, and what normalizes on each
+ *
+ * Requests reach this server over the tunnel by two paths, and request
+ * normalization is deliberately NOT identical on them (S-devices-004):
+ *   - the JSON-envelope path (HTTP_REQUEST frames) is TERMINATED here:
+ *     {@see RelayConsumer::buildRequest()} reconstitutes a Request, strips the
+ *     forwarded-trust header family and the relay marker, and pins
+ *     `RELAY_REMOTE_IP` before this class dispatches it;
+ *   - the raw-byte pipe path (CLIENT_CONNECT/DATA frames) is NOT terminated —
+ *     bytes are a live client stream and terminating would break WebSocket
+ *     upgrades, which legitimately ride the same tunnel. It instead passes a
+ *     request-HEAD FIREWALL in {@see RelayConsumer::screenChannelPayload()}
+ *     (added by S-server-devices-11): each HTTP request head spotted in the
+ *     stream is checked against {@see self::isRelayDenied()} — a denied path is
+ *     refused with a synthetic 404 and the channel closed — and its
+ *     forwarded-trust headers ({@see RelayConsumer::isForwardedTrustHeader()})
+ *     are stripped before the head is written on. The kernel TCP peer on the
+ *     pipe is genuinely this host's loopback listener, so no remote-address
+ *     re-pinning is needed there.
+ *
+ * Residual, by design: a pipe channel that has gone opaque (chunked bodies,
+ * CONNECT, `Upgrade:` requests, or non-HTTP leading bytes) forwards its bytes
+ * verbatim — exactly the exposure the pipe had before the firewall existed. The
+ * firewall covers request heads, not tunnelled WebSocket frames within them.
+ *
  * @package Phlix\Hub
  * @since 0.10.0
  */
@@ -162,17 +187,29 @@ final class RelayRequestDispatcher
     }
 
     /**
-     * Whether `$path` is part of the authless DLNA surface.
+     * Whether `$path` is part of the authless DLNA surface that must never be
+     * reachable over the relay tunnel.
+     *
+     * Two callers share this one oracle so the deny cannot drift between the two
+     * relay transports:
+     *   - {@see self::dispatch()} for the JSON-envelope path
+     *     ({@see \Phlix\Shared\Relay\RelayFrameType::HTTP_REQUEST} frames), which
+     *     is where a relayed request used to be reachable only by this test; and
+     *   - {@see \Phlix\Hub\RelayConsumer}'s raw-byte pipe firewall (added by
+     *     S-server-devices-11) for the CLIENT_CONNECT/DATA path, which terminates
+     *     nothing itself but scans the request line of every head it forwards.
      *
      * Matched on {@see Request::$path}, which is never URL-decoded
      * ({@see Request::fromWorkermanRequest()} takes Workerman's `path()`, i.e.
      * `parse_url()`'s output), so an encoded variant cannot decode past this test
-     * into a path the router would then match. The bare `/dlna` form is included
+     * into a path the router would then match. The pipe firewall applies the same
+     * never-decoded rule to the target it reads off the request line, so both
+     * transports deny the identical byte form. The bare `/dlna` form is included
      * because the prefix test alone would miss it.
      *
      * @param string $path Request path, query string already removed.
      */
-    private static function isRelayDenied(string $path): bool
+    public static function isRelayDenied(string $path): bool
     {
         if ($path === '/dlna' || $path === '/description.xml') {
             return true;

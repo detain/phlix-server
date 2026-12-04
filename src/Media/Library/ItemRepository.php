@@ -1773,11 +1773,14 @@ class ItemRepository
             // S-once-36 (finding phlix-server-once-034): join an existing
             // version group when this row duplicates a same-(library, type,
             // canonical_key) title. Runs INSIDE the transaction so a twin that
-            // was mid-create-rollback is never adopted. The 1062 rollback cover
+            // was mid-create-rollback is never adopted. The adoption protocol is
+            // locked (S-server-once-36e): the twin probe is a SELECT ... FOR
+            // UPDATE locking read and the mint stamp is a compare-and-set, so
+            // concurrent creators of one ungrouped twin serialize on the twin's
+            // row lock instead of double-minting. The 1062 rollback cover still
             // exists only for a same-id PK collision — the canonical-key index
-            // is deliberately non-unique (migration 043) — so the twin probe's
-            // concurrent-create race is bounded and documented at
-            // {@see self::resolveVersionGroupForInsert()} instead.
+            // is deliberately non-unique (migration 043) — the protocol detail
+            // lives at {@see self::resolveVersionGroupForInsert()}.
             $versionGroup = $this->resolveVersionGroupForInsert(
                 $canonicalKey,
                 is_string($data['library_id'] ?? null) ? $data['library_id'] : null,
@@ -1848,27 +1851,33 @@ class ItemRepository
      *    until a sibling arrives.
      *  - twin already grouped  →  the twin's group (the whole group extends to
      *    this row automatically, since membership IS the shared value).
-     *  - twin exists but ungrouped  →  mint a fresh group UUID, stamp it onto
-     *    the twin (one write site per mint) and return it so the caller's
-     *    INSERT carries the same value. By design a group numbers at least two
+     *  - twin exists but ungrouped  →  mint a fresh group UUID and stamp it
+     *    onto the twin with a compare-and-set (a write that only lands while
+     *    the twin is still group-less), then return it so the caller's INSERT
+     *    carries the same value. By design a group numbers at least two
      *    members; a lone row is never grouped.
      *
-     * RACE BOUNDARY (S-server-once-36 r1 review): the twin probe and the twin
-     * stamp are a consistent-read/blind-UPDATE pair, not a locking protocol —
-     * the (library_id, type, canonical_key) lookup index is deliberately
-     * NON-unique (migration 043), so a 1062 rollback never fires across
-     * canonical duplicates. Two concurrent creates of the same ungrouped twin
-     * can therefore each mint, and the second blind stamp overwrites the
-     * first's group value on the twin, transiently stranding a single-member
-     * group. The consequence is bounded: sources[] merely lists that member
-     * alone, and the next duplicate create finds a grouped twin, adopts it and
-     * re-merges the remainder. Determinizing the adoption (SELECT ... FOR
-     * UPDATE on the twin probe, or a compare-and-set stamp) is DEFERRED to
-     * the follow-up part of this step.
+     * RACE BOUNDARY (S-server-once-36 r1 review) — CLOSED by
+     * S-server-once-36e: the twin probe and the twin stamp are now a
+     * locking protocol, not a consistent-read/blind-UPDATE pair. The probe
+     * is a SELECT ... FOR UPDATE locking read and the mint stamp is a
+     * compare-and-set re-checking `version_group IS NULL`. Two concurrent
+     * creates of one ungrouped twin serialize on the twin's row lock: the
+     * winner stamps and commits; the loser's locking probe then returns the
+     * committed group as an ordinary adoption, so no second mint becomes
+     * visible and no single-member group is stranded. The compare-and-set
+     * predicate additionally guarantees this file never overwrites a group
+     * value committed outside the protocol, and the locked re-read after a
+     * zero-row stamp adopts whatever the database actually committed — or,
+     * if the twin vanished mid-create, inserts the new row ungrouped and
+     * lets the next duplicate mint the pair. The (library_id, type,
+     * canonical_key) lookup index stays deliberately NON-unique (migration
+     * 043): the serialization lives in this locking read, not in a
+     * constraint.
      *
      * The probe seeds on ORDER BY id, so when more than one legacy ungrouped
      * twin exists the same one is picked on every run — deterministic seed
-     * choice, not a lock and not a wire change.
+     * choice, not a wire change.
      *
      * `upsertByPath()` delegates here through {@see self::create()} and
      * inherits the hook; `batchCreate()` is the deliberate exception — it
@@ -1897,7 +1906,8 @@ class ItemRepository
             "SELECT id, version_group FROM media_items
              WHERE library_id = ? AND type = ? AND canonical_key = ? AND id <> ?
              ORDER BY id
-             LIMIT 1",
+             LIMIT 1
+             FOR UPDATE",
             [$libraryId, $type, $canonicalKey, $newId]
         );
         if (!is_array($twinRows) || $twinRows === []) {
@@ -1920,12 +1930,28 @@ class ItemRepository
         }
 
         $group = $this->generateUuid();
-        $this->db->query(
-            "UPDATE media_items SET version_group = ? WHERE id = ?",
+        $stamped = $this->db->query(
+            "UPDATE media_items SET version_group = ? WHERE id = ? AND version_group IS NULL",
             [$group, $twinId]
         );
+        if (is_int($stamped) && $stamped === 1) {
+            return $group;
+        }
 
-        return $group;
+        // Compare-and-set miss: the twin's group changed under us (a writer
+        // outside this protocol committed one, or the twin row vanished
+        // mid-create). Re-read it under the lock and adopt only what the
+        // database actually holds; with nothing to adopt, stay honest and
+        // insert ungrouped — a mint the twin never received must not become
+        // a stranded single-member group on the new row alone.
+        $currentRows = $this->db->query(
+            "SELECT version_group FROM media_items WHERE id = ? FOR UPDATE",
+            [$twinId]
+        );
+        $current = is_array($currentRows) && $currentRows !== [] ? reset($currentRows) : null;
+        $committed = is_array($current) ? ($current['version_group'] ?? null) : null;
+
+        return is_string($committed) && $committed !== '' ? $committed : null;
     }
 
     /**

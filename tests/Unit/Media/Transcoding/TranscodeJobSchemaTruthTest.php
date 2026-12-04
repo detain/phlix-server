@@ -9,7 +9,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * SH-022 dead-schema truth pins.
  *
- * These tests freeze what the code ACTUALLY does with three pieces of shipped
+ * These tests freeze what the code ACTUALLY does with four pieces of shipped
  * schema that carry no live feature (full narrative in
  * `docs/data-model.md` → "Dead schema facts"):
  *
@@ -18,6 +18,8 @@ use PHPUnit\Framework\TestCase;
  *     method despite a docblock that once implied one;
  *  2. the `api_keys` table (001) — zero references anywhere in src/;
  *  3. `sessions.profile_id` (002:56) — SessionManager never lists the column.
+ *  4. the `livetv_relay_sessions` table (015) — zero references anywhere in
+ *     src/ since the LiveTV relay island was retired (S-server-stream-10).
  *
  * Each pin is a deliberate tripwire: if a future feature revives one of these
  * dead paths (a cancel endpoint, API-key auth, a session-scoped profile), the
@@ -226,6 +228,27 @@ final class TranscodeJobSchemaTruthTest extends TestCase
             $hits,
             'Something in src/ touches api_keys again — either the dead-table finding is cured '
             . '(rotate this pin + docs) or a half-finished feature leaked in.'
+        );
+    }
+
+    /**
+     * livetv_relay_sessions: the 015 table is referenced by ZERO characters in
+     * src/. The LiveTV relay island that owned it was retired by
+     * S-server-stream-10; the narrative lives in docs/data-model.md.
+     */
+    public function testLivetvRelaySessionsTableHasZeroReferencesInSrc(): void
+    {
+        $hits = [];
+        foreach ($this->srcFiles() as $file) {
+            if (preg_match('/\blivetv_relay_sessions\b/i', (string) file_get_contents($file)) === 1) {
+                $hits[] = $file;
+            }
+        }
+        self::assertSame(
+            [],
+            $hits,
+            'Something in src/ touches livetv_relay_sessions again — either a successor feature '
+            . 'revived the table (rotate this pin + docs) or the island retirement leaked a stub back in.'
         );
     }
 

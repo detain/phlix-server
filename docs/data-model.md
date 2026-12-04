@@ -138,7 +138,7 @@ Two unrelated families share a noun:
 | `audiobook_progress` | 012 | Audiobook time position per (user, item). |
 | `livetv_recordings` | 012a | DVR recording schedule/entries (predecessor of the 028 livetv family). |
 | `livetv_series_rules` | 013 | DVR auto-record rules (series → new-episode recording). |
-| `livetv_relay_sessions` | 015 | Hub-relayed tuner sessions. |
+| `livetv_relay_sessions` | 015 | **Dead** — hub-relayed tuner sessions of the retired LiveTV relay island; zero references in `src/` (see "Dead schema facts"). |
 | `custom_format_sync` | 017 | Custom playback format sync state (external app integration). |
 | `trash_guides_sync_log` | 017 | Sync log for the Trash Guides plugin family. |
 | `webhooks` | 018 | Outgoing webhook endpoint definitions (V1 era). |
@@ -204,7 +204,7 @@ Two unrelated families share a noun:
 
 ## Dead schema facts (measured at the 126-era tip)
 
-Three pieces of shipped schema carry no live code. They are documented here —
+Four pieces of shipped schema carry no live code. They are documented here —
 NOT deleted: the forward-only law above forbids editing applied files, and
 removing a live table/column requires a deliberate drop-migration decision,
 which none of these has. Pinned by
@@ -237,6 +237,15 @@ feature revives one, rotate the pin in the same commit.
   `sessions.profile_id`") and `src/Auth/WatchHistory.php` (next-up resolves
   `profileId → userId` and scopes by `user_id` because the column is always
   NULL). Do not build new reads against the column.
+- **`livetv_relay_sessions` (015).** The table stored hub-relayed tuner
+  sessions for the `src/LiveTv/Relay/` island; the island was retired with no
+  successor (S-server-stream-10) and the 056-era relation was retired with it.
+  Today the table has zero readers and zero writers in `src/`, and no route,
+  controller, or config key names it — the orphan `relay` block in
+  `config/livetv.php` that still documented the dead `/relay/live` mount was
+  removed alongside this record. The migration files stay applied: the
+  forward-only law forbids editing them, and actually dropping the table is a
+  deliberate drop-migration decision this record does not make.
 
 ## Reading notes
 

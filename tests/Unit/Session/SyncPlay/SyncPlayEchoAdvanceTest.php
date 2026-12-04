@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Session\SyncPlay;
 
 use PHPUnit\Framework\TestCase;
+use Phlix\Session\SyncPlay\GroupState;
 use Phlix\Session\SyncPlay\Messages;
 use Phlix\Server\WebSocket\ConnectionPool;
 use Phlix\Server\WebSocket\MessageHandler;
@@ -272,5 +273,32 @@ final class SyncPlayEchoAdvanceTest extends TestCase
             $this->memberConn->framesOfType(Messages::TYPE_PLAYBACK_SYNC),
             static fn (array $frame): bool => !array_key_exists('nudge', $frame)
         ));
+    }
+
+    /**
+     * auth-008 [S-auth-25]: the join reply must carry the SAME position the
+     * joiner's first sync will answer at the same tick. The old law embedded
+     * the raw anchor in getState() while every echo shipped the advanced
+     * anchor — joiners seeked minutes behind and rubber-banded.
+     */
+    public function testJoinReplyPositionEqualsTheFirstSyncAtTheSameTick(): void
+    {
+        $room = new GroupState('group_123', 'Echo Test');
+        $room->addMember('host_1', ['name' => 'Host']);
+        $room->setHost('host_1');
+        $room->setCurrentMedia('media_1', 3_600_000);
+        $room->updatePlayback(GroupState::STATE_PLAYING, 30_000, 1_000_000_000_000, 5_000_000);
+
+        // 45s of real playing time elapsed on one reference tick.
+        $reply = $room->getState(1_000_000_045_000, 5_045_000)['playback_position'];
+        $firstSync = $room->getAdvancedPlaybackPosition(1_000_000_045_000, 5_045_000);
+
+        $this->assertSame(75_000, $reply);
+        $this->assertSame(75_000, $firstSync);
+        $this->assertSame(
+            $reply,
+            $firstSync,
+            'the join reply and the first sync must agree at the same tick (auth-008)'
+        );
     }
 }

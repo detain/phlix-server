@@ -79,6 +79,19 @@ use Phlix\Shared\Security\CredentialDigest;
  * The echo, the nudge's drift_ms, and the predicate share ONE reference tick
  * per ingest, so a frame can never carry position and drift that disagree.
  *
+ * S-auth-25 completes the cure on the OTHER broadcast surface: getState()
+ * (the join reply + REST snapshot) used to embed the RAW anchor while the
+ * echo chain shipped the advanced one — the joiner seeked to a stale second
+ * and rubber-banded (finding auth-008). It now rides the same advanced
+ * anchor, projected in whole-second quanta (join-sync agreement is bounded
+ * by POSITION_TOLERANCE; sub-second live jitter never leaks into pinned
+ * wire values). The anchor pair also gained a PROCESS-LOCAL monotonic twin
+ * (finding auth-024): reads that hold both clocks cap the claimed wall
+ * elapsed by the monotonic elapsed, so an NTP step or VM resume can no
+ * longer teleport the authoritative position forward. serialize() carries
+ * neither the twin nor the projection — the mirror stays the raw anchor,
+ * exactly as before.
+ *
  * Position storage is LIVE-ONLY worker state (mirrored in nothing): it is
  * absent from getState(), serialize()/deserialize() and the bridge merge,
  * so a write-through mirror frame (S445) can replace membership/host facets
@@ -254,6 +267,29 @@ class GroupState
      */
     private int $playbackPositionAtMs;
 
+    /**
+     * S-auth-25 (finding auth-024) — monotonic millisecond stamp (Messages::
+     * nowHrtimeMs() scale) taken ALONGSIDE {@see $playbackPositionAtMs}
+     * whenever the anchor was written with the LIVE clock.
+     *
+     * The wall delta between an anchor and a later read can teleport on a
+     * forward NTP step or VM resume — the whole point of the anchor advance
+     * is that it tracks real playback, and a stepped clock would lie. A
+     * paired stamp lets a reader that holds BOTH clocks cap the claimed wall
+     * elapsed by the monotonic elapsed since the same anchor.
+     *
+     * PROCESS-LOCAL BY CONSTRUCTION: hrtime() is meaningless across a fork,
+     * so this stamp never rides serialize()/deserialize() (a restored group
+     * falls back to the pure wall-carry law until its next in-process anchor
+     * write) and never crosses the S445 bridge. Wall-only synthetics (tests
+     * injecting an explicit $anchorAtMs) leave it null: an anchor whose epoch
+     * stamp never had a live monotonic twin has no comparable pair — the cap
+     * law stays inert for it instead of inventing one.
+     *
+     * @var int|null Anchor write time in monotonic milliseconds, or null
+     */
+    private ?int $anchorHrtimeMs = null;
+
     /** @var string Current playback state (one of STATE_*) */
     private string $playbackState = self::STATE_STOPPED;
 
@@ -305,6 +341,9 @@ class GroupState
         $this->createdAt = time();
         $this->lastActivityAt = time();
         $this->playbackPositionAtMs = Messages::nowMs();
+        // S-auth-25: a live-clock anchor gets its monotonic twin immediately
+        // (same clock regime as the stamp it pairs with — see the property).
+        $this->anchorHrtimeMs = Messages::nowHrtimeMs();
     }
 
     /**
@@ -575,6 +614,16 @@ class GroupState
      * Elect a new host when the current host leaves.
      *
      * The new host is selected based on the oldest member (earliest joined).
+     * S-auth-25 (finding auth-056): joined_at is a whole-second stamp, so
+     * members who join inside the same second (the QR-scan family joining a
+     * living room together) tie — under the old strict-less-than law the
+     * winner was whichever entry the members dict happened to iterate FIRST,
+     * and that insertion order is not stable across a worker handoff /
+     * restore. Ties now break on the member ID's lexicographic order, which
+     * is a total order every worker agrees on: same members, same host, no
+     * matter the dict order. Members with no joined_at keep the old floor
+     * semantics (treated as 0 — oldest possible).
+     *
      * If no members remain, returns null.
      *
      * @return string|null The new host's member ID, or null if group is empty
@@ -592,7 +641,12 @@ class GroupState
 
         foreach ($this->members as $id => $member) {
             $joinedAt = $member['joined_at'] ?? 0;
-            if ($joinedAt < $oldestTime) {
+            if (
+                $joinedAt < $oldestTime
+                || ($joinedAt === $oldestTime
+                    && $oldestMember !== null
+                    && strcmp((string) $id, (string) $oldestMember) < 0)
+            ) {
                 $oldestTime = $joinedAt;
                 $oldestMember = $id;
             }
@@ -648,8 +702,14 @@ class GroupState
      *
      * INCIDENT playjump: consumers that need the group's CURRENT
      * authoritative position (the playback_sync echo chain) must use
-     * {@see getAdvancedPlaybackPosition()}; this raw reading stays exactly
-     * what it always was for the REST/snapshot surfaces.
+     * {@see getAdvancedPlaybackPosition()}. S-auth-25 (finding auth-008):
+     * the getState()/REST/broadcast projection now rides that advanced
+     * anchor too (quantized to whole-second quanta — see
+     * {@see projectedBroadcastPosition()}), so a joiner whose reply carries
+     * a raw anchor while every later echo carries an advanced position no
+     * longer rubber-bands; this getter stays the raw-anchor reading for
+     * callers that deliberately want the stored value (drift bookkeeping,
+     * the projection's own anchor leg).
      *
      * @return int Position in milliseconds
      *
@@ -663,37 +723,97 @@ class GroupState
     /**
      * The anchor-ADVANCED authoritative group position (INCIDENT playjump cure).
      *
-     *     while playing:  pos = anchor + (nowMs − anchorAtMs) × 1
+     *     while playing:  pos = anchor + elapsed × 1
      *     otherwise:      pos = raw anchor (unchanged)
      *
      * elapsed is clamped at zero, so a clock predating the anchor stamp can
      * never rewind the anchor, and the result is clamped to [0, duration]
      * when a duration is known. The advance is exact-millisecond by design:
      * whole-second quantization would leave two echoes inside one second
-     * identical — the frozen-anchor defect in miniature. No server state or
-     * wire payload carries a group playback rate, so the multiplier is 1 by
-     * law; if a rate concept ever lands it enters here and only here.
+     * identical — the frozen-anchor defect in miniature. (The broadcast/REST
+     * projection applies its own second-quantum on top — see
+     * {@see projectedBroadcastPosition()} — but the realtime chain that
+     * compares two reads, like this one, keeps full millisecond truth.)
+     * No server state or wire payload carries a group playback rate, so the
+     * multiplier is 1 by law; if a rate concept ever lands it enters here
+     * and only here.
      *
-     * Reading is pure: neither the anchor nor its stamp moves.
+     * S-auth-25 (finding auth-024) — monotonic cap: when the caller also
+     * hands the LIVE monotonic reading ($nowHrtimeMs, Messages::nowHrtimeMs()
+     * scale) AND this anchor was written by the live clock in THIS process
+     * (so its monotonic twin exists), the claimed wall elapsed is capped by
+     * the monotonic elapsed since the same anchor. A forward NTP step or a
+     * VM resume can then no longer teleport the authoritative position ahead
+     * of real playback time. Reads without the twin (the manager's injected
+     * seam clocks, restored anchors) keep the pure wall law byte-exact.
      *
-     * @param int $nowMs Wall-clock milliseconds (Messages::nowMs() scale)
+     * Reading is pure: neither the anchor nor its stamps move.
+     *
+     * @param int      $nowMs       Wall-clock milliseconds (Messages::nowMs() scale)
+     * @param int|null $nowHrtimeMs Monotonic milliseconds (Messages::nowHrtimeMs()
+     *                              scale) read at the same instant; enables the
+     *                              auth-024 forward-step cap when comparable
      * @return int Position in milliseconds
      *
      * @see getPlaybackPosition() For the raw anchor
      */
-    public function getAdvancedPlaybackPosition(int $nowMs): int
+    public function getAdvancedPlaybackPosition(int $nowMs, ?int $nowHrtimeMs = null): int
     {
         if ($this->playbackState !== self::STATE_PLAYING) {
             return $this->playbackPosition;
         }
 
-        $advanced = $this->playbackPosition + max(0, $nowMs - $this->playbackPositionAtMs);
+        $elapsed = max(0, $nowMs - $this->playbackPositionAtMs);
+
+        if ($nowHrtimeMs !== null && $this->anchorHrtimeMs !== null) {
+            $elapsed = min($elapsed, max(0, $nowHrtimeMs - $this->anchorHrtimeMs));
+        }
+
+        $advanced = $this->playbackPosition + $elapsed;
 
         if ($this->currentMediaDuration > 0 && $advanced > $this->currentMediaDuration) {
             return $this->currentMediaDuration;
         }
 
         return max(0, $advanced);
+    }
+
+    /**
+     * The broadcast/REST projection of the group position (S-auth-25,
+     * finding auth-008).
+     *
+     * getState() used to embed the RAW anchor while the echo and nudge
+     * chains shipped this advanced value — a joiner therefore seeked to a
+     * stale second and every later correction dragged it forward again. The
+     * projection now rides the same authority as the echo chain, capped by
+     * the monotonic law, with one addition: the advance over the raw anchor
+     * is floored to whole-second quanta. Why quanta are safe HERE and not in
+     * the realtime comparison chain: no consumer compares two projections
+     * inside a second (a group poll that found the position unchanged acts
+     * exactly as a sub-second-unchanged one), the join reply is followed by
+     * the first sync within seconds anyway, and POSITION_TOLERANCE (2000ms)
+     * dwarfs the ≤999ms flooring. What it buys: every wire snapshot is a
+     * deterministic function of (anchor, whole seconds elapsed) — live
+     * microsecond jitter never leaks into pinned wire values, broadcast or
+     * REST.
+     *
+     * @param int|null $nowMs       Wall-clock ms (default: the live clock)
+     * @param int|null $nowHrtimeMs Monotonic ms (default: the live clock)
+     * @return int Projected position in milliseconds
+     */
+    public function projectedBroadcastPosition(?int $nowMs = null, ?int $nowHrtimeMs = null): int
+    {
+        $advanced = $this->getAdvancedPlaybackPosition(
+            $nowMs ?? Messages::nowMs(),
+            $nowHrtimeMs ?? Messages::nowHrtimeMs()
+        );
+
+        $delta = $advanced - $this->playbackPosition;
+        if ($delta > 0) {
+            $delta -= $delta % 1000;
+        }
+
+        return max(0, $this->playbackPosition + $delta);
     }
 
     /**
@@ -722,14 +842,23 @@ class GroupState
      * @param string|null $mediaId The media item ID, or null to clear
      * @param int $duration Duration in milliseconds (default: 0)
      * @param int|null $anchorAtMs Anchor stamp, ms (default: the live clock)
+     * @param int|null $anchorHrtimeMs Monotonic anchor twin, ms (S-auth-25;
+     *                     default: the live monotonic clock when $anchorAtMs
+     *                     is defaulted; explicit null with an injected wall
+     *                     stamp keeps the anchor wall-only and the mono cap
+     *                     law inert for it)
      * @return void
      */
-    public function setCurrentMedia(?string $mediaId, int $duration = 0, ?int $anchorAtMs = null): void
-    {
+    public function setCurrentMedia(
+        ?string $mediaId,
+        int $duration = 0,
+        ?int $anchorAtMs = null,
+        ?int $anchorHrtimeMs = null
+    ): void {
         $this->currentMediaId = $mediaId;
         $this->currentMediaDuration = $duration;
         $this->playbackPosition = 0;
-        $this->playbackPositionAtMs = $anchorAtMs ?? Messages::nowMs();
+        $this->stampAnchor($anchorAtMs, $anchorHrtimeMs);
         $this->playbackState = self::STATE_STOPPED;
         // S446 — reported positions are meaningless across a media change
         // (they measure a different timeline); drop them with the position
@@ -746,13 +875,19 @@ class GroupState
      * @param int $position Current position in milliseconds
      * @param int|null $anchorAtMs Anchor stamp, ms (default: the live clock) —
      *                             injected only by deterministic tests
+     * @param int|null $anchorHrtimeMs Monotonic anchor twin, ms (S-auth-25;
+     *                     see {@see setCurrentMedia()} for the pairing law)
      * @return void
      */
-    public function updatePlayback(string $state, int $position, ?int $anchorAtMs = null): void
-    {
+    public function updatePlayback(
+        string $state,
+        int $position,
+        ?int $anchorAtMs = null,
+        ?int $anchorHrtimeMs = null
+    ): void {
         $this->playbackState = $state;
         $this->playbackPosition = $position;
-        $this->playbackPositionAtMs = $anchorAtMs ?? Messages::nowMs();
+        $this->stampAnchor($anchorAtMs, $anchorHrtimeMs);
         $this->lastActivityAt = time();
     }
 
@@ -763,13 +898,42 @@ class GroupState
      *
      * @param int $position New position in milliseconds
      * @param int|null $anchorAtMs Anchor stamp, ms (default: the live clock)
+     * @param int|null $anchorHrtimeMs Monotonic anchor twin, ms (S-auth-25;
+     *                     see {@see setCurrentMedia()} for the pairing law)
      * @return void
      */
-    public function setPlaybackPosition(int $position, ?int $anchorAtMs = null): void
+    public function setPlaybackPosition(int $position, ?int $anchorAtMs = null, ?int $anchorHrtimeMs = null): void
     {
         $this->playbackPosition = $position;
-        $this->playbackPositionAtMs = $anchorAtMs ?? Messages::nowMs();
+        $this->stampAnchor($anchorAtMs, $anchorHrtimeMs);
         $this->lastActivityAt = time();
+    }
+
+    /**
+     * Stamp the anchor's clock pair (S-auth-25, finding auth-024).
+     *
+     * The pairing law:
+     *  - live default (no wall stamp injected): BOTH stamps taken from the
+     *    live clocks at the same instant — the anchor is mono-comparable;
+     *  - explicit wall stamp, no twin: wall-only synthetic anchor — mono
+     *    stays null so the cap law is inert for it (a test fabricating an
+     *    epoch stamp has no honest monotonic twin to pair with);
+     *  - explicit wall stamp WITH explicit twin: the caller supplies both
+     *    readings of one fake instant — used by the hrtime injection test.
+     *
+     * @param int|null $anchorAtMs Wall-clock anchor stamp, ms
+     * @param int|null $anchorHrtimeMs Monotonic anchor twin, ms
+     */
+    private function stampAnchor(?int $anchorAtMs, ?int $anchorHrtimeMs): void
+    {
+        if ($anchorAtMs === null) {
+            $this->playbackPositionAtMs = Messages::nowMs();
+            $this->anchorHrtimeMs = Messages::nowHrtimeMs();
+            return;
+        }
+
+        $this->playbackPositionAtMs = $anchorAtMs;
+        $this->anchorHrtimeMs = $anchorHrtimeMs;
     }
 
     // -----------------------------------------------------------------
@@ -1089,6 +1253,15 @@ class GroupState
      * Returns a comprehensive state array including members dictionary,
      * playback info, queue, and timestamps.
      *
+     * S-auth-25 (finding auth-008): 'playback_position' carries the
+     * projection — the advanced anchor floored to whole-second quanta
+     * ({@see projectedBroadcastPosition()}) — not the raw anchor, so the
+     * join reply and the joiner's first sync agree instead of rubber-banding.
+     * The optional clock params exist for the same-tick determinism law in
+     * tests; production always calls this bare.
+     *
+     * @param int|null $nowMs       Wall-clock ms (default: the live clock)
+     * @param int|null $nowHrtimeMs Monotonic ms (default: the live clock)
      * @return array<string, mixed> Full group state
      *
      * @example
@@ -1097,7 +1270,7 @@ class GroupState
      * // ['group_id' => 'sp_abc123', 'group_name' => 'Movie Night', 'members' => ['member_id' => [...]], ...]
      * ```
      */
-    public function getState(): array
+    public function getState(?int $nowMs = null, ?int $nowHrtimeMs = null): array
     {
         $membersDict = [];
         foreach ($this->members as $id => $member) {
@@ -1117,7 +1290,7 @@ class GroupState
             'host_id' => $this->hostId,
             'current_media_id' => $this->currentMediaId,
             'current_media_duration' => $this->currentMediaDuration,
-            'playback_position' => $this->playbackPosition,
+            'playback_position' => $this->projectedBroadcastPosition($nowMs, $nowHrtimeMs),
             'playback_state' => $this->playbackState,
             'queue' => $this->playbackQueue,
             'created_at' => $this->createdAt,
@@ -1150,6 +1323,10 @@ class GroupState
             // worker handoff must keep advancing the echo, not re-freeze it
             // (see $playbackPositionAtMs). getState() deliberately does NOT
             // carry it — the public broadcast shape is unchanged.
+            // S-auth-25: the monotonic twin ($anchorHrtimeMs) is
+            // process-local BY LAW and rides NOTHING — hrtime is meaningless
+            // across a fork, so a restored group falls back to the pure
+            // wall-carry advance until its next in-process anchor write.
             'playback_position_at_ms' => $this->playbackPositionAtMs,
             'playback_state' => $this->playbackState,
             'playback_queue' => $this->playbackQueue,
@@ -1243,6 +1420,13 @@ class GroupState
         $group->playbackPositionAtMs = is_int($playbackPositionAtRaw) && $playbackPositionAtRaw >= 0
             ? $playbackPositionAtRaw
             : Messages::nowMs();
+
+        // S-auth-25 (finding auth-024) — the monotonic twin NEVER restores:
+        // the blob's epoch stamp was taken in another process, so no hrtime
+        // reading here can be compared to it. Null keeps the anchor
+        // wall-only (cap law inert, advance law unchanged) until the next
+        // in-process anchor write re-pairs the clocks.
+        $group->anchorHrtimeMs = null;
 
         $playbackStateRaw = $data['playback_state'] ?? self::STATE_STOPPED;
         $group->playbackState = is_string($playbackStateRaw) ? $playbackStateRaw : self::STATE_STOPPED;

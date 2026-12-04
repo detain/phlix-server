@@ -477,13 +477,18 @@ class GroupStateTest extends TestCase
     public function testGetLastActivityAtUpdatesOnActions(): void
     {
         $group = new GroupState('group_123', 'Test Group');
-        $initialActivity = $group->getLastActivityAt();
 
-        // Wait a tiny bit and perform an action
-        usleep(1000);
+        // auth-042: the old pin was vacuous — usleep(1000) sits INSIDE the
+        // whole-second time() resolution, and the assertion tolerated the
+        // unchanged value, so it held even with the refresh removed.
+        // Backdate explicitly, perform the action, demand strict progress.
+        $backdated = time() - 60;
+        $property = new \ReflectionProperty(GroupState::class, 'lastActivityAt');
+        $property->setValue($group, $backdated);
+
         $group->addMember('member_1', ['name' => 'User 1']);
 
-        $this->assertGreaterThanOrEqual($initialActivity, $group->getLastActivityAt());
+        $this->assertGreaterThan($backdated, $group->getLastActivityAt());
     }
 
     public function testGetPositionTolerance(): void
@@ -655,5 +660,72 @@ class GroupStateTest extends TestCase
         $group->addChatMessage('m1', $short);
         $stored = $group->getChatMessages();
         $this->assertSame($short, $stored[1]['message'], 'in-budget text rides through untouched');
+    }
+
+    // =================================================================
+    // S-auth-25 (auth-056) — deterministic host election on same-second ties.
+    // joined_at rides whole-second time(); QR-scan families join inside one
+    // second, so the old first-iterated-wins law made the host depend on
+    // member insertion order. The cure is a total order: oldest wins, and on
+    // equal joined_at the lexicographically smaller member id wins.
+    // =================================================================
+
+    /**
+     * Force a member's joined_at past the whole-second addMember stamp so a
+     * tie is guaranteed regardless of when the test crosses a second.
+     */
+    private function forceJoinedAt(GroupState $group, string $memberId, int $joinedAt): void
+    {
+        $property = new \ReflectionProperty(GroupState::class, 'members');
+        $members = $property->getValue($group);
+        $members[$memberId]['joined_at'] = $joinedAt;
+        $property->setValue($group, $members);
+    }
+
+    public function testSameSecondJoinsElectTheLexicographicallySmallestId(): void
+    {
+        $group = new GroupState('group_123', 'Tie Test');
+        $group->addMember('member_z', ['name' => 'Zoe']);
+        $group->addMember('member_a', ['name' => 'Amy']);
+        $group->addMember('member_h', ['name' => 'Host']);
+        $group->setHost('member_h');
+
+        $tied = time() - 100;
+        $this->forceJoinedAt($group, 'member_z', $tied);
+        $this->forceJoinedAt($group, 'member_a', $tied);
+
+        // Old law red: first-iterated member_z won the tie.
+        $this->assertSame('member_a', $group->electNewHost());
+        $this->assertSame('member_a', $group->getState()['host_id']);
+    }
+
+    public function testSameSecondTieElectionIsStableAcrossRestoreOrder(): void
+    {
+        $group = new GroupState('group_123', 'Tie Test');
+        $group->addMember('member_z', ['name' => 'Zoe']);
+        $group->addMember('member_a', ['name' => 'Amy']);
+        $group->addMember('member_h', ['name' => 'Host']);
+        $group->setHost('member_h');
+
+        $tied = time() - 100;
+        foreach (['member_z', 'member_a', 'member_h'] as $memberId) {
+            $this->forceJoinedAt($group, $memberId, $tied);
+        }
+
+        $blob = $group->serialize();
+
+        $restored = GroupState::deserialize($blob);
+        $this->assertSame('member_a', $restored->electNewHost());
+
+        // Swap the members dict order — the same total order must win.
+        $swapped = $blob;
+        $members = $swapped['members'];
+        $swapped['members'] = [
+            'member_a' => $members['member_a'],
+            'member_z' => $members['member_z'],
+            'member_h' => $members['member_h'],
+        ];
+        $restoredSwap = GroupState::deserialize($swapped);
+        $this->assertSame('member_a', $restoredSwap->electNewHost());
     }
 }

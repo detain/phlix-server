@@ -179,7 +179,8 @@ final class GroupStateAnchorAdvanceTest extends TestCase
             10_000,
             $group->getPlaybackPosition(),
             'the advance is a read-side projection — the stored anchor is untouched, so '
-                . 'serialize()/getState()/REST snapshot semantics keep riding the raw anchor'
+                . 'serialize() keeps riding the raw anchor (getState()/REST ride the advanced '
+                . 'anchor since S-auth-25, quantized — see testBroadcastProjectionIsQuantized)'
         );
         $this->assertSame(
             30_000,
@@ -215,6 +216,92 @@ final class GroupStateAnchorAdvanceTest extends TestCase
         // With the clock, the window moves with the anchor.
         $this->assertTrue($group->isInSync(70_000 + GroupState::POSITION_TOLERANCE, $tick));
         $this->assertFalse($group->isInSync(70_000 + GroupState::POSITION_TOLERANCE + 1, $tick));
+    }
+
+    /**
+     * auth-024 [S-auth-25]: the anchor carries a process-local monotonic twin.
+     * A forward wall-clock step (NTP correction, VM resume) can no longer
+     * teleport the authoritative position: the advance is capped by the
+     * monotonic delta. The wall-only read keeps its exact historical law for
+     * the realtime chain (SyncPlayManager's injected-clock echoes) and the
+     * restored-blob carry law.
+     */
+    public function testForwardWallClockStepCannotTeleportTheAnchor(): void
+    {
+        $group = new GroupState('group_123', 'Anchor Test');
+        $group->setCurrentMedia('media_1', 3_600_000);
+        $group->updatePlayback(GroupState::STATE_PLAYING, 10_000, self::STAMP_MS, 5_000_000);
+
+        // Wall says +600s; the monotonic clock says only 50ms really passed.
+        $this->assertSame(
+            10_050,
+            $group->getAdvancedPlaybackPosition(self::STAMP_MS + 600_000, 5_000_050),
+            'a forward wall-clock step must not teleport the anchor past real elapsed time'
+        );
+
+        // Wall-only reads (no twin) keep the exact historical law — the seam
+        // path SyncPlayManager and every pre-existing test ride.
+        $this->assertSame(610_000, $group->getAdvancedPlaybackPosition(self::STAMP_MS + 600_000));
+
+        // A backward wall step never drags the position backward either.
+        $this->assertSame(10_000, $group->getAdvancedPlaybackPosition(self::STAMP_MS - 500_000, 5_000_000));
+    }
+
+    /**
+     * auth-024 pairing law: a synthetic wall-only anchor (explicit stamp, no
+     * twin) stays on the pure wall advance — the cap is inert until a twin
+     * exists for the pair.
+     */
+    public function testWallOnlySyntheticAnchorHasNoMonoCap(): void
+    {
+        $group = $this->playingGroup(10_000, 3_600_000);
+
+        $this->assertSame(
+            610_000,
+            $group->getAdvancedPlaybackPosition(self::STAMP_MS + 600_000, 5_000_050),
+            'without a monotonic twin the wall advance stays exact'
+        );
+    }
+
+    /**
+     * auth-008 [S-auth-25]: the broadcast/REST projection advances in
+     * whole-second quanta — sub-second clock jitter between the stamp and a
+     * read never leaks into pinned wire values.
+     */
+    public function testBroadcastProjectionIsQuantized(): void
+    {
+        $group = new GroupState('group_123', 'Anchor Test');
+        $group->setCurrentMedia('media_1', 3_600_000);
+        $group->updatePlayback(GroupState::STATE_PLAYING, 10_000, self::STAMP_MS, 5_000_000);
+
+        // 60s of real (monotonic-capped) elapsed → exact whole-second quantum.
+        $this->assertSame(70_000, $group->getState(self::STAMP_MS + 60_000, 5_060_000)['playback_position']);
+        // Wall jitters +500ms; the monotonic cap says 60s → same quantum.
+        $this->assertSame(70_000, $group->getState(self::STAMP_MS + 60_500, 5_060_000)['playback_position']);
+        // Sub-second advance is not visible yet — floored to the second.
+        $this->assertSame(10_000, $group->getState(self::STAMP_MS + 300, 5_000_400)['playback_position']);
+    }
+
+    /**
+     * auth-024 cross-process law: the monotonic twin NEVER restores. A
+     * deserialized group falls back to the pure wall-carry advance — which
+     * can only under-claim, never forward-leap.
+     */
+    public function testRestoredAnchorFallsBackToWallCarry(): void
+    {
+        $group = new GroupState('group_123', 'Anchor Test');
+        $group->addMember('member_1', ['name' => 'One']);
+        $group->setHost('member_1');
+        $group->setCurrentMedia('media_1', 3_600_000);
+        $group->updatePlayback(GroupState::STATE_PLAYING, 10_000, self::STAMP_MS, 5_000_000);
+
+        $restored = GroupState::deserialize($group->serialize());
+
+        $this->assertSame(
+            610_000,
+            $restored->getAdvancedPlaybackPosition(self::STAMP_MS + 600_000, 5_000_050),
+            'the twin is process-local — a restored group stays on the wall-carry law'
+        );
     }
 
     /**

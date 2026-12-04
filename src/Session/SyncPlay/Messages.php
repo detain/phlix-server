@@ -931,6 +931,28 @@ final class Messages
     }
 
     /**
+     * Monotonic millisecond clock (S-auth-25 / finding auth-024).
+     *
+     * Reads the process hrtime() base: milliseconds since an arbitrary
+     * boot epoch. Only DIFFERENCES between two readings are meaningful —
+     * the absolute value is not a wall-clock timestamp and must never be
+     * serialized, broadcast, or compared against Messages::nowMs().
+     *
+     * Unlike nowMs() (wall-clock, microtime-based), this clock cannot
+     * step forward on an NTP correction or a VM resume, so elapsed-time
+     * derived from it cannot teleport a playback anchor ahead of real
+     * playback time. Paired stamping of (epoch-ms, hrtime-ms) at an
+     * anchor write lets a later read cap the claimed wall elapsed by the
+     * monotonic elapsed since the same anchor.
+     *
+     * @return int Monotonic milliseconds since an arbitrary process origin
+     */
+    public static function nowHrtimeMs(): int
+    {
+        return (int) (hrtime(true) / 1_000_000);
+    }
+
+    /**
      * Get current timestamp in milliseconds.
      *
      * @return int Current Unix timestamp in milliseconds

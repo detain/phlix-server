@@ -116,7 +116,7 @@ but the recovery completes with one CLI line on the server:
 (or accepts `--password=`), revokes that account's live sessions, and clears
 the hold. Hand the member the printed password; they should then pick their own
 under Settings. The same command is the escape hatch if the forced-change hold
-is ever left mid-flight (README → *Bad days: recovery from the CLI*).
+is ever left mid-flight ([Bad days: recovery from the CLI](../../README.md#bad-days-recovery-from-the-cli)).
 
 ### Signed-in devices
 
@@ -129,7 +129,7 @@ rather than guessing which copy is the thief's. Details for operators:
 
 ## 6. Start your first watch party
 
-The walkthrough that names the buttons: README →
+The walkthrough that names the buttons:
 [Starting a watch party (portal walkthrough)](../../README.md#starting-a-watch-party-portal-walkthrough).
 Short version: open a movie in the player → **SyncPlay** → **Create room**,
 then send everyone the **room id** (plus the password, if you set one). The
@@ -140,8 +140,8 @@ account on your server and can reach it: either through the
 [hub](#remote-access-the-hub) relay (no router changes) or through your own
 HTTPS reverse proxy. Do **not** port-forward the watch-party WebSocket
 (`:8097`) directly: it is plaintext and carries login tokens, and the installer
-deliberately never opens it. Front it with TLS (README → *Exposure note*) and
-send the remote guest the room id (plus password) exactly as for local ones.
+deliberately never opens it. Front it with TLS ([Exposure note (bare metal)](../../README.md#configuration))
+and send the remote guest the room id (plus password) exactly as for local ones.
 
 **Automatic port forwarding is on by default.** Phlix asks your router (UPnP /
 NAT-PMP) to open the server port to the internet. If you do not want that, set
@@ -189,6 +189,6 @@ reverse-proxy question, covered by
 
 ## Where to go next
 
-- SyncPlay mechanics & wire details: README → [SyncPlay — group watching](../../README.md#syncplay--group-watching)
+- SyncPlay mechanics & wire details: [SyncPlay — group watching](../../README.md#syncplay--group-watching)
 - Backups, themes, integrations, troubleshooting: README's feature sections and [Troubleshooting](../../README.md#troubleshooting)
 - Deeper guides live on the external [phlix-docs](https://detain.github.io/phlix-docs/) site the README links out to.

@@ -9,7 +9,7 @@ at 5d1e8111, not with the core. Every file:line below was read from the SRV-S16
 tree and re-anchored against current master on 2026-12-02. This document
 describes what the code does — not what a design note hoped it would do.
 
-User-facing summary: [quickstart, Signed-in devices](user/quickstart.md#signed-in-devices); operator reference: README -> *Session management*.
+User-facing summary: [Signed-in devices](user/quickstart.md#signed-in-devices); operator reference: [Session management](../README.md#session-management).
 
 ## The problem this solves
 

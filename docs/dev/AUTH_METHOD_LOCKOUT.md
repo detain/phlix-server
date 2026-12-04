@@ -4,8 +4,7 @@
 toggles; both enforce the same guard *before* persisting and answer `422` with a
 machine-readable `reason` when the proposed state would lock the install out. This page
 is the error-meaning reference for integrators and operators; the operator narrative
-lives in `README.md` → [Auth-method lock-out
-guards](../../README.md#auth-method-lock-out-guards).
+lives in [Auth-method lock-out guards](../../README.md#auth-method-lock-out-guards).
 
 ## The governed keys
 
@@ -38,7 +37,7 @@ Both arms are produced by `AuthMethodLockoutException::publicMessage()`. The
 (`getMessage()`); its machine-token prefix and the `(s)` count squeeze never
 ride the wire — discriminate with the `reason` token, not the prose.
 
-What to do on each refusal: see the README section "Auth-method lock-out guards" — in
+What to do on each refusal: see [Auth-method lock-out guards](../../README.md#auth-method-lock-out-guards) — in
 short, R1 means "keep one door open"; R2 means "give that admin a factor before you
 close this one" (the count in the message is how many admins are affected; the user ids
 stay server-side in the audit path; they are never on the wire).
@@ -108,7 +107,8 @@ rewriting their data.
 
 ## Recovery when nobody can sign in
 
-Only a bypass write (SQL/restore) can reach that state — see the README recovery
-section for the exact re-open leg:
+Only a bypass write (SQL/restore) can reach that state — see
+[Bad days: recovery from the CLI](../../README.md#bad-days-recovery-from-the-cli)
+for the exact re-open leg:
 `UPDATE server_settings SET setting_value = '1' WHERE setting_key = 'auth.password.enabled';`. Toggling back takes effect on the workers' next
 decision (live reads — no restart needed).

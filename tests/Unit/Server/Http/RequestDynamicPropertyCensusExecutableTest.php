@@ -1693,7 +1693,16 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Unit/Server/Core/ReadinessEndpointTest.php probe suite — the step's
     // src changes only touch existing files, so no src file joins. Measured from
     // the phpunit red (2303), not predicted.
-    private const EXPECTED_PHP_FILES = 2303;
+    // S-server-stream-10 (2026-12-04) -10 2303->2293: the LiveTv relay island
+    // retirement (DELETE branch of the stream-012/013 decision step) — src -4
+    // (LiveTv/Relay/HlsRelayManager, HlsRelaySession, HlsSegmentPrefetcher,
+    // SegmentCache), tests -5 (Unit/LiveTv/Relay's four suites and the
+    // Support/Workerman/WorkermanTimerFixture trait they alone consumed),
+    // config -1 (the orphaned hls_relay.php no surviving class reads). No
+    // Request-root files among the removals: the READS/WRITES legs passed
+    // unmodified at the gate. Measured from the phpunit red (2293), not
+    // predicted.
+    private const EXPECTED_PHP_FILES = 2293;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

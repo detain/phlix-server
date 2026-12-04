@@ -6,8 +6,8 @@
  * Beyond loading the Composer autoloader, this guards the test runner against a
  * stray SIGALRM raised by Workerman's Timer subsystem.
  *
- * Several units under test (e.g. HlsSegmentPrefetcher, HlsRelayManager, the
- * WebSocket server) legitimately call `Workerman\Timer::add()`. When Workerman
+ * Several units under test (e.g. the WebSocket server and the NAT-PMP
+ * maintenance worker) legitimately call `Workerman\Timer::add()`. When Workerman
  * is used OUTSIDE a running event loop — exactly the situation inside PHPUnit —
  * `Timer::init()` falls back to the pcntl signal scheduler: it registers a
  * SIGALRM handler and arms `pcntl_alarm(1)`. With no Workerman event loop

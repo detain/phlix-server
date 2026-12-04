@@ -15,17 +15,30 @@ use function shell_exec;
  *
  * f35d994b deleted six `isTimerAvailable()` probe-gates from the
  * tests/Unit/LiveTv/Relay/ classes and instead made their outcome
- * deterministic: the new WorkermanTimerFixture (SURVIVAL_TOKEN
- * S266SKIPDETERMX9B3) installs and restores `Workerman\Timer::$event`, and
- * the four historical `Workerman\Worker::$workers` leakers (WebhookService,
- * StreamSessionService, RecordingScheduler, WebSocketServer) now snapshot
- * and restore the registry. The acceptance property is about the CHILD
- * PROCESS, not this one: after a phpunit process has actually RAN all six
- * classes, `Worker::$workers` must be [] and `Timer::$event` must be back at
- * its process-start value (null). A fixture that "restores" nothing, or a
- * re-introduced bare `new Worker()` with no restore, breaks determinism for
- * every future random seed while still passing in isolation — the exact
- * order-dependence class S266 exists to end.
+ * deterministic: the WorkermanTimerFixture (SURVIVAL_TOKEN
+ * S266SKIPDETERMX9B3) installed and restored `Workerman\Timer::$event`,
+ * and the four historical `Workerman\Worker::$workers` leakers
+ * (WebhookService, StreamSessionService, RecordingScheduler,
+ * WebSocketServer) now snapshot and restore the registry. The acceptance
+ * property is about the CHILD PROCESS, not this one: after a phpunit
+ * process has actually RAN the classes under measurement,
+ * `Worker::$workers` must be [] and `Timer::$event` must be back at its
+ * process-start value (null). A re-introduced bare `new Worker()` with no
+ * restore breaks determinism for every future random seed while still
+ * passing in isolation — the exact order-dependence class S266 exists to
+ * end.
+ *
+ * ## S-server-stream-10 (2026-12-04) — fixture side retired
+ *
+ * The LiveTv relay island was deleted (the dead-code branch of that
+ * decision step), so HlsRelayManagerTest/HlsSegmentPrefetcherTest and the
+ * shared WorkermanTimerFixture they installed no longer exist. The
+ * six-class combined gate retired with them; the guard keeps its two live
+ * legs: the positive control (the probe mechanism must SEE a bare-Worker
+ * leak — a future probe regression reddens there first) and the four
+ * ex-leakers measured alone (a future restore regression in any of them
+ * reddens here). The fixture-side history above stays verbatim because it
+ * explains why the four restore harnesses exist.
  *
  * ## HOW IT MEASURES (and why not in-process)
  *
@@ -36,70 +49,37 @@ use function shell_exec;
  * dump AND the child's `Tests:` summary line. Non-vacuity is enforced from
  * BOTH sides: a `--filter` that matches nothing would leave the statics
  * trivially pristine, so the child must report >= MIN_TESTS and 0 skipped;
- * and Test B is the positive control — the very same dump mechanism fed a
- * bare `new Worker()` with no restore must report a leak. If the probe can
- * ever stop detecting, Test B reddens first.
+ * and the positive control — the very same dump mechanism fed a bare
+ * `new Worker()` with no restore — must report a leak. If the probe can
+ * ever stop detecting, the control reddens first.
  *
- * The relay fixture restores `Timer::$event` per test; the four ex-leakers
- * restore `Worker::$workers` per test; neither class family leaves residue,
- * so all three gates below share one acceptance shape: exit 0, tests run,
- * zero skips, workers 0, event null.
+ * Both gates share one acceptance shape: exit 0, tests run, zero skips,
+ * workers 0, event null.
  *
- * Runtime: two discovery-wide filtered children (~20-30 s each) + one
- * inline child (<1 s). Do not add children here; the ~90 s budget is spent.
+ * Runtime: one discovery-wide filtered child (~15-20 s) + one inline
+ * child (<1 s). Do not add children here; the ~90 s budget is spent.
  */
 final class WorkermanStaticStateLeakGuardTest extends TestCase
 {
-    /** Six classes: 2 relay (fixture side) + 4 ex-leakers (registry side). */
-    private const ALL_SIX_FILTER =
-        '(HlsRelayManagerTest|HlsSegmentPrefetcherTest|WebhookServiceTest'
-        . '|StreamSessionServiceTest|RecordingSchedulerTest|WebSocketServerTest)';
-
-    /** Four Worker::$workers ex-leakers only — isolates them from the fixture. */
+    /** Four Worker::$workers ex-leakers — the registry side still in the tree. */
     private const EX_LEAKERS_FILTER =
         '(WebhookServiceTest|StreamSessionServiceTest|RecordingSchedulerTest|WebSocketServerTest)';
 
     /**
-     * 6 classes hold 67 test methods (13+17 relay, 3+8+12+14 ex-leakers);
-     * the floor is margin, not aspiration — it exists to catch a --filter
-     * that silently matched nothing.
+     * 4 ex-leaker classes hold 37 test methods; the floor is margin, not
+     * aspiration — it exists to catch a --filter that silently matched
+     * nothing (the same non-vacuity role MIN_TESTS_ALL_SIX played before the
+     * relay fixture side retired with S-server-stream-10).
      */
-    private const MIN_TESTS_ALL_SIX = 40;
-
-    /** 4 ex-leaker classes hold 37 test methods; same margin rationale. */
     private const MIN_TESTS_EX_LEAKERS = 30;
 
     /** @var list<string> temp files (child scripts, static dumps) to unlink in tearDown */
     private array $tempPaths = [];
 
-    public function testKnownExLeakersLeaveNoStaticResidue(): void
-    {
-        $probe = $this->runProbeChild(self::ALL_SIX_FILTER);
-
-        $this->assertSame(
-            0,
-            $probe['exit'],
-            "S266: probe child exited {$probe['exit']}.\n--- child output ---\n" . $probe['output']
-        );
-        $this->assertGreaterThanOrEqual(
-            self::MIN_TESTS_ALL_SIX,
-            $probe['tests'],
-            'S266: the filter ran only ' . $probe['tests'] . " tests — non-vacuity floor is "
-            . self::MIN_TESTS_ALL_SIX . '; a run that matched nothing makes the pristine '
-            . "statics meaningless.\n--- child output ---\n" . $probe['output']
-        );
-        $this->assertSame(
-            0,
-            $probe['skipped'],
-            "S266: the six classes must ALWAYS run (the probe-gates are deleted);\n" . $probe['output']
-        );
-        $this->assertStaticResidue($probe['dump']);
-    }
-
     /**
      * Positive control: a bare `new Worker()` with no restore — the exact
      * original defect shape — must be DETECTED by the same shutdown dump the
-     * two pristine-gates rely on. Guards the guard against a probe that
+     * pristine gate relies on. Guards the guard against a probe that
      * silently stopped measuring.
      */
     public function testProbeDetectsABareWorkerLeak(): void
@@ -134,9 +114,11 @@ final class WorkermanStaticStateLeakGuardTest extends TestCase
     }
 
     /**
-     * The four Worker::$workers fixes measured alone (no relay fixture in the
-     * run), so a future fixture regression cannot mask a registry leak — and
-     * vice versa.
+     * The four Worker::$workers restore harnesses measured alone — a leaked
+     * registry reddens here even if every other leg of the guard passes.
+     * (The old "no relay fixture in the run" framing retired with
+     * S-server-stream-10: the fixture and its two relay test classes are
+     * gone from the tree.)
      */
     public function testFourExLeakersAloneLeaveNoStaticResidue(): void
     {
@@ -176,7 +158,7 @@ final class WorkermanStaticStateLeakGuardTest extends TestCase
             'S266: Timer::$event is still set at child process end (class: '
             . (isset($dump['timerEventClass']) ? (string) $dump['timerEventClass'] : '?')
             . ') — whoever installed it must restore it, exactly as the Ssdp/Trakt'
-            . ' loops and the WorkermanTimerFixture do.'
+            . ' loops and the retired S266 relay fixture did.'
         );
     }
 

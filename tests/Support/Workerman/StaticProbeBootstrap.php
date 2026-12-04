@@ -8,8 +8,8 @@
  * normal tests/bootstrap.php, then registers a shutdown hook that writes the
  * end-of-process state of the two Workerman statics the S266 skip-determinism
  * fix hinges on — `Workerman\Worker::$workers` and `Workerman\Timer::$event`
- * (protected statics, read via reflection, the same idiom the
- * WorkermanTimerFixture uses) — as JSON to the file named by
+ * (protected statics, read via reflection — the idiom the retired S266 relay
+ * fixture used, and the one this probe itself carries) — as JSON to the file named by
  * PHLIX_S266_STATIC_DUMP. `Timer::$tasks` and `Timer::$status` counts are
  * implementation details of this vendor version and ride along as DIAGNOSTICS
  * ONLY; the guard asserts neither. Without the env var set this file is a

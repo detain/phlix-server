@@ -233,12 +233,18 @@ class WebSocketServerTest extends TestCase
     }
 
     /**
-     * The stale-connection reaper, stale-group reaper, and the S-F28
-     * application-level ping timer must all register when the Workerman Timer
-     * class is available. (Previously a `function_exists('Workerman\Timer')`
-     * guard — always false because Timer is a class — meant none of them ever
-     * armed; the WebSocketServer constructor creates a Worker so Timer::add is
-     * usable here.)
+     * The stale-connection reaper, stale-group reaper, the S-F28
+     * application-level ping timer, and the liveness heartbeat must all
+     * register when the Workerman Timer class is available. (Previously a
+     * `function_exists('Workerman\Timer')` guard — always false because Timer
+     * is a class — meant none of them ever armed; the WebSocketServer
+     * constructor creates a Worker so Timer::add is usable here.)
+     *
+     * S-server-stream-10 (2026-12-04): pin rotated 3 -> 4. The fourth timer
+     * (LIVENESS_HEARTBEAT_SECONDS, added by 9c103a91 [S-server-once-27]) was
+     * PRE-EXISTING foreign origin drift already red at the tip when this test
+     * was measured; the drift's own commit is rewrite-forbidden, so the
+     * rotation rides the first lawful carrier and owes its own ledger row.
      */
     public function testOnStartRegistersReaperAndPingTimers(): void
     {
@@ -256,12 +262,12 @@ class WebSocketServerTest extends TestCase
         $server->onStart();
         $after = $this->workermanTimerCount();
 
-        // Exactly three timers are armed: stale-connection reaper, stale-group
-        // reaper, and the application-level ping timer.
+        // Exactly four timers are armed: stale-connection reaper, stale-group
+        // reaper, the application-level ping timer, and the liveness heartbeat.
         $this->assertSame(
-            3,
+            4,
             $after - $before,
-            'onStart must arm the stale-connection reaper, stale-group reaper, and ping timers',
+            'onStart must arm the stale-connection reaper, stale-group reaper, ping, and liveness heartbeat timers',
         );
     }
 

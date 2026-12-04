@@ -712,7 +712,9 @@ final class OidcCallbackController
         try {
             $mode = (new SettingsRepository($this->db))->getEffective('auth.signup_mode');
         } catch (\Throwable $e) {
-            error_log('auth.signup_mode read failed for provider JIT: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::AUTH)->error(
+                'auth.signup_mode read failed for provider JIT: ' . $e->getMessage(),
+            );
 
             return 'approval';
         }

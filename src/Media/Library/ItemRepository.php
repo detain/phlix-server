@@ -13,6 +13,8 @@ namespace Phlix\Media\Library;
 
 use Phlix\Collections\SmartRuleVocabulary;
 use Phlix\Common\Http\PageLimit;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Util\RowMap;
 use Phlix\Common\Uuid;
 use Phlix\Media\MediaAsset\MediaAssetArtifactPruner;
@@ -4728,21 +4730,19 @@ class ItemRepository
 
     /**
      * Arm the breaker for a fresh cooldown window and clear the streak. Logs
-     * only here — i.e. only on an OPEN transition, via the house no-logger
-     * idiom (error_log); a per-request warning would flood the log exactly
-     * while the database is least able to take the extra write.
+     * only here — i.e. only on an OPEN transition, via the MEDIA channel logger
+     * (once per arm, never per request); a per-request warning would flood the
+     * log exactly while the database is least able to take the extra write.
      */
     private function armFulltextBreaker(Throwable $error, string $reason): void
     {
         $this->fulltextBreakerOpenUntilMs = $this->monotonicMs() + self::FULLTEXT_BREAKER_COOLDOWN_MS;
         $this->fulltextFailureStreak = 0;
 
-        error_log(sprintf(
-            'fulltext search breaker %s for %d ms: %s',
-            $reason,
-            self::FULLTEXT_BREAKER_COOLDOWN_MS,
-            $error->getMessage()
-        ));
+        LoggerFactory::get(LogChannels::MEDIA)->warning(
+            'fulltext search breaker ' . $reason . ' for ' . self::FULLTEXT_BREAKER_COOLDOWN_MS . ' ms: '
+            . $error->getMessage(),
+        );
     }
 
     /**

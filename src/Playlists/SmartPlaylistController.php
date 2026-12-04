@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Playlists;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Uuid;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Server\Http\Request;
@@ -336,7 +338,9 @@ final class SmartPlaylistController
         try {
             $decoded = Json::decodeInbound($rulesJsonInput);
         } catch (\JsonException $e) {
-            error_log('[smart-playlist] rules_json exceeded the shared parse-depth ceiling: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::HTTP)->warning(
+                '[smart-playlist] rules_json exceeded the shared parse-depth ceiling: ' . $e->getMessage(),
+            );
 
             return (new Response())->status(400)->json([
                 'error' => 'The playlist rules are not valid JSON',
@@ -344,7 +348,9 @@ final class SmartPlaylistController
         }
 
         if ($decoded === null) {
-            error_log('[smart-playlist] invalid rules_json from client (undecodable or null document)');
+            LoggerFactory::get(LogChannels::HTTP)->warning(
+                '[smart-playlist] invalid rules_json from client (undecodable or null document)',
+            );
 
             return (new Response())->status(400)->json([
                 'error' => 'The playlist rules are not valid JSON',
@@ -368,7 +374,7 @@ final class SmartPlaylistController
         try {
             $decoded = Json::decodeInbound($rulesJsonData);
         } catch (\JsonException $e) {
-            error_log(
+            LoggerFactory::get(LogChannels::HTTP)->warning(
                 '[smart-playlist] preview rules_json exceeded the shared parse-depth ceiling: '
                 . $e->getMessage(),
             );

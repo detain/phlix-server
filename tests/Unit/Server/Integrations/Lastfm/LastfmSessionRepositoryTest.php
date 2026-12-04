@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Server\Integrations\Lastfm;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Server\Integrations\Lastfm\LastfmSessionRepository;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Integrations\Trakt\SodiumTokenCipher;
 use Workerman\MySQL\Connection;
 
@@ -169,25 +170,45 @@ final class LastfmSessionRepositoryTest extends TestCase
         $this->assertSame('SK', $row['session_key']);
     }
 
-    /**
-     * Run $read with `error_log` pointed at a temp file and return what it
-     * logged (house idiom, cf. EnvConfigTest::capturedErrorLog).
+/**
+     * Run $read with the shared LoggerFactory pointed at a scratch stream
+     * handler and return what the channel logged (S-server-once-26: the decrypt
+     * warning moved from raw stderr to the AUTH channel; same temp logger.php
+     * shape as DashControllerTest::captureHttpLog).
      */
     private static function capturedErrorLog(callable $read): string
     {
-        $file = tempnam(sys_get_temp_dir(), 'phlix-lastfm-log-');
-        self::assertIsString($file);
-
-        $previous = (string) ini_get('error_log');
-        ini_set('error_log', $file);
+        $dir = sys_get_temp_dir() . '/phlix-once26-lastfm-' . uniqid('', true);
+        mkdir($dir, 0775, true);
+        $file = $dir . '/channel.log';
+        file_put_contents(
+            $dir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($file, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($dir . '/logger.php');
 
         try {
             $read();
 
             return (string) file_get_contents($file);
         } finally {
-            ini_set('error_log', $previous);
-            unlink($file);
+            LoggerFactory::reset();
+            foreach ([$file, $dir . '/logger.php'] as $scratch) {
+                if (is_file($scratch)) {
+                    unlink($scratch);
+                }
+            }
+            @rmdir($dir);
         }
     }
 }

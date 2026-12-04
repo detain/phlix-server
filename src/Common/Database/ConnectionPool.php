@@ -68,7 +68,7 @@ class ConnectionPool
             $passStr = is_scalar($password) ? (string)$password : '';
             $dbStr = is_scalar($database) ? (string)$database : '';
 
-            // R14-07: the three [DEBUG] error_log() lines that used to bracket
+            // R14-07: the three [DEBUG] stderr error_log lines that used to bracket
             // construction are gone. They wrote raw to stderr on the cold path
             // of EVERY worker (bypassing LoggerFactory, channels and rotation),
             // disclosed config-shaped values (host, pool size) unasked, and no

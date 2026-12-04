@@ -31,6 +31,8 @@ use Phlix\Auth\WebAuthn\WebAuthnCredentialRepository;
 use Phlix\Auth\WebAuthn\WebAuthnManager;
 use Phlix\Auth\WebAuthn\WebAuthnSettings;
 use Phlix\Common\Container\ServiceProviderInterface;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\RateLimit\DbRateLimiter;
 use Phlix\Common\RateLimit\RateLimiter;
 use Phlix\Common\RateLimit\RateLimitProfiles;
@@ -391,8 +393,10 @@ final class AuthServicesProvider implements ServiceProviderInterface
                         try {
                             $candidate = $c->get(ThemeRegistryFleetSync::class);
                         } catch (\Throwable $e) {
-                            error_log('auth: theme fleet sync unavailable for this container; settings theme '
-                                . 'validation keeps the process-local law: ' . $e->getMessage());
+                            LoggerFactory::get(LogChannels::AUTH)->error(
+                                'auth: theme fleet sync unavailable for this container; settings theme '
+                                . 'validation keeps the process-local law: ' . $e->getMessage(),
+                            );
 
                             return null;
                         }

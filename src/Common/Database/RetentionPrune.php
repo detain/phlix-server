@@ -63,6 +63,8 @@ declare(strict_types=1);
 namespace Phlix\Common\Database;
 
 use PDOException;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Shared\Database\MysqlError;
 use Throwable;
 use Workerman\MySQL\Connection;
@@ -118,7 +120,9 @@ final class RetentionPrune
 
             // HUB-5.2 posture law, both halves: the request survives, but the
             // failure is LOUD on the error channel — never a silent swallow.
-            error_log('RetentionPrune soft-fail: sweep on ' . $table . '.' . $column . ' threw: ' . $e->getMessage());
+            LoggerFactory::get(LogChannels::DATABASE)->error(
+                'RetentionPrune soft-fail: sweep on ' . $table . '.' . $column . ' threw: ' . $e->getMessage(),
+            );
 
             return 0;
         }
@@ -164,9 +168,9 @@ final class RetentionPrune
                 }
 
                 // Loud on the error channel; the caller's path proceeds (HUB-5.2).
-                error_log(
+                LoggerFactory::get(LogChannels::DATABASE)->error(
                     'RetentionPrune soft-fail: sweepByIds on ' . $table . '.' . $column
-                    . ' after ' . $deleted . ' deleted threw: ' . $e->getMessage()
+                    . ' after ' . $deleted . ' deleted threw: ' . $e->getMessage(),
                 );
 
                 return $deleted;

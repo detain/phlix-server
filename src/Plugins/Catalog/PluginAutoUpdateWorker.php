@@ -283,6 +283,9 @@ final class PluginAutoUpdateWorker
         try {
             $work();
         } catch (Throwable $e) {
+            // census: S-server-once-26 allow-list — belt-before-logger containment
+            // (mirrors WebhookService::failSafe()): stderr first so a logger failure
+            // still leaves a trace.
             error_log(sprintf(
                 'PluginAutoUpdateWorker: contained timer failure in %s: %s',
                 $context,

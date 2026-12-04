@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\AuditLogger;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\LiveTv\ChannelManager;
 use Phlix\LiveTv\GuideManager;
 use Phlix\LiveTv\LiveTvManager;
@@ -75,7 +76,7 @@ use RuntimeException;
  *  4. **Fail-closed loader** — when the loader throws it swallows, logs, and
  *     leaves ZERO LiveTV routes registered: verified by driving both throw
  *     sites (middleware lookup, controller lookup) and asserting the fresh
- *     router contains nothing under the prefix, plus the `error_log` line.
+ *     router contains nothing under the prefix, plus the APPLICATION-channel error line.
  *
  * NB: this file deliberately carries NO coverage-metadata annotation (S141
  * policy); do not add one — the marker token must not be spelled even in prose.
@@ -343,17 +344,37 @@ final class AdminLiveTvControllerAdminGateIsStructuralTest extends TestCase
         $container = $this->createMock(ContainerInterface::class);
         $container->method('get')->willReturnCallback($get);
 
-        $logFile = tempnam(sys_get_temp_dir(), 'livetv-routes-');
-        self::assertIsString($logFile);
-        $previous = ini_get('error_log');
+        $logDir = sys_get_temp_dir() . '/phlix-once26-livetv-' . uniqid('', true);
+        mkdir($logDir, 0775, true);
+        $logFile = $logDir . '/channel.log';
+        file_put_contents(
+            $logDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($logFile, true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::reset();
+        LoggerFactory::init($logDir . '/logger.php');
 
         try {
             $router = new Router($container);
-            $this->driveLoadLiveTvAdminRoutes($container, $router, $logFile);
+            $this->driveLoadLiveTvAdminRoutes($container, $router);
             $log = (string) file_get_contents($logFile);
         } finally {
-            ini_set('error_log', is_string($previous) ? $previous : '');
-            unlink($logFile);
+            LoggerFactory::reset();
+            foreach ([$logFile, $logDir . '/logger.php'] as $scratch) {
+                if (is_file($scratch)) {
+                    unlink($scratch);
+                }
+            }
+            @rmdir($logDir);
         }
 
         foreach ($router->getRoutes() as $entries) {
@@ -372,18 +393,11 @@ final class AdminLiveTvControllerAdminGateIsStructuralTest extends TestCase
         );
     }
 
-    private function driveLoadLiveTvAdminRoutes(
-        ContainerInterface $container,
-        Router $router,
-        ?string $errorLog = null,
-    ): void {
+    private function driveLoadLiveTvAdminRoutes(ContainerInterface $container, Router $router): void
+    {
         $app = (new ReflectionClass(Application::class))->newInstanceWithoutConstructor();
         (new ReflectionProperty(Application::class, 'container'))->setValue($app, $container);
         (new ReflectionProperty(Application::class, 'router'))->setValue($app, $router);
-
-        if ($errorLog !== null) {
-            ini_set('error_log', $errorLog);
-        }
 
         (new ReflectionMethod(Application::class, 'loadLiveTvAdminRoutes'))->invoke($app);
     }

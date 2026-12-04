@@ -137,6 +137,8 @@ final class EnvConfig
             return false;
         }
 
+        // census: S-server-once-26 allow-list — pre-factory: the logger chain
+        // reads env booleans through here, so a channel logger would recurse.
         error_log(sprintf(
             'EnvConfig: %s="%s" is neither a true word (%s) nor a false word (%s); using default %s',
             $name,

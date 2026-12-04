@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Middleware;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Response;
 
 /**
@@ -192,7 +194,8 @@ final class SecurityHeaders
      *    pre-knob default is pinned independently by
      *    SecurityHeadersCaseInsensitiveGuardTest and
      *    HttpHandlerFastPathDecorationTest).
-     *  - anything else → junk: one-line error_log, answered like the unset
+     *  - anything else → junk: one-line HTTP-channel warning, answered like the
+     *    unset
      *    case — a typo must never silently change security-header behavior.
      *
      * DISCLOSED RESIDUAL: the finding's stronger per-request shape — honoring
@@ -219,7 +222,7 @@ final class SecurityHeaders
             return false;
         }
 
-        error_log(sprintf(
+        LoggerFactory::get(LogChannels::HTTP)->warning(sprintf(
             'SecurityHeaders: %s="%s" is neither https nor http; using the undeclared default (emit)',
             self::ENV_PUBLIC_SCHEME,
             str_replace(["\r", "\n"], ' ', $scheme),

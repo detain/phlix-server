@@ -11,6 +11,9 @@ declare(strict_types=1);
 
 namespace Phlix\Session\SyncPlay;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
+
 /**
  * SyncPlayBridge - the internal envelope for the S445 write-through publish
  * transport between HTTP (REST) workers and the single authoritative WebSocket
@@ -91,7 +94,7 @@ final class SyncPlayBridge
     }
 
     /**
-     * The pinned token. Lazily self-boots (random + ONE-TIME loud stderr
+     * The pinned token. Lazily self-boots (random + ONE-TIME loud SESSION-channel
      * warning) when the entry point forgot initToken(): a lazily generated
      * secret is process-local, so cross-process bridge traffic then fails
      * CLOSED on the token mismatch — degraded (frames dropped, warnings
@@ -105,10 +108,10 @@ final class SyncPlayBridge
             $token = self::initToken();
             if (!self::$lazyWarned) {
                 self::$lazyWarned = true;
-                error_log(
+                LoggerFactory::get(LogChannels::SESSION)->warning(
                     '[phlix] SyncPlayBridge: initToken() was never called at boot; generated a process-local'
                     . ' random bridge token. Cross-process bridge traffic will fail closed until fixed — boot'
-                    . ' via start.php or set syncplay_bridge.token / PHLIX_SYNCPLAY_BRIDGE_TOKEN.'
+                    . ' via start.php or set syncplay_bridge.token / PHLIX_SYNCPLAY_BRIDGE_TOKEN.',
                 );
             }
 

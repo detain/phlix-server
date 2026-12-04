@@ -4418,6 +4418,105 @@ class RelayConsumerTest extends TestCase
     }
 
     /**
+     * r2-review MINOR-1a: unparsable chunk framing must close the channel
+     * FAIL-LOUD with no 404 reply — the refusal is a framing judgment, not a
+     * policy denial, so the scan arm's denial response must NOT be emitted.
+     */
+    public function test_non_hex_chunk_size_line_closes_the_channel_fail_loud(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "POST /api/v1/keep HTTP/1.1\r\nHost: srv\r\nTransfer-Encoding: chunked\r\n\r\n");
+        $this->assertCount(1, $local->sent, 'the chunked head itself is scannable and must be forwarded');
+        $this->assertFalse($local->closed);
+
+        $this->sendDataToChannel(1, "ZZ\r\n");
+
+        $this->assertCount(1, $local->sent, 'bytes past the unparsable size line must never reach the listener');
+        $this->assertTrue($local->closed);
+
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            $this->assertTrue(
+                $frame === null || $frame->type !== RelayFrameType::DATA || $frame->payload !== self::PIPE_DENIED_404,
+                'a framing refusal closes without emitting the policy-denial 404',
+            );
+        }
+    }
+
+    /**
+     * r2-review MINOR-1b: a chunk size line that never terminates within
+     * MAX_RELAY_CHUNK_LINE_BYTES must hit the SAME fail-loud close (the parking
+     * bound), not an unbounded buffer.
+     */
+    public function test_overlong_chunk_size_line_without_terminator_closes_the_channel(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "POST /api/v1/keep HTTP/1.1\r\nHost: srv\r\nTransfer-Encoding: chunked\r\n\r\n");
+        $this->assertCount(1, $local->sent);
+        $this->assertFalse($local->closed);
+
+        $this->sendDataToChannel(1, str_repeat('A', 4097));
+
+        $this->assertCount(1, $local->sent, 'the overlong unterminated size line must not be forwarded');
+        $this->assertTrue($local->closed);
+
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            $this->assertTrue(
+                $frame === null || $frame->type !== RelayFrameType::DATA || $frame->payload !== self::PIPE_DENIED_404,
+                'a framing refusal closes without emitting the policy-denial 404',
+            );
+        }
+    }
+
+    /**
+     * r2-review MINOR-2: CONNECT is the sole METHOD arm into opaque. The carve-
+     * out is legitimate ONLY because the pipe's fixed loopback target (buildLocal
+     * HttpUrl) answers CONNECT with a vendor 400-close — an attacker cannot aim
+     * it at a real CONNECT proxy. This pin freezes the carve-out SHAPE: silently
+     * widening the opaque arms must redden here.
+     */
+    public function test_connect_head_keeps_the_documented_verbatim_carve_out(): void
+    {
+        $consumer = $this->createConsumer();
+        $this->activate($consumer);
+        $local = $this->openChannel(1);
+
+        $this->sendDataToChannel(1, "CONNECT example.com:443 HTTP/1.1\r\nHost: srv\r\nX-Forwarded-For: 9.9.9.9\r\n\r\n");
+        $this->assertCount(1, $local->sent);
+        $this->assertStringNotContainsStringIgnoringCase('X-Forwarded-For', $local->sent[0]);
+        $this->assertFalse($local->closed, 'a CONNECT head must not close the channel — it legitimately retunes it');
+
+        $second = "GET /dlna/x HTTP/1.1\r\nHost: srv\r\n\r\n";
+        $this->sendDataToChannel(1, $second);
+        $this->assertSame($second, $local->sent[1], 'post-CONNECT bytes ride the verbatim carve-out');
+        $this->assertFalse($local->closed);
+
+        foreach ($this->hub->sent as $i => $raw) {
+            if ($i === 0) {
+                continue;
+            }
+            $frame = $this->codec->decode($raw);
+            $this->assertTrue(
+                $frame === null || $frame->type !== RelayFrameType::DATA || $frame->payload !== self::PIPE_DENIED_404,
+                'the opaque channel is past the firewall — no denial frame belongs here',
+            );
+        }
+    }
+
+    /**
      * r1-review MAJOR-1 regression (probe A): a chunked first head used to flip
      * the channel opaque, letting a denied keep-alive head follow it verbatim.
      * Chunk framing must be tracked and the scan RE-ARMED at the 0-chunk.

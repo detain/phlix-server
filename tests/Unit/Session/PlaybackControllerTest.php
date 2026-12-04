@@ -545,4 +545,77 @@ final class PlaybackControllerTest extends TestCase
         $result = $controller->getContinueWatching('user-1', 10);
         $this->assertSame('', $result[0]['media_item_id']);
     }
+
+    /**
+     * S-server-stream-18 r2 — the re-homed admin now-playing read. The mock
+     * harness records the one query the method issues, so these pins lock its
+     * SQL contract (live-status filter, session join key, recency ordering,
+     * joined user projection) and the hydrated row shape. Each mutation arm the
+     * r1 review executed must redden at least one assertion here: widening the
+     * status list to include 'stopped' breaks the exact IN (...) pin and trips
+     * the 'stopped' absence pin; breaking the join key (e.g. onto
+     * playback_state.media_item_id) breaks the INNER JOIN pin; renaming a
+     * projection key (e.g. position_ticks -> pos_ticks) breaks the hydration
+     * pin; dropping the ORDER BY breaks the recency pin.
+     */
+    public function testGetActivePlaybackStatesPinsTheLiveStatusFilterSessionJoinAndRowShape(): void
+    {
+        // Numeric strings + NULL duration mimic PDO emulated prepares (the
+        // production read path), so the hydration coercion is what is tested.
+        $rows = [[
+            'id' => 'ps-1',
+            'session_id' => 'sess-1',
+            'media_item_id' => 'media-1',
+            'position_ticks' => '300000000',
+            'duration_ticks' => null,
+            'playback_status' => 'playing',
+            'user_id' => 'user-9',
+        ]];
+        $controller = new PlaybackController(
+            $this->captureConnection($rows),
+            $this->createMock(SessionManager::class)
+        );
+
+        $result = $controller->getActivePlaybackStates();
+
+        self::assertNotNull($this->captured);
+        $query = $this->captured['query'];
+
+        // WHERE arm: exactly the two live statuses, closing paren included.
+        self::assertStringContainsString(
+            "playback_state.playback_status IN ('playing', 'paused')",
+            $query,
+            'the now-playing read must select exactly the live statuses — including '
+                . "'stopped' would re-introduce the silent dead read this step cured",
+        );
+        self::assertStringNotContainsString(
+            "'stopped'",
+            $query,
+            "'stopped' must never appear in the active-status SQL",
+        );
+
+        // JOIN arm: the session identity key (a broken key yields zero rows).
+        self::assertStringContainsString(
+            'INNER JOIN sessions ON sessions.id = playback_state.session_id',
+            $query,
+        );
+
+        // ORDER arm: newest playback first (admin panel contract).
+        self::assertStringContainsString('ORDER BY playback_state.updated_at DESC', $query);
+
+        // The owning user comes from the joined sessions row, not playback_state.
+        self::assertStringContainsString('sessions.user_id', $query);
+
+        // HYDRATION arm: every projection key present, ticks as ints, the
+        // NULL duration coerced to 0.
+        self::assertSame([[
+            'id' => 'ps-1',
+            'session_id' => 'sess-1',
+            'media_item_id' => 'media-1',
+            'user_id' => 'user-9',
+            'position_ticks' => 300000000,
+            'duration_ticks' => 0,
+            'playback_status' => 'playing',
+        ]], $result);
+    }
 }

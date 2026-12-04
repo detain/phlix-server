@@ -189,20 +189,6 @@ class WebPortalRouterDrilldownInheritanceTest extends TestCase
         }
     }
 
-    public function testGetMediaIndexEmptyForBlockedSeriesSubtree(): void
-    {
-        $repo = $this->itemRepo(['show-1' => 'R']);
-        $repo->expects($this->never())->method('valueBuckets');
-
-        $router = $this->makeRouter($repo, false, $this->pg13Filter());
-        $resp = $router->getMediaIndex($this->drilldownRequest('show-1'), []);
-
-        $this->assertSame(200, $resp->statusCode);
-        $body = $this->decode($resp);
-        $this->assertSame(0, $body['total']);
-        $this->assertSame([], $body['buckets']);
-    }
-
     public function testTopLevelBrowseUntouchedByDrilldownGate(): void
     {
         // No parentId → the drill-down gate is a strict no-op; query runs as usual.

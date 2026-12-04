@@ -637,9 +637,16 @@ class Application
             return $controller->handle($request, $params);
         });
 
-        // Media index endpoint (Step 8.3) — auth-gated, mirrors WebPortalRouter.
-        // Returns bucket metadata for any indexable field (name, year, rating,
-        // runtime, date_added), scoped to the same filters as GET /api/v1/media.
+        // Media index endpoint (Step 8.3) — auth-gated, and since
+        // S-server-once-24 the SOLE registration: the WebPortalRouter shadow
+        // rail it mirrored is deleted (Application dispatches first and this
+        // handler never 404s, so the portal copy was unreachable for every
+        // wired construction). Returns bucket metadata for any indexable
+        // field (name, year, rating, runtime, date_added), scoped to the same
+        // filters as GET /api/v1/media — specifically the ten keys this
+        // closure reads (search/yearFrom/yearTo/libraryId/field/order via
+        // queryString + genres/ratings/actors/companies via $request->query);
+        // openapi.yaml now documents exactly that surface.
         if ($this->container !== null) {
             $container = $this->container;
             $this->router->group(
@@ -649,7 +656,10 @@ class Application
                         Request $request,
                         array $params
                     ) use ($container): Response {
-                        // Extract media query params (mirrors WebPortalRouter::extractMediaQueryParams)
+                        // Extract media query params (pattern from the legacy
+                        // WebPortalRouter extractor — this closure reads only
+                        // the ten keys below; the portal rail is gone per
+                        // S-server-once-24.)
                         $paramsArr = [];
                         $search = $request->queryString('search');
                         if ($search !== null && $search !== '') {
@@ -826,9 +836,11 @@ class Application
         // master/variant/subtitle URLs for the result.
         //
         // `status` ungated *appeared* safe because an anonymous probe with a
-        // made-up job id gets a 401 — but that 401 is the HttpHandler fall-through
-        // (this router 404s the unknown job, WebPortalRouter's copy of the path is
-        // inside an AuthMiddleware group and answers the 401). A REAL job id never
+        // made-up job id gets a 401 — but that 401 was the HttpHandler
+        // fall-through (this router 404s the unknown job, and WebPortalRouter's
+        // then-live shadow copy of the path, inside its AuthMiddleware group,
+        // answered the 401; S-server-once-24 deleted that copy, so the gate
+        // registered here is now the only defence on every outcome). A REAL job id never
         // 404s here, so it was answered 200 to an anonymous caller, handing back
         // the signed `master_url`, `variants[].url` and subtitle URLs
         // ({@see \Phlix\Server\Http\Controllers\TranscodeController::status()}).
@@ -4736,10 +4748,11 @@ class Application
      * true; it is now removed, matching the shape S282 established on
      * `getLibraryController()`.
      *
-     * ⚠ This is one of TWO construction sites for this controller. The other is
-     * {@see \Phlix\Server\WebPortal\WebPortalRouter::registerRoutes()}, which
-     * hand-builds it for the CGI dispatch path. Both pass the gate as a required
-     * constructor argument; neither may go back to a setter.
+     * ⚠ This is now the SOLE construction site: the hand-built twin inside
+     * {@see \Phlix\Server\WebPortal\WebPortalRouter::registerRoutes()} was deleted
+     * by S-server-once-24 (its poster rails were shadowed by the registrations
+     * below, which the controller self-gates). The gate stays a REQUIRED
+     * constructor argument; it may never go back to a setter.
      *
      * @return \Phlix\Server\Http\Controllers\MediaPosterController The controller instance.
      */

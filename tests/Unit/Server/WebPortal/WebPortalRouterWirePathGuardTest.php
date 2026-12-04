@@ -53,26 +53,32 @@ use ReflectionClass;
  *
  * ## Coverage statement — read this before trusting the file's name
  *
- * `WebPortalRouter` registers **47** routes (43 when the admin dependencies are
- * unwired — the fourth joined the admin group with M-1, scan @9e765895:
- * `POST /api/v1/music/scan`). This file covers them at two different strengths,
- * and the difference matters:
+ * `WebPortalRouter` registers **41** routes (40 when the admin dependencies are
+ * unwired — the one remaining admin-gated rail joined the group with M-1, scan
+ * @9e765895: `POST /api/v1/music/scan`; S-server-once-24 deleted the nine
+ * shadowed rails this class used to document — 50 manifest rows when
+ * wired, 46 with the admin group absent; the rows have always been measured
+ * from the registered table, and the old "47/43" prose lagged them). This file covers them
+ * at two different strengths, and the difference matters:
  *
- * - **All 47 rails, REGISTRATION-level.** {@see testTheRegisteredWirePathsMatchTheManifestExactly()}
+ * - **All 41 rails, REGISTRATION-level.** {@see testTheRegisteredWirePathsMatchTheManifestExactly()}
  *   pins verb + exact path literal + handler method + middleware stack for
  *   every route, as a whole-list strict comparison. Renaming, deleting,
- *   re-verbing, re-handling or un-auth-gating ANY of the 47 reds it.
- * - **Four rails, DISPATCH-level end-to-end.** Only `GET /api/v1/users/me/next-up`,
- *   `…/continue-watching`, `…/recently-watched`, `GET /api/v1/libraries` and
- *   the auth-gate rejection path are actually driven through `dispatch()` with
- *   an asserted response envelope. Those are the rails whose collaborators a
+ *   re-verbing, re-handling or un-auth-gating ANY of the 41 reds it.
+ * - **Three rails, DISPATCH-level end-to-end.** Only `GET /api/v1/users/me/next-up`,
+ *   `…/continue-watching`, `…/recently-watched` and the auth-gate rejection
+ *   path are actually driven through `dispatch()` with an asserted response
+ *   envelope (the former fourth, `GET /api/v1/libraries`, was a shadowed copy
+ *   deleted by S-server-once-24; the surviving single registration lives on
+ *   Application and is pinned by {@see ComposedRouteInventoryTest} plus the
+ *   LibraryController suites). Those are the rails whose collaborators a
  *   unit test can wire honestly.
- * - **NOT dispatch-covered (43 rails):** every `/api/v1/media/*` route, search,
- *   facets/index/letter-index, transcode, favorites/ratings/like/watched,
- *   settings, playback preferences, avatars, collections, themes
+ * - **NOT dispatch-covered (35 rails):** every `/api/v1/media/*` route, search,
+ *   facets/letter-index, favorites/ratings/like/watched,
+ *   settings, playback preferences, avatars, themes
  *   (`ThemeEndpointsReachabilityTest` dispatch-covers those two separately),
- *   recommendations, history deletes, and the four admin-gated
- *   poster/delete/music-scan routes (`MusicScanAdminGateTest` dispatch-covers
+ *   recommendations, history deletes, and the admin-gated
+ *   music-scan route (`MusicScanAdminGateTest` dispatch-covers
  *   that one's gate separately). Their response envelopes are NOT asserted
  *   here. Do not read this file as an end-to-end guard for the whole router.
  */
@@ -97,7 +103,7 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
      * would otherwise pass or fail for an unrelated reason. This makes that
      * failure explicit and self-describing instead.
      */
-    private const MIN_EXPECTED_ROUTES = 40;
+    private const MIN_EXPECTED_ROUTES = 30;
 
     /**
      * The complete registered surface of `WebPortalRouter`, as
@@ -111,37 +117,33 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
      * and the native clients are written against, and an unreviewed edit to it
      * is exactly the silent rename S236 was filed for.
      *
-     * Two entries look wrong and are not:
+     * One entry looks wrong and is not:
      *
      *  - `GET /api/v1/media/{id}/ratings` carries NO middleware. That is
      *    deliberate (the public ratings endpoint, P1-S1); the registration sits
      *    outside the auth group on purpose.
-     *  - `GET /api/v1/media/{id}/similar` carries `AuthMiddleware` TWICE. P4-S1
-     *    nests an inner `group('', …, [new AuthMiddleware()])` inside the outer
-     *    auth group and `Router::group()` merges rather than replaces. Harmless
-     *    (the middleware is idempotent), recorded rather than tidied because
-     *    tidying it is a behavioural change and S236 is test-only.
+     *
+     * (Until S-server-once-24 there was a second one: `…/similar` carried
+     * `AuthMiddleware` TWICE through a nested auth group whose stated premise —
+     * middleware cannot be inherited from the enclosing group — was false. The
+     * nesting is gone; the rail now records the single inherited `[AuthMiddleware]`
+     * chain below.)
      *
      * @var list<string>
      */
     private const ROUTE_MANIFEST = [
         'DELETE /api/v1/me/recommendations/{mediaItemId} -> WebPortalRouter::dismissRecommendation [AuthMiddleware]',
-        'DELETE /api/v1/media/{id} -> WebPortalRouter::deleteMediaItem [AdminMiddleware]',
         'DELETE /api/v1/media/{id}/favorite -> WebPortalRouter::removeFavorite [AuthMiddleware]',
         'DELETE /api/v1/media/{id}/rating -> WebPortalRouter::clearRating [AuthMiddleware]',
         'DELETE /api/v1/users/me/avatar -> WebPortalRouter::deleteAvatar [AuthMiddleware]',
         'DELETE /api/v1/users/me/history -> WebPortalRouter::clearHistory [AuthMiddleware]',
         'DELETE /api/v1/users/me/history/{mediaItemId} -> WebPortalRouter::removeFromHistory [AuthMiddleware]',
-        'GET /api/v1/collections/{id} -> WebPortalRouter::getCollection [AuthMiddleware]',
-        'GET /api/v1/libraries -> WebPortalRouter::getLibraries [AuthMiddleware]',
-        'GET /api/v1/libraries/{id} -> WebPortalRouter::getLibrary [AuthMiddleware]',
         'GET /api/v1/libraries/{id}/items -> WebPortalRouter::getLibraryItems [AuthMiddleware]',
         'GET /api/v1/me/history -> WebPortalRouter::getWatchHistory [AuthMiddleware]',
         'GET /api/v1/me/playback/preferences -> WebPortalRouter::getPlaybackPreferences [AuthMiddleware]',
         'GET /api/v1/me/recommendations -> WebPortalRouter::getRecommendations [AuthMiddleware]',
         'GET /api/v1/media -> WebPortalRouter::getMedia [AuthMiddleware]',
         'GET /api/v1/media/facets -> WebPortalRouter::getMediaFacets [AuthMiddleware]',
-        'GET /api/v1/media/index -> WebPortalRouter::getMediaIndex [AuthMiddleware]',
         'GET /api/v1/media/letter-index -> WebPortalRouter::getLetterIndex [AuthMiddleware]',
         'GET /api/v1/media/search -> WebPortalRouter::searchMedia [AuthMiddleware]',
         'GET /api/v1/media/search/by-marker -> WebPortalRouter::searchByMarker [AuthMiddleware]',
@@ -150,16 +152,14 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
         'GET /api/v1/media/{id}/collection -> WebPortalRouter::getMediaItemCollection [AuthMiddleware]',
         'GET /api/v1/media/{id}/markers/search -> WebPortalRouter::searchMediaMarkers [AuthMiddleware]',
         'GET /api/v1/media/{id}/playback -> WebPortalRouter::getPlaybackInfo [AuthMiddleware]',
-        'GET /api/v1/media/{id}/posters -> MediaPosterController::listPosters [AdminMiddleware]',
         'GET /api/v1/media/{id}/ratings -> WebPortalRouter::getRatings []',
         // S73: person-photo bytes from the flat people artwork cache. Registered
         // outside the auth group (handler-side signed/session gate), so the
         // middleware list renders empty like the public ratings rail above.
         'GET /api/v1/people/{personId}/photo -> WebPortalRouter::getPersonPhoto []',
-        'GET /api/v1/media/{id}/similar -> WebPortalRouter::getSimilarItems [AuthMiddleware,AuthMiddleware]',
+        'GET /api/v1/media/{id}/similar -> WebPortalRouter::getSimilarItems [AuthMiddleware]',
         'GET /api/v1/themes -> WebPortalRouter::listThemes [AuthMiddleware]',
         'GET /api/v1/themes/{id} -> WebPortalRouter::getTheme [AuthMiddleware]',
-        'GET /api/v1/transcode/{jobId}/status -> WebPortalRouter::statusTranscode [AuthMiddleware]',
         'GET /api/v1/users/me/continue-watching -> WebPortalRouter::getContinueWatching [AuthMiddleware]',
         'GET /api/v1/users/me/favorites -> WebPortalRouter::listFavorites [AuthMiddleware]',
         'GET /api/v1/users/me/history -> WebPortalRouter::getWatchHistory [AuthMiddleware]',
@@ -168,28 +168,25 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
         'GET /api/v1/users/me/settings -> WebPortalRouter::getUserSettings [AuthMiddleware]',
         'POST /api/v1/media/{id}/favorite -> WebPortalRouter::addFavorite [AuthMiddleware]',
         'POST /api/v1/media/{id}/ratings -> WebPortalRouter::createRating [AuthMiddleware]',
-        'POST /api/v1/media/{id}/transcode -> WebPortalRouter::startTranscode [AuthMiddleware]',
         'POST /api/v1/media/{id}/unwatched -> WebPortalRouter::markUnwatched [AuthMiddleware]',
         'POST /api/v1/media/{id}/watched -> WebPortalRouter::markWatched [AuthMiddleware]',
         'POST /api/v1/music/scan -> WebPortalRouter::scanMusicDirectory [AdminMiddleware]',
         'POST /api/v1/users/me/avatar -> WebPortalRouter::uploadAvatar [AuthMiddleware]',
         'PUT /api/v1/me/playback/preferences -> WebPortalRouter::updatePlaybackPreferences [AuthMiddleware]',
         'PUT /api/v1/media/{id}/like -> WebPortalRouter::setLikeLevel [AuthMiddleware]',
-        'PUT /api/v1/media/{id}/poster -> MediaPosterController::setPoster [AdminMiddleware]',
         'PUT /api/v1/media/{id}/rating -> WebPortalRouter::setRating [AuthMiddleware]',
         'PUT /api/v1/users/me/settings -> WebPortalRouter::updateUserSettings [AuthMiddleware]',
     ];
 
     /**
-     * The four routes that only exist when both admin collaborators are wired.
+     * The route that only exists when both admin collaborators are wired
+     * (S-server-once-24 deleted the other three: the media DELETE and the
+     * posters/paper pair were shadowed copies of Application registrations).
      *
      * @var list<string>
      */
     private const ADMIN_GATED_ROUTES = [
-        'DELETE /api/v1/media/{id} -> WebPortalRouter::deleteMediaItem [AdminMiddleware]',
-        'GET /api/v1/media/{id}/posters -> MediaPosterController::listPosters [AdminMiddleware]',
         'POST /api/v1/music/scan -> WebPortalRouter::scanMusicDirectory [AdminMiddleware]',
-        'PUT /api/v1/media/{id}/poster -> MediaPosterController::setPoster [AdminMiddleware]',
     ];
 
     // -----------------------------------------------------------------
@@ -567,28 +564,14 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
     }
 
     /**
-     * A rail with a DIFFERENT envelope key, so the envelope assertions above
-     * are shown to be reading the real response rather than a constant.
-     */
-    public function testDispatchingTheLibrariesRailServesTheBareLibrariesEnvelope(): void
-    {
-        $router = $this->router([], [], [], [['id' => 'lib-1', 'name' => 'Movies', 'type' => 'movie']]);
-
-        $response = $router->dispatch($this->request('/api/v1/libraries'));
-
-        $this->assertSame(200, $response->statusCode);
-
-        $body = $this->body($response);
-        $this->assertSame(['libraries'], array_keys($body));
-
-        $libraries = $body['libraries'];
-        $this->assertIsArray($libraries);
-        $this->assertSame(['lib-1'], array_column($libraries, 'id'));
-    }
-
-    /**
      * The auth gate is live on the dispatch path for the whole activity family,
-     * not merely present in the route table.
+     * not merely present in the route table. (The family used to be joined by a
+     * fourth rail, `GET /api/v1/libraries`, which doubled as the one dispatch
+     * assertion whose response envelope key differs from the others — proving
+     * the envelope checks read the real response rather than a constant.
+     * S-server-once-24 deleted that shadow copy; the surviving single
+     * registration lives on Application, pinned by the sibling Application
+ * wire-path guard plus the LibraryController suites' own envelope reads.)
      */
     public function testTheActivityRailsRejectAnonymousRequests(): void
     {
@@ -597,7 +580,6 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
             self::NEXT_UP_PATH,
             '/api/v1/users/me/continue-watching',
             '/api/v1/users/me/recently-watched',
-            '/api/v1/libraries',
         ];
 
         foreach ($paths as $path) {
@@ -615,10 +597,10 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
      * Whole-list strict comparison of the production route table against
      * {@see self::ROUTE_MANIFEST}. This is the part of the file that covers the
      * SIBLING RAILS: renaming, deleting, re-verbing, re-pointing or
-     * un-auth-gating ANY of the 47 registrations reds it with a readable diff.
+     * un-auth-gating ANY of the 41 registrations reds it with a readable diff.
      *
      * It does NOT assert those rails' response envelopes — see the class
-     * docblock's coverage statement for exactly which four are driven through
+     * docblock's coverage statement for exactly which three are driven through
      * `dispatch()` and which 43 are not.
      */
     public function testTheRegisteredWirePathsMatchTheManifestExactly(): void
@@ -651,10 +633,10 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
     }
 
     /**
-     * The four admin-gated registrations are CONDITIONAL on both admin
+     * The admin-gated registration is CONDITIONAL on both admin
      * collaborators being wired. Pinning that keeps the conditional honest: if
-     * it were inverted, the poster/delete/music-scan routes would register
-     * without an `AdminMiddleware` group in some container configurations.
+     * it were inverted, the music-scan rail would register without an
+     * `AdminMiddleware` group in some container configurations.
      */
     public function testTheAdminGatedRoutesAreAbsentWhenTheAdminCollaboratorsAreUnwired(): void
     {
@@ -675,7 +657,7 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
         $this->assertSame(
             $expected,
             $rendered,
-            'the unwired router must register exactly the manifest MINUS the four admin-gated routes'
+            'the unwired router must register exactly the manifest MINUS the admin-gated rail'
         );
     }
 }

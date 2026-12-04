@@ -7861,17 +7861,6 @@ paths:
             type: array
             items:
               type: string
-        - name: "types"
-          in: query
-          required: false
-          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
-          style: form
-          explode: true
-          schema:
-            type: array
-            items:
-              type: string
-              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
         - name: "actors"
           in: query
           required: false
@@ -7892,61 +7881,12 @@ paths:
             type: array
             items:
               type: string
-        - name: "match"
-          in: query
-          required: false
-          description: "Metadata-match status filter; only matched or unmatched is honoured."
-          schema:
-            type: string
-            enum: [matched, unmatched]
-        - name: "sort"
-          in: query
-          required: false
-          description: "Sort field (name, year, rating, runtime, date_added, ...)."
-          schema:
-            type: string
         - name: "order"
           in: query
           required: false
           description: "Sort direction (asc or desc)."
           schema:
             type: string
-        - name: "limit"
-          in: query
-          required: false
-          description: "Page size; non-numeric values ignored."
-          schema:
-            type: integer
-        - name: "offset"
-          in: query
-          required: false
-          description: "Pagination offset; non-numeric values ignored."
-          schema:
-            type: integer
-        - name: "parentId"
-          in: query
-          required: false
-          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
-          schema:
-            type: string
-        - name: "topLevel"
-          in: query
-          required: false
-          description: "Restrict to parent-less items; truthy spellings 1 or true."
-          schema:
-            type: boolean
-        - name: "minRating"
-          in: query
-          required: false
-          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
-          schema:
-            type: number
-        - name: "maxRating"
-          in: query
-          required: false
-          description: "Average-score cap; unrated items survive a cap."
-          schema:
-            type: number
         - name: "libraryId"
           in: query
           required: false
@@ -9186,7 +9126,7 @@ paths:
       tags: ["Media"]
       summary: "Get similar items"
       description: "Get similar items (get /api/v1/media/{id}/similar)."
-      x-phlix-middleware: [AuthMiddleware, AuthMiddleware]
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path

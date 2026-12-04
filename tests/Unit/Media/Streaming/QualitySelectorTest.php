@@ -41,6 +41,14 @@ class QualitySelectorTest extends TestCase
      */
     private const S508_SURVIVAL_TOKEN = 'S508FRCXCODECX9P4';
 
+    /**
+     * S-once-31 (S508 wired) survival token. Pinned as a code string literal (NOT a
+     * comment — php_strip_whitespace removes comments) and asserted in the
+     * constrainLadder shape-pin below, so the merge lock can prove the HTTP-side
+     * honoring arm reached master byte-for-byte.
+     */
+    private const S_ONCE_31_SURVIVAL_TOKEN = 'SONCE31LADDERFX7Q2';
+
     public function testCanCreateQualitySelector(): void
     {
         $selector = new QualitySelector();
@@ -455,5 +463,116 @@ class QualitySelectorTest extends TestCase
 
         $this->assertSame('direct', $result['method']);
         $this->assertSame('h264', strtolower((string) $result['video_codec']));
+    }
+
+    // ---- S-once-31 (S508 wired): constrainLadder — the HTTP-side honoring half ------
+
+    /**
+     * A Rendition::toArray()-shape rung row for the constrainLadder tests — the exact
+     * key set the ladder preview serializes (`url` null: pre-flight is never playable).
+     *
+     * @return array<string, mixed>
+     */
+    private function rungRow(string $id, string $codecs, bool $isCopy = false, bool $isOriginal = false): array
+    {
+        return [
+            'id' => $id,
+            'label' => $id,
+            'width' => 1920,
+            'height' => 1080,
+            'bitrate' => 8000000,
+            'codecs' => $codecs,
+            'url' => null,
+            'is_original' => $isOriginal,
+            'is_copy' => $isCopy,
+            'video_bitrate' => 7000000,
+        ];
+    }
+
+    /**
+     * A mixed ladder exercising every HEVC alias plus level-suffuced forms
+     * (`hvc1.1.6.L93` / `hev1.1.6`) and a raw `h265` tag, against one clean h264 rung.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function mixedHevcLadder(): array
+    {
+        return [
+            $this->rungRow('copy-4k', 'hvc1.1.6.L93', isCopy: true, isOriginal: true),
+            $this->rungRow('1080-h264', 'avc1.640028'),
+            $this->rungRow('720-hev1', 'hev1.1.6.L93'),
+            $this->rungRow('480-h265', 'h265'),
+            $this->rungRow('360-hevc-upper', 'HEVC'),
+        ];
+    }
+
+    /**
+     * Core S-once-31 pin (failing-before: `constrainLadder` did not exist; the
+     * pre-flight endpoint echoed `?excludeHevc` without honoring it — finding
+     * phlix-server-once-009): with the option, EVERY rung advertising an HEVC alias is
+     * dropped and only the clean h264 rung survives, in original order.
+     */
+    public function testConstrainLadderExcludeHevcDropsHevcRungs(): void
+    {
+        $this->assertSame('SONCE31LADDERFX7Q2', self::S_ONCE_31_SURVIVAL_TOKEN);
+        $ladder = $this->mixedHevcLadder();
+
+        $kept = array_column(QualitySelector::constrainLadder($ladder, ['exclude_hevc' => true]), 'id');
+
+        $this->assertSame(['1080-h264'], $kept);
+        // Control: explicit false is inert (byte-identical ladder).
+        $this->assertSame($ladder, QualitySelector::constrainLadder($ladder, ['exclude_hevc' => false]));
+    }
+
+    /**
+     * `force_transcode` at the ladder level: the direct-stream copy rung is dropped —
+     * a forced transcode never serves a `-c copy` rung — while re-encoded rungs
+     * (including a TRANSCODED "Original") are kept.
+     */
+    public function testConstrainLadderForceTranscodeDropsCopyRungs(): void
+    {
+        $ladder = [
+            $this->rungRow('copy-4k', 'avc1.640034', isCopy: true, isOriginal: true),
+            $this->rungRow('transcoded-original', 'avc1.640034', isOriginal: true),
+            $this->rungRow('1080-h264', 'avc1.640028'),
+        ];
+
+        $kept = array_column(QualitySelector::constrainLadder($ladder, ['force_transcode' => true]), 'id');
+
+        $this->assertSame(['transcoded-original', '1080-h264'], $kept);
+    }
+
+    /**
+     * Both constraints combine: the copy rung is HEVC-advertising AND a copy, the
+     * hev1/h265 rungs fail only the codec gate — everything but the clean re-encoded
+     * h264 rung is dropped, order preserved.
+     */
+    public function testConstrainLadderBothConstraintsCombine(): void
+    {
+        $kept = array_column(
+            QualitySelector::constrainLadder($this->mixedHevcLadder(), [
+                'force_transcode' => true,
+                'exclude_hevc' => true,
+            ]),
+            'id',
+        );
+
+        $this->assertSame(['1080-h264'], $kept);
+    }
+
+    /**
+     * Byte-identical control: with no constraints supplied (or both explicitly false)
+     * the array is returned untouched — the pre-S508 preview shape is preserved for
+     * every client that does not send the params.
+     */
+    public function testConstrainLadderIdentityWhenNoConstraints(): void
+    {
+        $ladder = $this->mixedHevcLadder();
+
+        $this->assertSame($ladder, QualitySelector::constrainLadder($ladder, []));
+        $this->assertSame($ladder, QualitySelector::constrainLadder(
+            $ladder,
+            ['force_transcode' => false, 'exclude_hevc' => false],
+        ));
     }
 }

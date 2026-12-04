@@ -363,6 +363,74 @@ class QualitySelector
     }
 
     /**
+     * S-once-31 (AD-8 wired): filter a quality-ladder row list through the request-side
+     * playback constraints so the HTTP pre-flight `quality_ladder` preview reflects what
+     * the caller's `?forceTranscode` / `?excludeHevc` actually intend.
+     *
+     * This is the ladder-level expression of {@see self::selectQuality()}'s two option
+     * keys, and the HTTP-side honoring half of S508 (finding phlix-server-once-009: the
+     * pre-flight endpoint used to ECHO the constraints without applying them, so a
+     * client that said `?excludeHevc` still saw HEVC-advertising rungs listed). The
+     * semantics mirror the stream-creation decision exactly:
+     *  - `exclude_hevc` drops every rung whose advertised `codecs` string names an HEVC
+     *    alias ({@see self::HEVC_CODECS}, matched case-insensitively as a substring —
+     *    `hvc1.1.6.L93` and `hev1.1.6` included);
+     *  - `force_transcode` drops every `is_copy` rung — a forced transcode never serves
+     *    the direct-stream copy of the source, only re-encoded rungs (a transcoded
+     *    "Original" rung carries `is_copy === false` and survives).
+     *
+     * When neither constraint is truthy the input is returned untouched, so responses
+     * stay byte-identical for every client that does not send them (the same add-only
+     * discipline as the `playback_constraints` echo itself).
+     *
+     * @param list<array<string, mixed>> $ladder  Rendition::toArray()-shape rung rows.
+     * @param array<string, mixed>       $options `force_transcode` / `exclude_hevc` map
+     *                                            (same keys selectQuality honors).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function constrainLadder(array $ladder, array $options): array
+    {
+        $forceTranscode = (bool) ($options['force_transcode'] ?? false);
+        $excludeHevc = (bool) ($options['exclude_hevc'] ?? false);
+
+        if (!$forceTranscode && !$excludeHevc) {
+            return $ladder;
+        }
+
+        return array_values(array_filter(
+            $ladder,
+            static fn (array $rung): bool => !($excludeHevc && self::rungAdvertisesHevc($rung))
+                && !($forceTranscode && ($rung['is_copy'] ?? false) === true)
+        ));
+    }
+
+    /**
+     * S-once-31: does a ladder rung's advertised `codecs` string name an HEVC alias?
+     *
+     * Case-insensitive substring match over the same {@see self::HEVC_CODECS} set the
+     * profile-level {@see self::withoutHevc()} filter uses. A missing/empty/non-string
+     * `codecs` value advertises nothing and is kept.
+     *
+     * @param array<string, mixed> $rung
+     */
+    private static function rungAdvertisesHevc(array $rung): bool
+    {
+        $codecs = $rung['codecs'] ?? null;
+        if (!is_string($codecs) || $codecs === '') {
+            return false;
+        }
+
+        foreach (self::HEVC_CODECS as $alias) {
+            if (stripos($codecs, $alias) !== false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Selects the appropriate video codec based on vendor and hardware availability.
      *
      * @param string|null $vendor Hardware vendor hint

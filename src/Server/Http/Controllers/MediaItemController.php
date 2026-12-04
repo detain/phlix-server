@@ -23,6 +23,7 @@ use Phlix\Media\Markers\MarkerService;
 use Phlix\Media\Markers\SkipButtonSpec;
 use Phlix\Media\Playback\GaplessPlaybackManager;
 use Phlix\Media\Streaming\AbrLadder;
+use Phlix\Media\Streaming\QualitySelector;
 use Phlix\Media\Streaming\Rendition;
 use Phlix\Media\Streaming\SourceProfile;
 use Phlix\Media\Streaming\Trickplay\TrickplayController;
@@ -374,8 +375,13 @@ class MediaItemController
         $userId = $request->userId ?? '';
         $playbackPrefs = $this->gaplessManager->getPreferences($userId);
 
+        // S-once-31 (S508 wired): parse the request-side constraints FIRST so the
+        // quality-ladder preview below is filtered through them (not just echoed
+        // alongside them) — finding phlix-server-once-009.
+        $constraints = $this->playbackConstraintsFromQuery($request);
+
         // Build the quality ladder preview (url => null for each rung).
-        $qualityLadder = $this->buildQualityLadder($item, $request);
+        $qualityLadder = $this->buildQualityLadder($item, $request, $constraints);
 
         $payload = [
             'item_id' => $itemId,
@@ -394,14 +400,14 @@ class MediaItemController
             ],
         ];
 
-        // S508 (AD-8): echo the caller's request-side playback constraints as an
-        // ADD-ONLY block. `?forceTranscode` / `?excludeHevc` mirror the option names
-        // QualitySelector::selectQuality honors at stream-creation time; surfacing the
-        // parsed values here lets a pre-flight UI reflect the active constraint without
-        // re-deriving it. When NEITHER query key is present the block is omitted
-        // entirely, so the response stays byte-identical for every pre-S508 client
-        // (same add-only discipline as `trickplay_bif_url` / `user_data`).
-        $constraints = $this->playbackConstraintsFromQuery($request);
+        // S508 (AD-8) echo, S-once-31 application: the parsed constraints above now
+        // DRIVE the `quality_ladder` preview via QualitySelector::constrainLadder(), so
+        // this ADD-ONLY block describes what the server actually applies rather than
+        // merely acknowledging the request. `?forceTranscode` / `?excludeHevc` mirror
+        // the option names QualitySelector::selectQuality honors at stream-creation
+        // time. When NEITHER query key is present the block is omitted entirely, so the
+        // response stays byte-identical for every pre-S508 client (same add-only
+        // discipline as `trickplay_bif_url` / `user_data`).
         if ($constraints !== null) {
             $payload['playback_constraints'] = $constraints;
         }
@@ -414,10 +420,12 @@ class MediaItemController
      *
      * `?forceTranscode` / `?excludeHevc` mirror the `force_transcode` / `exclude_hevc`
      * options of {@see \Phlix\Media\Streaming\QualitySelector::selectQuality()}, where
-     * the real honoring happens at stream-creation time (this pre-flight endpoint never
-     * probes or creates a job — it only acknowledges the constraint). Returns the
-     * parsed map carrying ONLY the keys whose query param was actually supplied, or
-     * `null` when neither is present so the caller omits the block byte-identically.
+     * the stream-creation honoring happens (this pre-flight endpoint never probes or
+     * creates a job). Since S-once-31 the parsed map is not only echoed: it also drives
+     * the `quality_ladder` preview through {@see \Phlix\Media\Streaming\QualitySelector::constrainLadder()},
+     * so the echo and the advertised ladder agree. Returns the parsed map carrying ONLY
+     * the keys whose query param was actually supplied, or `null` when neither is
+     * present so the caller omits the block byte-identically.
      *
      * @return array<string, bool>|null
      */
@@ -485,14 +493,18 @@ class MediaItemController
      * header ({@see self::mapDeviceTypeToProfile()}, a byte-identical mapping to
      * TranscodeController's).
      *
-     * @param array<string, mixed> $item    The hydrated media item (with decoded `metadata`).
-     * @param Request              $request The current request (for `?profile=` / device header).
+     * @param array<string, mixed>     $item       The hydrated media item (with decoded `metadata`).
+     * @param Request                  $request    The current request (for `?profile=` / device header).
+     * @param array<string, bool>|null $constraints S-once-31: parsed playback constraints
+     *                                              from the query, or null when neither
+     *                                              was supplied (ladder unfiltered,
+     *                                              byte-identical preview).
      *
      * @return list<array<string, mixed>>|null The flat Rendition-shape ladder
      *                                          (each `url` null), or null when the
      *                                          item has no usable source metadata.
      */
-    private function buildQualityLadder(array $item, Request $request): ?array
+    private function buildQualityLadder(array $item, Request $request, ?array $constraints): ?array
     {
         $metadata = $item['metadata'] ?? null;
         $source = is_array($metadata) ? ($metadata['source'] ?? null) : null;
@@ -518,10 +530,17 @@ class MediaItemController
 
         // Preview only: no job exists, so nothing is playable — every url stays null
         // (Rendition::toArray() already yields url => null).
-        return array_map(
+        $rows = array_map(
             static fn (Rendition $rendition): array => $rendition->toArray(),
             $ladder->streamVariants(),
         );
+
+        // S-once-31 (S508 wired): honor `?excludeHevc` / `?forceTranscode` on the
+        // preview itself — the same two options selectQuality applies at stream-creation
+        // time, expressed at the ladder level. Null constraints ⇒ untouched rows.
+        return $constraints === null
+            ? $rows
+            : QualitySelector::constrainLadder($rows, $constraints);
     }
 
     /**

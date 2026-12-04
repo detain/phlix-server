@@ -83,7 +83,19 @@ class LiveTvManager
     /** @var array<string, array<string, mixed>> Discovered tuners */
     private array $tuners = [];
 
-    /** @var array<string, array{id:string,channel_id:string,tuner_id:string,started_at:int,stream_url:string}> Active tune requests keyed by tune request ID */
+    /**
+     * @var array<string, array{
+     *     id: string,
+     *     channel_id: string,
+     *     tuner_id: string,
+     *     started_at: int,
+     *     stream_url: string,
+     *     expires_at: int|null,
+     * }>
+     * Active tune requests keyed by tune request ID. expires_at is the armed
+     * auto-release deadline (phlix-server-stream-015) or null when the tune
+     * was not armed and must be stopped explicitly.
+     */
     private array $activeTuneRequests = [];
 
     /** @var SdEpgService|null Optional Schedules Direct EPG service */
@@ -126,6 +138,20 @@ class LiveTvManager
      * @var string
      */
     public const TUNER_STATUS_ERROR = 'error';
+
+    /**
+     * How long an admin test-tune holds its tuner before auto-release.
+     *
+     * GET /api/v1/admin/livetv/channels/{id}/stream (phlix-server-stream-015)
+     * is a pure probe: it tunes a tuner, 302-redirects to the stream URL and
+     * nobody ever calls stopTuning() for it — the relay island that owned the
+     * only src-side stopTuning() caller was deleted by S-server-stream-10.
+     * Without a release path every probe pinned its tuner 'streaming' for the
+     * life of the worker. The probe now arms this deadline; tuneToChannel()
+     * also sweeps expired probes on entry so a stale pin can never starve the
+     * next test of its tuner.
+     */
+    public const PROBE_TUNE_TTL_SECONDS = 60;
 
     /**
      * DVB-Terrestrial tuner type.
@@ -687,9 +713,22 @@ class LiveTvManager
      * Finds an available tuner, locks onto the channel,
      * and returns a stream URL for playback.
      *
-     * @param string $channelId The channel ID to tune to
-     * @param string|null $tunerId Optional specific tuner ID (uses any available if null)
-     * @return array{id:string, channel_id:string, tuner_id:string, started_at:int, stream_url:string} Tune result
+     * @param string      $channelId               The channel ID to tune to
+     * @param string|null $tunerId                 Optional specific tuner ID (uses any available if null)
+     * @param int|null    $autoReleaseAfterSeconds When greater than zero, arms this request to
+     *                                             auto-release via stopTuning() once this many seconds
+     *                                             have elapsed (phlix-server-stream-015); null or a
+     *                                             non-positive value leaves it held until stopped
+     *                                             explicitly.
+     * @return array{
+     *     id: string,
+     *     channel_id: string,
+     *     tuner_id: string,
+     *     started_at: int,
+     *     stream_url: string,
+     *     expires_at: int|null,
+     * }
+     *     Tune result (expires_at is the armed deadline or null when unarmed).
      * @throws \InvalidArgumentException If channel not found
      * @throws \RuntimeException If no tuner is available
      *
@@ -699,8 +738,17 @@ class LiveTvManager
      * echo "Stream: {$result['stream_url']}";
      * ```
      */
-    public function tuneToChannel(string $channelId, ?string $tunerId = null): array
-    {
+    public function tuneToChannel(
+        string $channelId,
+        ?string $tunerId = null,
+        ?int $autoReleaseAfterSeconds = null
+    ): array {
+        // Sweep expired armed probes first (phlix-server-stream-015): a stale
+        // test-tune pin must never starve this call of its tuner. Unarmed
+        // requests are untouched by the sweep, and with no armed requests it
+        // writes nothing.
+        $this->releaseExpiredTunes();
+
         $channel = $this->channelManager->getChannel($channelId);
         if (!$channel) {
             throw new \InvalidArgumentException("Channel not found: $channelId");
@@ -723,12 +771,17 @@ class LiveTvManager
         $channelNumber = is_numeric($channel['number'] ?? null) ? (int) $channel['number'] : 0;
         $streamUrl = $this->buildStreamUrl($tuner, $channelNumber);
 
+        $now = $this->unixTime();
+
         $this->activeTuneRequests[$tuneRequestId] = [
             'id' => $tuneRequestId,
             'channel_id' => $channelId,
             'tuner_id' => $resolvedTunerId,
-            'started_at' => time(),
+            'started_at' => $now,
             'stream_url' => $streamUrl,
+            'expires_at' => $autoReleaseAfterSeconds !== null && $autoReleaseAfterSeconds > 0
+                ? $now + $autoReleaseAfterSeconds
+                : null,
         ];
 
         $this->updateTunerStatus($resolvedTunerId, self::TUNER_STATUS_STREAMING);
@@ -899,6 +952,45 @@ class LiveTvManager
         unset($this->activeTuneRequests[$tuneRequestId]);
 
         $this->logger->info('Stopped tuning', ['tune_request_id' => $tuneRequestId]);
+    }
+
+    /**
+     * Release every armed tune request whose auto-release deadline has passed.
+     *
+     * Release runs through stopTuning(): the tuner row returns to 'idle' in
+     * the database and in this worker's cache, the request is removed, and
+     * the 'Stopped tuning' line is logged. Requests that were never armed
+     * (expires_at null) are never touched, so explicitly-held tunes behave
+     * exactly as before (phlix-server-stream-015).
+     *
+     * @return int Number of tune requests released.
+     */
+    public function releaseExpiredTunes(): int
+    {
+        $now = $this->unixTime();
+        $released = 0;
+
+        foreach ($this->activeTuneRequests as $tuneRequestId => $request) {
+            $expiresAt = $request['expires_at'];
+            if (!is_int($expiresAt) || $expiresAt > $now) {
+                continue;
+            }
+            $this->stopTuning((string) $tuneRequestId);
+            $released++;
+        }
+
+        return $released;
+    }
+
+    /**
+     * Current Unix time.
+     *
+     * A seam so the probe auto-release deadline can be driven by a fake
+     * clock in tests (precedent: ComskipRunner::monotonicNanos).
+     */
+    protected function unixTime(): int
+    {
+        return time();
     }
 
     /**

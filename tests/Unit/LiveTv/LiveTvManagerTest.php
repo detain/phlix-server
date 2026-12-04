@@ -159,7 +159,9 @@ class LiveTvManagerTest extends TestCase
      */
     private function seedTunerCache(array $entry): void
     {
-        $cache = new \ReflectionProperty($this->manager, 'tuners');
+        // Declaring-class form: the object-form constructor does not resolve
+        // a parent's private property for fake-clock subclasses.
+        $cache = new \ReflectionProperty(LiveTvManager::class, 'tuners');
         $cache->setValue($this->manager, [$entry['id'] => $entry]);
     }
 
@@ -301,5 +303,173 @@ class LiveTvManagerTest extends TestCase
             $result['stream_url'],
             'the player-facing tune payload keeps the working URL'
         );
+    }
+
+    // ------------------------------------------------------------------
+    // phlix-server-stream-015 — probe auto-release.
+    //
+    // The admin test-tune (streamChannel) is the sole tune producer and has
+    // no later stopTuning() caller since the relay island was deleted
+    // (S-server-stream-10), so an untimed probe used to pin its tuner
+    // 'streaming' for the life of the worker. tuneToChannel can now arm a
+    // deadline; these pins drive the unixTime() seam with a fake clock
+    // (ComskipRunner::monotonicNanos precedent).
+    // ------------------------------------------------------------------
+
+    /**
+     * Fake-clock manager on the shared mocks: one idle HDHomeRun tuner seeded,
+     * channel 'ch1' resolvable, clock starting at 1000.
+     */
+    private function makeFakeClockManager(): FakeClockLiveTvManager
+    {
+        $device = new HdHomeRunDevice('dev1', '10.0.0.1', 1, 'http://10.0.0.1/lineup.json');
+        $driver = $this->createMock(HdHomeRunTunerDriver::class);
+        $driver->method('getStreamUrl')
+            ->willReturn('http://provider.example/live/1.ts');
+
+        $manager = new FakeClockLiveTvManager(
+            $this->mockDb,
+            $this->mockChannelManager,
+            $this->mockGuideManager,
+            $this->mockRecorder,
+            $driver,
+            $this->mockLogger
+        );
+        $manager->now = 1000;
+
+        // Re-point the shared helpers (seedTunerCache) at this manager.
+        $this->manager = $manager;
+
+        $this->mockChannelManager->method('getChannel')
+            ->willReturn(['id' => 'ch1', 'name' => 'One', 'number' => '7']);
+
+        $this->seedTunerCache([
+            'id' => 'hdhr_t1',
+            'name' => 'HDHomeRun (dev1)',
+            'type' => 'hdhomerun',
+            'status' => 'idle',
+            'tunerDevice' => $device,
+        ]);
+
+        return $manager;
+    }
+
+    /**
+     * Record every tuner-table write issued through the mocked connection.
+     *
+     * @param list<array{0:string,1:mixed}> $writes
+     */
+    private function captureDbWrites(array &$writes): void
+    {
+        $writes = [];
+        $this->mockDb->method('query')
+            ->willReturnCallback(
+                static function ($sql = '', $params = null) use (&$writes) {
+                    $writes[] = [(string) $sql, $params];
+
+                    return 1;
+                }
+            );
+    }
+
+    public function testArmedProbeTuneAutoReleasesAfterDeadlineAndReturnsTunerToIdle(): void
+    {
+        /** @var list<array{0:string,1:mixed}> $writes */
+        $writes = [];
+        $this->captureDbWrites($writes);
+
+        /** @var list<string> $logged */
+        $logged = [];
+        $this->mockLogger->method('info')
+            ->willReturnCallback(
+                static function (string|\Stringable $message, array $context = []) use (&$logged): void {
+                    $logged[] = (string) $message;
+                }
+            );
+
+        $manager = $this->makeFakeClockManager();
+        $result = $manager->tuneToChannel('ch1', null, LiveTvManager::PROBE_TUNE_TTL_SECONDS);
+
+        self::assertSame(1000, $result['started_at']);
+        self::assertSame(
+            1000 + LiveTvManager::PROBE_TUNE_TTL_SECONDS,
+            $result['expires_at'],
+            'the probe arms its auto-release deadline'
+        );
+
+        $tuner = $manager->getTuner('hdhr_t1');
+        self::assertIsArray($tuner);
+        self::assertSame('streaming', $tuner['status'], 'the probe holds the tuner inside its window');
+
+        $manager->now = 1059;
+        self::assertSame(0, $manager->releaseExpiredTunes(), 'not yet due — nothing releases');
+        self::assertCount(1, $manager->getActiveTuneRequests());
+
+        $manager->now = 1060;
+        self::assertSame(1, $manager->releaseExpiredTunes(), 'at the deadline the probe is released');
+        self::assertSame(0, $manager->releaseExpiredTunes(), 'release is idempotent');
+
+        $last = $writes[count($writes) - 1];
+        self::assertStringContainsString('UPDATE livetv_tuners SET status = ?', $last[0]);
+        self::assertSame(['idle', 'hdhr_t1'], $last[1], 'the DB row is written back to idle');
+
+        $tuner = $manager->getTuner('hdhr_t1');
+        self::assertIsArray($tuner);
+        self::assertSame('idle', $tuner['status'], 'the worker cache agrees with the DB row');
+        self::assertNull($manager->getTuneRequest($result['id']));
+        self::assertSame(
+            ['Tuned to channel', 'Stopped tuning'],
+            $logged,
+            'auto-release runs through stopTuning — same release path and log line as the manual one'
+        );
+    }
+
+    public function testUnarmedTuneIsNeverAutoReleased(): void
+    {
+        $manager = $this->makeFakeClockManager();
+        $result = $manager->tuneToChannel('ch1');
+
+        self::assertNull($result['expires_at'], 'a tune without a deadline stays unarmed');
+
+        $manager->now = 1000 + LiveTvManager::PROBE_TUNE_TTL_SECONDS * 100;
+        self::assertSame(0, $manager->releaseExpiredTunes());
+        self::assertNotNull($manager->getTuneRequest($result['id']));
+
+        $tuner = $manager->getTuner('hdhr_t1');
+        self::assertIsArray($tuner);
+        self::assertSame('streaming', $tuner['status']);
+    }
+
+    public function testExpiredProbeIsSweptOnEntrySoTheNextProbeReclaimsTheTuner(): void
+    {
+        $manager = $this->makeFakeClockManager();
+        $first = $manager->tuneToChannel('ch1', null, LiveTvManager::PROBE_TUNE_TTL_SECONDS);
+
+        $manager->now = 1060;
+        $second = $manager->tuneToChannel('ch1', null, LiveTvManager::PROBE_TUNE_TTL_SECONDS);
+
+        self::assertNotSame($first['id'], $second['id']);
+        self::assertCount(
+            1,
+            $manager->getActiveTuneRequests(),
+            'the entry sweep retired the expired probe; only the fresh one remains'
+        );
+        self::assertNull($manager->getTuneRequest($first['id']));
+
+        $tuner = $manager->getTuner('hdhr_t1');
+        self::assertIsArray($tuner);
+        self::assertSame('streaming', $tuner['status'], 'the reclaimed tuner serves the new probe');
+    }
+
+    public function testInWindowProbeTuneStillHoldsTheTunerAgainstASecondProbe(): void
+    {
+        $manager = $this->makeFakeClockManager();
+        $manager->tuneToChannel('ch1', null, LiveTvManager::PROBE_TUNE_TTL_SECONDS);
+
+        $manager->now = 1059;
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('No available tuner');
+
+        $manager->tuneToChannel('ch1', null, LiveTvManager::PROBE_TUNE_TTL_SECONDS);
     }
 }

@@ -437,6 +437,34 @@ final class AdminLiveTvControllerBehaviorTest extends TestCase
     }
 
     /**
+     * phlix-server-stream-015: streamChannel is a test probe with no later
+     * stopTuning() caller, so it must arm the manager's auto-release deadline
+     * on every tune — the TTL constant travels as the third argument, and the
+     * reply stays the 302 redirect to the probe's stream URL.
+     */
+    public function testStreamChannelArmsProbeAutoReleaseDeadline(): void
+    {
+        $manager = $this->createMock(LiveTvManager::class);
+        $manager
+            ->expects(self::once())
+            ->method('tuneToChannel')
+            ->with('ch-7', null, LiveTvManager::PROBE_TUNE_TTL_SECONDS)
+            ->willReturn([
+                'id' => 'tr-1',
+                'channel_id' => 'ch-7',
+                'tuner_id' => 'hdhr_t1',
+                'started_at' => 1000,
+                'stream_url' => 'http://provider.example/live/1.ts',
+                'expires_at' => 1060,
+            ]);
+
+        $response = $this->controllerWith([LiveTvManager::class => $manager])
+            ->streamChannel(new Request(), ['id' => 'ch-7']);
+
+        self::assertSame(302, $response->statusCode);
+    }
+
+    /**
      * @param array<class-string, object> $services
      */
     private function controllerWith(array $services, ?ArrayObject $resolved = null): AdminLiveTvController

@@ -1730,7 +1730,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // rewrite-forbidden; the rotation rides the first lawful carrier and each
     // owes its own ledger row. Measured from the phpunit red (2301) at the push
     // tree 4d0ca2f6, not predicted.
-    private const EXPECTED_PHP_FILES = 2301;
+    // +2 are the playlist carryover family: tests/Unit/Playlists/
+    // PlaylistExportImportTest.php (a441bfef) and tests/Integration/
+    // Playlists/PlaylistExportImportRoundTripTest.php (841982af) joined
+    // unrotated at the dd63393f tip this step grounded on. +2 are this step:
+    // tests/Unit/Media/Music/MusicScanLyricsReplayGainTest.php plus its
+    // scanner double tests/Unit/Media/Music/LyricTagScanner.php (S-server-
+    // once-35). Rotated from the phpunit red (2305), not predicted.
+    private const EXPECTED_PHP_FILES = 2305;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1942,7 +1949,10 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // phpunit red on THIS step tree (531), not predicted — the baseline tree
     // (origin bb5b9904) measures the committed 530 green, so the delta is the
     // step's own lines (the controller restore body relay read above).
-    private const EXPECTED_DECLARED_READS = 531;
+    // +1 is the playlist carryover family (a441bfef-era export/import tests,
+    // file-set adjudicated against 7510c8ba). Rotated from the phpunit red
+    // (532), not predicted.
+    private const EXPECTED_DECLARED_READS = 532;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2424,7 +2434,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // headers/query. This step's Recorder/config delta writes no Request root;
     // the READS leg (531) and both posture zeros passed unmodified in the
     // confirming run. Rotated from the phpunit red (1443), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1443;
+    // +4 are the playlist carryover family (a441bfef + 841982af export/import
+    // tests: declared-root $request->userId / $request->body seeds, two each,
+    // file-set adjudicated against 7510c8ba). Rotated from the phpunit red
+    // (1447), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1447;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

@@ -1796,6 +1796,12 @@ class MusicLibraryScanner
      * Maps a getID3 `comments` block (its format-agnostic merged tag view) onto
      * the scanner's canonical metadata shape.
      *
+     * Since S-once-35 the canonical shape carries the identity/duration fields
+     * plus `lyrics` (USLT → VorbisComment/Lyrics3/APE `lyrics` → flattened SYLT,
+     * normalized, byte-capped) and `replay_gain_track` / `replay_gain_album`
+     * (raw dB as tagged, or null) — extracted here from the SAME analyze() pass
+     * at zero extra IO; all three producers emit every key.
+     *
      * @param array<string, mixed> $comments getID3 `$info['comments']`
      * @param array<string, mixed> $info     Full getID3 analyze() result (for playtime)
      * @return array<string, mixed>|null Canonical metadata, or null when no
@@ -1818,6 +1824,18 @@ class MusicLibraryScanner
             $duration = (int)floor((float)$info['playtime_seconds']);
         }
 
+        // S-once-35: lyrics + ReplayGain join the canonical map. Extraction costs
+        // ZERO extra IO — every value below already sits in the parsed `$info`/
+        // `$comments` arrays this method receives (measured with the tuned
+        // reader, reviews/exec brief S-server-once-35): USLT arrives as
+        // comments['unsynchronised_lyric', 'lyrics' for VorbisComment/APE],
+        // Lyrics3v2 as comments['unsynchedlyrics'], SYLT only as the RAW frame
+        // at $info['id3v2']['SYLT'], ReplayGain either as TXXX rows inside
+        // comments['text'] (description => value) or as APE items under
+        // $info['ape']['items'].
+        $lyrics = $this->extractId3Lyrics($comments, $info);
+        $gains = $this->extractId3ReplayGain($comments, $info);
+
         return [
             'artist' => $artist ?? $albumArtist,
             'album' => $album,
@@ -1827,6 +1845,9 @@ class MusicLibraryScanner
             'duration_secs' => $duration,
             'year' => $this->parseYear($this->firstComment($comments, 'year', 'date', 'recording_time')),
             'genre' => $this->firstComment($comments, 'genre'),
+            'lyrics' => $lyrics,
+            'replay_gain_track' => $gains[0],
+            'replay_gain_album' => $gains[1],
         ];
     }
 
@@ -1887,6 +1908,249 @@ class MusicLibraryScanner
     }
 
     /**
+     * Character cap for stored lyric text. Lyrics3v2 allows arbitrarily large
+     * LYRC fields (MEDIUMTEXT itself would hold 16 MiB); a single row must not
+     * be able to bloat to that from a pathological tag. Measured real-world
+     * lyric payloads sit far below this.
+     */
+    private const LYRICS_MAX_BYTES = 1048576;
+
+    /**
+     * Extracts embedded lyric text from a parsed getID3 result (S-once-35).
+     *
+     * Priority, matching the finding's 'embedded lyrics (LRC/plain)' ask:
+     * unsynchronised plain text first — USLT (comments['unsynchronised_lyric'])
+     * or the VorbisComment/APE `Lyrics` field (comments['lyrics']) — then the
+     * Lyrics3v2 block the vendor exposes pre-flattened with [mm:ss] prefixes
+     * stripped (comments['unsynchedlyrics']), and only then a flattened SYLT
+     * frame, which this vendor version does NOT merge into comments (measured;
+     * it is readable only from the raw $info['id3v2']['SYLT'] frame).
+     *
+     * @param array<string, mixed> $comments getID3 comments block
+     * @param array<string, mixed> $info     Full analyze() result
+     */
+    private function extractId3Lyrics(array $comments, array $info): ?string
+    {
+        $raw = $this->firstComment($comments, 'unsynchronised_lyric', 'lyrics', 'unsynchedlyrics');
+
+        if ($raw === null) {
+            $raw = $this->flattenSyltLyrics($info);
+        }
+
+        return self::normalizeLyricsText($raw);
+    }
+
+    /**
+     * Flattens the first SYLT (synchronised lyrics) frame into plain text.
+     * Word-synced frames (content type 3) are syllable fragments and join with
+     * spaces; every other content type's entries join as lines. Timestamps are
+     * dropped — storage is plain text; a timed surface can parse the file again
+     * when (if) a synced-lyrics DTO is ever specced.
+     *
+     * @param array<string, mixed> $info Full getID3 analyze() result
+     */
+    private function flattenSyltLyrics(array $info): ?string
+    {
+        $id3v2 = isset($info['id3v2']) && is_array($info['id3v2']) ? $info['id3v2'] : [];
+        $frames = isset($id3v2['SYLT']) && is_array($id3v2['SYLT']) ? $id3v2['SYLT'] : null;
+        if (!is_array($frames)) {
+            return null;
+        }
+
+        $frame = reset($frames);
+        $entries = is_array($frame) ? ($frame['lyrics'] ?? null) : null;
+        if (!is_array($entries) || $entries === []) {
+            return null;
+        }
+
+        $wordSynced = is_array($frame)
+            && isset($frame['contenttypeid'])
+            && is_numeric($frame['contenttypeid'])
+            && (int)$frame['contenttypeid'] === 3;
+
+        $parts = [];
+        foreach ($entries as $entry) {
+            if (!is_array($entry) || !isset($entry['data']) || !is_string($entry['data'])) {
+                continue;
+            }
+            // The vendor's latin1 terminator heuristic leaves stray NULs in
+            // syllable data (measured) — strip before trimming.
+            $data = trim(str_replace("\x00", '', $entry['data']));
+            if ($data !== '') {
+                $parts[] = $data;
+            }
+        }
+
+        if ($parts === []) {
+            return null;
+        }
+
+        return self::normalizeLyricsText($wordSynced ? implode(' ', $parts) : implode("\n", $parts));
+    }
+
+    /**
+     * Normalizes stored lyric text: NUL-stripped, \n line endings, trimmed,
+     * capped, empty becomes null.
+     */
+    private static function normalizeLyricsText(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        $text = trim(str_replace(["\x00", "\r\n", "\r"], ['', "\n", "\n"], $raw));
+        if ($text === '') {
+            return null;
+        }
+
+        if (strlen($text) > self::LYRICS_MAX_BYTES) {
+            $text = substr($text, 0, self::LYRICS_MAX_BYTES);
+        }
+
+        return $text;
+    }
+
+    /**
+     * Extracts ReplayGain track/album dB values from a parsed getID3 result
+     * (S-once-35). Two carrier shapes exist in the wild and both are measured
+     * through the tuned reader: ID3v2 TXXX frames, which the vendor surfaces as
+     * comments['text'] keyed description => value, and APEv2 items, which do
+     * NOT reach comments for gain keys (measured) and must be read from
+     * $info['ape']['items'] directly. TXXX wins where both exist.
+     *
+     * Deliberately NOT used: getID3's own $info['replay_gain'] struct — its
+     * parser matches only MP3Gain's rigid comma-formatted 8-digit layout and
+     * measured NULL on the standard '-8.42 dB' values real files carry.
+     *
+     * @param array<string, mixed> $comments getID3 comments block
+     * @param array<string, mixed> $info     Full analyze() result
+     * @return array{0: float|null, 1: float|null} [trackGainDb, albumGainDb]
+     */
+    private function extractId3ReplayGain(array $comments, array $info): array
+    {
+        $track = null;
+        $album = null;
+
+        $this->scanReplayGainBag($comments['text'] ?? null, $track, $album);
+
+        $ape = isset($info['ape']) && is_array($info['ape']) ? $info['ape'] : [];
+        $apeItems = isset($ape['items']) && is_array($ape['items']) ? $ape['items'] : null;
+        if (is_array($apeItems)) {
+            // APE items are ['data' => string|list] records; unwrap to the
+            // plain description => value map the bag scanner understands.
+            $unwrapped = [];
+            foreach ($apeItems as $name => $item) {
+                if (!is_string($name)) {
+                    continue;
+                }
+                $value = is_array($item) ? ($item['data'] ?? null) : $item;
+                if (is_array($value)) {
+                    $value = $value[0] ?? null;
+                }
+                if (is_string($value)) {
+                    $unwrapped[$name] = $value;
+                }
+            }
+            $this->scanReplayGainBag($unwrapped, $track, $album);
+        }
+
+        return [$track, $album];
+    }
+
+    /**
+     * Walks one description => value carrier (or a flat list of 'DESC\0value'
+     * strings, the malformed-TXXX shape measured on hand-built frames) and
+     * fills whichever of track/album gain it names, without overwriting an
+     * already-parsed value.
+     *
+     * @param mixed $bag      carrier map/list, tolerated in any shape
+     * @param float|null $track  in/out: track gain dB
+     * @param float|null $album  in/out: album gain dB
+     */
+    private function scanReplayGainBag(mixed $bag, ?float &$track, ?float &$album): void
+    {
+        if (!is_array($bag)) {
+            return;
+        }
+
+        foreach ($bag as $key => $value) {
+            if (is_int($key)) {
+                // List entry: 'DESCRIPTION\0value' (or a bare value with no
+                // description, which names nothing).
+                if (!is_string($value)) {
+                    continue;
+                }
+                $nul = strpos($value, "\x00");
+                if ($nul === false) {
+                    continue;
+                }
+                $description = substr($value, 0, $nul);
+                $value = substr($value, $nul + 1);
+            } else {
+                $description = (string)$key;
+                if (is_array($value)) {
+                    $value = $value[0] ?? null;
+                }
+            }
+
+            if (!is_string($value)) {
+                continue;
+            }
+
+            // APEv2 binary-format items carry NUL-separated multi-values
+            // (measured: the raw string keeps its \x00 delimiters); the first
+            // segment is the effective value.
+            $nul = strpos($value, "\x00");
+            if ($nul !== false) {
+                $value = substr($value, 0, $nul);
+            }
+
+            $normalized = strtolower(str_replace('-', '_', trim($description)));
+            if ($normalized === 'replaygain_track_gain') {
+                $track ??= self::parseGainDbString($value);
+            } elseif ($normalized === 'replaygain_album_gain') {
+                $album ??= self::parseGainDbString($value);
+            }
+        }
+    }
+
+    /**
+     * Parses a ReplayGain dB string: '-8.42 dB', '+1.50 dB', '8.42', the
+     * Unicode-minus variants some taggers emit, and comma decimals all parse;
+     * 'N/A', 'infinite', empty and anything non-numeric become null — the
+     * columns store tags, never guesses.
+     */
+    private static function parseGainDbString(string $raw): ?float
+    {
+        $value = strtolower(trim(str_replace("\u{2212}", '-', $raw)));
+        if ($value === '' || $value === 'n/a' || $value === 'na' || $value === 'infinite') {
+            return null;
+        }
+
+        if (preg_match('/^([+-]?[0-9]+(?:[.,][0-9]+)?)\s*(?:db)?$/', $value, $matches) !== 1) {
+            return null;
+        }
+
+        return (float)str_replace(',', '.', $matches[1]);
+    }
+
+    /**
+     * NULL-safe, epsilon-tolerant comparison for stored vs computed ReplayGain
+     * dB values (S-once-35). Two nulls are equal; null never equals a value;
+     * values within 1e-9 dB are equal (the MySQL DOUBLE display round-trip is
+     * not guaranteed bit-identical, and centibel precision is the meaningful
+     * floor for a gain tag).
+     */
+    private static function sameGain(?float $a, ?float $b): bool
+    {
+        if ($a === null || $b === null) {
+            return $a === $b;
+        }
+
+        return abs($a - $b) < 1e-9;
+    }
+
+    /**
      * Reads metadata from an audio file using FFprobe (fallback path).
      *
      * @param string $path Absolute filesystem path
@@ -1924,6 +2188,17 @@ class MusicLibraryScanner
                 ? $tags['artist']
                 : (is_string($tags['album_artist'] ?? null) ? $tags['album_artist'] : null);
 
+            // S-once-35: this path is the ONLY reader that sees VorbisComment
+            // ReplayGain at all — getID3's FLAC module filters the gain fields
+            // out of its tag output entirely (measured on this vendored copy:
+            // a file ffprobe reports with replaygain_track_gain yields only
+            // title/artist/album/encoder under tags['vorbiscomment']). ffprobe
+            // hands these as a flat lower-cased key => string map, which
+            // scanReplayGainBag consumes directly.
+            $ffprobeTrackGain = null;
+            $ffprobeAlbumGain = null;
+            $this->scanReplayGainBag($tags, $ffprobeTrackGain, $ffprobeAlbumGain);
+
             return [
                 'artist' => $artist,
                 'album' => is_string($tags['album'] ?? null) ? $tags['album'] : null,
@@ -1933,6 +2208,11 @@ class MusicLibraryScanner
                 'duration_secs' => $durationSecs,
                 'year' => $year,
                 'genre' => is_string($tags['genre'] ?? null) ? $tags['genre'] : null,
+                'lyrics' => self::normalizeLyricsText(
+                    $this->firstComment($tags, 'lyrics', 'unsynchronised_lyric', 'unsynchedlyrics')
+                ),
+                'replay_gain_track' => $ffprobeTrackGain,
+                'replay_gain_album' => $ffprobeAlbumGain,
             ];
         } catch (\Throwable $e) {
             $this->logger->debug('FFprobe failed, falling back to filename parsing', [
@@ -1962,6 +2242,13 @@ class MusicLibraryScanner
             'duration_secs' => 0,
             'year' => null,
             'genre' => null,
+            // S-once-35: a file this far down the probe chain has nothing any
+            // reader could extract — explicit nulls keep all three producers
+            // emitting one shape (upsertTrack tolerates missing keys too, but
+            // the contract is a complete map).
+            'lyrics' => null,
+            'replay_gain_track' => null,
+            'replay_gain_album' => null,
         ];
     }
 
@@ -2771,6 +3058,22 @@ class MusicLibraryScanner
         $discNumber = is_numeric($metadata['disc_number'] ?? null) ? (int)$metadata['disc_number'] : 1;
         $durationSecs = is_numeric($metadata['duration_secs'] ?? null) ? (int)$metadata['duration_secs'] : 0;
 
+        // S-once-35 normalizers. Probe output already carries normalized lyric
+        // text and parsed gains (all three producers run the same helpers), so
+        // this only re-applies the guards against a hand-built metadata array;
+        // a missing key means the same thing as an explicit null, which is what
+        // keeps the pre-existing doubles (ProbeCountingScanner's fixed 8-key
+        // map) valid without modification.
+        $lyrics = self::normalizeLyricsText(
+            isset($metadata['lyrics']) && is_string($metadata['lyrics']) ? $metadata['lyrics'] : null
+        );
+        $replayGainTrack = isset($metadata['replay_gain_track']) && is_numeric($metadata['replay_gain_track'])
+            ? (float)$metadata['replay_gain_track']
+            : null;
+        $replayGainAlbum = isset($metadata['replay_gain_album']) && is_numeric($metadata['replay_gain_album'])
+            ? (float)$metadata['replay_gain_album']
+            : null;
+
         // Idempotency: find an EXISTING media_items row for this file path within
         // the library BEFORE minting a new id. If found, reuse it and take the
         // update/skip branch — never a fresh insert (the old code minted an id
@@ -2786,7 +3089,8 @@ class MusicLibraryScanner
             // owning zero tracks, and essentially every album minted after the initial
             // import was such a shell).
             $existing = $this->db->query(
-                "SELECT id, album_id, artist_id, title, track_number, disc_number, duration_secs
+                "SELECT id, album_id, artist_id, title, track_number, disc_number, duration_secs,
+                        lyrics, replay_gain_track, replay_gain_album
                  FROM music_tracks WHERE media_item_id = ?",
                 [$existingMediaItemId]
             );
@@ -2814,6 +3118,27 @@ class MusicLibraryScanner
                 $existingArtistId = isset($existingTrack['artist_id']) &&
                     is_numeric($existingTrack['artist_id']) ? (int)$existingTrack['artist_id'] : 0;
 
+                // S-once-35: lyrics/gain join the predicate. Both sides are
+                // already normalized (stored text came from normalizeLyricsText;
+                // stored DOUBLE reads back numeric or absent-and-therefore-
+                // unset, which this row-shape coercion treats as null, matching
+                // the same pre-S-once-35 rows the SELECT has always tolerated).
+                // Gains compare with a 1e-9 epsilon — the round-trip through
+                // MySQL's DOUBLE display precision is not guaranteed to be the
+                // identical bit pattern, and a tag value is meaningless below
+                // hundredths of a dB anyway.
+                $existingLyrics = isset($existingTrack['lyrics']) && is_string($existingTrack['lyrics'])
+                    ? $existingTrack['lyrics']
+                    : null;
+                $existingGainTrack = isset($existingTrack['replay_gain_track']) &&
+                    is_numeric($existingTrack['replay_gain_track'])
+                    ? (float)$existingTrack['replay_gain_track']
+                    : null;
+                $existingGainAlbum = isset($existingTrack['replay_gain_album']) &&
+                    is_numeric($existingTrack['replay_gain_album'])
+                    ? (float)$existingTrack['replay_gain_album']
+                    : null;
+
                 if (
                     $existingTitle === $title
                     && $existingTrackNum === $trackNumber
@@ -2821,6 +3146,9 @@ class MusicLibraryScanner
                     && $existingDuration === $durationSecs
                     && $existingAlbumId === $albumId
                     && $existingArtistId === $artistId
+                    && $existingLyrics === $lyrics
+                    && self::sameGain($existingGainTrack, $replayGainTrack)
+                    && self::sameGain($existingGainAlbum, $replayGainAlbum)
                 ) {
                     // S122(a): THE BACKFILL PATH, and the reason the first rescan after
                     // this step ships is still slow while every later one is fast. Every
@@ -2865,11 +3193,28 @@ class MusicLibraryScanner
                 // are APPENDED after `duration_secs` and `id` stays LAST. Any other
                 // arrangement is equally correct SQL and gratuitously breaks the two
                 // in-memory doubles, which index the row id positionally.
+                //
+                // ⚠ S-once-35 — the contract extended: `lyrics`,
+                // `replay_gain_track`, `replay_gain_album` APPEND after
+                // `artist_id`, `id` stays LAST (position 9, and SkipSchemaConnection
+                // was rotated to `$p[9]` in this same commit — the landmine doc
+                // above is exactly why both move together).
                 $this->db->query(
                     "UPDATE music_tracks SET title = ?, track_number = ?, disc_number = ?, duration_secs = ?,
-                            album_id = ?, artist_id = ?
+                            album_id = ?, artist_id = ?, lyrics = ?, replay_gain_track = ?, replay_gain_album = ?
                      WHERE id = ?",
-                    [$title, $trackNumber, $discNumber, $durationSecs, $albumId, $artistId, $existingId]
+                    [
+                        $title,
+                        $trackNumber,
+                        $discNumber,
+                        $durationSecs,
+                        $albumId,
+                        $artistId,
+                        $lyrics,
+                        $replayGainTrack,
+                        $replayGainAlbum,
+                        $existingId,
+                    ]
                 );
 
                 // ── S145 + S148: TWO SEPARATE QUESTIONS, TWO SEPARATE GUARDS. ────────
@@ -2922,9 +3267,21 @@ class MusicLibraryScanner
             // track insert — the media item was already "added", so no event.
             $result = $this->db->query(
                 "INSERT INTO music_tracks
-                 (media_item_id, album_id, artist_id, title, track_number, disc_number, duration_secs)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [$existingMediaItemId, $albumId, $artistId, $title, $trackNumber, $discNumber, $durationSecs]
+                 (media_item_id, album_id, artist_id, title, track_number, disc_number, duration_secs,
+                  lyrics, replay_gain_track, replay_gain_album)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    $existingMediaItemId,
+                    $albumId,
+                    $artistId,
+                    $title,
+                    $trackNumber,
+                    $discNumber,
+                    $durationSecs,
+                    $lyrics,
+                    $replayGainTrack,
+                    $replayGainAlbum,
+                ]
             );
 
             // `'failed'`, NOT `'skipped'` (r2 HIGH): the media_item exists but the
@@ -2966,9 +3323,21 @@ class MusicLibraryScanner
         // Insert new track
         $result = $this->db->query(
             "INSERT INTO music_tracks
-             (media_item_id, album_id, artist_id, title, track_number, disc_number, duration_secs)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [$mediaItemId, $albumId, $artistId, $title, $trackNumber, $discNumber, $durationSecs]
+             (media_item_id, album_id, artist_id, title, track_number, disc_number, duration_secs,
+              lyrics, replay_gain_track, replay_gain_album)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                $mediaItemId,
+                $albumId,
+                $artistId,
+                $title,
+                $trackNumber,
+                $discNumber,
+                $durationSecs,
+                $lyrics,
+                $replayGainTrack,
+                $replayGainAlbum,
+            ]
         );
 
         if (self::statementWroteNothing($result)) {

@@ -397,6 +397,14 @@ final class SkipSchemaConnection extends Connection
                 'track_number' => (int) ($p[4] ?? 0),
                 'disc_number' => (int) ($p[5] ?? 1),
                 'duration_secs' => (int) ($p[6] ?? 0),
+                // S-once-35: the production INSERT appended `lyrics`,
+                // `replay_gain_track`, `replay_gain_album` after
+                // `duration_secs` — positions 7/8/9 here. Stored verbatim;
+                // NULL must survive as NULL so the predicate's "row has no
+                // value" shape stays observable end-to-end.
+                'lyrics' => isset($p[7]) && is_string($p[7]) ? $p[7] : null,
+                'replay_gain_track' => isset($p[8]) && is_numeric($p[8]) ? (float) $p[8] : null,
+                'replay_gain_album' => isset($p[9]) && is_numeric($p[9]) ? (float) $p[9] : null,
             ];
 
             return (string) $this->autoInc;
@@ -486,9 +494,14 @@ final class SkipSchemaConnection extends Connection
         // The production column order is pinned deliberately: the two new columns are
         // APPENDED after `duration_secs` and `id` stays LAST, so this stays a
         // three-index edit rather than a re-shuffle.
+        //
+        // ⚠ S-once-35 ROTATION OF THAT LANDMINE, done exactly as the paragraph
+        // above prescribes: production appended `lyrics`, `replay_gain_track`,
+        // `replay_gain_album` after `artist_id`, `id` moved from `$p[6]` to
+        // `$p[9]` — double and `upsertTrack()` ship in this one commit.
         if (str_contains($sql, 'UPDATE music_tracks SET title')) {
             foreach ($this->tracks as $mid => $track) {
-                if ($track['id'] !== (int) ($p[6] ?? 0)) {
+                if ($track['id'] !== (int) ($p[9] ?? 0)) {
                     continue;
                 }
                 $this->tracks[$mid]['title'] = (string) ($p[0] ?? '');
@@ -497,6 +510,13 @@ final class SkipSchemaConnection extends Connection
                 $this->tracks[$mid]['duration_secs'] = (int) ($p[3] ?? 0);
                 $this->tracks[$mid]['album_id'] = (int) ($p[4] ?? 0);
                 $this->tracks[$mid]['artist_id'] = (int) ($p[5] ?? 0);
+                $this->tracks[$mid]['lyrics'] = isset($p[6]) && is_string($p[6]) ? $p[6] : null;
+                $this->tracks[$mid]['replay_gain_track'] = isset($p[7]) && is_numeric($p[7])
+                    ? (float) $p[7]
+                    : null;
+                $this->tracks[$mid]['replay_gain_album'] = isset($p[8]) && is_numeric($p[8])
+                    ? (float) $p[8]
+                    : null;
 
                 return 1;
             }

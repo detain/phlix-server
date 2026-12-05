@@ -53,7 +53,7 @@ use ReflectionClass;
  *
  * ## Coverage statement — read this before trusting the file's name
  *
- * `WebPortalRouter` registers **41** routes (40 when the admin dependencies are
+ * `WebPortalRouter` registers **43** routes (42 when the admin dependencies are
  * unwired — the one remaining admin-gated rail joined the group with M-1, scan
  * @9e765895: `POST /api/v1/music/scan`; S-server-once-24 deleted the nine
  * shadowed rails this class used to document — 50 manifest rows when
@@ -61,10 +61,10 @@ use ReflectionClass;
  * from the registered table, and the old "47/43" prose lagged them). This file covers them
  * at two different strengths, and the difference matters:
  *
- * - **All 41 rails, REGISTRATION-level.** {@see testTheRegisteredWirePathsMatchTheManifestExactly()}
+ * - **All 43 rails, REGISTRATION-level.** {@see testTheRegisteredWirePathsMatchTheManifestExactly()}
  *   pins verb + exact path literal + handler method + middleware stack for
  *   every route, as a whole-list strict comparison. Renaming, deleting,
- *   re-verbing, re-handling or un-auth-gating ANY of the 41 reds it.
+ *   re-verbing, re-handling or un-auth-gating ANY of the 43 reds it.
  * - **Three rails, DISPATCH-level end-to-end.** Only `GET /api/v1/users/me/next-up`,
  *   `…/continue-watching`, `…/recently-watched` and the auth-gate rejection
  *   path are actually driven through `dispatch()` with an asserted response
@@ -158,6 +158,11 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
         // middleware list renders empty like the public ratings rail above.
         'GET /api/v1/people/{personId}/photo -> WebPortalRouter::getPersonPhoto []',
         'GET /api/v1/media/{id}/similar -> WebPortalRouter::getSimilarItems [AuthMiddleware]',
+        // S-server-once-34: people browse rails over the derived cast index
+        // (migration 141), registered inside the auth group like the similar
+        // rail. The photo rail above keeps its ungated-artwork-cache shape.
+        'GET /api/v1/people -> WebPortalRouter::getPeople [AuthMiddleware]',
+        'GET /api/v1/people/{id}/items -> WebPortalRouter::getPersonItems [AuthMiddleware]',
         'GET /api/v1/themes -> WebPortalRouter::listThemes [AuthMiddleware]',
         'GET /api/v1/themes/{id} -> WebPortalRouter::getTheme [AuthMiddleware]',
         'GET /api/v1/users/me/continue-watching -> WebPortalRouter::getContinueWatching [AuthMiddleware]',
@@ -597,11 +602,11 @@ final class WebPortalRouterWirePathGuardTest extends TestCase
      * Whole-list strict comparison of the production route table against
      * {@see self::ROUTE_MANIFEST}. This is the part of the file that covers the
      * SIBLING RAILS: renaming, deleting, re-verbing, re-pointing or
-     * un-auth-gating ANY of the 41 registrations reds it with a readable diff.
+     * un-auth-gating ANY of the 43 registrations reds it with a readable diff.
      *
      * It does NOT assert those rails' response envelopes — see the class
      * docblock's coverage statement for exactly which three are driven through
-     * `dispatch()` and which 43 are not.
+     * `dispatch()` and which 40 are not.
      */
     public function testTheRegisteredWirePathsMatchTheManifestExactly(): void
     {

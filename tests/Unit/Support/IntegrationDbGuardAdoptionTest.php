@@ -671,7 +671,14 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // the persisted last-run row across reconstructed repositories; it
     // declares `use RequiresRealDatabase;`. Measured from the phpunit red
     // (103), not predicted.
-    private const EXPECTED_ADOPTERS = 103;
+    // 103→104 is S-server-once-34: +
+    // `tests/Integration/Media/PeopleIndexMigration141RealDbTest.php` — the
+    // real-MySQL proof of the derived `media_item_people` cast index
+    // (migration 141 apply, JSON_TABLE backfill key-grammar equality vs the
+    // PHP write path, replay no-op, FK cascade); it declares
+    // `use UsesScratchDatabase;`. Measured from the phpunit red (104), not
+    // predicted.
+    private const EXPECTED_ADOPTERS = 104;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

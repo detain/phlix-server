@@ -229,7 +229,8 @@ Every environment variable the server process reads is inventoried in the defini
   → their `/app` pages), dispatched in `src/Server/Workerman/HttpHandler.php` (the served daemon; an older `public/index.php` copy of that logic was unserved and deleted). Smarty (`smarty/smarty`) is retained on the
   server **only** for the newsletter email (`src/Admin/NewsletterGenerator.php` +
   `public/templates/emails/newsletter.tpl`).
-- **REST API Endpoints**: library browsing, media info, user data, collections, casting, SyncPlay and
+- **REST API Endpoints**: library browsing, media info, user data, collections, casting, people/cast
+  browse rails (`GET /api/v1/people`, `GET /api/v1/people/{id}/items`), SyncPlay and
   admin surfaces. The [HTTP endpoints](#http-endpoints) table below is the curated operator view;
   **`openapi.yaml` is the exhaustive list** — a machine-checked bijection with the composed route
   registry, CI-enforced by `OpenapiSpecCurrencyTest`

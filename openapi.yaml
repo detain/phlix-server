@@ -10021,6 +10021,210 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  # S-server-once-34: people browse rails over the derived media_item_people
+  # cast index (migration 141). Both ride the portal auth group ([$auth]).
+  # `/items` answers with the GET /api/v1/media envelope and accepts its whole
+  # filter vocabulary; the person leg is injected from the path key.
+  "/api/v1/people":
+    get:
+      operationId: "get_api_v1_people"
+      tags: ["Media"]
+      summary: "List people"
+      description: "List people (get /api/v1/people)."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/people/{id}/items":
+    get:
+      operationId: "get_api_v1_people_id_items"
+      tags: ["Media"]
+      summary: "List items for person"
+      description: "List items for person (get /api/v1/people/{id}/items)."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Person key — TMDB person id digits (<=12, the photo rail's key) or the derived sha1 artwork key."
+          schema:
+            type: string
+        - name: "search"
+          in: query
+          required: false
+          description: "Title/substring search term."
+          schema:
+            type: string
+        - name: "genres"
+          in: query
+          required: false
+          description: "Genre filter; PHP bracket-array wire (?genres[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "yearFrom"
+          in: query
+          required: false
+          description: "Inclusive release-year floor; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "yearTo"
+          in: query
+          required: false
+          description: "Inclusive release-year cap; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "ratings"
+          in: query
+          required: false
+          description: "Content-rating filter; PHP bracket-array wire (?ratings[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "types"
+          in: query
+          required: false
+          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
+        - name: "actors"
+          in: query
+          required: false
+          description: "Actor filter; PHP bracket-array wire (?actors[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "companies"
+          in: query
+          required: false
+          description: "Production-company/studio filter; PHP bracket-array wire (?companies[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "match"
+          in: query
+          required: false
+          description: "Metadata-match status filter; only matched or unmatched is honoured."
+          schema:
+            type: string
+            enum: [matched, unmatched]
+        - name: "sort"
+          in: query
+          required: false
+          description: "Sort field (name, year, rating, runtime, date_added, ...)."
+          schema:
+            type: string
+        - name: "order"
+          in: query
+          required: false
+          description: "Sort direction (asc or desc)."
+          schema:
+            type: string
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "parentId"
+          in: query
+          required: false
+          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
+          schema:
+            type: string
+        - name: "topLevel"
+          in: query
+          required: false
+          description: "Restrict to parent-less items; truthy spellings 1 or true."
+          schema:
+            type: boolean
+        - name: "minRating"
+          in: query
+          required: false
+          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
+          schema:
+            type: number
+        - name: "maxRating"
+          in: query
+          required: false
+          description: "Average-score cap; unrated items survive a cap."
+          schema:
+            type: number
+        - name: "libraryId"
+          in: query
+          required: false
+          description: "Restrict results to one library; absent or blank spans every library the caller can read."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   # S73: person-photo bytes from S72's flat `people-{tmdbPersonId}` artwork cache.
   # Registered OUTSIDE the auth group (route-level middleware []), but gated
   # handler-side by ArtworkByteResponder::rejectUnlessSigned (session user OR a

@@ -333,6 +333,15 @@ class WebPortalRouter
             // in openapi.yaml's x-phlix-middleware) is gone.
             $r->get('/api/v1/media/{id}/similar', [$this, 'getSimilarItems']);
 
+            // S-server-once-34: people browse rails over the derived
+            // media_item_people cast index (migration 141), inside [$auth]
+            // like every other listing surface. The S73 photo rail above
+            // stays OUTSIDE the group (handler-gated artwork cache) and is
+            // byte-untouched; its {personId}/photo template and these
+            // /people + {id}/items templates cannot collide.
+            $r->get('/api/v1/people', [$this, 'getPeople']);
+            $r->get('/api/v1/people/{id}/items', [$this, 'getPersonItems']);
+
             // Library item rail — the library LISTINGS (GET /api/v1/libraries
             // and /libraries/{id}) are served solely by LibraryController on
             // Application; the WebPortalRouter shadow copies were deleted by
@@ -1260,6 +1269,124 @@ class WebPortalRouter
         $genres = $this->itemRepository->distinctGenres($libraryId);
 
         return (new Response())->json(['genres' => $genres]);
+    }
+
+    /**
+     * Browse rail over the derived cast index (S-server-once-34).
+     *
+     * `GET /api/v1/people?limit=50&offset=0` — paginated enumeration of every
+     * person appearing in an indexed item's `metadata_json.$.cast`, with the
+     * filmography size per person. The `id` is the person key: TMDB digits
+     * (what GET /api/v1/people/{personId}/photo serves) or the derived sha1
+     * artwork key; feed it to GET /api/v1/people/{id}/items.
+     *
+     * Member-scoped by posture, identical to `GET /api/v1/media`: the route
+     * rides the [$auth] chain and the repo read is library-agnostic (no
+     * per-library ACL exists estate-side for listings); person rows carry no
+     * rating of their own, item access stays gate-filtered at the item rails.
+     *
+     * @param Request              $request The HTTP request.
+     * @param array<string,string> $params  Path params (unused).
+     *
+     * @return Response `{ "people": [{id, name, item_count}], "total", "limit", "offset" }`.
+     *
+     * @api_endpoint GET /api/v1/people
+     * @requires Authentication
+     */
+    public function getPeople(Request $request, array $params): Response
+    {
+        $limitRaw = $request->queryString('limit');
+        $offsetRaw = $request->queryString('offset');
+        $limit = ($limitRaw !== null && is_numeric($limitRaw)) ? (int) $limitRaw : 50;
+        $offset = ($offsetRaw !== null && is_numeric($offsetRaw)) ? (int) $offsetRaw : 0;
+
+        $result = $this->itemRepository->distinctPeople($limit, $offset);
+
+        return (new Response())->json([
+            'people' => $result['items'],
+            'total' => $result['total'],
+            'limit' => $result['limit'],
+            'offset' => $result['offset'],
+        ]);
+    }
+
+    /**
+     * Filmography rail for one person (S-server-once-34).
+     *
+     * `GET /api/v1/people/{id}/items` — the /api/v1/media listing filtered to
+     * items whose derived cast index contains the person key. Envelope is
+     * shape-identical to getMedia ({items,total,limit,offset}); every media
+     * filter the listing accepts works here too, and the row gate/parent-
+     * subtree posture is byte-copied from getMedia.
+     *
+     * The id is validated against the key grammar BEFORE any lookup (same
+     * 400-precedes-anything ordering as getPersonPhoto): at most 12 digits
+     * (TMDB person id) or 40 lowercase hex (sha1 artwork key). Digit keys and
+     * hex keys are disjoint by length.
+     *
+     * @param Request              $request The HTTP request.
+     * @param array<string,string> $params  Path params: `id` = person key.
+     *
+     * @return Response The getMedia-shaped filmography page.
+     *
+     * @api_endpoint GET /api/v1/people/{id}/items
+     * @requires Authentication
+     */
+    public function getPersonItems(Request $request, array $params): Response
+    {
+        $personKey = $params['id'] ?? '';
+        $keyShapeValid = is_string($personKey)
+            && preg_match('/^(?:[0-9]{1,12}|[0-9a-f]{40})$/', $personKey) === 1;
+        if (! $keyShapeValid) {
+            return (new Response())->errorPlain(400, 'Invalid person ID');
+        }
+
+        $queryParams = $this->extractMediaQueryParams($request);
+        $queryParams['person'] = $personKey;
+
+        // Same per-library scoping option as getMedia (?libraryId=).
+        $libraryIdRaw = $request->queryString('libraryId');
+        $libraryId = ($libraryIdRaw !== null && $libraryIdRaw !== '') ? $libraryIdRaw : null;
+
+        // Finding 2 posture, byte-copied from getMedia: an over-cap parent
+        // blocks its whole subtree, so a capped profile drilling into a
+        // blocked context gets an empty page rather than over-cap rows.
+        if ($this->parentSubtreeBlocked($request)) {
+            $limit = isset($queryParams['limit']) && is_numeric($queryParams['limit'])
+                ? (int) $queryParams['limit'] : 50;
+            $offset = isset($queryParams['offset']) && is_numeric($queryParams['offset'])
+                ? (int) $queryParams['offset'] : 0;
+            return (new Response())->json([
+                'items' => [],
+                'total' => 0,
+                'limit' => $limit,
+                'offset' => $offset,
+            ]);
+        }
+
+        $result = $this->itemRepository->query($queryParams, $libraryId);
+
+        // Gate backstop identical to getMedia: drop over-cap rows even where
+        // the SQL cap admitted them.
+        $rows = $result['items'];
+        $gate = $this->gate();
+        if ($gate !== null) {
+            $filter = $gate->resolveFilterForUser($request->userId ?? '');
+            if ($filter !== null) {
+                $rows = $gate->filterItems($rows, $filter, 'id');
+            }
+        }
+
+        $items = array_map(function (array $item): array {
+            return $this->shapeMediaItem($item);
+        }, $rows);
+
+        return (new Response())->json([
+            'items' => $items,
+            'total' => $result['total'],
+            'limit' => $result['limit'],
+            'offset' => $result['offset'],
+        ]);
     }
 
 

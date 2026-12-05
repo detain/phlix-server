@@ -1823,6 +1823,12 @@ class ItemRepository
             // no-op here (see insertGenreRows()'s docblock).
             $this->insertGenreRows($id, self::extractGenres($data['metadata_json'] ?? null));
 
+            // Populate the derived media_item_people cast index (migration
+            // 141) with the metadata_json.$.cast this row was just created
+            // with — same insert-not-sync rationale as the genre line above
+            // (S-server-once-34).
+            $this->insertCastRows($id, self::extractCastPeople($data['metadata_json'] ?? null));
+
             $this->db->commitTrans();
         } catch (Throwable $e) {
             // rollBackTrans() is idempotent even though the vendor's execute()
@@ -2150,6 +2156,85 @@ class ItemRepository
     }
 
     /**
+     * Derives the (person_key, name) pairs of an item's cast from its
+     * metadata_json blob (S-server-once-34, derived media_item_people index).
+     *
+     * Same shape-tolerant posture as extractGenres(): accepts the metadata as
+     * an array or a JSON string, returns [] for anything else. Entries mirror
+     * LibraryMetadataMatcher::peopleList()'s narrowing (arrays only, non-empty
+     * string name required after trimming; first occurrence wins) plus the
+     * artwork-key law of personArtworkKey(): a TMDB person id of at most 12
+     * digits becomes the key verbatim (the only form GET
+     * /api/v1/people/{personId}/photo serves today); otherwise the sha1 of the
+     * raw profile_path (matching the flat artwork cache key), and failing that
+     * a salted sha1 of the name so pathless entries still aggregate. Digit
+     * keys (<= 12 chars) and hex keys (40 chars) are disjoint by length.
+     *
+     * The crew block stays per-item JSON (documented scope of the finding).
+     *
+     * @return list<array{key: string, name: string}>
+     */
+    private static function extractCastPeople(mixed $metadataJson): array
+    {
+        if (is_string($metadataJson)) {
+            $decoded = json_decode($metadataJson, true);
+            $metadataJson = is_array($decoded) ? $decoded : null;
+        }
+
+        if (!is_array($metadataJson)) {
+            return [];
+        }
+
+        $raw = $metadataJson['cast'] ?? [];
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $people = [];
+        $seen = [];
+        foreach ($raw as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+
+            $name = isset($entry['name']) && is_string($entry['name']) ? trim($entry['name']) : '';
+            if ($name === '') {
+                continue;
+            }
+
+            $personId = null;
+            if (isset($entry['id'])) {
+                if (is_string($entry['id']) && $entry['id'] !== '') {
+                    $personId = $entry['id'];
+                } elseif (is_int($entry['id']) || is_float($entry['id'])) {
+                    $personId = (string) $entry['id'];
+                }
+            }
+
+            if ($personId !== null && preg_match('/^[0-9]{1,12}$/', $personId) === 1) {
+                $key = $personId;
+            } else {
+                $profilePath = isset($entry['profile_path']) && is_string($entry['profile_path'])
+                    && $entry['profile_path'] !== ''
+                    ? $entry['profile_path']
+                    : null;
+                $key = $profilePath !== null ? sha1($profilePath) : sha1('name:' . $name);
+            }
+
+            // First occurrence wins, exactly like peopleList(); the join
+            // table's PK would silently collapse later spellings anyway.
+            if (isset($seen[$key])) {
+                continue;
+            }
+
+            $seen[$key] = true;
+            $people[] = ['key' => $key, 'name' => $name];
+        }
+
+        return $people;
+    }
+
+    /**
      * Keep the `media_item_genres` join table (migration 051) in lockstep with
      * an item's `metadata_json.$.genres` array whenever the blob is (re)written
      * on an EXISTING item.
@@ -2348,6 +2433,189 @@ class ItemRepository
     }
 
     /**
+     * Materialises the derived media_item_people index for one item from its
+     * canonical metadata_json.$.cast blob (S-server-once-34).
+     *
+     * This is syncGenreRows()'s transaction discipline restated for the cast
+     * leg — read that docblock for the full rationale; it applies unchanged:
+     * the join-decision runs before begin, a foreign-owned transaction is
+     * joined (never committed by us), and the flush owns its transaction
+     * otherwise. DELETE-then-batch-insert mirrors the genre sync exactly.
+     *
+     * @param list<array{key:string,name:string}> $people
+     */
+    private function syncCastRows(string $itemId, array $people): void
+    {
+        // Same law as syncGenreRows(): decide transaction ownership BEFORE
+        // beginning; a foreign-owned transaction is joined, never committed
+        // by this flush.
+        $ownsTransaction = false;
+
+        if (!$this->connectionHasActiveTransaction()) {
+            try {
+                $ownsTransaction = (bool) $this->db->beginTrans();
+            } catch (Throwable $e) {
+                if (!self::isNestedTransactionError($e)) {
+                    throw $e;
+                }
+            }
+        }
+
+        try {
+            $this->db->query('DELETE FROM media_item_people WHERE media_item_id = ?', [$itemId]);
+            $this->insertCastRows($itemId, $people);
+
+            if ($ownsTransaction) {
+                $this->db->commitTrans();
+            }
+        } catch (Throwable $e) {
+            if ($ownsTransaction) {
+                $this->db->rollBackTrans();
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Batch-inserts derived cast rows for one media item
+     * (media_item_id, person_key, name) — the write twin of the
+     * 141_media_item_people_join_table.sql migration's JSON_TABLE backfill
+     * (S-server-once-34).
+     *
+     * INSERT IGNORE mirrors the genre flush: the PK (media_item_id,
+     * person_key) is the idempotency guard. person_key is utf8mb4_bin so two
+     * spellings of one key never silently collapse; keys/names are trimmed and
+     * re-deduped (first wins) here, so callers may hand raw derived lists.
+     *
+     * @param list<array{key:string,name:string}> $people
+     */
+    private function insertCastRows(string $itemId, array $people): void
+    {
+        $unique = [];
+        $seen = [];
+        foreach ($people as $person) {
+            if (!is_array($person)) {
+                continue;
+            }
+
+            $key = isset($person['key']) && is_string($person['key']) ? trim($person['key']) : '';
+            $name = isset($person['name']) && is_string($person['name']) ? trim($person['name']) : '';
+            if ($key === '' || $name === '') {
+                continue;
+            }
+
+            // Membership map + LIST accumulation (not a key=>name map): a
+            // numeric-string person_key like a TMDB id would be coerced to an
+            // INT by PHP's array keys, binding int(228) where the column is
+            // utf8mb4_bin VARCHAR — string-keyed dedupe keeps the binding type
+            // stable while preserving first-wins order.
+            if (isset($seen[$key])) {
+                continue;
+            }
+
+            $seen[$key] = true;
+            $unique[] = ['key' => $key, 'name' => $name];
+        }
+
+        if ($unique === []) {
+            return;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($unique), '(?,?,?)'));
+        $values = [];
+        foreach ($unique as $person) {
+            $values[] = $itemId;
+            $values[] = $person['key'];
+            $values[] = $person['name'];
+        }
+
+        // INSERT IGNORE (not a bare INSERT): same belt as insertGenreRows() —
+        // a re-insert on one (media_item_id, person_key) is a no-op, never a
+        // 1062 that aborts the enclosing write.
+        $this->db->query(
+            "INSERT IGNORE INTO media_item_people (media_item_id, person_key, name) VALUES {$placeholders}",
+            $values
+        );
+    }
+
+    /**
+     * Enumerates the distinct people in the derived cast index for the
+     * GET /api/v1/people browse rail (S-server-once-34).
+     *
+     * The index is materialised from metadata_json.$.cast at write time (the
+     * same law as media_item_genres); the canonical blob wins on any
+     * disagreement. One person_key can carry several spellings across items —
+     * MIN(name) keeps the page order stable, item_count is the filmography
+     * size. ORDER BY (name, person_key) makes pagination a total order.
+     *
+     * Scoping is deliberately absent, identical to the genre facet reads: the
+     * caller owns authentication (the route rides the auth group) and the
+     * per-user parental filter is applied by the gate layer downstream,
+     * exactly as getMedia does for item listings.
+     *
+     * @return array{items: list<array{id: string, name: string, item_count: int}>, total: int, limit: int, offset: int}
+     */
+    public function distinctPeople(int $limit = 50, int $offset = 0): array
+    {
+        $clampedLimit = min(max(1, $limit), self::ABSOLUTE_ROW_CEILING);
+        $clampedOffset = $this->normalizeOffset($offset);
+
+        $totalRows = $this->db->query(
+            'SELECT COUNT(DISTINCT person_key) AS total FROM media_item_people'
+        );
+        $total = 0;
+        if (is_array($totalRows)) {
+            /** @var mixed $firstRow */
+            $firstRow = $totalRows[0] ?? null;
+            if (is_array($firstRow) && isset($firstRow['total'])) {
+                /** @var mixed $totalValue */
+                $totalValue = $firstRow['total'];
+                $total = is_numeric($totalValue) ? (int) $totalValue : 0;
+            }
+        }
+
+        $rows = $this->db->query(
+            'SELECT person_key, MIN(name) AS name, COUNT(DISTINCT media_item_id) AS item_count
+             FROM media_item_people
+             GROUP BY person_key
+             ORDER BY name ASC, person_key ASC
+             LIMIT ? OFFSET ?',
+            [$clampedLimit, $clampedOffset]
+        );
+
+        $items = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                /** @var mixed $row */
+                if (!is_array($row)) {
+                    continue;
+                }
+
+                $personKey = $row['person_key'] ?? '';
+                $name = $row['name'] ?? '';
+                $itemCount = $row['item_count'] ?? 0;
+
+                // Parse-don't-validate: narrow at the boundary instead of
+                // casting (phpstan cast.string/cast.int bans on emulated-PDO
+                // mixed rows, same posture as the getMediaShelfRows belt).
+                $items[] = [
+                    'id' => is_string($personKey) ? $personKey : '',
+                    'name' => is_string($name) ? $name : '',
+                    'item_count' => is_numeric($itemCount) ? (int) $itemCount : 0,
+                ];
+            }
+        }
+
+        return [
+            'items' => $items,
+            'total' => $total,
+            'limit' => $clampedLimit,
+            'offset' => $clampedOffset,
+        ];
+    }
+
+    /**
      * Updates an existing media item's properties.
      *
      * Column allowlist (finding phlix-server-library-024): only keys listed in
@@ -2364,7 +2632,9 @@ class ItemRepository
      * `$data`, so a full flush is the only way to stay correct without an extra
      * lookup query. Any other field update leaves the facet cache warm. Also
      * re-syncs the `media_item_genres` join table (migration 051) via
-     * {@see syncGenreRows()} when `metadata_json` is present.
+     * {@see syncGenreRows()} when `metadata_json` is present. The derived
+     * media_item_people cast index (migration 141) is re-synced via
+     * {@see syncCastRows()} on the same trigger (S-server-once-34).
      *
      * @param string $id The media item's unique identifier
      * @param array<string, mixed> $data Associative array of fields to update
@@ -2378,6 +2648,9 @@ class ItemRepository
         // "no metadata_json write in this call" so the join-table sync below is
         // skipped entirely (an empty array() is a legitimate "clear all genres").
         $genresToSync = null;
+        // Same capture discipline for the derived cast index (S-server-once-34):
+        // null = no metadata_json write; array() = legitimate "clear all cast".
+        $castToSync = null;
 
         // Documented compatibility alias: `title` is the public metadata
         // vocabulary the HTTP layer receives; the storage column is `name`.
@@ -2401,6 +2674,7 @@ class ItemRepository
 
             if ($key === 'metadata_json') {
                 $genresToSync = self::extractGenres($value);
+                $castToSync = self::extractCastPeople($value);
             }
 
 
@@ -2473,6 +2747,12 @@ class ItemRepository
         // metadata_json was part of this update.
         if ($genresToSync !== null) {
             $this->syncGenreRows($id, $genresToSync);
+        }
+
+        // Re-sync the derived media_item_people cast index (migration 141) on
+        // the same metadata_json trigger (S-server-once-34).
+        if ($castToSync !== null) {
+            $this->syncCastRows($id, $castToSync);
         }
     }
 
@@ -4306,6 +4586,22 @@ class ItemRepository
                 )";
                 $bindings = array_merge($bindings, $validGenres);
             }
+        }
+
+        // Person leg for the GET /api/v1/people/{id}/items filmography rail
+        // (S-server-once-34): membership test against the derived
+        // media_item_people join table (migration 141) via its
+        // idx_media_item_people_person_key B-tree index. `person_key` is
+        // utf8mb4_bin (exact match) — no COLLATE override, same law as the
+        // genre leg above. metadata_json.$.cast remains canonical; the table
+        // is reconciled by insertCastRows()/syncCastRows().
+        if (isset($params['person']) && is_string($params['person']) && $params['person'] !== '') {
+            $wheres[] = 'EXISTS (
+                SELECT 1 FROM media_item_people mip
+                 WHERE mip.media_item_id = media_items.id
+                   AND mip.person_key = ?
+            )';
+            $bindings[] = $params['person'];
         }
 
         // Year filters run on the indexed, materialized `year_sort` column

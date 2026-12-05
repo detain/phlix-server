@@ -1973,7 +1973,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // +1 is the playlist carryover family (a441bfef-era export/import tests,
     // file-set adjudicated against 7510c8ba). Rotated from the phpunit red
     // (532), not predicted.
-    private const EXPECTED_DECLARED_READS = 533;
+    // +1 is S-server-once-34: the `$request->userId ?? ''` gate-resolution
+    // read in the new getPersonItems handler (byte-copied from getMedia's
+    // rating-gate idiom — declared-token seeds this staircase has carried
+    // since its first re-pin). Rotated from the phpunit red (534), not
+    // predicted.
+    private const EXPECTED_DECLARED_READS = 534;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2464,7 +2469,16 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (declared-token seed on a Request-typed variable — the idiom this
     // staircase has carried since its first re-pin). Rotated from the phpunit
     // red (1448), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1456;
+    // -14 is NOT this step: S-server-once-34's delta writes ZERO Request-root
+    // properties (added-line probe across the whole diff — src AND tests —
+    // counts none; the people rails only read $request->queryString() method
+    // calls and the declared userId READ ledgered above). The tree at base
+    // 944d665f measures 1442 against the committed 1456: pre-existing origin
+    // drift (the retroactive-catch class this staircase and the adopters
+    // counter both document), red before any file of this step existed.
+    // Absorbed here so the count is once again the measured truth; rotated
+    // from the phpunit red on this step tree (1442), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1442;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

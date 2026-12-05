@@ -1538,6 +1538,175 @@ class ItemRepositoryTest extends TestCase
     }
 
     // -----------------------------------------------------------------------
+    // media_item_people derived cast index (migration 141, S-server-once-34)
+    // write path — extractCastPeople() (private, exercised only indirectly
+    // through create()/update()), insertCastRows() (create(), INSERT-only),
+    // syncCastRows() (update(), DELETE-then-INSERT). Same mock-Connection
+    // posture as the genre block above: the mock answers no active
+    // transaction and a null beginTrans, so the syncs own nothing and the
+    // recorded SQL/bindings carry the whole proof.
+    // -----------------------------------------------------------------------
+
+    public function testCreateInsertsDerivedCastRowsWithPersonKeyGrammarAndNoPrecedingDelete(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$calls) {
+            $calls[] = ['sql' => $sql, 'params' => $params];
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $id = $repo->create([
+            'library_id' => 'lib-1',
+            'name' => 'Cast Movie',
+            'type' => 'movie',
+            'path' => '/movies/cast-movie.mkv',
+            'metadata_json' => ['cast' => [
+                // TMDB digit id → key verbatim.
+                ['name' => 'Alice', 'id' => 228],
+                // Same key again under a later spelling → first occurrence wins.
+                ['name' => 'Alice Duplicate', 'id' => '228'],
+                // No id, profile_path → sha1 of the raw path.
+                ['name' => 'Bob', 'profile_path' => '/m/xyz.jpg'],
+                // No id, no path → salted name hash; trailing space trims.
+                ['name' => 'Carol '],
+                // 13-digit id fails the <=12-digit gate → profile branch.
+                ['name' => 'Dee', 'id' => 1234567890123, 'profile_path' => '/m/dee.jpg'],
+                // Malformed entries: blank name, nameless, scalar — all skipped.
+                ['name' => '   '],
+                ['profile_path' => '/p.jpg'],
+                'not-an-array',
+            ]],
+        ]);
+
+        $deleteCalls = array_values(array_filter(
+            $calls,
+            static fn (array $c): bool => str_starts_with(trim($c['sql']), 'DELETE FROM media_item_people')
+        ));
+        $insertCalls = array_values(array_filter(
+            $calls,
+            static fn (array $c): bool => str_starts_with(trim($c['sql']), 'INSERT IGNORE INTO media_item_people')
+        ));
+
+        // create() must NEVER delete from media_item_people — freshly-created
+        // ids can't have rows (insertCastRows(), not syncCastRows()).
+        $this->assertCount(0, $deleteCalls);
+        $this->assertCount(1, $insertCalls);
+
+        $this->assertStringContainsString(
+            'INSERT IGNORE INTO media_item_people (media_item_id, person_key, name) VALUES (?,?,?),(?,?,?),(?,?,?),(?,?,?)',
+            $insertCalls[0]['sql']
+        );
+        $this->assertSame([
+            $id, '228', 'Alice',
+            $id, sha1('/m/xyz.jpg'), 'Bob',
+            $id, sha1('name:Carol'), 'Carol',
+            $id, sha1('/m/dee.jpg'), 'Dee',
+        ], $insertCalls[0]['params']);
+    }
+
+    public function testCreateWithCrewOnlyOrCastLessMetadataIssuesNoMediaItemPeopleQuery(): void
+    {
+        // crew is deliberately NOT indexed (documented scope of finding
+        // phlix-server-once-008); a non-array cast mirrors the genre malformed
+        // leg: extract → [] → insertCastRows issues NO query at all.
+        foreach (['crew-only', 'cast-scalar'] as $case) {
+            $calls = [];
+            $db = $this->createMock(Connection::class);
+            $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$calls) {
+                $calls[] = $sql;
+                return [];
+            });
+
+            $metadata = $case === 'crew-only'
+                ? ['crew' => [['name' => 'Zed', 'job' => 'Director']]]
+                : ['cast' => 'Alice'];
+
+            (new ItemRepository($db))->create([
+                'library_id' => 'lib-1',
+                'name' => "People-less {$case}",
+                'type' => 'movie',
+                'path' => "/movies/{$case}.mkv",
+                'metadata_json' => $metadata,
+            ]);
+
+            $peopleCalls = array_filter($calls, static fn (string $sql): bool => str_contains($sql, 'media_item_people'));
+            $this->assertCount(0, $peopleCalls, "{$case} metadata must not touch media_item_people");
+        }
+    }
+
+    public function testUpdateSyncsCastRowsWithDeleteThenInsertInThatOrder(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$calls) {
+            $calls[] = ['sql' => $sql, 'params' => $params];
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['metadata_json' => ['cast' => [
+            ['name' => 'Alice', 'id' => 228],
+            ['name' => 'Bob', 'profile_path' => '/m/xyz.jpg'],
+        ]]]);
+
+        $peopleCalls = array_values(array_filter(
+            $calls,
+            static fn (array $c): bool => str_contains($c['sql'], 'media_item_people')
+        ));
+
+        $this->assertCount(2, $peopleCalls);
+        $this->assertStringStartsWith('DELETE FROM media_item_people', trim($peopleCalls[0]['sql']));
+        $this->assertSame(['item-1'], $peopleCalls[0]['params']);
+        $this->assertStringStartsWith('INSERT IGNORE INTO media_item_people', trim($peopleCalls[1]['sql']));
+        $this->assertSame(
+            ['item-1', '228', 'Alice', 'item-1', sha1('/m/xyz.jpg'), 'Bob'],
+            $peopleCalls[1]['params']
+        );
+    }
+
+    public function testUpdateClearsCastRowsWithDeleteOnlyWhenNewCastListIsEmpty(): void
+    {
+        // metadata_json present but cast-less → [] is a LEGITIMATE clear:
+        // DELETE runs, insertCastRows no-ops (never a degenerate INSERT).
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$calls) {
+            $calls[] = ['sql' => $sql, 'params' => $params];
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['metadata_json' => ['year' => 2000]]);
+
+        $peopleCalls = array_values(array_filter(
+            $calls,
+            static fn (array $c): bool => str_contains($c['sql'], 'media_item_people')
+        ));
+
+        $this->assertCount(1, $peopleCalls);
+        $this->assertStringStartsWith('DELETE FROM media_item_people', trim($peopleCalls[0]['sql']));
+        $this->assertSame(['item-1'], $peopleCalls[0]['params']);
+    }
+
+    public function testUpdateWithoutMetadataJsonNeverTouchesPeopleTable(): void
+    {
+        $calls = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$calls) {
+            $calls[] = $sql;
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $repo->update('item-1', ['name' => 'Renamed Only']);
+
+        $peopleCalls = array_filter($calls, static fn (string $sql): bool => str_contains($sql, 'media_item_people'));
+        $this->assertCount(0, $peopleCalls);
+    }
+
+    // -----------------------------------------------------------------------
     // extractContentRating() — the shared helper that materializes the indexed
     // content_rating column from metadata_json (migration 050). Must exactly
     // reproduce the old `JSON_UNQUOTE(JSON_EXTRACT(metadata_json,'$.rating'))`
@@ -5219,6 +5388,10 @@ class ItemRepositoryTest extends TestCase
                     $calls[] = 'genre-delete';
                 } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_genres')) {
                     $calls[] = 'genre-insert';
+                } elseif (str_starts_with($sql, 'DELETE FROM media_item_people')) {
+                    $calls[] = 'people-delete';
+                } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_people')) {
+                    $calls[] = 'people-insert';
                 }
                 return [];
             }
@@ -5227,8 +5400,12 @@ class ItemRepositoryTest extends TestCase
         $repo = new ItemRepository($db);
         $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
 
+        // S-server-once-34: a metadata_json update now carries a SECOND
+        // derived-index sync (the cast leg). The seeded blob has no cast, so
+        // the cast flush is DELETE-only — the absent 'people-insert' proves
+        // insertCastRows()'s empty-list early return.
         $this->assertSame(
-            ['update', 'begin', 'genre-delete', 'genre-insert', 'commit'],
+            ['update', 'begin', 'genre-delete', 'genre-insert', 'commit', 'begin', 'people-delete', 'commit'],
             $calls,
             'sync must bracket DELETE+INSERT in one transaction'
         );
@@ -5381,6 +5558,10 @@ class ItemRepositoryTest extends TestCase
                     $calls[] = 'genre-delete';
                 } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_genres')) {
                     $calls[] = 'genre-insert';
+                } elseif (str_starts_with($sql, 'DELETE FROM media_item_people')) {
+                    $calls[] = 'people-delete';
+                } elseif (str_starts_with($sql, 'INSERT IGNORE INTO media_item_people')) {
+                    $calls[] = 'people-insert';
                 }
                 return [];
             }
@@ -5389,8 +5570,11 @@ class ItemRepositoryTest extends TestCase
         $repo = new ItemRepository($db);
         $repo->update('item-1', ['metadata_json' => ['genres' => ['Drama']]]);
 
+        // S-server-once-34: the cast sync hits the SAME join arm — the second
+        // 'begin-throws' is the proof — and without a cast in the seeded blob
+        // it is DELETE-only. Still no commit/rollback for either leg.
         $this->assertSame(
-            ['begin-throws', 'genre-delete', 'genre-insert'],
+            ['begin-throws', 'genre-delete', 'genre-insert', 'begin-throws', 'people-delete'],
             $calls,
             'a lost BEGIN race joins the outer scope but never ends the outer transaction'
         );

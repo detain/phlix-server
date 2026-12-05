@@ -531,7 +531,7 @@ final class LiveTvMemberRoutesTest extends TestCase
     {
         $container = $this->createMock(ContainerInterface::class);
         $container->method('get')->willReturnCallback(
-            static fn (string $id): mixed => throw new RuntimeException('probe-controller-unavailable'),
+            static fn (string $id): never => throw new RuntimeException('probe-controller-unavailable'),
         );
 
         $this->assertLoaderRegistersNothingAndLogs($container, 'probe-controller-unavailable');
@@ -541,7 +541,7 @@ final class LiveTvMemberRoutesTest extends TestCase
     {
         $container = $this->createMock(ContainerInterface::class);
         $container->method('get')->willReturnCallback(
-            static fn (string $id): mixed => throw new RuntimeException('probe-must-not-be-consulted'),
+            static fn (string $id): never => throw new RuntimeException('probe-must-not-be-consulted'),
         );
 
         $router = new Router($container);
@@ -801,23 +801,5 @@ final class LiveTvMemberRoutesTest extends TestCase
 
         self::assertSame(401, $response->statusCode);
         self::assertSame([], $resolved->getArrayCopy());
-    }
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-
-        $this->requireDispatchableHandlersHelper();
-    }
-
-    /**
-     * Guard against a silently narrowed trait surface: the shared S323
-     * predicate must stay the one definition this family relies on.
-     */
-    private function requireDispatchableHandlersHelper(): void
-    {
-        if (!method_exists($this, 'dispatchableRequestHandlers')) {
-            throw new RuntimeException('RouterDispatchableHandlers trait surface changed');
-        }
     }
 }

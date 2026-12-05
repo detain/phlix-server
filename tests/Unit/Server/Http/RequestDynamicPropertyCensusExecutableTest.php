@@ -1758,6 +1758,10 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Integration/Media/Library/LibraryRescanSweepRealDbTest.php.
     // Absorbed here because this commit moves the count anyway; measured from
     // the phpunit red (2315), not predicted.
+    // +2 are S-server-once-37: src/Server/Http/Controllers/LiveTvController.php
+    // plus tests/Unit/LiveTv/LiveTvMemberRoutesTest.php — the member LiveTV
+    // read/play landing pair. Rotated from the phpunit red (2317), not
+    // predicted.
     private const EXPECTED_PHP_FILES = 2317;
 
     /**
@@ -1978,6 +1982,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // rating-gate idiom — declared-token seeds this staircase has carried
     // since its first re-pin). Rotated from the phpunit red (534), not
     // predicted.
+    // +14 are S-server-once-37: the $request->userId / $request->query
+    // declared reads in src/Server/Http/Controllers/LiveTvController.php plus
+    // the $request-> property seeds in tests/Unit/LiveTv/
+    // LiveTvMemberRoutesTest.php (declared-token seeds — the same class this
+    // staircase has carried since its first re-pin). Rotated from the phpunit
+    // red (548), not predicted.
     private const EXPECTED_DECLARED_READS = 548;
 
     /**
@@ -2478,6 +2488,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // counter both document), red before any file of this step existed.
     // Absorbed here so the count is once again the measured truth; rotated
     // from the phpunit red on this step tree (1442), not predicted.
+    // +16 are S-server-once-37: the $request->method / $request->path /
+    // $request->userId / $request->query declared-property seeds in
+    // tests/Unit/LiveTv/LiveTvMemberRoutesTest.php — the member-rail harness
+    // builds Requests by direct assignment, the family idiom. Rotated from
+    // the phpunit red (1458), not predicted.
     private const EXPECTED_DECLARED_WRITES = 1458;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */

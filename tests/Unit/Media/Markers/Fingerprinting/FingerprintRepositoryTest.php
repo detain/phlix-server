@@ -31,6 +31,12 @@ class FingerprintRepositoryTest extends TestCase
             // item's metadata carries no genres, so syncGenreRows() only issues
             // the DELETE (no INSERT); its return value is discarded ([]).
             [],
+            // storeFingerprint: update() then re-syncs the derived
+            // media_item_people cast index (migration 141, S-server-once-34)
+            // on the same metadata_json trigger — the fingerprint payload
+            // carries no cast list, so syncCastRows() only issues the
+            // DELETE-clear (no INSERT); its return value is discarded ([]).
+            [],
             // getFingerprint: findById
             [
                 [
@@ -196,9 +202,10 @@ class FingerprintRepositoryTest extends TestCase
         $db = $this->createMock(Connection::class);
 
         // findById, the UPDATE, then update()'s media_item_genres re-sync
-        // (migration 051) — this item's metadata carries no genres, so
-        // syncGenreRows() only issues the DELETE (no INSERT).
-        $db->expects($this->exactly(3))
+        // (migration 051) and media_item_people cast re-sync (migration 141,
+        // S-server-once-34) — this item's metadata carries neither genres nor
+        // a cast list, so each sync only issues its DELETE (no INSERT).
+        $db->expects($this->exactly(4))
             ->method('query')
             ->willReturnOnConsecutiveCalls(
                 [
@@ -213,14 +220,16 @@ class FingerprintRepositoryTest extends TestCase
                     ]
                 ],
                 [],
+                [],
                 []
             );
 
         $itemRepo = new ItemRepository($db);
         $repo = new FingerprintRepository($itemRepo);
 
-        // The DB interaction (findById + UPDATE + genre re-sync) is asserted by
-        // the exactly(3) query expectation configured above.
+        // The DB interaction (findById + UPDATE + genre re-sync + cast
+        // re-sync) is asserted by the exactly(4) query expectation
+        // configured above.
         $repo->storeFingerprint('media-1', 'new-fingerprint');
     }
 }

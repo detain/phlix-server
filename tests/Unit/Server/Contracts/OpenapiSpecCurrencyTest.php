@@ -58,14 +58,16 @@ use function DI\factory;
  * re-dispatched to the portal. So the effective middleware for a method+path
  * both routers expose is `Application`'s — the S349 "single real path" rule: the spec
  * documents the path the dispatcher actually serves, never a shadowed second opinion.
- * Measured at this commit: 386 (Application) + 41 (WebPortalRouter, post
- * S-server-once-24) − 2 overlap = 425 composed operations across 363 path
- * templates — and the composed surface is BYTE-STABLE across the shadow-rail
+ * Measured at this commit: 386 (Application) + 43 (WebPortalRouter, post
+ * S-server-once-24 + the S-server-once-34 people pair) − 2 overlap = 427 composed
+ * operations across 363 path templates — and the composed surface is BYTE-STABLE across the shadow-rail
  * deletion: the portal exposed 50 operations before it, eleven of them
  * overlaps, and deleting the nine {@see self::SHADOWED_TUPLES} rails leaves
  * the two pure-delegate watched/unwatched twins (identical handler AND
  * identical chain on both routers, outside the nine, deliberately kept):
- * 386 + 50 − 11 = 425 before == 425 after. That equality is a
+ * 386 + 50 − 11 = 425 before == 425 after at that commit (427 == 427
+ * measured here, both once-24 legs carried forward plus the once-34 pair).
+ * That equality is a
  * REGISTRY-identity proof — the composed behavior identity it once stood for
  * needed the terminal-ownership rule above plus the per-tuple miss-envelope
  * pins in {@see \Phlix\Tests\Unit\Server\Workerman\HttpHandlerAppOwnedMissTest}

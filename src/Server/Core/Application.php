@@ -1131,6 +1131,10 @@ class Application
         // Live TV / DVR admin routes — tuners, channels, guide, recordings, series rules (2.4).
         $this->loadLiveTvAdminRoutes();
 
+        // Live TV member read/play routes — guide/channels/recordings + play
+        // (phlix-server-once-001). Mutations stay in the admin group above.
+        $this->loadLiveTvMemberRoutes();
+
         // SyncPlay group watching routes (3.5).
         $this->loadSyncPlayRoutes();
 
@@ -1710,6 +1714,58 @@ class Application
                 'routes: admin LiveTV endpoints not registered: ' . $e->getMessage(),
             );
             // LiveTV admin wiring failed — the endpoints are absent; logged, never silent (M8).
+        }
+    }
+
+    /**
+     * Registers Live TV / DVR member JSON API routes (phlix-server-once-001).
+     *
+     * Opens the READ and PLAY half of the LiveTV surface to authenticated
+     * members behind {@see \Phlix\Server\Http\Middleware\AuthMiddleware}:
+     * visible channels, the rating-capped guide, own + system recordings, and
+     * a minted signed playback URL. Every mutation (tuners, channel edits,
+     * guide refresh, create/delete recordings, series rules) stays in the
+     * admin group above — the split IS the fix.
+     *
+     * Fail-closed and logged exactly like the admin loader: a wiring failure
+     * leaves the member endpoints absent, never half-registered.
+     *
+     * @since 3.0 (phlix-server-once-001)
+     */
+    private function loadLiveTvMemberRoutes(): void
+    {
+        if ($this->container === null) {
+            return;
+        }
+
+        try {
+            /** @var \Phlix\Server\Http\Controllers\LiveTvController $controller */
+            $controller = $this->container->get(\Phlix\Server\Http\Controllers\LiveTvController::class);
+
+            $this->router->group(
+                '/api/v1/livetv',
+                function (Router $r) use ($controller): void {
+                    // Channels (2 endpoints) — VISIBLE rows only.
+                    $r->get('/channels', [$controller, 'listChannels']);
+                    $r->get('/channels/{id}', [$controller, 'getChannel']);
+
+                    // Guide / EPG (2 endpoints) — rating-capped reads.
+                    $r->get('/guide', [$controller, 'listGuide']);
+                    $r->get('/guide/programs/{id}', [$controller, 'getProgram']);
+
+                    // Recordings (3 endpoints) — own + system, capped; play
+                    // mints the signed URL (media link first, DVR bytes after).
+                    $r->get('/recordings', [$controller, 'listRecordings']);
+                    $r->get('/recordings/{id}', [$controller, 'getRecording']);
+                    $r->get('/recordings/{id}/play', [$controller, 'playRecording']);
+                },
+                [new \Phlix\Server\Http\Middleware\AuthMiddleware()],
+            );
+        } catch (\Throwable $e) {
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: member LiveTV endpoints not registered: ' . $e->getMessage(),
+            );
+            // LiveTV member wiring failed — the endpoints are absent; logged, never silent (M8).
         }
     }
 

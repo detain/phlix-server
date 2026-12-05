@@ -1758,7 +1758,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Integration/Media/Library/LibraryRescanSweepRealDbTest.php.
     // Absorbed here because this commit moves the count anyway; measured from
     // the phpunit red (2315), not predicted.
-    private const EXPECTED_PHP_FILES = 2315;
+    private const EXPECTED_PHP_FILES = 2317;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1978,7 +1978,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // rating-gate idiom — declared-token seeds this staircase has carried
     // since its first re-pin). Rotated from the phpunit red (534), not
     // predicted.
-    private const EXPECTED_DECLARED_READS = 534;
+    private const EXPECTED_DECLARED_READS = 548;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2478,7 +2478,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // counter both document), red before any file of this step existed.
     // Absorbed here so the count is once again the measured truth; rotated
     // from the phpunit red on this step tree (1442), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1442;
+    private const EXPECTED_DECLARED_WRITES = 1458;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

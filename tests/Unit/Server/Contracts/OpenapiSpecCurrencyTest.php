@@ -58,9 +58,9 @@ use function DI\factory;
  * re-dispatched to the portal. So the effective middleware for a method+path
  * both routers expose is `Application`'s — the S349 "single real path" rule: the spec
  * documents the path the dispatcher actually serves, never a shadowed second opinion.
- * Measured at this commit: 386 (Application) + 43 (WebPortalRouter, post
- * S-server-once-24 + the S-server-once-34 people pair) − 2 overlap = 427 composed
- * operations across 363 path templates — and the composed surface is BYTE-STABLE across the shadow-rail
+ * Measured at this commit: 393 (Application) + 43 (WebPortalRouter, post
+ * S-server-once-24 + the S-server-once-34 people pair) − 2 overlap = 434 composed
+ * operations across 370 path templates — and the composed surface is BYTE-STABLE across the shadow-rail
  * deletion: the portal exposed 50 operations before it, eleven of them
  * overlaps, and deleting the nine {@see self::SHADOWED_TUPLES} rails leaves
  * the two pure-delegate watched/unwatched twins (identical handler AND
@@ -669,7 +669,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
         // registered the people browse pair — GET /api/v1/people +
         // GET /api/v1/people/{id}/items (cast index rails, both bearer+cookie
         // ops) — re-measured from this phpunit red.
-        $this->assertCount(363, $doc['paths'], 'the served surface is 363 distinct path templates');
+        $this->assertCount(370, $doc['paths'], 'the served surface is 370 distinct path templates');
 
         // The contract version is pinned to the app release version on purpose: the
         // whole thesis of this file is that drift must fail LOUD, so `info.version`
@@ -915,7 +915,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * Anti-vacuity leg (same discipline as {@see self::testAPlantedSuccessCodeReversionTurnsTheLegRed()}):
      * deleting the scheme or stripping the alternatives out of the parsed
      * document must be caught and NAMED by the same report helper — and the
-     * strip must demonstrably touch 371 operations, so the carrier law can never
+     * strip must demonstrably touch 378 operations, so the carrier law can never
      * be green-by-emptiness.
      */
     public function testPlantedCarrierReversionTurnsTheLegRed(): void
@@ -937,15 +937,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
         [$stripped, $strippedCount] = $this->stripCookieAlternatives($committed);
         $report = $this->cookieCarrierReport($stripped);
         $this->assertSame(
-            371,
+            378,
             $strippedCount,
-            'the mutation must find exactly the bearer operation set (371) — other numbers mean vacuity'
+            'the mutation must find exactly the bearer operation set (378) — other numbers mean vacuity'
         );
         $named = array_values(array_filter(
             $report,
             static fn (string $line): bool => str_contains($line, 'lacks the sessionCookie alternative')
         ));
-        $this->assertCount(371, $named, 'every bearer-only operation must be named by the report');
+        $this->assertCount(378, $named, 'every bearer-only operation must be named by the report');
     }
 
     /**
@@ -1175,10 +1175,11 @@ final class OpenapiSpecCurrencyTest extends TestCase
             }
         }
 
-        if ($bearerOps !== 371) {
+        if ($bearerOps !== 378) {
             $problems[] = sprintf(
-                'expected 371 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
-                    . '(CP-002); 371 after S-server-once-34 registered GET /api/v1/people and '
+                'expected 378 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
+                    . '(CP-002); 378 after S-server-once-37 registered the seven member LiveTV read/play '
+                    . 'ops (bearer+cookie); 371 after S-server-once-34 registered GET /api/v1/people and '
                     . 'GET /api/v1/people/{id}/items (the people browse pair, both bearer+cookie ops); '
                     . '369 after S-server-once-33 registered POST /api/v1/auth/me/password '
                     . '(the authenticated self-change rail, a bearer+cookie op); was 368 after '

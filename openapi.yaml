@@ -7630,6 +7630,203 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/channels":
+    get:
+      operationId: "get_api_v1_livetv_channels"
+      tags: ["Live TV"]
+      summary: "List channels"
+      description: "List channels (get /api/v1/livetv/channels)."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/channels/{id}":
+    get:
+      operationId: "get_api_v1_livetv_channels_id"
+      tags: ["Live TV"]
+      summary: "Get channel"
+      description: "Get channel (get /api/v1/livetv/channels/{id}). Hidden rows answer not-found."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/guide":
+    get:
+      operationId: "get_api_v1_livetv_guide"
+      tags: ["Live TV"]
+      summary: "List guide"
+      description: "List guide (get /api/v1/livetv/guide). Programs are filtered by the session profile's parental cap."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/guide/programs/{id}":
+    get:
+      operationId: "get_api_v1_livetv_guide_programs_id"
+      tags: ["Live TV"]
+      summary: "Get program"
+      description: "Get program (get /api/v1/livetv/guide/programs/{id}). Over-cap programs answer not-found."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/recordings":
+    get:
+      operationId: "get_api_v1_livetv_recordings"
+      tags: ["Live TV"]
+      summary: "List recordings"
+      description: "List recordings (get /api/v1/livetv/recordings). Own plus system rows, filtered by the session profile's parental cap."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/recordings/{id}":
+    get:
+      operationId: "get_api_v1_livetv_recordings_id"
+      tags: ["Live TV"]
+      summary: "Get recording"
+      description: "Get recording (get /api/v1/livetv/recordings/{id}). Foreign-owned and over-cap rows answer not-found."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/recordings/{id}/play":
+    get:
+      operationId: "get_api_v1_livetv_recordings_id_play"
+      tags: ["Live TV"]
+      summary: "Play recording"
+      description: "Play recording (get /api/v1/livetv/recordings/{id}/play). Mints the signed playback URL: linked library item first, DVR bytes route otherwise."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "Recording is not ready yet."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   "/api/v1/media":
     get:
       operationId: "get_api_v1_media"

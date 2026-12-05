@@ -7827,6 +7827,59 @@ paths:
                 additionalProperties: true
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/series-rules":
+    get:
+      operationId: "get_api_v1_livetv_series_rules"
+      tags: ["Live TV"]
+      summary: "List series rules"
+      description: "List series rules (get /api/v1/livetv/series-rules). Rating-capped member read; rules over the cap answer absence, not refusal."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/series-rules/{id}":
+    get:
+      operationId: "get_api_v1_livetv_series_rules_id"
+      tags: ["Live TV"]
+      summary: "Get series rule"
+      description: "Get series rule (get /api/v1/livetv/series-rules/{id}). A missing rule and a cap-hidden rule answer the byte-identical not-found envelope."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   "/api/v1/media":
     get:
       operationId: "get_api_v1_media"

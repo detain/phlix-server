@@ -577,7 +577,7 @@ mutation is admin-only by design; no member surface exists for it (the read/play
 split is the phlix-server-once-001 fix).
 
 Authenticated members get a read + play JSON group under `/api/v1/livetv` behind
-`AuthMiddleware` (seven `GET` endpoints, declared in `openapi.yaml`): visible channels
+`AuthMiddleware` (nine `GET` endpoints, declared in `openapi.yaml`): visible channels
 (`/channels`, `/channels/{id}` — hidden rows answer absence), the rating-capped EPG
 (`/guide`, `/guide/programs/{id}` — programs over the requester's profile rating cap
 answer the byte-identical `404`, the same shape as the media rails), and recordings
@@ -586,8 +586,12 @@ are never visible). `GET /recordings/{id}/play` mints a signed stream URL throug
 estate's existing signed-HLS path: a completed library-linked recording signs
 `/media/{id}/stream`; a completed but unlinked recording with bytes on disk signs the
 legacy `/livetv/recording/{id}/stream`; incomplete or unseekable states answer an
-honest `409`. Members cannot schedule or configure anything — recording schedules,
-series rules, and storage remain admin surfaces.
+honest `409`. Series rules read as a capped pair (`/series-rules`,
+`/series-rules/{id}`): rules are global capture templates, so each answers only when
+its series' next upcoming episode sits under the requester's cap (nothing upcoming
+rides the unrated arm), and a cap-hidden rule answers the same `404` as a missing
+one. Members cannot schedule or configure anything — recording create/delete,
+series-rule mutation, tuners, and storage remain admin surfaces.
 
 The stream legs are served under the same signed-URL/stream middleware as HLS/DASH:
 `GET /livetv/recording/{id}/stream` (DVR recording playback, re-checked against the

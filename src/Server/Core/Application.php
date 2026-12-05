@@ -1758,6 +1758,12 @@ class Application
                     $r->get('/recordings', [$controller, 'listRecordings']);
                     $r->get('/recordings/{id}', [$controller, 'getRecording']);
                     $r->get('/recordings/{id}/play', [$controller, 'playRecording']);
+
+                    // Series rules (2 endpoints) — capped READ only; every rule
+                    // mutation stays admin-only (capture templates are shared
+                    // policy, not ownership).
+                    $r->get('/series-rules', [$controller, 'listSeriesRules']);
+                    $r->get('/series-rules/{id}', [$controller, 'getSeriesRule']);
                 },
                 [new \Phlix\Server\Http\Middleware\AuthMiddleware()],
             );

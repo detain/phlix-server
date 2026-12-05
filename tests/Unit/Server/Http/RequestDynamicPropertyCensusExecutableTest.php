@@ -1988,7 +1988,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // LiveTvMemberRoutesTest.php (declared-token seeds — the same class this
     // staircase has carried since its first re-pin). Rotated from the phpunit
     // red (548), not predicted.
-    private const EXPECTED_DECLARED_READS = 548;
+    // +2 are S-server-once-37b: the paired $request->userId reads in the
+    // createRecording stamp line (is_string guard + ternary value) of
+    // src/Server/Http/Controllers/Admin/AdminLiveTvController.php —
+    // declared-token reads this staircase has carried since its first
+    // re-pin. Rotated from the phpunit red (550), not predicted.
+    private const EXPECTED_DECLARED_READS = 550;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2493,7 +2498,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Unit/LiveTv/LiveTvMemberRoutesTest.php — the member-rail harness
     // builds Requests by direct assignment, the family idiom. Rotated from
     // the phpunit red (1458), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1458;
+    // +1 is S-server-once-37b: the $request->userId = $userId fixture seed in
+    // the post() helper of tests/Unit/Server/Http/Controllers/
+    // Admin/AdminLiveTvControllerBehaviorTest.php — declared-token seed on a
+    // Request-typed variable, the idiom this staircase has carried since its
+    // first re-pin. Rotated from the phpunit red (1459), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1459;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

@@ -668,8 +668,11 @@ final class OpenapiSpecCurrencyTest extends TestCase
         // re-measured from this phpunit red; 363 after S-server-once-34
         // registered the people browse pair — GET /api/v1/people +
         // GET /api/v1/people/{id}/items (cast index rails, both bearer+cookie
-        // ops) — re-measured from this phpunit red.
-        $this->assertCount(370, $doc['paths'], 'the served surface is 370 distinct path templates');
+        // ops) — re-measured from this phpunit red; 372 after S-server-once-37b
+        // registered the member series-rule read pair — GET
+        // /api/v1/livetv/series-rules + /api/v1/livetv/series-rules/{id}
+        // (both bearer+cookie ops) — re-measured from this phpunit red.
+        $this->assertCount(372, $doc['paths'], 'the served surface is 372 distinct path templates');
 
         // The contract version is pinned to the app release version on purpose: the
         // whole thesis of this file is that drift must fail LOUD, so `info.version`
@@ -915,7 +918,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * Anti-vacuity leg (same discipline as {@see self::testAPlantedSuccessCodeReversionTurnsTheLegRed()}):
      * deleting the scheme or stripping the alternatives out of the parsed
      * document must be caught and NAMED by the same report helper — and the
-     * strip must demonstrably touch 378 operations, so the carrier law can never
+     * strip must demonstrably touch 380 operations, so the carrier law can never
      * be green-by-emptiness.
      */
     public function testPlantedCarrierReversionTurnsTheLegRed(): void
@@ -937,15 +940,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
         [$stripped, $strippedCount] = $this->stripCookieAlternatives($committed);
         $report = $this->cookieCarrierReport($stripped);
         $this->assertSame(
-            378,
+            380,
             $strippedCount,
-            'the mutation must find exactly the bearer operation set (378) — other numbers mean vacuity'
+            'the mutation must find exactly the bearer operation set (380) — other numbers mean vacuity'
         );
         $named = array_values(array_filter(
             $report,
             static fn (string $line): bool => str_contains($line, 'lacks the sessionCookie alternative')
         ));
-        $this->assertCount(378, $named, 'every bearer-only operation must be named by the report');
+        $this->assertCount(380, $named, 'every bearer-only operation must be named by the report');
     }
 
     /**
@@ -1175,10 +1178,12 @@ final class OpenapiSpecCurrencyTest extends TestCase
             }
         }
 
-        if ($bearerOps !== 378) {
+        if ($bearerOps !== 380) {
             $problems[] = sprintf(
-                'expected 378 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
-                    . '(CP-002); 378 after S-server-once-37 registered the seven member LiveTV read/play '
+                'expected 380 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
+                    . '(CP-002); 380 after S-server-once-37b registered the member series-rule read '
+                    . 'pair — GET /api/v1/livetv/series-rules + /{id} (both bearer+cookie ops); '
+                    . '378 after S-server-once-37 registered the seven member LiveTV read/play '
                     . 'ops (bearer+cookie); 371 after S-server-once-34 registered GET /api/v1/people and '
                     . 'GET /api/v1/people/{id}/items (the people browse pair, both bearer+cookie ops); '
                     . '369 after S-server-once-33 registered POST /api/v1/auth/me/password '

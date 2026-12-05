@@ -17,6 +17,7 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\LiveTv\ChannelManager;
 use Phlix\LiveTv\GuideManager;
 use Phlix\LiveTv\Recorder;
+use Phlix\LiveTv\Recording\SeriesRuleManager;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\RequestContext;
@@ -40,11 +41,17 @@ use Throwable;
  *  - `GET /api/v1/livetv/recordings`          → own + system recordings (capped)
  *  - `GET /api/v1/livetv/recordings/{id}`     → one visible recording
  *  - `GET /api/v1/livetv/recordings/{id}/play`→ minted signed playback URL
+ *  - `GET /api/v1/livetv/series-rules`        → capture rules the cap allows
+ *  - `GET /api/v1/livetv/series-rules/{id}`   → one allowed rule
  *
  * Everything that MUTES the DVR (tuners, channel edits, guide refresh, create/
- * delete recordings, series rules) stays admin-only — that split IS the fix.
- * Series-rule READ for members is deferred to the policy half of the program
- * (per-profile restrictions land in the same step family).
+ * delete recordings, series-rule mutation) stays admin-only — that split IS the
+ * fix. Series-rule READ for members landed with the policy half of the program
+ * (S-server-once-37b): rules are global capture templates, so visibility is
+ * decided by policy,
+ * not ownership — each rule is judged by its series' next upcoming episode
+ * rating, and a series with nothing upcoming falls to the genuinely-unrated arm
+ * the guide rails already use.
  *
  * Rating-gate law (S23 alignment): every rail resolves the SESSION's active-
  * profile cap via {@see RatingGate::resolveFilterForUser()} exactly as
@@ -449,6 +456,96 @@ final class LiveTvController
     }
 
     // -------------------------------------------------------------------------
+    // Series rules (member read — the policy half of the once-001 deferred arm)
+    // -------------------------------------------------------------------------
+
+    /**
+     * List the series rules the requester's cap allows.
+     *
+     * GET /api/v1/livetv/series-rules
+     *
+     * Rules are global capture templates — nothing to OWN — so visibility is
+     * decided by policy, not ownership: each rule is judged by its series' next
+     * upcoming episode rating (the rating {@see \Phlix\LiveTv\Recording\SeriesRuleManager::matchAndSchedule()}
+     * records on the row it creates); a series with nothing upcoming falls to
+     * the genuinely-unrated arm the guide rails already use. Mutating the rule
+     * set stays admin-only.
+     *
+     * @param Request               $request Unused beyond the rating cap.
+     * @param array<string, string> $params  Unused.
+     *
+     * @return Response JSON { success: true, rules: list<array> }.
+     */
+    public function listSeriesRules(Request $request, array $params): Response
+    {
+        try {
+            /** @var SeriesRuleManager $manager */
+            $manager = $this->container->get(SeriesRuleManager::class);
+            $rules = $manager->getRules();
+
+            $filter = $this->resolveRatingFilter($request);
+            if ($filter !== null) {
+                $rules = array_values(array_filter(
+                    $rules,
+                    fn (array $rule): bool => $this->ruleAllowed($rule, $filter)
+                ));
+            }
+
+            return (new Response())->json([
+                'success' => true,
+                'rules' => $rules,
+            ]);
+        } catch (Throwable $e) {
+            return $this->error(500, 'Failed to list series rules', $e->getMessage());
+        }
+    }
+
+    /**
+     * Get one allowed series rule by ID.
+     *
+     * GET /api/v1/livetv/series-rules/{id}
+     *
+     * A missing rule and a rule the cap hides answer the BYTE-IDENTICAL 404
+     * envelope, mirroring {@see self::getRecording()} — a 4xx never confirms
+     * existence. The admin getRule surface also answers inactive rows; member
+     * parity keeps that posture (the cap filters content, not lifecycle).
+     *
+     * @param Request               $request Unused beyond the rating cap.
+     * @param array<string, string> $params  Must contain 'id'.
+     *
+     * @return Response JSON { success: true, rule: array } or 404.
+     */
+    public function getSeriesRule(Request $request, array $params): Response
+    {
+        try {
+            $id = $params['id'] ?? '';
+            if ($id === '') {
+                return $this->error(400, 'Missing rule ID');
+            }
+
+            /** @var SeriesRuleManager $manager */
+            $manager = $this->container->get(SeriesRuleManager::class);
+            $rule = $manager->getRule($id);
+
+            if (!is_array($rule)) {
+                return $this->error(404, 'Series rule not found');
+            }
+
+            $filter = $this->resolveRatingFilter($request);
+            if ($filter !== null && !$this->ruleAllowed($rule, $filter)) {
+                return $this->error(404, 'Series rule not found');
+            }
+
+            return (new Response())->json([
+                'success' => true,
+                'rule' => $rule,
+            ]);
+        } catch (Throwable $e) {
+            return $this->error(500, 'Failed to get series rule', $e->getMessage());
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Internals
     // -------------------------------------------------------------------------
 
@@ -497,6 +594,35 @@ final class LiveTvController
         } catch (Throwable) {
             return true;
         }
+    }
+
+    /**
+     * Cap decision for a series-rule row (see {@see self::listSeriesRules()}).
+     *
+     * The rule's content rating is the rating of its series' next upcoming
+     * episode; an empty/missing series_id, or a series with nothing upcoming,
+     * is the genuinely-unrated arm decided by `allowUnrated`.
+     *
+     * @param array<string, mixed>                                              $rule
+     * @param array{allowedRatings: list<string>, allowUnrated: bool}          $filter
+     */
+    private function ruleAllowed(array $rule, array $filter): bool
+    {
+        $seriesId = $rule['series_id'] ?? null;
+        if (is_string($seriesId) && $seriesId !== '') {
+            try {
+                /** @var GuideManager $guide */
+                $guide = $this->container->get(GuideManager::class);
+                $upcoming = $guide->getUpcomingBySeries($seriesId, 1);
+                if ($upcoming !== []) {
+                    return $this->programAllowed($upcoming[0], $filter);
+                }
+            } catch (Throwable) {
+                return true;
+            }
+        }
+
+        return $this->programAllowed([], $filter);
     }
 
     /**

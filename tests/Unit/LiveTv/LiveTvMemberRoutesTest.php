@@ -21,6 +21,7 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\LiveTv\ChannelManager;
 use Phlix\LiveTv\GuideManager;
 use Phlix\LiveTv\Recorder;
+use Phlix\LiveTv\Recording\SeriesRuleManager;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Server\Core\Application;
@@ -46,12 +47,13 @@ use Throwable;
  *
  * The whole DVR surface used to sit under `/api/v1/admin/livetv` behind
  * `AdminMiddleware`; members reached nothing but the raw byte legs. The fix
- * opens exactly seven GET routes under `/api/v1/livetv` behind
+ * opens exactly nine GET routes under `/api/v1/livetv` behind
  * `AuthMiddleware` — channels (visible only), the rating-capped guide, own +
- * system recordings, and a minted signed playback URL — and keeps every
- * mutation (tuners, channel edits, guide refresh, create/delete recordings,
- * series rules) admin-only. This file is the acceptance parenthetical: admin
- * still sees the manage endpoints, member sees read + play only.
+ * system recordings, a minted signed playback URL, and the rating-capped
+ * series-rule read pair — and keeps every mutation (tuners, channel edits,
+ * guide refresh, create/delete recordings, series-rule create/update/delete)
+ * admin-only. This file is the acceptance parenthetical: admin still sees the
+ * manage endpoints, member sees read + play only.
  *
  * ## The nets
  *
@@ -63,7 +65,7 @@ use Throwable;
  *     is anything but GET.
  *  3. **Coexistence** — both loaders drive ONE router; the admin group keeps
  *     its 23 routes behind the admin gate (instance-identical), the member
- *     group keeps its 7 behind the session gate, and the prefixes never
+ *     group keeps its 9 behind the session gate, and the prefixes never
  *     exchange middleware.
  *  4. **Behavioural arms** — anonymous reaches the 401 `auth.required` gate
  *     with zero manager resolution; a member reaches the handler bodies;
@@ -100,6 +102,8 @@ final class LiveTvMemberRoutesTest extends TestCase
         'listRecordings' => ['GET', '/recordings', '/recordings', 200, true],
         'getRecording' => ['GET', '/recordings/r-1', '/recordings/{id}', 404, true],
         'playRecording' => ['GET', '/recordings/r-1/play', '/recordings/{id}/play', 404, true],
+        'listSeriesRules' => ['GET', '/series-rules', '/series-rules', 200, true],
+        'getSeriesRule' => ['GET', '/series-rules/sr-1', '/series-rules/{id}', 404, true],
     ];
 
     public function testTheMemberControllerExposesExactlyTheEnumeratedHandlers(): void
@@ -110,7 +114,7 @@ final class LiveTvMemberRoutesTest extends TestCase
         sort($expected);
 
         self::assertCount(
-            7,
+            9,
             $handlers,
             'the LiveTV member surface changed size — expected ' . implode(', ', $expected)
         );
@@ -260,7 +264,7 @@ final class LiveTvMemberRoutesTest extends TestCase
         }
 
         self::assertSame(23, $admin, 'the admin LiveTV rail changed size');
-        self::assertSame(7, $member, 'the member LiveTV rail changed size');
+        self::assertSame(9, $member, 'the member LiveTV rail changed size');
     }
 
     /**
@@ -401,6 +405,86 @@ final class LiveTvMemberRoutesTest extends TestCase
         self::assertSame($capped->body, $missing->body, 'the cap must not confirm existence');
 
         $allowed = $router->dispatch($this->memberRequest('GET', '/guide/programs/p-ok'));
+        self::assertSame(200, $allowed->statusCode);
+    }
+
+    public function testSeriesRuleReadIsCappedWherePolicyAllows(): void
+    {
+        $mkRule = static function (string $id, ?string $seriesId): array {
+            return [
+                'rule_id' => $id,
+                'series_id' => $seriesId,
+                'channel_id' => null,
+                'title' => 'Rule ' . $id,
+                'priority' => 5,
+                'pre_padding_seconds' => 60,
+                'post_padding_seconds' => 60,
+                'max_recordings' => null,
+                'days_ahead' => 14,
+                'is_active' => true,
+                'created_at' => time(),
+                'updated_at' => time(),
+            ];
+        };
+        $byId = [
+            'r-ok' => $mkRule('r-ok', 's-ok'),
+            'r-ma' => $mkRule('r-ma', 's-ma'),
+            'r-none' => $mkRule('r-none', 's-none'),
+        ];
+
+        $rules = $this->createMock(SeriesRuleManager::class);
+        $rules->method('getRules')->willReturn([$byId['r-ok'], $byId['r-ma'], $byId['r-none']]);
+        $rules->method('getRule')->willReturnCallback(
+            static fn (string $id): ?array => $byId[$id] ?? null,
+        );
+
+        $now = time();
+        $okEpisode = [
+            'id' => 'p-ok',
+            'channel_id' => 'c-1',
+            'title' => 'Cartoons',
+            'rating' => 'TV-Y',
+            'start_time' => $now + 3600,
+            'end_time' => $now + 7200,
+        ];
+        $maEpisode = [
+            'id' => 'p-ma',
+            'channel_id' => 'c-1',
+            'title' => 'Late Film',
+            'rating' => 'TV-MA',
+            'start_time' => $now + 3600,
+            'end_time' => $now + 7200,
+        ];
+        $guide = $this->createMock(GuideManager::class);
+        $guide->method('getUpcomingBySeries')->willReturnMap([
+            ['s-ok', 1, [$okEpisode]],
+            ['s-ma', 1, [$maEpisode]],
+            ['s-none', 1, []],
+        ]);
+
+        $gate = $this->cappedGate(['allowedRatings' => ['TV-Y'], 'allowUnrated' => true]);
+        $router = $this->memberRouterWithServices(
+            ['guide' => $guide, 'rules' => $rules, 'gate' => $gate],
+            new ArrayObject(),
+        );
+
+        $list = $router->dispatch($this->memberRequest('GET', '/series-rules'));
+        self::assertSame(200, $list->statusCode);
+        $body = json_decode($list->body, true);
+        self::assertIsArray($body);
+        self::assertSame(
+            ['r-ok', 'r-none'],
+            array_column($body['rules'], 'rule_id'),
+            'the cap let an over-cap rule through the list rail',
+        );
+
+        $hidden = $router->dispatch($this->memberRequest('GET', '/series-rules/r-ma'));
+        self::assertSame(404, $hidden->statusCode);
+        $missing = $router->dispatch($this->memberRequest('GET', '/series-rules/r-nope'));
+        self::assertSame(404, $missing->statusCode);
+        self::assertSame($hidden->body, $missing->body, 'the cap must not confirm existence');
+
+        $allowed = $router->dispatch($this->memberRequest('GET', '/series-rules/r-ok'));
         self::assertSame(200, $allowed->statusCode);
     }
 
@@ -578,7 +662,7 @@ final class LiveTvMemberRoutesTest extends TestCase
     }
 
     /**
-     * @param array<string, object> $services keys: channels, guide, recorder, gate
+     * @param array<string, object> $services keys: channels, guide, recorder, rules, gate
      */
     private function memberRouterWithServices(array $services, ArrayObject $resolved): Router
     {
@@ -586,6 +670,7 @@ final class LiveTvMemberRoutesTest extends TestCase
             ChannelManager::class => $services['channels'] ?? $this->createMock(ChannelManager::class),
             GuideManager::class => $services['guide'] ?? $this->createMock(GuideManager::class),
             Recorder::class => $services['recorder'] ?? $this->createMock(Recorder::class),
+            SeriesRuleManager::class => $services['rules'] ?? $this->createMock(SeriesRuleManager::class),
         ];
         if (isset($services['gate'])) {
             $managers[RatingGate::class] = $services['gate'];

@@ -356,6 +356,8 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         'GET /api/v1/livetv/recordings -> LiveTvController::listRecordings [AuthMiddleware]',
         'GET /api/v1/livetv/recordings/{id} -> LiveTvController::getRecording [AuthMiddleware]',
         'GET /api/v1/livetv/recordings/{id}/play -> LiveTvController::playRecording [AuthMiddleware]',
+        'GET /api/v1/livetv/series-rules -> LiveTvController::listSeriesRules [AuthMiddleware]',
+        'GET /api/v1/livetv/series-rules/{id} -> LiveTvController::getSeriesRule [AuthMiddleware]',
         'GET /api/v1/me/continue-watching -> SessionController::getContinueWatching [AuthMiddleware]',
         'GET /api/v1/me/sessions -> SessionController::listSessions [AuthMiddleware]',
         'GET /api/v1/me/webauthn/credentials -> WebAuthnController::listCredentials []',

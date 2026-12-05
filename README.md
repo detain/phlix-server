@@ -19,7 +19,8 @@ Phlix Media Server provides a complete media management and streaming solution:
 - **Media Library Management**: Organize and browse media collections with automatic scanning
 - **User Authentication**: JWT-based auth with refresh tokens
 - **Real-time SyncPlay**: Watch content together with friends
-- **Live TV Support**: DVR and guide integration
+- **Live TV Support**: DVR and guide integration — admin-managed control plane, with
+  member browse of the rating-capped guide/channels and signed recording playback
 - **Cast to TV**: Chromecast, AirPlay, Roku and DLNA renderers:
   - Per-protocol device discovery, with transport control (play/pause/seek/stop) on
     Chromecast, AirPlay and DLNA.
@@ -569,19 +570,36 @@ exact line is cited in the [HTTP endpoints](#http-endpoints) table rows below.
   `OpenapiSpecCurrencyTest` machine-checks the route↔spec bijection.
 
 ### Live TV & DVR (admin-managed)
-Live TV ships as operator tooling. The entire control plane — tuners, channels, guide,
-recordings, and series rules — is served under `/api/v1/admin/livetv` behind admin auth,
-and the web SPA exposes it on an admin-only page (`/app/admin/livetv`); there is no
-member-facing Live TV page, channel browse, recording-schedule, or settings surface.
-The only non-admin Live TV routes are stream legs, served under
-the same signed-URL/stream middleware as HLS/DASH:
+The Live TV control plane — tuners, channel edits, guide refresh, recording
+create/delete, and series rules — is served under `/api/v1/admin/livetv` behind admin
+auth, and the web SPA exposes it on an admin-only page (`/app/admin/livetv`). Every
+mutation is admin-only by design; no member surface exists for it (the read/play
+split is the phlix-server-once-001 fix).
+
+Authenticated members get a read + play JSON group under `/api/v1/livetv` behind
+`AuthMiddleware` (seven `GET` endpoints, declared in `openapi.yaml`): visible channels
+(`/channels`, `/channels/{id}` — hidden rows answer absence), the rating-capped EPG
+(`/guide`, `/guide/programs/{id}` — programs over the requester's profile rating cap
+answer the byte-identical `404`, the same shape as the media rails), and recordings
+(`/recordings`, `/recordings/{id}` — own plus system rows; another member's recordings
+are never visible). `GET /recordings/{id}/play` mints a signed stream URL through the
+estate's existing signed-HLS path: a completed library-linked recording signs
+`/media/{id}/stream`; a completed but unlinked recording with bytes on disk signs the
+legacy `/livetv/recording/{id}/stream`; incomplete or unseekable states answer an
+honest `409`. Members cannot schedule or configure anything — recording schedules,
+series rules, and storage remain admin surfaces.
+
+The stream legs are served under the same signed-URL/stream middleware as HLS/DASH:
 `GET /livetv/recording/{id}/stream` (DVR recording playback, re-checked against the
 requester's profile rating cap via the recording's linked library item) and
 `GET /livetv/timeshift/{sessionId}/...` (the live tuner's rolling window — session rows
 carry only a channel id with no library linkage, so no rating gate applies to them — by
-design).
+design). The SPA member Live TV page is a separate `@phlix/ui` cut and is not in the
+vendored bundle yet: `public/assets/app` has no member channel-browse page at this tip —
+API-first clients code against the `/api/v1/livetv` group above.
 
-Shipped capabilities (driven through the admin API — except recording storage, which is
+Shipped capabilities (driven through the admin API for configuration and mutations, the
+member group above for browse and playback — except recording storage, which is
 config-file driven and has no HTTP surface):
 - **Multi-Tuner Support**: DVB-T, HDHomeRun, and IPTV tuner drivers; DVB-S, DVB-C, and
   ATSC are reserved type constants only — no drivers exist for them

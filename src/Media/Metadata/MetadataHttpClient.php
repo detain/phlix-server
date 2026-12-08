@@ -145,6 +145,9 @@ class MetadataHttpClient
     private const PROVIDER_LABELS = [
         'themoviedb.org' => 'tmdb',
         'thetvdb.com' => 'tvdb',
+        // TVDB v4 gateway host (S-14 migration): without this the bearer-era
+        // tvdb traffic would health-count under the bare host instead of 'tvdb'.
+        'api.plex.tv' => 'tvdb',
         'fanart.tv' => 'fanart',
         'omdbapi.com' => 'omdb',
         'musicbrainz.org' => 'musicbrainz',

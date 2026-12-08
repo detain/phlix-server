@@ -107,6 +107,25 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         SQL;
 
+    /**
+     * media_item_people: the derived cast index migration 141 adds and the
+     * update() metadata leg reconciles via syncCastRows() on the same trigger
+     * as the genre sync these proofs exercise (S-server-once-34) — the scratch
+     * schema must carry it or the join-the-caller-transaction legs 1146 on a
+     * table the live repository DELETEs+INSERTs inside the very transaction
+     * under proof (re-anchored 2026-12-08 CI sweep).
+     */
+    private const MEDIA_ITEM_PEOPLE_DDL = <<<'SQL'
+        CREATE TABLE media_item_people (
+            media_item_id CHAR(36) NOT NULL,
+            person_key VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+            PRIMARY KEY (media_item_id, person_key),
+            INDEX idx_media_item_people_person_key (person_key),
+            CONSTRAINT fk_media_item_people_media_item_id FOREIGN KEY (media_item_id) REFERENCES media_items(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        SQL;
+
     protected function setUp(): void
     {
         $db = $this->openScratchDatabase(
@@ -117,6 +136,7 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
         $db->query(self::MEDIA_ITEMS_DDL);
         $db->query(self::MEDIA_STREAMS_DDL);
         $db->query(self::MEDIA_GENRES_DDL);
+        $db->query(self::MEDIA_ITEM_PEOPLE_DDL);
     }
 
     protected function tearDown(): void

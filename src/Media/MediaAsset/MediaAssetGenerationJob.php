@@ -323,8 +323,9 @@ class MediaAssetGenerationJob
         // This is the ONLY trickplay implementation. There used to be a second,
         // older one (TrickplayGenerator + TrickplayConfig, nominally driven by
         // config/trickplay.php's interval_seconds/grid_*/thumb_* keys) whose only
-        // entry point was StreamManager::generateTrickplay(), which threw unless
-        // StreamManager::setTrickplay() had been called — and setTrickplay() had
+        // entry point was a generateTrickplay() wrapper on the retired streaming
+        // manager, which threw unless its setTrickplay() setter had been called —
+        // and that setter had
         // no callers anywhere in the tree. S275 confirmed that at runtime (pcov
         // over a full media-asset run never even autoloaded the class) and
         // deleted it, so this comment can no longer go stale against it.

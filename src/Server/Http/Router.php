@@ -1106,6 +1106,39 @@ class Router
     }
 
     /**
+     * Does this table register a route for the exact (method, path) pair?
+     *
+     * Answers the registration question — "would {@see self::dispatch()} reach a
+     * handler (and therefore its middleware) for this pair?" — WITHOUT invoking
+     * anything. Satisfied by the O(1) static map or any parametric pattern
+     * match, mirroring the lookup order of {@see self::dispatch()}.
+     *
+     * S-server-once-24: {@see \Phlix\Server\Workerman\HttpHandler} uses this to
+     * tell a handler's own miss (a registered route answered 404/405 with its
+     * specific envelope) from a table miss (no registration for the pair at
+     * all, only then fall through to the web-portal table per M-SERVER-52).
+     * `HEAD` deliberately has no GET-aliasing here: the GET→HEAD fallback is a
+     * dispatch behavior, not a HEAD registration.
+     *
+     * @param string $method Upper-case HTTP verb as stored by the registrars.
+     * @param string $path   Request path (percent-encoded form as parsed).
+     */
+    public function hasRouteFor(string $method, string $path): bool
+    {
+        if (isset($this->staticRoutes[$method][$path])) {
+            return true;
+        }
+
+        foreach ($this->routes[$method] ?? [] as $pattern => $route) {
+            if (preg_match($pattern, $path) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Gets all registered routes.
      *
      * @return array<string, array<string, RouteEntry>> Registered routes

@@ -1,78 +1,114 @@
 {
-    "__doc": [
-        "S180 — the tracked baseline for `php scripts/assertion-escape-audit.php --probe`.",
-        "Read tests/Support/AssertionEscape/ProbeBaseline.php for the reconciliation rules.",
-        "",
-        "This file exists so that the UNDECIDED half of the probe census is a CHECKED FACT",
-        "instead of prose. Both directions red the gate: an observed NOT-REACHED that is not",
-        "listed here, AND a listed entry that has started gating or has disappeared. A",
-        "known-issues list that only ever grows is how a gate becomes a permanent hole.",
-        "",
-        "NOTHING HERE CAN SILENCE A `VACUOUS` OR `DEGRADED` VERDICT. Those are the findings",
-        "the gate exists for and they have no opt-out, by the same reasoning as",
-        "tests/Support/AssertionEscape/EscapeCollector.php's 'why there is deliberately no",
-        "opt-out'. `excluded` removes a site from the run entirely; it does not whitelist a",
-        "verdict.",
-        "",
-        "Sites are keyed on file + method, never on a line number: line numbers move on every",
-        "unrelated edit above them, and a baseline that needs re-blessing after every refactor",
-        "gets deleted."
-    ],
-    "excluded": [],
-    "notReached": [
-        {
-            "file": "tests/Integration/Playlists/SmartPlaylistRefreshTest.php",
-            "method": "test_a_playlist_without_a_linked_collection_refreshes_nothing",
-            "recorded": "2026-08-03",
-            "reason": "The site is `$this->fail('unexpected query during a refresh: ' . $sql)` — the closure's guard against a THIRD query that must not happen. The two queries the test does make are handled by the two `if` arms above it, so the probed line is unreachable on the passing path BY DESIGN; making it run would mean breaking the behaviour under test. Deterministic on every box: this Integration test uses a mocked Workerman\\MySQL\\Connection and touches no database, so it probes NOT-REACHED with and without MySQL (both measured 2026-08-03)."
-        },
-        {
-            "file": "tests/Unit/Auth/UserRepositoryExternalIdTest.php",
-            "method": "test_find_or_create_falls_back_to_users_when_no_identity_row",
-            "recorded": "2026-08-03",
-            "reason": "S120 census site 10. The site is `$this->fail('no INSERT expected — the users fallback resolved: ' . $sql)` in a branch that is not supposed to be taken. The closure ITSELF is not in a swallowing context — S120 established that by execution: a tripwire planted at the closure's opening brace DID run and took the test red naming its own message. So the undecidedness is about this one guard line, not about the closure. Mocked connection, no database, deterministic on every box."
-        },
-        {
-            "file": "tests/Unit/Media/Library/LibraryManagerCacheTest.php",
-            "method": "testMultipleInstancesShareCache",
-            "recorded": "2026-08-03",
-            "reason": "S120 census site 14. The closure is NEVER INVOKED — that is the assertion: `$db2->method('query')->willReturnCallback(fn => $this->fail('Second instance should use cached data, not query DB'))` proves the second LibraryManager reads the shared cache instead of querying. S120 confirmed by planting a tripwire at the closure's opening brace: still not reached. A probe cannot decide a closure that must not run; the test's proof IS its non-execution. Mocked connection, no database, deterministic on every box."
-        },
-        {
-            "file": "tests/Unit/Auth/WebAuthn/WebAuthnCeremonyTest.php",
-            "method": "derToRawEcSignature",
-            "recorded": "2026-09-29",
-            "reason": "The site is `self::fail('not a DER integer')` — the malformed-DER guard arm inside the `$readInt` static closure of the DER→raw signature helper. The closure IS invoked twice per call, but only its happy path runs: the sole caller is `test_es256_full_ceremony`, which signs with openssl_sign and feeds VALID DER, so the `ord($der[$offset]) !== 0x02` arm is unreachable on the passing path BY DESIGN — making the probed line run would mean handing the converter a corrupt signature, i.e. breaking the behaviour under test (and a `fail()` arm that ever executes reddens the test itself, so no green run can reach it). A run-tripwire placed before the fail line cannot execute in any green run of this site. Mocked Connection, no database — deterministic on every box."
-        },
-        {
-            "file": "tests/Unit/Server/Http/Controllers/MediaMarkerOwnershipTest.php",
-            "method": "createHarness",
-            "recorded": "2026-11-04",
-            "reason": "The site is `$this->fail('unexpected SQL reached by the create path: ' . $sql)` — the last-arm guard of the createHarness() mock's willReturnCallback, added with the media-marker ownership cures (6ad21937). The closure IS invoked on every create-path test, but only its two handler arms run: the flow under test issues exactly the INSERT INTO media_markers and SELECT * FROM media_markers WHERE id shapes the arms above resolve. The guard line is unreachable on the passing path BY DESIGN — making it run would mean the controller issuing SQL it must not, i.e. breaking the behaviour under test (and a fail() arm that ever executes reddens the test itself). The sibling harness closure in the same file GATES, proving the probe executes this file's mock wiring. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally and on CI 2026-11-04)."
-        },
-        {
-            "file": "tests/Unit/Media/Library/ItemRepositorySearchCountTest.php",
-            "method": "repository",
-            "recorded": "2026-11-10",
-            "reason": "The site is `self::fail('unexpected statement issued by searchCount(): ' . $sql)` — the last-arm guard of the repository() helper's willReturnCallback, added with the SH-023 search-count legs (2ded3496). The closure IS invoked on every query the method under test dispatches, but only its three leg arms (artists JOIN, albums JOIN, COUNT(*) primary) run: the guard line is reached only if searchCount() issues a fourth statement shape or a leg whose answer the test did not stub — unreachable on the passing path BY DESIGN, since making it run would mean the code under test issuing SQL it must not (and a fail() arm that ever executes reddens the test itself). The sibling legs of the same helper GATES, proving the probe executes this file's mock wiring. Mocked Workerman MySQL Connection, no database touched — deterministic on every box (measured NOT-REACHED locally and on CI run 42795623411, 2026-11-10)."
-        },
-        {
-            "file": "tests/Unit/Playlists/SmartPlaylistDecodeInboundTest.php",
-            "method": "createHarness",
-            "recorded": "2026-11-20",
-            "reason": "The site is `$this->fail('unexpected SQL reached by the create path: ' . $sql)` — the last-arm guard of the createHarness() mock's willReturnCallback, added with the smart-playlist decode adoption (7506f306). The closure IS invoked on every create-path test, but only its handler arm runs: the flow under test issues exactly the INSERT INTO smart_playlists shape that arm resolves. The guard line is unreachable on the passing path BY DESIGN — making it run would mean the controller issuing SQL it must not, i.e. breaking the behaviour under test (and a fail() arm that ever executes reddens the test itself). The same tests' own 201 + recorded-insert assertions prove the enclosing mock wiring does execute; the decode-shape legs of this file's sibling harnesses GATE. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally, and the sole UNRECORDED discrepancy of the S180 prober on CI job 136316431205, run 44744570073, 2026-11-20)."
-        },
-        {
-            "file": "tests/Unit/Common/Database/RetentionPruneTest.php",
-            "method": "testSubOneBatchRefusesToSweep",
-            "recorded": "2026-11-20",
-            "reason": "The site is `self::fail('no statement may run')` — the body of the never-arming guard closure passed to connection() inside the sub-one-batch loop. RetentionPrune::sweep() must refuse BEFORE dispatching any statement, so the closure is never invoked on the passing path BY DESIGN: making the guard run would mean the sweep-arm under test leaked a query it must not issue. The site exists as a prober closure only since the arrow→block conversion of the E1 SRV-CURE psalm 6.5 NoValue fix (before it, arrow fn bodies were out of the census); the file's boom-exercised closures (hard-arm throw, soft-arm swallow) GATE, proving the probe executes this file's wiring. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally, bulk --probe 2026-11-20)."
-        },
-        {
-            "file": "tests/Unit/Common/Database/RetentionPruneTest.php",
-            "method": "testSubOneBatchRefusesTheTwoPhaseArm",
-            "recorded": "2026-11-20",
-            "reason": "Same shape as the testSubOneBatchRefusesToSweep entry: the `self::fail('no statement may run')` guard closure inside the two-phase-arm refusal loop, introduced as a prober site by the arrow→block psalm NoValue conversion (E1 SRV-CURE 2026-11-20). The two-phase sweep must refuse at the batch-count gate without touching the connection, so the closure never runs on the passing path by design; making it run would break the very refusal the test asserts. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally, bulk --probe 2026-11-20)."
-        }
-    ]
+  "__doc": [
+    "S180 — the tracked baseline for `php scripts/assertion-escape-audit.php --probe`.",
+    "Read tests/Support/AssertionEscape/ProbeBaseline.php for the reconciliation rules.",
+    "",
+    "This file exists so that the UNDECIDED half of the probe census is a CHECKED FACT",
+    "instead of prose. Both directions red the gate: an observed NOT-REACHED that is not",
+    "listed here, AND a listed entry that has started gating or has disappeared. A",
+    "known-issues list that only ever grows is how a gate becomes a permanent hole.",
+    "",
+    "NOTHING HERE CAN SILENCE A `VACUOUS` OR `DEGRADED` VERDICT. Those are the findings",
+    "the gate exists for and they have no opt-out, by the same reasoning as",
+    "tests/Support/AssertionEscape/EscapeCollector.php's 'why there is deliberately no",
+    "opt-out'. `excluded` removes a site from the run entirely; it does not whitelist a",
+    "verdict.",
+    "",
+    "Sites are keyed on file + method, never on a line number: line numbers move on every",
+    "unrelated edit above them, and a baseline that needs re-blessing after every refactor",
+    "gets deleted."
+  ],
+  "excluded": [],
+  "notReached": [
+    {
+      "file": "tests/Integration/Playlists/SmartPlaylistRefreshTest.php",
+      "method": "test_a_playlist_without_a_linked_collection_refreshes_nothing",
+      "recorded": "2026-08-03",
+      "reason": "The site is `$this->fail('unexpected query during a refresh: ' . $sql)` — the closure's guard against a THIRD query that must not happen. The two queries the test does make are handled by the two `if` arms above it, so the probed line is unreachable on the passing path BY DESIGN; making it run would mean breaking the behaviour under test. Deterministic on every box: this Integration test uses a mocked Workerman\\MySQL\\Connection and touches no database, so it probes NOT-REACHED with and without MySQL (both measured 2026-08-03)."
+    },
+    {
+      "file": "tests/Unit/Auth/UserRepositoryExternalIdTest.php",
+      "method": "test_find_or_create_falls_back_to_users_when_no_identity_row",
+      "recorded": "2026-08-03",
+      "reason": "S120 census site 10. The site is `$this->fail('no INSERT expected — the users fallback resolved: ' . $sql)` in a branch that is not supposed to be taken. The closure ITSELF is not in a swallowing context — S120 established that by execution: a tripwire planted at the closure's opening brace DID run and took the test red naming its own message. So the undecidedness is about this one guard line, not about the closure. Mocked connection, no database, deterministic on every box."
+    },
+    {
+      "file": "tests/Unit/Media/Library/LibraryManagerCacheTest.php",
+      "method": "testMultipleInstancesShareCache",
+      "recorded": "2026-08-03",
+      "reason": "S120 census site 14. The closure is NEVER INVOKED — that is the assertion: `$db2->method('query')->willReturnCallback(fn => $this->fail('Second instance should use cached data, not query DB'))` proves the second LibraryManager reads the shared cache instead of querying. S120 confirmed by planting a tripwire at the closure's opening brace: still not reached. A probe cannot decide a closure that must not run; the test's proof IS its non-execution. Mocked connection, no database, deterministic on every box."
+    },
+    {
+      "file": "tests/Unit/Auth/WebAuthn/WebAuthnCeremonyTest.php",
+      "method": "derToRawEcSignature",
+      "recorded": "2026-09-29",
+      "reason": "The site is `self::fail('not a DER integer')` — the malformed-DER guard arm inside the `$readInt` static closure of the DER→raw signature helper. The closure IS invoked twice per call, but only its happy path runs: the sole caller is `test_es256_full_ceremony`, which signs with openssl_sign and feeds VALID DER, so the `ord($der[$offset]) !== 0x02` arm is unreachable on the passing path BY DESIGN — making the probed line run would mean handing the converter a corrupt signature, i.e. breaking the behaviour under test (and a `fail()` arm that ever executes reddens the test itself, so no green run can reach it). A run-tripwire placed before the fail line cannot execute in any green run of this site. Mocked Connection, no database — deterministic on every box."
+    },
+    {
+      "file": "tests/Unit/Server/Http/Controllers/MediaMarkerOwnershipTest.php",
+      "method": "createHarness",
+      "recorded": "2026-11-04",
+      "reason": "The site is `$this->fail('unexpected SQL reached by the create path: ' . $sql)` — the last-arm guard of the createHarness() mock's willReturnCallback, added with the media-marker ownership cures (6ad21937). The closure IS invoked on every create-path test, but only its two handler arms run: the flow under test issues exactly the INSERT INTO media_markers and SELECT * FROM media_markers WHERE id shapes the arms above resolve. The guard line is unreachable on the passing path BY DESIGN — making it run would mean the controller issuing SQL it must not, i.e. breaking the behaviour under test (and a fail() arm that ever executes reddens the test itself). The sibling harness closure in the same file GATES, proving the probe executes this file's mock wiring. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally and on CI 2026-11-04)."
+    },
+    {
+      "file": "tests/Unit/Media/Library/ItemRepositorySearchCountTest.php",
+      "method": "repository",
+      "recorded": "2026-11-10",
+      "reason": "The site is `self::fail('unexpected statement issued by searchCount(): ' . $sql)` — the last-arm guard of the repository() helper's willReturnCallback, added with the SH-023 search-count legs (2ded3496). The closure IS invoked on every query the method under test dispatches, but only its three leg arms (artists JOIN, albums JOIN, COUNT(*) primary) run: the guard line is reached only if searchCount() issues a fourth statement shape or a leg whose answer the test did not stub — unreachable on the passing path BY DESIGN, since making it run would mean the code under test issuing SQL it must not (and a fail() arm that ever executes reddens the test itself). The sibling legs of the same helper GATES, proving the probe executes this file's mock wiring. Mocked Workerman MySQL Connection, no database touched — deterministic on every box (measured NOT-REACHED locally and on CI run 42795623411, 2026-11-10)."
+    },
+    {
+      "file": "tests/Unit/Playlists/SmartPlaylistDecodeInboundTest.php",
+      "method": "createHarness",
+      "recorded": "2026-11-20",
+      "reason": "The site is `$this->fail('unexpected SQL reached by the create path: ' . $sql)` — the last-arm guard of the createHarness() mock's willReturnCallback, added with the smart-playlist decode adoption (7506f306). The closure IS invoked on every create-path test, but only its handler arm runs: the flow under test issues exactly the INSERT INTO smart_playlists shape that arm resolves. The guard line is unreachable on the passing path BY DESIGN — making it run would mean the controller issuing SQL it must not, i.e. breaking the behaviour under test (and a fail() arm that ever executes reddens the test itself). The same tests' own 201 + recorded-insert assertions prove the enclosing mock wiring does execute; the decode-shape legs of this file's sibling harnesses GATE. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally, and the sole UNRECORDED discrepancy of the S180 prober on CI job 136316431205, run 44744570073, 2026-11-20)."
+    },
+    {
+      "file": "tests/Unit/Common/Database/RetentionPruneTest.php",
+      "method": "testSubOneBatchRefusesToSweep",
+      "recorded": "2026-11-20",
+      "reason": "The site is `self::fail('no statement may run')` — the body of the never-arming guard closure passed to connection() inside the sub-one-batch loop. RetentionPrune::sweep() must refuse BEFORE dispatching any statement, so the closure is never invoked on the passing path BY DESIGN: making the guard run would mean the sweep-arm under test leaked a query it must not issue. The site exists as a prober closure only since the arrow→block conversion of the E1 SRV-CURE psalm 6.5 NoValue fix (before it, arrow fn bodies were out of the census); the file's boom-exercised closures (hard-arm throw, soft-arm swallow) GATE, proving the probe executes this file's wiring. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally, bulk --probe 2026-11-20)."
+    },
+    {
+      "file": "tests/Unit/Common/Database/RetentionPruneTest.php",
+      "method": "testSubOneBatchRefusesTheTwoPhaseArm",
+      "recorded": "2026-11-20",
+      "reason": "Same shape as the testSubOneBatchRefusesToSweep entry: the `self::fail('no statement may run')` guard closure inside the two-phase-arm refusal loop, introduced as a prober site by the arrow→block psalm NoValue conversion (E1 SRV-CURE 2026-11-20). The two-phase sweep must refuse at the batch-count gate without touching the connection, so the closure never runs on the passing path by design; making it run would break the very refusal the test asserts. Mocked Connection, no database — deterministic on every box (measured NOT-REACHED locally, bulk --probe 2026-11-20)."
+    },
+    {
+      "file": "tests/Unit/Admin/DashboardServiceTest.php",
+      "method": "test_empty_dashboard_pages_never_reach_the_users_table",
+      "recorded": "2026-12-08",
+      "reason": "The site is the $this->fail(...) 'bare IN () reached the database' arm inside the query willReturnCallback (S-platform-12 cohort). The arm runs only if a FROM-users query carries the IN () shape — unreachable on the passing path BY DESIGN: the usernamesByIds()/avatarUrlsByIds() empty-id guards return before any SQL is built, so the closure itself runs (its FROM-users probe arm answers the tripwire census) while the preg_match arm never fires; a fail() arm that ever executed would redden the test naming its own message. Mocked Connection, no database touched — deterministic on every box (measured NOT-REACHED, CI run 47491484993 job 'Assertion-Escape Prober (S180)', re-verified locally 2026-12-08)."
+    },
+    {
+      "file": "tests/Unit/Admin/DashboardServiceTest.php",
+      "method": "test_empty_string_user_id_renders_null_username_with_zero_id_queries",
+      "recorded": "2026-12-08",
+      "reason": "The site is the $this->fail(...) 'empty-string-only page reached the database as a bare IN ()' arm inside the query willReturnCallback (S-platform-12 fix review r1 issue 1, empty-string-id arm). The enclosing closure IS invoked (the users-count and stats_library_changes arms resolve the flow under test); the preg_match IN () guard fires only if the de-duplication that drops the empty string regressed — unreachable on the passing path BY DESIGN, and a fail() arm that executed would itself redden the test. Mocked Connection, no database — deterministic on every box (same CI prober run, re-verified locally 2026-12-08)."
+    },
+    {
+      "file": "tests/Unit/Auth/WebAuthn/WebAuthnChallengeStoreTest.php",
+      "method": "test_empty_challenge_short_circuits_without_opening_a_transaction",
+      "recorded": "2026-12-08",
+      "reason": "The site is the body of the recorderConnection query callback, which is ONLY self::fail('query() must never run for the empty-challenge guard: ' . $sql) — the closure is NEVER INVOKED, that is the assertion: consume('') must short-circuit before the transaction opens, and the test's own ops-log pin (assertSame([], $this->ops)) proves the non-execution. A probe cannot decide a closure that must not run; the test's proof IS its non-execution. Same shape as the blessed LibraryManagerCacheTest site. Mocked Connection, no database — deterministic on every box (same CI prober run, re-verified locally 2026-12-08)."
+    },
+    {
+      "file": "tests/Unit/LiveTv/Recording/RecordingDeduplicatorTest.php",
+      "method": "testResolveDuplicatesIssuesNoUpdatesWhenEveryGroupIsASingleRecording",
+      "recorded": "2026-12-08",
+      "reason": "The site is the $this->fail('a single-recording group must not issue any UPDATE') last-arm of the query willReturnCallback: the SELECT arm above resolves every statement the deduplicator dispatches on the passing path (both groups have exactly one recording, so resolveDuplicates() returns 0 before any UPDATE), leaving the fail arm unreachable BY DESIGN — reaching it would mean the code under test issuing the very UPDATE the test forbids, and any executed fail() arm reddens its own test. Mocked Connection, no database — deterministic on every box (same CI prober run, re-verified locally 2026-12-08)."
+    },
+    {
+      "file": "tests/Unit/Plugins/Repository/PluginSettingsRepositoryTest.php",
+      "method": "test_an_unmeasurable_update_result_is_conservatively_conflict_with_no_re_read",
+      "recorded": "2026-12-08",
+      "reason": "The site is the $this->fail('unmeasurable UPDATE must not fall through into a re-read') arm inside the willReturnCallback — reached only if save() re-SELECTed updated_at after an unmeasurable (null) UPDATE result, which the conservative-conflict contract forbids: the arm is unreachable on the passing path BY DESIGN (the closure IS invoked — its return null is the unmeasurable shape under test — while the SELECT-arm fail never fires). A fail() arm that executed would redden its own test. Mocked Connection, no database — deterministic on every box (same CI prober run, re-verified locally 2026-12-08)."
+    },
+    {
+      "file": "tests/Unit/Plugins/Repository/PluginSettingsRepositoryTest.php",
+      "method": "storeBackedConnection",
+      "recorded": "2026-12-08",
+      "reason": "The site is the $this->fail('Unclassified statement reached the plugin_settings fake: ' . $sql) last-arm of the stateful fake's willReturnCallback. Every helper consumer dispatches only the five classified shapes (SELECT updated_at / SELECT settings_json / INSERT IGNORE / INSERT / UPDATE) the arms above resolve, so the guard line is unreachable on any passing path BY DESIGN; it convicts a sixth statement shape, and a fail() arm that executed would redden whichever test tripped it. The same fake's classified arms run constantly (the census GATES on them), proving the probe executes this file's mock wiring. Mocked Connection, no database — deterministic on every box (same CI prober run, re-verified locally 2026-12-08)."
+    }
+  ]
 }

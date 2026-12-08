@@ -730,7 +730,7 @@ final class PluginCatalogServiceTest extends TestCase
         $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
         $service = new PluginCatalogService(
             $this->settings($store),
-            static fn (string $url, int $timeout): string => throw new \RuntimeException('HTTP 403'),
+            static fn (string $url, int $timeout): never => throw new \RuntimeException('HTTP 403'),
         );
         try {
             $service->fetchCatalog(self::DEFAULT_SOURCE);
@@ -1063,7 +1063,7 @@ final class PluginCatalogServiceTest extends TestCase
         $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
         $service = new PluginCatalogService(
             $this->settings($store),
-            static fn (string $url, int $timeout): string => throw new \RuntimeException(
+            static fn (string $url, int $timeout): never => throw new \RuntimeException(
                 'catalog response exceeds the 2097152-byte limit',
             ),
         );

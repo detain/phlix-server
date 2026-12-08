@@ -428,10 +428,10 @@ class LibraryController
     /**
      * List all libraries, each enriched with a per-library `item_count`.
      *
-     * Mirrors {@see \Phlix\Server\WebPortal\WebPortalRouter::getLibraries()} so
-     * both dispatch surfaces return the SAME shape: the daemon's Application
-     * router registers `GET /api/v1/libraries` here, while the portal surface's
-     * WebPortalRouter registers the same path for its fall-through chain.
+     * `GET /api/v1/libraries` is registered solely here on the daemon's
+     * Application router: the WebPortalRouter shadow copy this method used to
+     * mirror (same envelope, batched counts) was deleted by S-server-once-24.
+     * The shape law below is the contract on its own.
      * `item_count` is the number of media items in the
      * library, counted via the item repository when it is wired; when no
      * {@see ItemRepository} was injected (legacy construction) the field is
@@ -451,9 +451,10 @@ class LibraryController
 
         $libraries = $this->libraryManager->getAllLibraries();
 
-        // Enrich each library with item_count, mirroring
-        // WebPortalRouter::getLibraries() exactly (same is_string guards) so the
-        // daemon and CGI dispatch paths return an identical shape. The counts
+        // Enrich each library with item_count under the guards the
+        // deleted WebPortalRouter::getLibraries() twin used to mirror
+        // (S-server-once-24) — identical is_string handling, identical shape.
+        // The counts
         // arrive from ONE batched GROUP BY (http-023); a library whose id is
         // missing/non-string still renders item_count 0 through the map
         // default, exactly as the old per-row countByType('') query returned.

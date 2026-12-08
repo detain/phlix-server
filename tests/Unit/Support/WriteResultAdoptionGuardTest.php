@@ -227,8 +227,15 @@ final class WriteResultAdoptionGuardTest extends TestCase
      * `INSERT IGNORE`); its result IS consumed through
      * `WriteResult::wroteNothing()`, so the offenders/exception side is
      * unchanged and the consumed enumeration never moved.
+     * S-server-platform-13 (bd2a3f9a) +1/−1 106->105: measured-from-red at the
+     * CI-greening sweep — `DbRateLimiter::hit()` folded its INSERT and its
+     * expired-row UPDATE arms into ONE single-statement read-through upsert
+     * (lastInsertId carries the post-write window), so one counted call token
+     * left the landscape. The consumed side never moved (hit still consumes,
+     * now adopting `WriteResult::wroteNothing()` for the failed-statement arm
+     * with decodeSlot owning the numeric protocol), offenders stay empty.
      */
-    private const EXPECTED_TOTAL_INSERT_CALLS = 106;
+    private const EXPECTED_TOTAL_INSERT_CALLS = 105;
 
     /**
      * The denominator, part 2: how many of those 105 consume their result.

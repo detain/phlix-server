@@ -55,7 +55,8 @@ final class SkipSchemaConnection extends Connection
      * A double that cannot represent the defect cannot pin the fix.
      *
      * @var array<string, array{id:int, album_id:int, artist_id:int, title:string,
-     *     track_number:int, disc_number:int, duration_secs:int}> By media_item_id.
+     *     track_number:int, disc_number:int, duration_secs:int, lyrics?: string|null,
+     *     replay_gain_track?: float|null, replay_gain_album?: float|null}> By media_item_id.
      */
     public array $tracks = [];
 

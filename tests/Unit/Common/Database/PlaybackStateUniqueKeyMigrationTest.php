@@ -18,7 +18,7 @@ use PHPUnit\Framework\TestCase;
  * `bin/phlix migrate`, `scripts/install.sh` or `docker/docker-entrypoint.sh`
  * calls it. So a database built by the migration chain ALONE had NO unique key,
  * and therefore the `ON DUPLICATE KEY UPDATE` in
- * `PlaybackController::reportProgress()` / `StreamManager::persistStreamState()`
+ * `PlaybackController::reportProgress()`
  * could never fire: every ~15 s progress tick INSERTed a brand-new row.
  * Finished episodes never left Continue Watching, Next Up and Most Watched were
  * unbuildable, and `playback_state` grew without bound.

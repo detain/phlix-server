@@ -13,8 +13,16 @@
 -- title, keeps NULL, so all current readers behave byte-identically. The group
 -- id is minted by the repository (ItemRepository::resolveVersionGroupForInsert)
 -- when a second row with the SAME (library_id, type, canonical_key) is
--- created: the twin that lacks a group adopts a freshly minted UUID and the new
--- insert shares it, so the join table never contains half a group.
+-- created: the twin that lacks a group adopts a freshly minted UUID and the
+-- new insert shares it, so a row is never SPLIT across two group values.
+-- A concurrent double-mint can no longer strand a single-member group: the
+-- adoption protocol is locking (S-server-once-36e) — the twin probe is a
+-- SELECT ... FOR UPDATE locking read and the mint stamp is a
+-- compare-and-set (WHERE version_group IS NULL), so concurrent creators of
+-- one ungrouped twin serialize on the twin's row lock. The
+-- (library_id, type, canonical_key) index stays non-unique by design (043);
+-- the serialization lives in the locking read, not in a constraint. See the
+-- LOCKED ADOPTION note in ItemRepository::resolveVersionGroupForInsert.
 --
 -- Shape mirrors 136_media_streams_item_index_unique.sql (same family): each
 -- schema step behind an INFORMATION_SCHEMA guard with PREPARE/EXECUTE, replaying

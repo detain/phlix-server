@@ -7630,6 +7630,256 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/channels":
+    get:
+      operationId: "get_api_v1_livetv_channels"
+      tags: ["Live TV"]
+      summary: "List channels"
+      description: "List channels (get /api/v1/livetv/channels)."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/channels/{id}":
+    get:
+      operationId: "get_api_v1_livetv_channels_id"
+      tags: ["Live TV"]
+      summary: "Get channel"
+      description: "Get channel (get /api/v1/livetv/channels/{id}). Hidden rows answer not-found."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/guide":
+    get:
+      operationId: "get_api_v1_livetv_guide"
+      tags: ["Live TV"]
+      summary: "List guide"
+      description: "List guide (get /api/v1/livetv/guide). Programs are filtered by the session profile's parental cap."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/guide/programs/{id}":
+    get:
+      operationId: "get_api_v1_livetv_guide_programs_id"
+      tags: ["Live TV"]
+      summary: "Get program"
+      description: "Get program (get /api/v1/livetv/guide/programs/{id}). Over-cap programs answer not-found."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/recordings":
+    get:
+      operationId: "get_api_v1_livetv_recordings"
+      tags: ["Live TV"]
+      summary: "List recordings"
+      description: "List recordings (get /api/v1/livetv/recordings). Own plus system rows, filtered by the session profile's parental cap."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/recordings/{id}":
+    get:
+      operationId: "get_api_v1_livetv_recordings_id"
+      tags: ["Live TV"]
+      summary: "Get recording"
+      description: "Get recording (get /api/v1/livetv/recordings/{id}). Foreign-owned and over-cap rows answer not-found."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/recordings/{id}/play":
+    get:
+      operationId: "get_api_v1_livetv_recordings_id_play"
+      tags: ["Live TV"]
+      summary: "Play recording"
+      description: "Play recording (get /api/v1/livetv/recordings/{id}/play). Mints the signed playback URL: linked library item first, DVR bytes route otherwise."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "Recording is not ready yet."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/series-rules":
+    get:
+      operationId: "get_api_v1_livetv_series_rules"
+      tags: ["Live TV"]
+      summary: "List series rules"
+      description: "List series rules (get /api/v1/livetv/series-rules). Rating-capped member read; rules over the cap answer absence, not refusal."
+      x-phlix-middleware: [AuthMiddleware]
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/livetv/series-rules/{id}":
+    get:
+      operationId: "get_api_v1_livetv_series_rules_id"
+      tags: ["Live TV"]
+      summary: "Get series rule"
+      description: "Get series rule (get /api/v1/livetv/series-rules/{id}). A missing rule and a cap-hidden rule answer the byte-identical not-found envelope."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Resource id."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   "/api/v1/media":
     get:
       operationId: "get_api_v1_media"
@@ -7861,17 +8111,6 @@ paths:
             type: array
             items:
               type: string
-        - name: "types"
-          in: query
-          required: false
-          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
-          style: form
-          explode: true
-          schema:
-            type: array
-            items:
-              type: string
-              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
         - name: "actors"
           in: query
           required: false
@@ -7892,61 +8131,12 @@ paths:
             type: array
             items:
               type: string
-        - name: "match"
-          in: query
-          required: false
-          description: "Metadata-match status filter; only matched or unmatched is honoured."
-          schema:
-            type: string
-            enum: [matched, unmatched]
-        - name: "sort"
-          in: query
-          required: false
-          description: "Sort field (name, year, rating, runtime, date_added, ...)."
-          schema:
-            type: string
         - name: "order"
           in: query
           required: false
           description: "Sort direction (asc or desc)."
           schema:
             type: string
-        - name: "limit"
-          in: query
-          required: false
-          description: "Page size; non-numeric values ignored."
-          schema:
-            type: integer
-        - name: "offset"
-          in: query
-          required: false
-          description: "Pagination offset; non-numeric values ignored."
-          schema:
-            type: integer
-        - name: "parentId"
-          in: query
-          required: false
-          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
-          schema:
-            type: string
-        - name: "topLevel"
-          in: query
-          required: false
-          description: "Restrict to parent-less items; truthy spellings 1 or true."
-          schema:
-            type: boolean
-        - name: "minRating"
-          in: query
-          required: false
-          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
-          schema:
-            type: number
-        - name: "maxRating"
-          in: query
-          required: false
-          description: "Average-score cap; unrated items survive a cap."
-          schema:
-            type: number
         - name: "libraryId"
           in: query
           required: false
@@ -9186,7 +9376,7 @@ paths:
       tags: ["Media"]
       summary: "Get similar items"
       description: "Get similar items (get /api/v1/media/{id}/similar)."
-      x-phlix-middleware: [AuthMiddleware, AuthMiddleware]
+      x-phlix-middleware: [AuthMiddleware]
       parameters:
         - name: "id"
           in: path
@@ -10079,6 +10269,210 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  # S-server-once-34: people browse rails over the derived media_item_people
+  # cast index (migration 141). Both ride the portal auth group ([$auth]).
+  # `/items` answers with the GET /api/v1/media envelope and accepts its whole
+  # filter vocabulary; the person leg is injected from the path key.
+  "/api/v1/people":
+    get:
+      operationId: "get_api_v1_people"
+      tags: ["Media"]
+      summary: "List people"
+      description: "List people (get /api/v1/people)."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  "/api/v1/people/{id}/items":
+    get:
+      operationId: "get_api_v1_people_id_items"
+      tags: ["Media"]
+      summary: "List items for person"
+      description: "List items for person (get /api/v1/people/{id}/items)."
+      x-phlix-middleware: [AuthMiddleware]
+      parameters:
+        - name: "id"
+          in: path
+          required: true
+          description: "Person key — TMDB person id digits (<=12, the photo rail's key) or the derived sha1 artwork key."
+          schema:
+            type: string
+        - name: "search"
+          in: query
+          required: false
+          description: "Title/substring search term."
+          schema:
+            type: string
+        - name: "genres"
+          in: query
+          required: false
+          description: "Genre filter; PHP bracket-array wire (?genres[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "yearFrom"
+          in: query
+          required: false
+          description: "Inclusive release-year floor; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "yearTo"
+          in: query
+          required: false
+          description: "Inclusive release-year cap; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "ratings"
+          in: query
+          required: false
+          description: "Content-rating filter; PHP bracket-array wire (?ratings[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "types"
+          in: query
+          required: false
+          description: "Media-type chips; PHP bracket-array wire (?types[]=...); unknown members dropped."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [movie, series, season, episode, track, music, album, artist, video, audio, book, photo, audiobook]
+        - name: "actors"
+          in: query
+          required: false
+          description: "Actor filter; PHP bracket-array wire (?actors[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "companies"
+          in: query
+          required: false
+          description: "Production-company/studio filter; PHP bracket-array wire (?companies[]=...)."
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: "match"
+          in: query
+          required: false
+          description: "Metadata-match status filter; only matched or unmatched is honoured."
+          schema:
+            type: string
+            enum: [matched, unmatched]
+        - name: "sort"
+          in: query
+          required: false
+          description: "Sort field (name, year, rating, runtime, date_added, ...)."
+          schema:
+            type: string
+        - name: "order"
+          in: query
+          required: false
+          description: "Sort direction (asc or desc)."
+          schema:
+            type: string
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Pagination offset; non-numeric values ignored."
+          schema:
+            type: integer
+        - name: "parentId"
+          in: query
+          required: false
+          description: "Hierarchy drill-down: direct children (seasons/episodes) of one item."
+          schema:
+            type: string
+        - name: "topLevel"
+          in: query
+          required: false
+          description: "Restrict to parent-less items; truthy spellings 1 or true."
+          schema:
+            type: boolean
+        - name: "minRating"
+          in: query
+          required: false
+          description: "Average-score floor (e.g. 7.5); numeric rating, not the MPAA content rating."
+          schema:
+            type: number
+        - name: "maxRating"
+          in: query
+          required: false
+          description: "Average-score cap; unrated items survive a cap."
+          schema:
+            type: number
+        - name: "libraryId"
+          in: query
+          required: false
+          description: "Restrict results to one library; absent or blank spans every library the caller can read."
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      responses:
+        "200":
+          description: "Success."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   # S73: person-photo bytes from S72's flat `people-{tmdbPersonId}` artwork cache.
@@ -12912,17 +13306,21 @@ components:
           description: "Machine-readable dotted error code (e.g. auth.not_admin)."
           enum:
             # W2 error-code doctrine: pinned by tests/Unit/Contracts/ErrorCodesOpenApiEnumContractTest
-            # to the set of codes src/ can actually place on this field (@phlix/contracts v0.5.5 order).
-            # The registry grew three codes since v0.5.1 and none is REST-emittable from src/: the
-            # v0.5.3 pair (leaf_hub_id_already_bound is hub-federation, syncplay.queue_limit_exceeded
-            # rides the WS error_code channel) and v0.5.5's common.not_found (RESERVED for the hub's
-            # 404 fallback flips), so the exact-equality law correctly keeps all three out of this enum.
+            # to the exact set of codes src/ can place on this field, in @phlix/contracts
+            # registry order (vendored fixture tests/Fixtures/Contracts/error-codes.json).
+            # Staircase 2026-12-08: the enum gained auth.missing_credentials, not_found and the
+            # identity.* quartet (AccountLinkController + the jsonError(404, 'not_found') job-miss
+            # leg) and retired plugin.install.failed / plugin.update.failed /
+            # plugin.update.no_source — their literal emitters are gone from src/ (per-field
+            # validation-code migration). rest_emittable_codes() governs; red-first on the
+            # exact-equality law.
             - "auth.required"
             - "auth.not_admin"
             - "auth.signups_disabled"
             - "auth.account_pending"
             - "auth.account_disabled"
             - "auth.password_change_required"
+            - "auth.missing_credentials"
             - "auth.invalid_credentials"
             - "hub.not_enrolled"
             - "hub.token_required"
@@ -12935,13 +13333,10 @@ components:
             - "plugin.url.required"
             - "plugin.url.invalid_scheme"
             - "plugin.url.blocked"
-            - "plugin.install.failed"
             - "plugin.enable.failed"
             - "plugin.settings.invalid"
             - "plugin.settings.validation_failed"
             - "plugin.test_not_supported"
-            - "plugin.update.failed"
-            - "plugin.update.no_source"
             - "plugin.catalog.url.required"
             - "plugin.catalog.url.duplicate"
             - "plugin.catalog.url.invalid"
@@ -12972,4 +13367,9 @@ components:
             - "provider_unavailable"
             - "invalid_request"
             - "invalid_payload"
+            - "not_found"
             - "update_check_dispatch_failed"
+            - "identity.missing_id"
+            - "identity.not_found"
+            - "identity.last_sign_in_method"
+            - "identity.already_linked"

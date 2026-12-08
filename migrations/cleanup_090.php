@@ -43,8 +43,8 @@
  *      rest — in bounded batches so a large, bloated `playback_state` table is
  *      drained without one table-wide DELETE that would lock it / blow memory.
  *   2. Add the `UNIQUE KEY uq_playback_state_session_media (session_id,
- *      media_item_id)` that makes `PlaybackController::reportProgress()` /
- *      `StreamManager::persistStreamState()` update-not-insert on every tick.
+ *      media_item_id)` that makes `PlaybackController::reportProgress()`
+ *      update-not-insert on every tick.
  *
  * Safe to re-run: step 1 is a no-op once no duplicates remain, and step 2 treats
  * an already-present key as success. This mirrors `migrations/cleanup_072.php`

@@ -18,9 +18,8 @@ use Workerman\MySQL\Connection;
  * Merges duplicate `playback_state` rows so the
  * `(session_id, media_item_id)` UNIQUE KEY can be added.
  *
- * WHY THIS EXISTS: `PlaybackController::reportProgress()` (and
- * `StreamManager::persistStreamState()`) write progress via
- * `INSERT ... ON DUPLICATE KEY UPDATE` whose intended conflict target is the
+ * WHY THIS EXISTS: `PlaybackController::reportProgress()` writes progress
+ * via `INSERT ... ON DUPLICATE KEY UPDATE` whose intended conflict target is the
  * `(session_id, media_item_id)` pair. Until migration 090 there was NO unique
  * key on that pair — only the `id` PRIMARY KEY, which is a fresh random UUID on
  * every call — so the `ON DUPLICATE KEY` clause never fired and every ~15s

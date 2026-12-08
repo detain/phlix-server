@@ -49,19 +49,39 @@ use function DI\factory;
  * ## The 404-tuple ground truth (W50 re-spec; re-derived on the S73 rebase, S240)
  *
  * The served surface is the UNION of the two routers with `Application` taking
- * precedence on overlap: `HttpHandler` dispatches `Application` first and only falls
- * through to the container-composed `WebPortalRouter` when `Application` answers 404
- * (src/Server/Workerman/HttpHandler.php). So the effective middleware for a method+path
+ * precedence on overlap: `HttpHandler` dispatches `Application` first, and falls
+ * through to the container-composed `WebPortalRouter` only when `Application`
+ * answers 404/405 for a (method, path) its own table does NOT register
+ * (src/Server/Workerman/HttpHandler.php). S-server-once-24 (r2) made that
+ * distinction exact: a 404/405 the Application router answers for a pair it
+ * DOES register is the handler's own miss verdict and TERMINAL, never
+ * re-dispatched to the portal. So the effective middleware for a method+path
  * both routers expose is `Application`'s — the S349 "single real path" rule: the spec
  * documents the path the dispatcher actually serves, never a shadowed second opinion.
- * That yields 367 (Application) + 48 (WebPortalRouter, incl. S73's
- * GET /api/v1/people/{personId}/photo) − 11 overlap = 404 operations across 342 path
- * templates. The eleven overlaps are re-derived from the live routers
- * every run; four of them expose divergent chains (`GET /api/v1/libraries`,
- * `GET /api/v1/libraries/{id}`, `GET /api/v1/media/{id}/posters` and
- * `PUT /api/v1/media/{id}/poster` are `[]` from `Application` yet gated on
- * `WebPortalRouter`) — `Application` wins, and this test proves the spec matches the
- * winner rather than the shadowed chain.
+ * Measured at this commit: 393 (Application) + 43 (WebPortalRouter, post
+ * S-server-once-24 + the S-server-once-34 people pair) − 2 overlap = 434 composed
+ * operations across 370 path templates — and the composed surface is BYTE-STABLE across the shadow-rail
+ * deletion: the portal exposed 50 operations before it, eleven of them
+ * overlaps, and deleting the nine {@see self::SHADOWED_TUPLES} rails leaves
+ * the two pure-delegate watched/unwatched twins (identical handler AND
+ * identical chain on both routers, outside the nine, deliberately kept):
+ * 386 + 50 − 11 = 425 before == 425 after at that commit (427 == 427
+ * measured here, both once-24 legs carried forward plus the once-34 pair).
+ * That equality is a
+ * REGISTRY-identity proof — the composed behavior identity it once stood for
+ * needed the terminal-ownership rule above plus the per-tuple miss-envelope
+ * pins in {@see \Phlix\Tests\Unit\Server\Workerman\HttpHandlerAppOwnedMissTest}
+ * (the r1 review showed fall-through alone had flipped seven observable miss
+ * shapes to generic 404/405; that is what the new pins and guard hold down).
+ * Four of the former eleven overlaps exposed
+ * divergent chains (`GET /api/v1/libraries`, `GET /api/v1/libraries/{id}`,
+ * `GET /api/v1/media/{id}/posters` and `PUT /api/v1/media/{id}/poster` are
+ * `[]` from `Application` while the deleted portal twin carried the group's
+ * gate) — `Application` won dispatch, so the spec always documented the
+ * winner; with the shadows gone it documents sole registrations everywhere.
+ * (The paragraph formerly read "367 + 48 − 11 = 404 operations across 342
+ * path templates" — prose arithmetic that drifted behind sibling landings;
+ * the numbers above are the ones the live routers actually compose.)
  *
  * ## The token, and why it sits in code
  *
@@ -247,6 +267,101 @@ final class OpenapiSpecCurrencyTest extends TestCase
         }
 
         return $router->getRoutes();
+    }
+
+    // -----------------------------------------------------------------
+    // Shadowed-rail identity (S-server-once-24)
+    // -----------------------------------------------------------------
+
+    /**
+     * once-011 (shadowed route registrations) — registration-identity guard.
+     *
+     * S-server-once-24 deleted nine (verb, path) tuples from WebPortalRouter;
+     * each now has EXACTLY one live registration on Application. The composed
+     * surface the spec mirrors is INVARIANT across that deletion (386 + 50 − 11
+     * = 425 composed operations before, 386 + 41 − 2 = 425 after — Application
+     * already answered every overlapping key), a REGISTRY-level fact. Whether
+     * the deletion changed anything observable on the wire is a different
+     * question, and fall-through alone had in fact flipped seven miss-shaped
+     * responses to the portal's generic 404/405 — the r1 review's Critical. The
+     * shipped answer is the terminal-ownership rule in HttpHandler (an
+     * Application-registered pair's own 404/405 is final) plus the composed
+     * pins in {@see \Phlix\Tests\Unit\Server\Workerman\HttpHandlerAppOwnedMissTest},
+     * which together restore the pre-deletion envelopes. The frozen per-tuple
+     * chains below pin that; a re-registration
+     * on the portal side, a moved Application registration, or any chain
+     * drift reds this test. Per-shape response evidence lives in the
+     * surviving controllers' own suites (LibraryControllerTest +
+     * paths-redaction, CollectionsOwnerGateTest, TranscodeController suites,
+     * MediaPoster suites, MediaItemController delete coverage,
+     * ApplicationIndexBucketsFailClosedTest).
+     *
+     * @return array<string, array<int, string>>
+     */
+    private const SHADOWED_TUPLES = [
+        'GET /api/v1/libraries' => [],
+        'GET /api/v1/libraries/{id}' => [],
+        'GET /api/v1/media/index' => ['AuthMiddleware'],
+        'POST /api/v1/media/{id}/transcode' => ['AuthMiddleware'],
+        'GET /api/v1/transcode/{jobId}/status' => ['AuthMiddleware'],
+        'GET /api/v1/media/{id}/posters' => [],
+        'PUT /api/v1/media/{id}/poster' => [],
+        'DELETE /api/v1/media/{id}' => ['AdminMiddleware'],
+        'GET /api/v1/collections/{id}' => ['AuthMiddleware'],
+    ];
+
+    public function testTheNineShadowedTuplesHaveASingleLiveRegistrationEach(): void
+    {
+        $appTable = $this->flatten($this->routerOf($this->application()));
+        $portalTable = $this->flatten($this->routerOf(
+            $this->container()->get(WebPortalRouter::class)
+        ));
+
+        foreach (self::SHADOWED_TUPLES as $tuple => $chain) {
+            $this->assertArrayNotHasKey(
+                $tuple,
+                $portalTable,
+                'S-server-once-24 deleted the WebPortalRouter copy of "' . $tuple
+                    . '"; a re-registration would resurrect the shadow'
+            );
+            $this->assertArrayHasKey(
+                $tuple,
+                $appTable,
+                '"' . $tuple . '" must keep its single live registration on Application'
+            );
+            $this->assertSame(
+                $chain,
+                $appTable[$tuple],
+                'middleware chain of the sole live registration for "' . $tuple . '" drifted'
+            );
+        }
+
+        // One registration per (verb, path) is the whole finding: the tables
+        // may now share only the two pure-delegate watched/unwatched twins
+        // (identical handler AND identical chain, outside the nine).
+        $shared = array_keys(array_intersect_key($appTable, $portalTable));
+        sort($shared);
+        $this->assertSame(
+            ['POST /api/v1/media/{id}/unwatched', 'POST /api/v1/media/{id}/watched'],
+            $shared,
+            'only the watched/unwatched delegate twins may overlap the routers'
+        );
+    }
+
+    public function testTheSimilarRailIsGatedExactlyOnce(): void
+    {
+        $registry = $this->composedRegistry();
+
+        // once-037: the portal used to wrap this rail in a redundant nested
+        // AuthMiddleware group, so the composed record carried the gate TWICE.
+        // The spec line was rotated to match; this pin keeps the collapse from
+        // silently re-doubling (a re-wrap reds here AND through the drift
+        // bijection).
+        $this->assertSame(
+            ['AuthMiddleware'],
+            $registry['GET /api/v1/media/{id}/similar'],
+            'the similar rail must inherit the enclosing auth group exactly once'
+        );
     }
 
     /**
@@ -550,8 +665,14 @@ final class OpenapiSpecCurrencyTest extends TestCase
         // after S-server-once-33 registered the password-reset redemption
         // pair — POST /api/v1/auth/reset-password (public single-use redeem)
         // + POST /api/v1/auth/me/password (authenticated self-change) —
-        // re-measured from this phpunit red.
-        $this->assertCount(361, $doc['paths'], 'the served surface is 361 distinct path templates');
+        // re-measured from this phpunit red; 363 after S-server-once-34
+        // registered the people browse pair — GET /api/v1/people +
+        // GET /api/v1/people/{id}/items (cast index rails, both bearer+cookie
+        // ops) — re-measured from this phpunit red; 372 after S-server-once-37b
+        // registered the member series-rule read pair — GET
+        // /api/v1/livetv/series-rules + /api/v1/livetv/series-rules/{id}
+        // (both bearer+cookie ops) — re-measured from this phpunit red.
+        $this->assertCount(372, $doc['paths'], 'the served surface is 372 distinct path templates');
 
         // The contract version is pinned to the app release version on purpose: the
         // whole thesis of this file is that drift must fail LOUD, so `info.version`
@@ -797,7 +918,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * Anti-vacuity leg (same discipline as {@see self::testAPlantedSuccessCodeReversionTurnsTheLegRed()}):
      * deleting the scheme or stripping the alternatives out of the parsed
      * document must be caught and NAMED by the same report helper — and the
-     * strip must demonstrably touch 369 operations, so the carrier law can never
+     * strip must demonstrably touch 380 operations, so the carrier law can never
      * be green-by-emptiness.
      */
     public function testPlantedCarrierReversionTurnsTheLegRed(): void
@@ -819,15 +940,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
         [$stripped, $strippedCount] = $this->stripCookieAlternatives($committed);
         $report = $this->cookieCarrierReport($stripped);
         $this->assertSame(
-            369,
+            380,
             $strippedCount,
-            'the mutation must find exactly the bearer operation set (369) — other numbers mean vacuity'
+            'the mutation must find exactly the bearer operation set (380) — other numbers mean vacuity'
         );
         $named = array_values(array_filter(
             $report,
             static fn (string $line): bool => str_contains($line, 'lacks the sessionCookie alternative')
         ));
-        $this->assertCount(369, $named, 'every bearer-only operation must be named by the report');
+        $this->assertCount(380, $named, 'every bearer-only operation must be named by the report');
     }
 
     /**
@@ -839,11 +960,11 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * topLevel/minRating/maxRating) was invisible to spec consumers. This leg derives
      * the truth from the handlers' OWN source — no hand-maintained list to rot:
      *
-     *   - `getMedia`, `getLetterIndex` and `getMediaIndex` route through
+     *   - `getMedia` and `getLetterIndex` route through
      *     `WebPortalRouter::extractMediaQueryParams()`; every `$params['key'] =`
-     *     assignment in that extractor must appear as a query parameter on all three
+     *     assignment in that extractor must appear as a query parameter on both
      *     operations, plus each handler's own direct `$request->queryString('key')`
-     *     reads (`libraryId` everywhere, `field` on the index route).
+     *     reads (`libraryId` everywhere).
      *   - `getMediaFacets` bypasses the extractor and reads ONLY `?libraryId`; the
      *     `/api/v1/media/facets` operation must document exactly that key.
      *
@@ -853,6 +974,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
      * the scope call named in part one, taken. Rename or drop a key in the extractor
      * and the sets stop matching on all three operations; the leg reddens there,
      * naming the offending keys.
+     *
+     * S-server-once-24 rotates the index row: the portal's `getMediaIndex` was a
+     * SHADOWED copy (Application's media/index closure always won dispatch), and
+     * the rail now has a single registration — the closure. So the index
+     * expectation comes from the SERVING source: the closure's own literal
+     * `$request->queryString('key')` / `$request->query['key']` reads, sliced live
+     * out of Application.php. The deleted portal extractor read a wider key set the
+     * dispatcher never served on that path; the spec row is trimmed to the closure's
+     * ten live keys. The same derive-from-source law, one file over.
      */
     public function testMediaQueryParametersMatchTheLiveExtractor(): void
     {
@@ -899,7 +1029,6 @@ final class OpenapiSpecCurrencyTest extends TestCase
         $consumers = [
             '/api/v1/media' => ['getMedia', true],
             '/api/v1/media/facets' => ['getMediaFacets', false],
-            '/api/v1/media/index' => ['getMediaIndex', true],
             '/api/v1/media/letter-index' => ['getLetterIndex', true],
         ];
 
@@ -930,6 +1059,48 @@ final class OpenapiSpecCurrencyTest extends TestCase
                 "GET {$path} must document exactly the query keys the live handler reads"
             );
         }
+
+        // GET /api/v1/media/index (S-server-once-24): the serving handler is the
+        // Application closure, so the expectation derives from ITS source — sliced
+        // out of Application.php live. Anti-vacuity anchors pin the slice shape
+        // first; a refactor that moves the closure trips THIS assert, not a
+        // silently-passing leg.
+        $appSource = file_get_contents(
+            (new \ReflectionClass(\Phlix\Server\Core\Application::class))->getFileName()
+        );
+        self::assertIsString($appSource);
+        $start = mb_strpos($appSource, "get('/api/v1/media/index'");
+        self::assertIsInt($start, 'the media/index registration anchor moved — re-anchor this leg');
+        $stop = mb_strpos($appSource, '[new \\Phlix\\Server\\Http\\Middleware\\AuthMiddleware()]', $start);
+        self::assertIsInt($stop, 'the media/index middleware-group close moved — re-anchor this leg');
+        $closure = mb_substr($appSource, $start, $stop - $start);
+
+        $servedKeys = [];
+        if (preg_match_all("/queryString\\('([a-zA-Z]+)'/", $closure, $matches) > 0) {
+            foreach ($matches[1] as $key) {
+                $servedKeys[$key] = true;
+            }
+        }
+        if (preg_match_all("/->query\\['([a-zA-Z]+)'/", $closure, $matches) > 0) {
+            foreach ($matches[1] as $key) {
+                $servedKeys[$key] = true;
+            }
+        }
+        $served = array_keys($servedKeys);
+        self::assertNotEmpty($served, 'the index closure leg derived zero query keys — the reads moved');
+        sort($served);
+
+        $declaredIndex = [];
+        foreach (($committed['paths']['/api/v1/media/index']['get']['parameters'] ?? []) as $parameter) {
+            self::assertSame('query', $parameter['in'] ?? null, 'the media legs guard query parameters only');
+            $declaredIndex[] = (string) $parameter['name'];
+        }
+        sort($declaredIndex);
+        self::assertSame(
+            $served,
+            $declaredIndex,
+            'GET /api/v1/media/index must document exactly the query keys the serving closure reads'
+        );
     }
 
     /**
@@ -1007,10 +1178,15 @@ final class OpenapiSpecCurrencyTest extends TestCase
             }
         }
 
-        if ($bearerOps !== 369) {
+        if ($bearerOps !== 380) {
             $problems[] = sprintf(
-                'expected 369 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
-                    . '(CP-002); 369 after S-server-once-33 registered POST /api/v1/auth/me/password '
+                'expected 380 bearer-authenticated operations, saw %d — re-measure on a red and rotate '
+                    . '(CP-002); 380 after S-server-once-37b registered the member series-rule read '
+                    . 'pair — GET /api/v1/livetv/series-rules + /{id} (both bearer+cookie ops); '
+                    . '378 after S-server-once-37 registered the seven member LiveTV read/play '
+                    . 'ops (bearer+cookie); 371 after S-server-once-34 registered GET /api/v1/people and '
+                    . 'GET /api/v1/people/{id}/items (the people browse pair, both bearer+cookie ops); '
+                    . '369 after S-server-once-33 registered POST /api/v1/auth/me/password '
                     . '(the authenticated self-change rail, a bearer+cookie op); was 368 after '
                     . 'S-server-once-35c registered GET /api/v1/music/{id}/lyrics '
                     . '(the embedded-lyrics surface, a bearer+cookie op); 367 after S-server-once-32 '

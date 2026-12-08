@@ -458,7 +458,15 @@ final class UserRepositorySettingsTest extends TestCase
         array $themeById
     ): ThemeRegistryFleetSync {
         $loader = $this->createMock(PluginLoader::class);
-        $loader->method('listInstalled')->willReturn($enabledRows);
+        $loader->method('stampRows')->willReturn(array_map(
+            static fn (InstalledPlugin $row): array => [
+                'name' => $row->name(),
+                'enabled' => $row->enabled,
+                'version' => $row->manifest->version,
+            ],
+            $enabledRows,
+        ));
+        $loader->method('reconcileWorkerWiring')->willReturn(['wired' => 0, 'unwired' => 0]);
         $loader->method('getEnabled')->willReturn($enabledRows);
         $loader->method('getEntryInstance')->willReturnCallback(
             fn (string $name): ThemeSourceInterface => $this->themeSource($name . '-source', $themeById[$name])
@@ -478,7 +486,12 @@ final class UserRepositorySettingsTest extends TestCase
         $durable = [$this->pluginRow('phlix-plugin-acme', true)];
 
         $loader = $this->createMock(PluginLoader::class);
-        $loader->method('listInstalled')->willReturn($durable);
+        $loader->method('stampRows')->willReturn([[
+            'name' => 'phlix-plugin-acme',
+            'enabled' => true,
+            'version' => '1.0.0',
+        ]]);
+        $loader->method('reconcileWorkerWiring')->willReturn(['wired' => 0, 'unwired' => 0]);
         $loader->method('getEnabled')->willReturn($durable);
         $loader->method('getEntryInstance')->willReturn(
             $this->themeSource('acme-themes', 'acme-noir')
@@ -507,10 +520,23 @@ final class UserRepositorySettingsTest extends TestCase
         $durable = [$this->pluginRow('phlix-plugin-acme', true)];
 
         $loader = $this->createMock(PluginLoader::class);
-        $loader->method('listInstalled')->willReturnCallback(
+        $loader->method('stampRows')->willReturnCallback(
             function () use (&$sequence, $durable): array {
                 $sequence[] = 'stamp-read';
-                return $durable;
+                return array_map(
+                    static fn (InstalledPlugin $row): array => [
+                        'name' => $row->name(),
+                        'enabled' => $row->enabled,
+                        'version' => $row->manifest->version,
+                    ],
+                    $durable,
+                );
+            }
+        );
+        $loader->method('reconcileWorkerWiring')->willReturnCallback(
+            function () use (&$sequence): array {
+                $sequence[] = 'reconcile-wiring';
+                return ['wired' => 0, 'unwired' => 0];
             }
         );
         $loader->method('getEnabled')->willReturnCallback(
@@ -541,10 +567,10 @@ final class UserRepositorySettingsTest extends TestCase
         $repo->updateSettings('user-1', ['theme' => 'acme-new']);
 
         $this->assertSame(
-            ['stamp-read', 'rebuild', 'settings-write'],
+            ['stamp-read', 'reconcile-wiring', 'rebuild', 'settings-write'],
             $sequence,
-            'the durable stamp must be read (and, cold, the registry rebuilt) BEFORE the theme is validated '
-            . 'and before any settings write',
+            'the durable stamp must be read, the dispatch wiring reconciled, and the registry rebuilt BEFORE '
+            . 'the theme is validated and before any settings write',
         );
     }
 
@@ -588,7 +614,8 @@ final class UserRepositorySettingsTest extends TestCase
         // Zero extra work for the overwhelmingly common PUT: the loader must
         // not be consulted at all when no `theme` key is present.
         $loader = $this->createMock(PluginLoader::class);
-        $loader->expects($this->never())->method('listInstalled');
+        $loader->expects($this->never())->method('stampRows');
+        $loader->expects($this->never())->method('reconcileWorkerWiring');
         $loader->expects($this->never())->method('getEnabled');
         $loader->expects($this->never())->method('getEntryInstance');
 
@@ -634,9 +661,10 @@ final class UserRepositorySettingsTest extends TestCase
 
         try {
             $loader = $this->createMock(PluginLoader::class);
-            $loader->method('listInstalled')->willThrowException(
+            $loader->method('stampRows')->willThrowException(
                 new RuntimeException('simulated durable read failure')
             );
+            $loader->expects($this->never())->method('reconcileWorkerWiring');
 
             $registry = $this->registryWithPluginTheme('acme-noir');
             $sync = new ThemeRegistryFleetSync($loader, $registry, $this->createMock(StructuredLogger::class));
@@ -672,9 +700,10 @@ final class UserRepositorySettingsTest extends TestCase
         // the plugin arm down, an id the process registry does not know still
         // throws with the stale live-id list, before any write.
         $loader = $this->createMock(PluginLoader::class);
-        $loader->method('listInstalled')->willThrowException(
+        $loader->method('stampRows')->willThrowException(
             new RuntimeException('simulated durable read failure')
         );
+        $loader->expects($this->never())->method('reconcileWorkerWiring');
 
         $registry = $this->registryWithPluginTheme('acme-noir');
         $sync = new ThemeRegistryFleetSync($loader, $registry, $this->createMock(StructuredLogger::class));

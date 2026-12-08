@@ -141,10 +141,11 @@ class SyncPlayAuthMiddleware
 
     /**
      * Logger for authentication events (auth-035: typed property replacing the
-     * untyped `private $logger` — the nullability is honored by the logger?->
-     * call sites; LoggerFactory::get() always populates it in the constructor).
+     * untyped `private $logger`). Non-nullable by contract: LoggerFactory::get()
+     * returns a StructuredLogger and cannot return null, and the constructor
+     * always assigns it — the call sites therefore use plain `->`.
      */
-    private ?LoggerInterface $logger;
+    private LoggerInterface $logger;
 
     /**
      * Whether the legacy `?token=` query carrier may complete a handshake
@@ -319,13 +320,13 @@ class SyncPlayAuthMiddleware
 
         if ($token === null || $token === '') {
             if ($this->requireAuth) {
-                $this->logger?->warning('WS connection rejected: missing token', [
+                $this->logger->warning('WS connection rejected: missing token', [
                     'remote_ip' => $remoteIp,
                 ]);
                 return false;
             }
 
-            $this->logger?->debug('WS unauthenticated connection allowed (auth not required)', [
+            $this->logger->debug('WS unauthenticated connection allowed (auth not required)', [
                 'remote_ip' => $remoteIp,
             ]);
             return true;
@@ -335,7 +336,7 @@ class SyncPlayAuthMiddleware
             $payload = $this->jwtHandler->validateToken($token);
 
             if ($payload === null) {
-                $this->logger?->warning('WS connection rejected: invalid token', [
+                $this->logger->warning('WS connection rejected: invalid token', [
                     'remote_ip' => $remoteIp,
                     'reason' => 'Token validation failed',
                 ]);
@@ -347,7 +348,7 @@ class SyncPlayAuthMiddleware
             // validateToken() alone would let a stolen long-lived refresh token
             // (7d TTL vs the access token's 1h) open a live SyncPlay session.
             if (($payload['type'] ?? null) !== 'access') {
-                $this->logger?->warning('WS connection rejected: token type is not access', [
+                $this->logger->warning('WS connection rejected: token type is not access', [
                     'remote_ip' => $remoteIp,
                 ]);
                 return false;
@@ -355,7 +356,7 @@ class SyncPlayAuthMiddleware
 
             $sub = $payload['sub'] ?? null;
             if (!is_string($sub) || $sub === '') {
-                $this->logger?->warning('WS connection rejected: missing user ID in token', [
+                $this->logger->warning('WS connection rejected: missing user ID in token', [
                     'remote_ip' => $remoteIp,
                 ]);
                 return false;
@@ -371,7 +372,7 @@ class SyncPlayAuthMiddleware
             // because it IS the HTTP gate. Failure rejections take the SAME
             // false→pre-101-close path as an invalid token — no new wire codes.
             if ($this->authManager !== null && $this->authManager->validateAccessToken($token) === null) {
-                $this->logger?->warning(
+                $this->logger->warning(
                     'WS connection rejected: account not live (disabled, deleted, or token revoked)',
                     [
                         'remote_ip' => $remoteIp,
@@ -389,13 +390,13 @@ class SyncPlayAuthMiddleware
             // serialized to the wire — see the getAll() census).
             $connection->set(self::LIVE_CREDENTIAL_KEY, $token);
 
-            $this->logger?->info('WS connection authenticated', [
+            $this->logger->info('WS connection authenticated', [
                 'user_id' => $sub,
                 'remote_ip' => $remoteIp,
             ]);
             return true;
         } catch (\Throwable $e) {
-            $this->logger?->error('WS authentication error', [
+            $this->logger->error('WS authentication error', [
                 'remote_ip' => $remoteIp,
                 'error' => $e->getMessage(),
             ]);
@@ -442,7 +443,7 @@ class SyncPlayAuthMiddleware
                 return true;
             }
         } catch (\Throwable $e) {
-            $this->logger?->error('WS live-revalidation error: connection treated as refused', [
+            $this->logger->error('WS live-revalidation error: connection treated as refused', [
                 'remote_ip' => $connection->getConnection()->getRemoteIp(),
                 'user_id' => $connection->getUserId(),
                 'error' => $e->getMessage(),
@@ -450,7 +451,7 @@ class SyncPlayAuthMiddleware
             return false;
         }
 
-        $this->logger?->warning(
+        $this->logger->warning(
             'WS live-revalidation refused: account no longer live (disabled, deleted, or token revoked)',
             [
                 'remote_ip' => $connection->getConnection()->getRemoteIp(),

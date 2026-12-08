@@ -691,7 +691,7 @@ class ScanJobRepository
             self::OWNER_TOKEN_VERSION,
             $kind,
             self::machineBootId(),
-            $identity?->instanceToken ?? 'unstamped',
+            $identity->instanceToken ?? 'unstamped',
             is_string($host) && $host !== '' ? $host : 'unknown-host',
             $pid,
             (string) (Detached::startTimeTicks($pid) ?? 'na'),

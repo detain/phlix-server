@@ -301,4 +301,149 @@ class UpnpIgdClientTest extends TestCase
         $this->assertGreaterThanOrEqual(900.0, $elapsedMs, 'the read must really wait out the 1 s ceiling');
         $this->assertLessThan(3000.0, $elapsedMs, '…and come back bounded, never hang');
     }
+
+    /**
+     * Zero-socket IGDF double (S-server-devices-17 r2): the four private legs
+     * (description fetch, two service lookups, SOAP POST) became protected
+     * seams, so the success arms can pin the real mapping/parsing code —
+     * including the untouched extractExternalIp parser — without a socket.
+     */
+    private function igdDouble(array $options = [])
+    {
+        return new class ($options) extends UpnpIgdClient {
+            /** @var list<string> */
+            public array $descriptionRequests = [];
+
+            /** @var list<string> */
+            public array $serviceLookups = [];
+
+            /** @var list<array{url: string, action: string, body: string}> */
+            /** @var list<array{url: string, action: string, body: string}> */
+            public array $soaps = [];
+
+            /** @param array<string, mixed> $options */
+            public function __construct(private array $options)
+            {
+                parent::__construct(new NullLogger(), 500);
+            }
+
+            protected function fetchDeviceDescription(string $locationUrl): string
+            {
+                $this->descriptionRequests[] = $locationUrl;
+
+                return $this->options['descUrl'] ?? 'http://192.168.1.1:1900/desc.xml';
+            }
+
+            protected function findWanIpConnectionService(string $descUrl): ?string
+            {
+                $this->serviceLookups[] = $descUrl;
+
+                return array_key_exists('wanIpControlUrl', $this->options)
+                    ? $this->options['wanIpControlUrl']
+                    : 'http://192.168.1.1:1900/wanipctrl';
+            }
+
+            protected function findWanConnectionDevice(string $descUrl): ?string
+            {
+                return $this->options['wanConnControlUrl'] ?? null;
+            }
+
+            protected function soapRequest(string $url, string $action, string $body): ?string
+            {
+                $this->soaps[] = ['url' => $url, 'action' => $action, 'body' => $body];
+
+                return $this->options['soapResponse'] ?? null;
+            }
+        };
+    }
+
+    public function testAddPortMappingSuccessDispatchesFullGrantedEnvelope(): void
+    {
+        $client = $this->igdDouble(['soapResponse' => '<s:Envelope/></s:Envelope>' . "\n"]);
+
+        $granted = $client->addPortMapping(
+            'http://192.168.1.1:1900/description.xml',
+            '32400',
+            '192.168.1.100',
+            '32400',
+            'TCP',
+            3600
+        );
+
+        $this->assertTrue($granted);
+        $this->assertSame(['http://192.168.1.1:1900/description.xml'], $client->descriptionRequests);
+        $this->assertSame(['http://192.168.1.1:1900/desc.xml'], $client->serviceLookups);
+        $this->assertCount(1, $client->soaps);
+        /** @var list<array{url: string, action: string, body: string}> $soaps */
+        $soaps = $client->soaps;
+        $this->assertSame('http://192.168.1.1:1900/wanipctrl', $soaps[0]['url']);
+        $this->assertSame('AddPortMapping', $soaps[0]['action']);
+        $needles = [
+            '<NewRemoteHost></NewRemoteHost>',
+            '<NewExternalPort>32400</NewExternalPort>',
+            '<NewProtocol>TCP</NewProtocol>',
+            '<NewInternalPort>32400</NewInternalPort>',
+            '<NewInternalClient>192.168.1.100</NewInternalClient>',
+            '<NewEnabled>1</NewEnabled>',
+            '<NewPortMappingDescription>Phlix Media Server</NewPortMappingDescription>',
+            '<NewLeaseDuration>3600</NewLeaseDuration>',
+            '<u:AddPortMapping xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">',
+        ];
+        foreach ($needles as $needle) {
+            $this->assertStringContainsString($needle, $soaps[0]['body']);
+        }
+    }
+
+    public function testAddPortMappingRefusalIsFalseWhenSoapFails(): void
+    {
+        $client = $this->igdDouble(['soapResponse' => null]);
+
+        $this->assertFalse($client->addPortMapping(
+            'http://192.168.1.1:1900/description.xml',
+            '32400',
+            '192.168.1.100',
+            '32400',
+            'TCP',
+            0
+        ));
+        $this->assertCount(1, $client->soaps);
+    }
+
+    public function testGetExternalIpSuccessParsesRealResponseThroughTheIpParser(): void
+    {
+        $reply = '<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+            . '<s:Body><u:GetExternalIPAddressResponse '
+            . 'xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">'
+            . '<NewExternalIPAddress>203.0.113.7</NewExternalIPAddress>'
+            . '</u:GetExternalIPAddressResponse></s:Body></s:Envelope>';
+        $client = $this->igdDouble(['soapResponse' => $reply]);
+
+        $ip = $client->getExternalIp('http://192.168.1.1:1900/description.xml');
+
+        $this->assertSame('203.0.113.7', $ip);
+        $this->assertSame('GetExternalIPAddress', $client->soaps[0]['action']);
+        $this->assertStringContainsString(
+            '<u:GetExternalIPAddress xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1" />',
+            $client->soaps[0]['body']
+        );
+    }
+
+    public function testGetExternalIpNullWhenSoapTransportFails(): void
+    {
+        $client = $this->igdDouble(['soapResponse' => null]);
+
+        $this->assertNull($client->getExternalIp('http://192.168.1.1:1900/description.xml'));
+    }
+
+    public function testGetExternalIpFallsBackToWanConnectionDeviceControlUrl(): void
+    {
+        $client = $this->igdDouble([
+            'wanIpControlUrl' => null,
+            'wanConnControlUrl' => 'http://192.168.1.1:1900/ctrl2',
+            'soapResponse' => '<NewExternalIPAddress>198.51.100.9</NewExternalIPAddress>',
+        ]);
+
+        $this->assertSame('198.51.100.9', $client->getExternalIp('http://192.168.1.1:1900/description.xml'));
+        $this->assertSame('http://192.168.1.1:1900/ctrl2', $client->soaps[0]['url']);
+    }
 }

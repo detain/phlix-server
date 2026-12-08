@@ -42,6 +42,7 @@ namespace Phlix\Tests\Unit\Server\Http\Controllers\Admin;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Admin\BackupManager;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Controllers\Admin\BackupController;
 use Phlix\Server\Http\Request;
 use Phlix\Tests\Support\Database\RequiresRealDatabase;
@@ -64,8 +65,39 @@ final class BackupControllerBodyPersistenceTest extends TestCase
     /** @var list<string> Directories to remove in tearDown. */
     private array $temp = [];
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Captured-logger idiom (BackupManagerRestoreTest precedent): the
+        // handlers drive REAL BackupManager instances whose eager config load
+        // touches the 'application' channel. Without an initialized handler,
+        // once-014's zero-handler fallback emits the one-time php://stderr
+        // notice that PHPUnit records as an error.
+        LoggerFactory::reset();
+        $loggerDir = sys_get_temp_dir() . '/phlix_s452_logger_' . uniqid('', true);
+        mkdir($loggerDir, 0775, true);
+        $this->temp[] = $loggerDir;
+        file_put_contents(
+            $loggerDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($loggerDir . '/app.log', true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::init($loggerDir . '/logger.php');
+    }
+
     protected function tearDown(): void
     {
+        LoggerFactory::reset();
+
         foreach ($this->temp as $dir) {
             self::rmrf($dir);
         }

@@ -200,6 +200,17 @@ final class MigrationRunner
      * command), and in that context `PooledMySQLConnection` reuses ONE
      * dedicated backend session for the whole process — so acquire, apply and
      * release all run on the session that holds the lock.
+     *
+     * Database-scoping law (2026-12-09 CI-greening): the advisory name is
+     * qualified with DATABASE() — CONCAT('phlix_migrations:', DATABASE()) — so
+     * the lock serialises every runner on ONE database against each other and
+     * nothing else, exactly as the paragraph above has always promised. The
+     * bare-name era over-serialised ACROSS databases: under the paraunit-8
+     * Integration lattice each worker migrates its own salted scratch schema,
+     * yet every worker's GET_LOCK('phlix_migrations') named the SAME
+     * instance-wide key, so concurrent scratch runs refused each other
+     * (25 refusal entries at a984fdcb/4ccbd986). Production is single-database
+     * and behaves identically; the refusal message text is unchanged.
      */
     public const LOCK_NAME = 'phlix_migrations';
 
@@ -603,7 +614,11 @@ final class MigrationRunner
      */
     private function acquireMigrationLock(Connection $connection): ?string
     {
-        $sql = sprintf("SELECT GET_LOCK('%s', %d) AS acquired", self::LOCK_NAME, self::LOCK_TIMEOUT_SECONDS);
+        $sql = sprintf(
+            "SELECT GET_LOCK(CONCAT('%s:', DATABASE()), %d) AS acquired",
+            self::LOCK_NAME,
+            self::LOCK_TIMEOUT_SECONDS
+        );
 
         try {
             $result = $connection->query($sql);
@@ -639,7 +654,7 @@ final class MigrationRunner
     private function releaseMigrationLock(Connection $connection): void
     {
         try {
-            $connection->query(sprintf("SELECT RELEASE_LOCK('%s')", self::LOCK_NAME));
+            $connection->query(sprintf("SELECT RELEASE_LOCK(CONCAT('%s:', DATABASE()))", self::LOCK_NAME));
         } catch (Throwable) {
             // Swallowed by design: session teardown is the backstop.
         }

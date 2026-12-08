@@ -42,6 +42,16 @@ final class BootstrapTest extends TestCase
         $this->tempDir = sys_get_temp_dir() . '/phlix_bootstrap_' . uniqid('', true);
         mkdir($this->tempDir, 0775, true);
 
+        // 2026-12-09 CI-greening: the queue stores mint their directories at
+        // the PRODUCTION default (repo var/jobs/) which every paraunit worker
+        // shares — one worker's tearDown rmdir raced another's freshly-queued
+        // files and raised 'Directory not empty' at CI (BootstrapTest red x2,
+        // clean serially). JobQueuePaths honors PHLIX_JOB_QUEUE_ROOT at call
+        // time, so this whole test process funnels through a per-instance
+        // salted root under $tempDir; the S439 zero-residue sweep below then
+        // only ever touches directories this test itself created.
+        putenv(\Phlix\Config\JobQueuePaths::ROOT_ENV . '=' . $this->tempDir . '/jobs_root');
+
         $loggerConfig = "<?php\nreturn [\n"
             . "    'default' => 'file',\n"
             . "    'handlers' => [\n"
@@ -100,9 +110,11 @@ final class BootstrapTest extends TestCase
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
-        // and SimilarityJobStore through MediaServicesProvider's factories at the
-        // production default queue paths, and their constructors mint the shared queue
-        // directories (repo var/jobs/ since R14-14; ex-/tmp). Sweep them so the suite leaves zero residue.
+        // and SimilarityJobStore through MediaServicesProvider's factories, and their
+        // constructors mint the shared queue directories. Since the 2026-12-09
+        // salted-root setUp those directories live under this test's own
+        // jobs_root (never the repo var/jobs/ namespace); sweep them so the suite
+        // still leaves zero residue, now without racing a sibling worker.
         foreach (['media_asset', 'similarity'] as $sharedQueueName) {
             $sharedDir = \Phlix\Config\JobQueuePaths::dir($sharedQueueName);
             if (is_dir($sharedDir)) {
@@ -112,6 +124,11 @@ final class BootstrapTest extends TestCase
                 @rmdir($sharedDir);
             }
         }
+        $jobsRoot = $this->tempDir . '/jobs_root';
+        if (is_dir($jobsRoot)) {
+            @rmdir($jobsRoot);
+        }
+        putenv(\Phlix\Config\JobQueuePaths::ROOT_ENV);
         parent::tearDown();
         LoggerFactory::reset();
         $entries = glob($this->tempDir . '/*') ?: [];

@@ -235,24 +235,31 @@ final class PluginAutoUpdateWorkerTest extends TestCase
 
         /** @var PluginLoader&MockInterface $loader */
         $loader = Mockery::mock(PluginLoader::class);
+        $seatAtLeg = [];
         $this->expect($loader, 'install')
             ->once()
             ->with('https://example.invalid/phlix-plugin-demo.tar.gz', 'sha-1', 'main')
-            ->andReturnUsing(function (): Manifest {
-                $this->assertTrue(
-                    InstallExecutionSeat::isBlockingSeat(),
-                    'The drain must open a marked install seat before running a leg.',
-                );
+            ->andReturnUsing(function () use (&$seatAtLeg): Manifest {
+                // S120 cure: RECORD here and assert outside — the old in-leg
+                // assertTrue was swallowed by the drain's Throwable catch, the
+                // exact escape the Assertion-Escape prober convicts (DEGRADED).
+                $seatAtLeg[] = InstallExecutionSeat::isBlockingSeat();
+
                 return $this->demoManifest();
             });
 
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         self::assertSame(1, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
+        self::assertSame(
+            [true],
+            $seatAtLeg,
+            'The drain must open a marked install seat before running a leg.',
+        );
     }
 
     public function test_drain_answers_a_missing_install_payload_without_touching_the_loader(): void
@@ -272,7 +279,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         self::assertSame(1, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
@@ -296,7 +303,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         $worker = new PluginAutoUpdateWorker(
@@ -337,7 +344,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         self::assertSame(1, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
@@ -363,7 +370,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         self::assertSame(2, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
@@ -383,7 +390,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         self::assertSame(0, $this->drainWorker($jobs, $loader, $updates)->drainQueue());
@@ -397,7 +404,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $catalog,
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
         $worker = new PluginAutoUpdateWorker($catalog, $updates, $this->createMock(StructuredLogger::class));
 
@@ -429,7 +436,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $this->catalog(false, []),
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         self::assertSame(16, $this->drainWorker($jobs, $loader, $updates)->drainQueue()); // mirror of private MAX_JOBS_PER_DRAIN
@@ -439,7 +446,8 @@ final class PluginAutoUpdateWorkerTest extends TestCase
     /**
      * The whole-fleet sweep keeps its seat too: every leg updateAll() starts
      * inherits the marked seat from runOnce()'s runBlocking wrapper — proven
-     * by asserting from INSIDE a leg, the exact place a serving worker would
+     * by RECORDING from inside a leg and asserting outside (S120 cure form),
+     * the exact place a serving worker would
      * have starved before S-server-plugins-06.
      */
     public function test_the_sweep_runs_update_all_on_the_marked_seat(): void
@@ -448,12 +456,14 @@ final class PluginAutoUpdateWorkerTest extends TestCase
 
         /** @var PluginLoader&MockInterface $loader */
         $loader = Mockery::mock(PluginLoader::class);
+        $seatAtSweep = [];
         $this->expect($loader, 'listInstalled')->andReturnUsing(
-            function (): array {
-                self::assertTrue(
-                    InstallExecutionSeat::isBlockingSeat(),
-                    'runOnce() must open a marked install seat before the sweep legs run.',
-                );
+            function () use (&$seatAtSweep): array {
+                // S120 cure: RECORD here and assert outside — the old in-leg
+                // assertTrue was swallowed by runOnce()'s Throwable catch, the
+                // exact escape the Assertion-Escape prober convicts (VACUOUS:
+                // tripwire ran, test stayed green).
+                $seatAtSweep[] = InstallExecutionSeat::isBlockingSeat();
 
                 return [];
             },
@@ -462,14 +472,19 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $catalog,
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         $worker = new PluginAutoUpdateWorker($catalog, $updates, $this->createMock(StructuredLogger::class));
 
         // Zero installed rows -> nothing to update -> false, but only AFTER
-        // the in-leg seat assertion above has been exercised.
+        // the in-leg seat recording above has been exercised.
         self::assertFalse($worker->runOnce());
+        self::assertSame(
+            [true],
+            $seatAtSweep,
+            'runOnce() must open a marked install seat before the sweep legs run.',
+        );
     }
 
     // ------------------------------------------------------------------
@@ -591,7 +606,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $catalog,
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
 
         // Worker and update service SHARE one catalog instance (the container
@@ -642,7 +657,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         $updates = new PluginUpdateService(
             $loader,
             $catalog,
-            static fn (string $u, int $t): string => throw new \RuntimeException('fetch disabled'),
+            static fn (string $u, int $t): never => throw new \RuntimeException('fetch disabled'),
         );
         $worker = new PluginAutoUpdateWorker(
             $catalog,

@@ -19,7 +19,8 @@ Phlix Media Server provides a complete media management and streaming solution:
 - **Media Library Management**: Organize and browse media collections with automatic scanning
 - **User Authentication**: JWT-based auth with refresh tokens
 - **Real-time SyncPlay**: Watch content together with friends
-- **Live TV Support**: DVR and guide integration
+- **Live TV Support**: DVR and guide integration — admin-managed control plane, with
+  member browse of the rating-capped guide/channels and signed recording playback
 - **Cast to TV**: Chromecast, AirPlay, Roku and DLNA renderers:
   - Per-protocol device discovery, with transport control (play/pause/seek/stop) on
     Chromecast, AirPlay and DLNA.
@@ -229,7 +230,8 @@ Every environment variable the server process reads is inventoried in the defini
   → their `/app` pages), dispatched in `src/Server/Workerman/HttpHandler.php` (the served daemon; an older `public/index.php` copy of that logic was unserved and deleted). Smarty (`smarty/smarty`) is retained on the
   server **only** for the newsletter email (`src/Admin/NewsletterGenerator.php` +
   `public/templates/emails/newsletter.tpl`).
-- **REST API Endpoints**: library browsing, media info, user data, collections, casting, SyncPlay and
+- **REST API Endpoints**: library browsing, media info, user data, collections, casting, people/cast
+  browse rails (`GET /api/v1/people`, `GET /api/v1/people/{id}/items`), SyncPlay and
   admin surfaces. The [HTTP endpoints](#http-endpoints) table below is the curated operator view;
   **`openapi.yaml` is the exhaustive list** — a machine-checked bijection with the composed route
   registry, CI-enforced by `OpenapiSpecCurrencyTest`
@@ -568,19 +570,40 @@ exact line is cited in the [HTTP endpoints](#http-endpoints) table rows below.
   `OpenapiSpecCurrencyTest` machine-checks the route↔spec bijection.
 
 ### Live TV & DVR (admin-managed)
-Live TV ships as operator tooling. The entire control plane — tuners, channels, guide,
-recordings, and series rules — is served under `/api/v1/admin/livetv` behind admin auth,
-and the web SPA exposes it on an admin-only page (`/app/admin/livetv`); there is no
-member-facing Live TV page, channel browse, recording-schedule, or settings surface.
-The only non-admin Live TV routes are stream legs, served under
-the same signed-URL/stream middleware as HLS/DASH:
+The Live TV control plane — tuners, channel edits, guide refresh, recording
+create/delete, and series rules — is served under `/api/v1/admin/livetv` behind admin
+auth, and the web SPA exposes it on an admin-only page (`/app/admin/livetv`). Every
+mutation is admin-only by design; no member surface exists for it (the read/play
+split is the phlix-server-once-001 fix).
+
+Authenticated members get a read + play JSON group under `/api/v1/livetv` behind
+`AuthMiddleware` (nine `GET` endpoints, declared in `openapi.yaml`): visible channels
+(`/channels`, `/channels/{id}` — hidden rows answer absence), the rating-capped EPG
+(`/guide`, `/guide/programs/{id}` — programs over the requester's profile rating cap
+answer the byte-identical `404`, the same shape as the media rails), and recordings
+(`/recordings`, `/recordings/{id}` — own plus system rows; another member's recordings
+are never visible). `GET /recordings/{id}/play` mints a signed stream URL through the
+estate's existing signed-HLS path: a completed library-linked recording signs
+`/media/{id}/stream`; a completed but unlinked recording with bytes on disk signs the
+legacy `/livetv/recording/{id}/stream`; incomplete or unseekable states answer an
+honest `409`. Series rules read as a capped pair (`/series-rules`,
+`/series-rules/{id}`): rules are global capture templates, so each answers only when
+its series' next upcoming episode sits under the requester's cap (nothing upcoming
+rides the unrated arm), and a cap-hidden rule answers the same `404` as a missing
+one. Members cannot schedule or configure anything — recording create/delete,
+series-rule mutation, tuners, and storage remain admin surfaces.
+
+The stream legs are served under the same signed-URL/stream middleware as HLS/DASH:
 `GET /livetv/recording/{id}/stream` (DVR recording playback, re-checked against the
 requester's profile rating cap via the recording's linked library item) and
 `GET /livetv/timeshift/{sessionId}/...` (the live tuner's rolling window — session rows
 carry only a channel id with no library linkage, so no rating gate applies to them — by
-design).
+design). The SPA member Live TV page is a separate `@phlix/ui` cut and is not in the
+vendored bundle yet: `public/assets/app` has no member channel-browse page at this tip —
+API-first clients code against the `/api/v1/livetv` group above.
 
-Shipped capabilities (driven through the admin API — except recording storage, which is
+Shipped capabilities (driven through the admin API for configuration and mutations, the
+member group above for browse and playback — except recording storage, which is
 config-file driven and has no HTTP surface):
 - **Multi-Tuner Support**: DVB-T, HDHomeRun, and IPTV tuner drivers; DVB-S, DVB-C, and
   ATSC are reserved type constants only — no drivers exist for them
@@ -1190,6 +1213,19 @@ return [
 > `deploy/haproxy.cfg`), or firewall `8097` closed yourself. The docker
 > examples loopback-pin by default for exactly this reason.
 
+**Standalone subsystem file: `config/scanner.php`.** Like `config/backup.php`
+above, the scanner file is deliberately *not* composed into the
+`config/server.php` array; consumers read it through
+`\Phlix\Config\EffectiveConfig::file('scanner')` (or
+`SettingsRepository::getEffective()`), which also layers the admin-settings
+(`server_settings`) overrides for the same dotted key paths. Census:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `ignore_patterns` | download/temp markers | Filename fragments the scanner skips (admin-editable) |
+| `music_read_concurrency` | `4` | Concurrent music-scan file reads; the ceiling is 4 and it is measured |
+| `scan_interval_minutes` | `0` (off) | **S-server-once-30.** Minutes between automatic reconciling rescans. Folder watching ships disabled by design (a blocking `stat()` storm must never run on an event-loop worker), so this is its opt-in reconciliation companion: when > 0 the background-timers worker sweeps every 60 s and, whenever an interval has elapsed since the last completed sweep, enqueues one `rescan` job per library into the existing `library_scan_jobs` queue (deduped per library + type, so the queue cannot flood); the count=1 `library-scan` managed worker does the walk, so the sweep process never touches a `stat()`. At `0` nothing is armed — no timer is registered and `ps` shows no sweep. Read at worker start (restart-scoped); the sweep's own bookkeeping is the `library.rescan_last_run_at` row in `server_settings` |
+
 **Database credentials are not a `config/server.php` key.** The connection is
 loaded from `config/database.php` (wired as `db_config_path` by `start.php`),
 which reads every parameter — `DB_HOST` / `DB_PORT` / `DB_DATABASE` / `DB_USER`
@@ -1654,17 +1690,17 @@ absence; a route missing from `openapi.yaml` turns CI red.
 | GET | `/api/v1/users/me/settings` | The user's settings; the `theme` key is present **only** once a theme was ever chosen (no-clearing v1 law — `NULL` reads as "key omitted", clients fall back to their own default) — auth required |
 | PUT | `/api/v1/users/me/settings` | Update the user's settings; a submitted `theme` is validated against built-ins ∪ live plugin registry BEFORE any write — unknown/non-string/`null` → `400` flat `{"error"}` with zero rows changed (clearing has no API path) — auth required |
 | GET | `/api/v1/collections` | Collections visible to the actor — own rows + legacy `created_by=NULL` (active admins: all) — auth required (`AuthMiddleware`; `Application::loadCollectionRoutes()`) — see [Collections and playlists](#collections-and-playlists-member-owned-lists) |
-| GET | `/api/v1/collections/{id}` | One collection with its items → `{collection, items, total}`; unknown **or** not visible to the actor → byte-identical `404 {error:"Collection not found"}` (`:2388`) |
-| GET | `/api/v1/libraries/{libraryId}/collections` | Collections scoped to one library, same visibility law → `{collections:[...]}` (`:2391`) |
-| POST | `/api/v1/collections` | Create a collection — body `{name: string (required non-empty), library_id: string (required non-empty), smart_playlist_id?, parent_id?, sort_order?}` → `201 {collection}` with `created_by` stamped to the actor server-side; `400` on a missing/invalid `name`/`library_id` (`:2394`). **`POST /api/v1/playlists` (`:2399`) is an alias to this same handler** — no separate playlist table |
-| PUT | `/api/v1/collections/{id}` | Partial-merge update of name/description/sort fields — owner or (for foreign/legacy-NULL rows) active admin; `created_by` is never read from the body (ownership immutable); miss → `404` as absence (`:2395`) |
-| DELETE | `/api/v1/collections/{id}` | Delete a collection — owner or active admin → `200 {message:"Collection deleted successfully"}`; miss → `404` (`:2396`) |
-| POST | `/api/v1/collections/{id}/items/{mediaItemId}` | Add one item to the collection — owner-or-admin gate; `404` identical to absence on any visibility miss (`:2402`) |
-| DELETE | `/api/v1/collections/{id}/items/{mediaItemId}` | Remove one item — same gate (`:2403`) |
-| POST | `/api/v1/collections/{id}/bulk-add` | Add many items — body `{media_item_ids: string[] (required, non-empty)}` → `{message, added_count}`; `400` missing/empty; owner-or-admin gate (`:2406`) |
-| POST | `/api/v1/collections/{id}/refresh` | Re-evaluate a **smart** collection (one carrying `smart_playlist_id`) against its playlist rules → `200 {message:"Smart collection refreshed"}`; `400` "Collection is not a smart collection" on a plain row; owner-or-admin (`:2407`) |
-| POST | `/api/v1/playlists/import` | Create a playlist from an exported payload — body `{name, library_id, format: 'json'|'m3u' (default json), data}`; entries resolve against `media_items`, unknown ones are skipped and counted (`imported_count`/`skipped_count`); → `201 {collection, imported_count, skipped_count}`; malformed format/data → `400` (`:2411`) |
-| POST | `/api/v1/playlists/{id}/export` | Export a visible playlist — body `{format: 'json'|'m3u' (default json)}`; JSON → `200 {playlist, items:[{media_item_id, name, duration_seconds}]}`, M3U → `200` `audio/x-mpegurl` text (`#EXTM3U` + `#EXTINF` + bare media item ids, `Content-Disposition` attachment); foreign/unknown → byte-identical `404`; invalid `format` → `400` (`:2412`) |
+| GET | `/api/v1/collections/{id}` | One collection with its items → `{collection, items, total}`; unknown **or** not visible to the actor → byte-identical `404 {error:"Collection not found"}` (`:2512`) |
+| GET | `/api/v1/libraries/{libraryId}/collections` | Collections scoped to one library, same visibility law → `{collections:[...]}` (`:2515`) |
+| POST | `/api/v1/collections` | Create a collection — body `{name: string (required non-empty), library_id: string (required non-empty), smart_playlist_id?, parent_id?, sort_order?}` → `201 {collection}` with `created_by` stamped to the actor server-side; `400` on a missing/invalid `name`/`library_id` (`:2518`). **`POST /api/v1/playlists` (`:2523`) is an alias to this same handler** — no separate playlist table |
+| PUT | `/api/v1/collections/{id}` | Partial-merge update of name/description/sort fields — owner or (for foreign/legacy-NULL rows) active admin; `created_by` is never read from the body (ownership immutable); miss → `404` as absence (`:2519`) |
+| DELETE | `/api/v1/collections/{id}` | Delete a collection — owner or active admin → `200 {message:"Collection deleted successfully"}`; miss → `404` (`:2520`) |
+| POST | `/api/v1/collections/{id}/items/{mediaItemId}` | Add one item to the collection — owner-or-admin gate; `404` identical to absence on any visibility miss (`:2526`) |
+| DELETE | `/api/v1/collections/{id}/items/{mediaItemId}` | Remove one item — same gate (`:2527`) |
+| POST | `/api/v1/collections/{id}/bulk-add` | Add many items — body `{media_item_ids: string[] (required, non-empty)}` → `{message, added_count}`; `400` missing/empty; owner-or-admin gate (`:2530`) |
+| POST | `/api/v1/collections/{id}/refresh` | Re-evaluate a **smart** collection (one carrying `smart_playlist_id`) against its playlist rules → `200 {message:"Smart collection refreshed"}`; `400` "Collection is not a smart collection" on a plain row; owner-or-admin (`:2531`) |
+| POST | `/api/v1/playlists/import` | Create a playlist from an exported payload — body `{name, library_id, format: 'json'|'m3u' (default json), data}`; entries resolve against `media_items`, unknown ones are skipped and counted (`imported_count`/`skipped_count`); → `201 {collection, imported_count, skipped_count}`; malformed format/data → `400` (`:2535`) |
+| POST | `/api/v1/playlists/{id}/export` | Export a visible playlist — body `{format: 'json'|'m3u' (default json)}`; JSON → `200 {playlist, items:[{media_item_id, name, duration_seconds}]}`, M3U → `200` `audio/x-mpegurl` text (`#EXTM3U` + `#EXTINF` + bare media item ids, `Content-Disposition` attachment); foreign/unknown → byte-identical `404`; invalid `format` → `400` (`:2536`) |
 | POST | `/api/v1/libraries` | Create a library — body `{name: string (required), type: movie\|series\|music\|audiobook\|photo\|book\|video (required), paths: string[] (required, non-empty), options?, series_per_directory?, metadata_priority?}`; each path is stat-checked before anything reaches the DB; `400` on missing/invalid fields (`valid_types` echoed for a bad type) — admin (enforced in-handler, not route-level middleware) |
 | GET/PUT/DELETE | `/api/v1/libraries/{id}` | Read / partial-update / remove one library (update re-validates submitted `paths` through the same gate as create; DELETE also cascades away the library's collections and their item rows via the foreign keys in migration `122_collections_foreign_keys.sql`) — admin (in-handler) |
 | POST | `/api/v1/libraries/{id}/scan` · `/rescan` · `/refresh-metadata` · `/match-metadata` | Queue the add-library initial scan / a full rescan / a metadata re-fetch / a metadata re-match — admin (in-handler); progress via `GET /api/v1/libraries/{id}/scan-history` · `/scan-status` |

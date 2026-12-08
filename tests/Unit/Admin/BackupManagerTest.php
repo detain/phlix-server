@@ -8,6 +8,7 @@ use Phlix\Admin\BackupManager;
 use Phlix\Admin\S3Client;
 use Phlix\Admin\Dto\DbConnectionConfig;
 use Phlix\Admin\RestoreResult;
+use Phlix\Common\Logger\LoggerFactory;
 use Workerman\MySQL\Connection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -35,12 +36,38 @@ class BackupManagerTest extends TestCase
 
     protected function setUp(): void
     {
+        // Captured-logger idiom (BackupManagerRestoreTest precedent): the
+        // cases drive REAL BackupManager instances whose eager config load
+        // touches the 'application' channel. Without an initialized handler,
+        // once-014's zero-handler fallback emits the one-time php://stderr
+        // notice that PHPUnit records as an error.
+        LoggerFactory::reset();
+        $loggerDir = sys_get_temp_dir() . '/phlix_s452_logger_' . uniqid('', true);
+        mkdir($loggerDir, 0775, true);
+        $this->scratchDirs[] = $loggerDir;
+        file_put_contents(
+            $loggerDir . '/logger.php',
+            "<?php\nreturn [\n"
+            . "    'default' => 'file',\n"
+            . "    'handlers' => [\n"
+            . "        'file' => [\n"
+            . "            'type' => 'stream',\n"
+            . "            'path' => " . var_export($loggerDir . '/app.log', true) . ",\n"
+            . "            'level' => 'debug',\n"
+            . "        ],\n"
+            . "    ],\n"
+            . "];\n",
+        );
+        LoggerFactory::init($loggerDir . '/logger.php');
+
         $this->db = $this->createMock(Connection::class);
         $this->backupManager = new BackupManager($this->db);
     }
 
     protected function tearDown(): void
     {
+        LoggerFactory::reset();
+
         foreach ($this->scratchDirs as $dir) {
             self::rmrf($dir);
         }

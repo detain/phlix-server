@@ -8,8 +8,7 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\Admin\DashboardService;
 use Phlix\Media\Library\ItemRepository;
-use Phlix\Media\Streaming\StreamManager;
-use Phlix\Media\Streaming\StreamState;
+use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
 use Phlix\Stats\StatsCollector;
 use Workerman\MySQL\Connection;
@@ -34,10 +33,10 @@ class DashboardServiceTest extends TestCase
         return $this->createMock(SessionManager::class);
     }
 
-    /** @return StreamManager&MockObject */
-    private function createMockStreamManager(): StreamManager
+    /** @return PlaybackController&MockObject */
+    private function createMockPlaybackController(): PlaybackController
     {
-        return $this->createMock(StreamManager::class);
+        return $this->createMock(PlaybackController::class);
     }
 
     /** @return ItemRepository&MockObject */
@@ -48,23 +47,26 @@ class DashboardServiceTest extends TestCase
 
     public function test_get_now_playing_returns_active_sessions(): void
     {
-        // Create mock StreamState
-        $streamState = new StreamState();
-        $streamState->id = 'stream-123';
-        $streamState->mediaItemId = 'media-456';
-        $streamState->sessionId = 'session-789';
-        $streamState->userId = 'user-abc';
-        $streamState->positionTicks = 300000000;
-        $streamState->durationTicks = 600000000;
-        $streamState->status = StreamState::STATUS_PLAYING;
+        // One live playback_state row as PlaybackController projects it
+        // (S-server-stream-18 re-home: the dashboard now reads the real
+        // progress source, not an in-memory stream map).
+        $activeRow = [
+            'id' => 'stream-123',
+            'session_id' => 'session-789',
+            'media_item_id' => 'media-456',
+            'user_id' => 'user-abc',
+            'position_ticks' => 300000000,
+            'duration_ticks' => 600000000,
+            'playback_status' => 'playing',
+        ];
 
         $mockConnection = $this->createMockConnection();
         $mockConnection->method('query')->willReturn([
             ['id' => 'user-abc', 'username' => 'testuser', 'avatar_url' => null],
         ]);
 
-        $mockStreamManager = $this->createMockStreamManager();
-        $mockStreamManager->method('getActiveStreams')->willReturn([$streamState]);
+        $mockPlayback = $this->createMockPlaybackController();
+        $mockPlayback->method('getActivePlaybackStates')->willReturn([$activeRow]);
 
         $mockItemRepository = $this->createMockItemRepository();
         // M10: getNowPlaying() hydrates through the batched findByIds() map
@@ -90,7 +92,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $mockStatsCollector,
             $mockSessionManager,
-            $mockStreamManager,
+            $mockPlayback,
             $mockItemRepository,
             $mockConnection
         );
@@ -116,19 +118,19 @@ class DashboardServiceTest extends TestCase
         // form: this test reddens the moment any surface regresses to N+1.
         $streams = [];
         foreach (['a', 'b', 'c'] as $n) {
-            $state = new StreamState();
-            $state->id = "stream-{$n}";
-            $state->mediaItemId = "media-{$n}";
-            $state->sessionId = "session-{$n}";
-            $state->userId = "user-{$n}";
-            $state->positionTicks = 100;
-            $state->durationTicks = 200;
-            $state->status = StreamState::STATUS_PLAYING;
-            $streams[] = $state;
+            $streams[] = [
+                'id' => "stream-{$n}",
+                'session_id' => "session-{$n}",
+                'media_item_id' => "media-{$n}",
+                'user_id' => "user-{$n}",
+                'position_ticks' => 100,
+                'duration_ticks' => 200,
+                'playback_status' => 'playing',
+            ];
         }
 
-        $mockStreamManager = $this->createMockStreamManager();
-        $mockStreamManager->method('getActiveStreams')->willReturn($streams);
+        $mockPlayback = $this->createMockPlaybackController();
+        $mockPlayback->method('getActivePlaybackStates')->willReturn($streams);
 
         $mockItemRepository = $this->createMockItemRepository();
         $mockItemRepository->expects($this->once())->method('findByIds')->willReturn([]);
@@ -148,7 +150,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $this->createMockStatsCollector(),
             $mockSessionManager,
-            $mockStreamManager,
+            $mockPlayback,
             $mockItemRepository,
             $mockConnection
         );
@@ -194,13 +196,13 @@ class DashboardServiceTest extends TestCase
         ]);
 
         $mockSessionManager = $this->createMockSessionManager();
-        $mockStreamManager = $this->createMockStreamManager();
+        $mockPlayback = $this->createMockPlaybackController();
         $mockItemRepository = $this->createMockItemRepository();
 
         $service = new DashboardService(
             $mockStatsCollector,
             $mockSessionManager,
-            $mockStreamManager,
+            $mockPlayback,
             $mockItemRepository,
             $mockConnection
         );
@@ -249,12 +251,12 @@ class DashboardServiceTest extends TestCase
         ]);
 
         $mockSessionManager = $this->createMockSessionManager();
-        $mockStreamManager = $this->createMockStreamManager();
+        $mockPlayback = $this->createMockPlaybackController();
 
         $service = new DashboardService(
             $mockStatsCollector,
             $mockSessionManager,
-            $mockStreamManager,
+            $mockPlayback,
             $mockItemRepository,
             $mockConnection
         );
@@ -312,7 +314,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $mockStatsCollector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $mockItemRepository,
             $mockConnection
         );
@@ -371,7 +373,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $mockStatsCollector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -442,7 +444,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $mockStatsCollector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -478,13 +480,13 @@ class DashboardServiceTest extends TestCase
 
         $mockStatsCollector = $this->createMockStatsCollector();
         $mockSessionManager = $this->createMockSessionManager();
-        $mockStreamManager = $this->createMockStreamManager();
+        $mockPlayback = $this->createMockPlaybackController();
         $mockItemRepository = $this->createMockItemRepository();
 
         $service = new DashboardService(
             $mockStatsCollector,
             $mockSessionManager,
-            $mockStreamManager,
+            $mockPlayback,
             $mockItemRepository,
             $mockConnection
         );
@@ -553,7 +555,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $this->createMockStatsCollector(),
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -585,7 +587,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $this->createMockStatsCollector(),
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -669,12 +671,12 @@ class DashboardServiceTest extends TestCase
 
         $mockStatsCollector = $this->createMockStatsCollector();
         $mockSessionManager = $this->createMockSessionManager();
-        $mockStreamManager = $this->createMockStreamManager();
+        $mockPlayback = $this->createMockPlaybackController();
 
         $service = new DashboardService(
             $mockStatsCollector,
             $mockSessionManager,
-            $mockStreamManager,
+            $mockPlayback,
             $mockItemRepository,
             $mockConnection
         );
@@ -797,7 +799,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $this->createMockStatsCollector(),
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $mockItemRepository,
             $mockConnection
         );
@@ -865,7 +867,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $mockStatsCollector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -930,7 +932,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $this->createMockStatsCollector(),
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -1030,7 +1032,7 @@ class DashboardServiceTest extends TestCase
             $service = new DashboardService(
                 $mockStatsCollector,
                 $this->createMockSessionManager(),
-                $this->createMockStreamManager(),
+                $this->createMockPlaybackController(),
                 $mockItemRepository,
                 $mockConnection
             );
@@ -1092,7 +1094,7 @@ class DashboardServiceTest extends TestCase
             $service = new DashboardService(
                 $this->createMockStatsCollector(),
                 $this->createMockSessionManager(),
-                $this->createMockStreamManager(),
+                $this->createMockPlaybackController(),
                 $this->createMockItemRepository(),
                 $mockConnection
             );
@@ -1162,7 +1164,7 @@ class DashboardServiceTest extends TestCase
             $service = new DashboardService(
                 $this->createMockStatsCollector(),
                 $this->createMockSessionManager(),
-                $this->createMockStreamManager(),
+                $this->createMockPlaybackController(),
                 $mockItemRepository,
                 $mockConnection
             );
@@ -1204,7 +1206,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $collector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -1228,7 +1230,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $collector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );
@@ -1259,7 +1261,7 @@ class DashboardServiceTest extends TestCase
         $service = new DashboardService(
             $collector,
             $this->createMockSessionManager(),
-            $this->createMockStreamManager(),
+            $this->createMockPlaybackController(),
             $this->createMockItemRepository(),
             $mockConnection
         );

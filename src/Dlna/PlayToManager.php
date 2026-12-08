@@ -203,7 +203,7 @@ class PlayToManager
         }
 
         // Create the renderer control client
-        $client = new RendererControlClient($avTransportUrl, $this->logger);
+        $client = $this->createControlClient($avTransportUrl);
 
         // Create the play-to session
         $friendlyNameRaw = $rendererInfo['friendly_name'] ?? null;
@@ -404,6 +404,23 @@ class PlayToManager
     }
 
     /**
+     * Control-client factory seam (S-server-devices-17).
+     *
+     * The ONLY place a RendererControlClient is minted (startSession and the
+     * Device-M1 re-attach). A unit double overrides this to return a client
+     * whose postSoap transport is replayed from canned renderer XML, so the
+     * session lifecycle and SOAP dispatch laws execute without dialing a LAN
+     * device — previously PlayToManagerTest was #[Group('network')]-exiled and
+     * these paths never ran in CI.
+     *
+     * @param string $avTransportUrl Constructor-validated LAN control URL
+     */
+    protected function createControlClient(string $avTransportUrl): RendererControlClient
+    {
+        return new RendererControlClient($avTransportUrl, $this->logger);
+    }
+
+    /**
      * Publish a session into the worker-local map with orphan discipline wired.
      *
      * The self-destruct handler is the single eviction point for BOTH the
@@ -505,7 +522,7 @@ class PlayToManager
         // session; foreign/un-minted stored URIs replay unchanged.
         $uri = CastStreamTargetGuard::refreshStoredUrl($uri);
 
-        $client = new RendererControlClient($avTransportUrl, $this->logger);
+        $client = $this->createControlClient($avTransportUrl);
 
         $session = new PlayToSession(
             $record->sessionId,

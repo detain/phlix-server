@@ -132,10 +132,10 @@ class LibraryControllerTest extends TestCase
      * Happy path: index() returns 200 with libraries list for authenticated user,
      * each enriched with item_count.
      *
-     * The daemon path (this controller) must mirror the CGI
-     * WebPortalRouter::getLibraries() shape — every library carries a per-row
-     * item_count, counted via the item repository — so both dispatch surfaces
-     * return identical responses.
+     * Since S-server-once-24 this controller is the SOLE libraries surface: the
+     * shadowed WebPortalRouter::getLibraries() twin (and its per-row item_count
+     * enrichment) was deleted, so every /api/v1/libraries request — daemon and
+     * portal-hosted alike — answers through this shape.
      */
     public function testIndexReturns200WithLibrariesForAuthenticatedUser(): void
     {

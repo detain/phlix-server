@@ -14,8 +14,7 @@ namespace Phlix\Admin;
 use DateTime;
 use Phlix\Common\Util\RowMap;
 use Phlix\Media\Library\ItemRepository;
-use Phlix\Media\Streaming\StreamManager;
-use Phlix\Media\Streaming\StreamState;
+use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
 use Phlix\Stats\StatsCollector;
 use Workerman\MySQL\Connection;
@@ -23,7 +22,7 @@ use Workerman\MySQL\Connection;
 /**
  * Dashboard service providing aggregated data for the admin dashboard.
  *
- * This service aggregates data from StatsCollector, SessionManager, and StreamManager
+ * This service aggregates data from StatsCollector, SessionManager, and PlaybackController
  * to provide:
  * - Currently active playback sessions (now playing)
  * - Top users leaderboard by watch time
@@ -37,7 +36,7 @@ use Workerman\MySQL\Connection;
  *
  * @see StatsCollector For stats aggregation
  * @see SessionManager For session management
- * @see StreamManager For active stream tracking
+ * @see PlaybackController For real playback-state (now playing) reads
  */
 class DashboardService
 {
@@ -47,8 +46,8 @@ class DashboardService
     /** @var SessionManager Session management service */
     private SessionManager $sessions;
 
-    /** @var StreamManager Active stream management */
-    private StreamManager $streams;
+    /** @var PlaybackController Real playback-state (now playing) reads */
+    private PlaybackController $playback;
 
     /** @var ItemRepository Media item data access */
     private ItemRepository $items;
@@ -61,20 +60,20 @@ class DashboardService
      *
      * @param StatsCollector $stats Stats aggregation service
      * @param SessionManager $sessions Session management service
-     * @param StreamManager $streams Active stream management
+     * @param PlaybackController $playback Real playback-state (now playing) reads
      * @param ItemRepository $items Media item data access
      * @param Connection $db Database connection
      */
     public function __construct(
         StatsCollector $stats,
         SessionManager $sessions,
-        StreamManager $streams,
+        PlaybackController $playback,
         ItemRepository $items,
         Connection $db
     ) {
         $this->stats = $stats;
         $this->sessions = $sessions;
-        $this->streams = $streams;
+        $this->playback = $playback;
         $this->items = $items;
         $this->db = $db;
     }
@@ -82,8 +81,12 @@ class DashboardService
     /**
      * Get all currently active playback sessions.
      *
-     * Returns data for all active streams including user info, media info,
-     * playback progress, and device information.
+     * Returns data for every `playback_state` row currently marked 'playing'
+     * or 'paused' (the real progress source, joined to its session's owner),
+     * including user info, media info, playback progress, and device
+     * information. S-server-stream-18 re-home: the earlier implementation
+     * polled an in-memory streaming subsystem that no caller ever fed, so
+     * the endpoint was permanently empty.
      *
      * @return array<int, array{
      *     stream_id: string,
@@ -103,8 +106,8 @@ class DashboardService
      */
     public function getNowPlaying(): array
     {
-        $activeStreams = $this->streams->getActiveStreams();
-        if ($activeStreams === []) {
+        $states = $this->playback->getActivePlaybackStates();
+        if ($states === []) {
             return [];
         }
 
@@ -113,51 +116,46 @@ class DashboardService
         // queries; the poll now resolves items, sessions and usernames in
         // three batched reads and renders from the maps. A map miss is
         // exactly the old per-row null, so no rendering behavior moved.
-        $liveStreams = [];
-        foreach ($activeStreams as $stream) {
-            if ($stream->isActive()) {
-                $liveStreams[] = $stream;
-            }
-        }
-        if ($liveStreams === []) {
-            return [];
-        }
-
+        // The old isActive() filter loop is gone: the SQL status predicate
+        // is now the single source of that decision.
         $itemsById = $this->itemsByIds(array_map(
-            static fn (StreamState $stream): string => $stream->mediaItemId,
-            $liveStreams
+            static fn (array $state): string => $state['media_item_id'],
+            $states
         ));
         $sessionsById = $this->sessions->getSessionsByIds(array_map(
-            static fn (StreamState $stream): string => $stream->sessionId,
-            $liveStreams
+            static fn (array $state): string => $state['session_id'],
+            $states
         ));
         $usernamesById = $this->usernamesByIds(array_map(
-            static fn (StreamState $stream): string => $stream->userId,
-            $liveStreams
+            static fn (array $state): string => $state['user_id'],
+            $states
         ));
 
         $result = [];
-        foreach ($liveStreams as $stream) {
-            $mediaItem = $itemsById[$stream->mediaItemId] ?? null;
-            $session = $sessionsById[$stream->sessionId] ?? null;
+        foreach ($states as $state) {
+            $mediaItem = $itemsById[$state['media_item_id']] ?? null;
+            $session = $sessionsById[$state['session_id']] ?? null;
 
             $mediaTitle = is_array($mediaItem) ? $this->toString($mediaItem['name'] ?? null) : null;
             $mediaType = is_array($mediaItem) ? $this->toString($mediaItem['type'] ?? null) : null;
             $deviceName = is_array($session) ? $this->toString($session['device_name'] ?? null) : null;
             $deviceType = is_array($session) ? $this->toString($session['device_type'] ?? null) : null;
 
+            $positionTicks = $state['position_ticks'];
+            $durationTicks = $state['duration_ticks'];
+
             $result[] = [
-                'stream_id' => $stream->id,
-                'user_id' => $stream->userId,
-                'username' => $usernamesById[$stream->userId] ?? null,
-                'media_item_id' => $stream->mediaItemId,
+                'stream_id' => $state['id'],
+                'user_id' => $state['user_id'],
+                'username' => $usernamesById[$state['user_id']] ?? null,
+                'media_item_id' => $state['media_item_id'],
                 'media_title' => $mediaTitle,
                 'media_type' => $mediaType,
                 'poster_url' => $this->getPosterUrl($mediaItem),
-                'position_ticks' => $stream->positionTicks,
-                'duration_ticks' => $stream->durationTicks,
-                'progress_percent' => $stream->getProgressPercent(),
-                'status' => $stream->status,
+                'position_ticks' => $positionTicks,
+                'duration_ticks' => $durationTicks,
+                'progress_percent' => $durationTicks > 0 ? ($positionTicks / $durationTicks) * 100 : 0.0,
+                'status' => $state['playback_status'],
                 'device_name' => $deviceName,
                 'device_type' => $deviceType,
             ];

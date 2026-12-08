@@ -22,34 +22,62 @@ use Workerman\MySQL\Connection;
  * Grouping rule under test: same (library_id, type, canonical_key),
  * different id. The first copy of a title stays NULL (byte-identical to the
  * pre-migration behaviour); the second copy adopts the twin's existing group
- * or triggers a mint that stamps the twin in the same transaction. The twin
- * write must precede the INSERT, and a twin probe must never run for rows
- * without a canonical key.
+ * or triggers a mint that stamps the twin in the same transaction. Since
+ * S-server-once-36e the probe is a SELECT ... FOR UPDATE locking read and the
+ * stamp a compare-and-set, so a lost stamp race adopts the rival's committed
+ * group (or stays ungrouped when there is nothing to adopt) instead of
+ * double-minting. The twin write must precede the INSERT, and a twin probe
+ * must never run for rows without a canonical key.
  */
 final class ItemRepositoryVersionGroupTest extends TestCase
 {
     /**
      * Build a repository over a fake connection that records the statements
-     * create() issues into the caller-owned $seen log and answers the twin
-     * probe with $twinRows.
+     * create() issues into the caller-owned $seen log, answers the twin probe
+     * with $twinRows, answers the compare-and-set mint stamp with
+     * $stampResult (the affected-row count the real driver returns), and
+     * answers the locked re-read after a lost stamp with $reReadGroup
+     * (null = nothing committed to adopt).
      *
      * @param list<array{id: string, version_group: string|null}> $twinRows
      * @param list<array{sql: string, params: array}>             $seen
      */
-    private function repoWithTwin(array $twinRows, array &$seen): ItemRepository
-    {
+    private function repoWithTwin(
+        array $twinRows,
+        array &$seen,
+        int $stampResult = 1,
+        ?string $reReadGroup = null
+    ): ItemRepository {
         $db = $this->createMock(Connection::class);
         $db->method('query')->willReturnCallback(
-            function (string $sql, $params = []) use (&$seen, $twinRows) {
+            function (string $sql, $params = []) use (&$seen, $twinRows, $stampResult, $reReadGroup) {
                 $seen[] = ['sql' => $sql, 'params' => is_array($params) ? $params : []];
                 if (str_contains($sql, 'SELECT id, version_group FROM media_items')) {
                     return $twinRows;
+                }
+                if (str_contains($sql, 'SELECT version_group FROM media_items WHERE id')) {
+                    return $reReadGroup === null ? [] : [['version_group' => $reReadGroup]];
+                }
+                if (str_contains($sql, 'UPDATE media_items SET version_group')) {
+                    return $stampResult;
                 }
                 return [];
             }
         );
 
         return new ItemRepository($db);
+    }
+
+    /**
+     * @param list<array{sql: string, params: array}> $seen statements create() issued
+     * @return list<array{sql: string, params: array}> the version_group stamp statements
+     */
+    private function stampStatements(array $seen): array
+    {
+        return array_values(array_filter(
+            $seen,
+            static fn(array $s): bool => str_contains($s['sql'], 'UPDATE media_items SET version_group')
+        ));
     }
 
     /**
@@ -103,15 +131,25 @@ final class ItemRepositoryVersionGroupTest extends TestCase
             );
         }
         $probe = null;
+        $probeSql = null;
         foreach ($seen as $statement) {
             if (str_contains($statement['sql'], 'SELECT id, version_group FROM media_items')) {
                 $probe = $statement['params'];
+                $probeSql = $statement['sql'];
             }
         }
         $this->assertSame(
             ['lib-1', 'movie', 'movie:tt0000001', 'new-1'],
             $probe,
             'the probe is scoped to library+type+key and excludes the new id'
+        );
+        $this->assertTrue(
+            str_contains((string) $probeSql, 'ORDER BY id'),
+            'the twin probe seeds deterministically (S-server-once-36 r1: no arbitrary LIMIT-1 pick)'
+        );
+        $this->assertTrue(
+            str_contains((string) $probeSql, 'FOR UPDATE'),
+            'the twin probe is a locking read (S-server-once-36e): concurrent creators serialize on the twin'
         );
     }
 
@@ -129,10 +167,12 @@ final class ItemRepositoryVersionGroupTest extends TestCase
         ]);
 
         $update = null;
+        $updateSql = null;
         $insert = null;
         foreach ($seen as $statement) {
             if (str_contains($statement['sql'], 'UPDATE media_items SET version_group')) {
                 $update = $statement['params'];
+                $updateSql = $statement['sql'];
             } elseif (str_starts_with(trim($statement['sql']), 'INSERT INTO media_items')) {
                 $insert = $statement['params'];
             }
@@ -140,6 +180,10 @@ final class ItemRepositoryVersionGroupTest extends TestCase
 
         $this->assertIsArray($update, 'the ungrouped twin must be stamped');
         $this->assertSame('twin-1', $update[1], 'the stamp targets the twin row, not the new one');
+        $this->assertTrue(
+            str_contains((string) $updateSql, 'version_group IS NULL'),
+            'the mint stamp is compare-and-set (S-server-once-36e): it can never overwrite a committed group'
+        );
         $this->assertIsString($update[0]);
         $this->assertMatchesRegularExpression(
             '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/',
@@ -196,5 +240,77 @@ final class ItemRepositoryVersionGroupTest extends TestCase
             );
         }
         $this->assertGroupOutcome($seen, null);
+    }
+
+    public function test_lost_stamp_race_adopts_the_committed_rival_group(): void
+    {
+        $seen = [];
+        $repo = $this->repoWithTwin(
+            [['id' => 'twin-1', 'version_group' => null]],
+            $seen,
+            0,          // compare-and-set affected zero rows: another writer committed first
+            'grp-B'     // the locked re-read finds the rival's committed group
+        );
+        $repo->create([
+            'id' => 'new-5',
+            'library_id' => 'lib-1',
+            'name' => 'Big Buck Bunny 4K',
+            'type' => 'movie',
+            'path' => '/movies/bbb-4k.mkv',
+            'metadata_json' => ['canonical_key' => 'movie:tt0000001'],
+        ]);
+
+        $insert = null;
+        foreach ($seen as $statement) {
+            if (str_starts_with(trim($statement['sql']), 'INSERT INTO media_items')) {
+                $insert = $statement['params'];
+            }
+        }
+        $this->assertIsArray($insert, 'create() must still issue its main INSERT');
+
+        $stamps = $this->stampStatements($seen);
+        $this->assertCount(1, $stamps, 'a lost stamp is never blindly retried');
+        $this->assertNotSame(
+            'grp-B',
+            $stamps[0]['params'][0],
+            'the losing mint must not be the adopted value - the committed database group wins'
+        );
+        $this->assertSame(
+            'grp-B',
+            $insert[7],
+            'after a lost compare-and-set the locked re-read adopts the committed group (S-server-once-36e)'
+        );
+    }
+
+    public function test_stamp_race_lost_with_nothing_committed_inserts_ungrouped(): void
+    {
+        $seen = [];
+        $repo = $this->repoWithTwin(
+            [['id' => 'twin-1', 'version_group' => null]],
+            $seen,
+            0,     // compare-and-set affected zero rows
+            null   // locked re-read finds no row at all — twin vanished mid-create
+        );
+        $repo->create([
+            'id' => 'new-6',
+            'library_id' => 'lib-1',
+            'name' => 'Big Buck Bunny',
+            'type' => 'movie',
+            'path' => '/movies/bbb.mkv',
+            'metadata_json' => ['canonical_key' => 'movie:tt0000001'],
+        ]);
+
+        $insert = null;
+        foreach ($seen as $statement) {
+            if (str_starts_with(trim($statement['sql']), 'INSERT INTO media_items')) {
+                $insert = $statement['params'];
+            }
+        }
+        $this->assertIsArray($insert, 'create() must still issue its main INSERT');
+        $this->assertCount(1, $this->stampStatements($seen), 'the mint attempt happened but did not land');
+        $this->assertNull(
+            $insert[7],
+            'a mint the twin never received must not become a stranded single-member group on the new row'
+        );
     }
 }

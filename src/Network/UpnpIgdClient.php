@@ -448,8 +448,11 @@ class UpnpIgdClient
      * metadata/public host.
      *
      * @return string|null URL to the device description XML.
+     *
+     * S-server-devices-17 r2: visibility relaxed to protected as a test seam —
+     * the zero-socket doubles override this leg; production callers unchanged.
      */
-    private function fetchDeviceDescription(string $locationUrl): ?string
+    protected function fetchDeviceDescription(string $locationUrl): ?string
     {
         $normalized = LanEndpointGuard::normalizeHttpUrl($locationUrl);
         $host = $normalized !== null ? LanEndpointGuard::hostOf($normalized) : null;
@@ -828,8 +831,10 @@ class UpnpIgdClient
 
     /**
      * Finds the WAN IP connection service control URL from the device description.
+     *
+     * S-server-devices-17 r2: protected test seam (see fetchDeviceDescription).
      */
-    private function findWanIpConnectionService(string $descUrl): ?string
+    protected function findWanIpConnectionService(string $descUrl): ?string
     {
         $parsed = @parse_url($descUrl);
         if (!is_array($parsed) || !isset($parsed['host']) || !is_string($parsed['host'])) {
@@ -892,8 +897,10 @@ class UpnpIgdClient
 
     /**
      * Finds the WAN connection device control URL as fallback.
+     *
+     * S-server-devices-17 r2: protected test seam (see fetchDeviceDescription).
      */
-    private function findWanConnectionDevice(string $descUrl): ?string
+    protected function findWanConnectionDevice(string $descUrl): ?string
     {
         $parsed = @parse_url($descUrl);
         if (!is_array($parsed) || !isset($parsed['host']) || !is_string($parsed['host'])) {
@@ -961,8 +968,10 @@ class UpnpIgdClient
 
     /**
      * Sends a SOAP request over HTTP and returns the response body.
+     *
+     * S-server-devices-17 r2: protected test seam (see fetchDeviceDescription).
      */
-    private function soapRequest(string $url, string $action, string $body): ?string
+    protected function soapRequest(string $url, string $action, string $body): ?string
     {
         $normalized = LanEndpointGuard::normalizeHttpUrl($url);
         $targetHost = $normalized !== null ? LanEndpointGuard::hostOf($normalized) : null;

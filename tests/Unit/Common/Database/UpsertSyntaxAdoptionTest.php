@@ -175,7 +175,7 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                 is_repeat = new_row.is_repeat,
                 is_film = new_row.is_film,
                 updated_at = NOW()',
-            'line' => 462,
+            'line' => 660,
             'n' => 1,
         ],
         [
@@ -410,24 +410,6 @@ final class UpsertSyntaxAdoptionTest extends TestCase
               AS new_row
              ON DUPLICATE KEY UPDATE score = new_row.score, votes = new_row.votes',
             'line' => 93,
-            'n' => 1,
-        ],
-        [
-            'file' => 'src/Media/Streaming/StreamManager.php',
-            'legacy' => 'INSERT INTO playback_state
-             (id, session_id, media_item_id, position_ticks, duration_ticks, playback_status)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-             position_ticks = VALUES(position_ticks),
-             playback_status = VALUES(playback_status)',
-            'alias' => 'INSERT INTO playback_state
-             (id, session_id, media_item_id, position_ticks, duration_ticks, playback_status)
-             VALUES (?, ?, ?, ?, ?, ?)
-              AS new_row
-             ON DUPLICATE KEY UPDATE
-             position_ticks = new_row.position_ticks,
-             playback_status = new_row.playback_status',
-            'line' => 426,
             'n' => 1,
         ],
         [
@@ -1107,11 +1089,11 @@ final class UpsertSyntaxAdoptionTest extends TestCase
              VALUES (?, ?, ?)
               AS new_row
              ON DUPLICATE KEY UPDATE position = new_row.position"'],
-        'src/LiveTv/GuideManager.php:462#1' => ['src/LiveTv/GuideManager.php', '"INSERT INTO livetv_programs
+        'src/LiveTv/GuideManager.php:660#1' => ['src/LiveTv/GuideManager.php', '"INSERT INTO livetv_programs
              (program_id, channel_id, title, description, start_time, end_time,
               category, series_id, episode_number, episode_title, rating_system,
               rating, year, series_episode, is_repeat, is_film, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+             VALUES $placeholders
               AS new_row
              ON DUPLICATE KEY UPDATE
                 title = new_row.title,
@@ -1242,13 +1224,6 @@ final class UpsertSyntaxAdoptionTest extends TestCase
              VALUES (?, ?, ?, ?, ?)
               AS new_row
              ON DUPLICATE KEY UPDATE score = new_row.score, votes = new_row.votes\''],
-        'src/Media/Streaming/StreamManager.php:426#1' => ['src/Media/Streaming/StreamManager.php', '"INSERT INTO playback_state
-             (id, session_id, media_item_id, position_ticks, duration_ticks, playback_status)
-             VALUES (?, ?, ?, ?, ?, ?)
-              AS new_row
-             ON DUPLICATE KEY UPDATE
-             position_ticks = new_row.position_ticks,
-             playback_status = new_row.playback_status"'],
         'src/Media/Subtitles/Quota/SubtitleProviderQuotaRepository.php:171#1' => ['src/Media/Subtitles/Quota/SubtitleProviderQuotaRepository.php', '\'INSERT INTO subtitle_provider_quota
                 (provider, downloads_remaining, reset_time_utc, updated_at)
              VALUES (?, ?, ?, NOW())
@@ -1500,9 +1475,9 @@ final class UpsertSyntaxAdoptionTest extends TestCase
         }
 
         self::assertSame(
-            43,
+            42,
             $count,
-            'The src/ ON DUPLICATE statement census moved. 43 sites are verified in this wave: 38 kernel-adopted behind adapt(), five adjudicated KEEPs (UPSERT-SRV.md; S-metadata-11 flipped the two metrics rollup KEEPs to the kernel alias form with both-arm re-proof, and pinned the PluginRepository kernel site that origin/master had added without rotating this census — same master-rot class as the syncplay slice re-pin). '
+            'The src/ ON DUPLICATE statement census moved. 42 sites are verified in this wave: 37 kernel-adopted behind adapt(), five adjudicated KEEPs (UPSERT-SRV.md; S-metadata-11 flipped the two metrics rollup KEEPs to the kernel alias form with both-arm re-proof, and pinned the PluginRepository kernel site that origin/master had added without rotating this census — same master-rot class as the syncplay slice re-pin; S-server-stream-18 retired the StreamManager adopt site together with the class itself). '
             . 'A new upsert statement must join the corpus with differential evidence or land as a designed KEEP with a verbatim pin — never a silent addition.'
         );
     }
@@ -1515,9 +1490,9 @@ final class UpsertSyntaxAdoptionTest extends TestCase
     public function testTheVerificationTablesAreCounted(): void
     {
         self::assertCount(
-            40,
+            39,
             self::FIDELITY_SLICES,
-            'the corpus fidelity table moved — rotate only with the wave that changes a converted site (S-metadata-11: the single metrics_connections slice became three batch-statement slices; the clone re-anchor added the PluginRepository site pin)'
+            'the corpus fidelity table moved — rotate only with the wave that changes a converted site (S-metadata-11: the single metrics_connections slice became three batch-statement slices; the clone re-anchor added the PluginRepository site pin; S-server-stream-18 retired the StreamManager slice with the class)'
         );
         self::assertCount(
             5,

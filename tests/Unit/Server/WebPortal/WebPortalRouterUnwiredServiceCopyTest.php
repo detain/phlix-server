@@ -32,8 +32,10 @@ use PHPUnit\Framework\TestCase;
  * nothing the reader could act on. The cure routes every site through
  * WebPortalRouter::serviceUnavailable(surface, service); these tests pin:
  *
- *  - the SOURCE tripwires: the placeholder sentence is gone, exactly 31 named
- *    call sites remain, and every distinct surface name appears in the file;
+ *  - the SOURCE tripwires: the placeholder sentence is gone, exactly 28 named
+ *    call sites remain (S-server-once-24 rotated 31 -> 28 when it deleted the
+ *    shadowed transcode pair and the box-set collections/{id} rail), and every
+ *    distinct surface name appears in the file;
  *  - the BEHAVIOR on representative arms (watch-history, themes, ratings,
  *    avatar): status 503, flat single-key `{error}` envelope (the wire shape
  *    is UNCHANGED — no new codes), the copy names the surface and the
@@ -50,6 +52,10 @@ final class WebPortalRouterUnwiredServiceCopyTest extends TestCase
 
     /** @var list<string> every distinct surface name the router must now carry */
     private const SURFACE_NAMES = [
+        // 'Transcoding' and the 'transcode' service name are absent since
+        // S-server-once-24 deleted the portal's shadowed transcode rails: the
+        // surviving registrations live on Application, whose controllers own
+        // their own unwired-service copy.
         'Next Up',
         'Watch history',
         'My list',
@@ -61,7 +67,6 @@ final class WebPortalRouterUnwiredServiceCopyTest extends TestCase
         'Themes',
         'Person photos',
         'Recommendations',
-        'Transcoding',
         'Playback preferences',
         'Settings',
         'Profile pictures',
@@ -79,7 +84,6 @@ final class WebPortalRouterUnwiredServiceCopyTest extends TestCase
         'theming',
         'artwork-storage',
         'recommendation',
-        'transcode',
         'user-settings',
         'avatar',
         'music-library',
@@ -108,10 +112,12 @@ final class WebPortalRouterUnwiredServiceCopyTest extends TestCase
         $calls = substr_count(self::routerSource(), "return \$this->serviceUnavailable('");
 
         self::assertSame(
-            31,
+            28,
             $calls,
-            'the router carries exactly 31 unwired-service surfaces through the named helper '
-                . '(measured at the cure commit; a new optional-collaborator arm must name its surface too, '
+            'the router carries exactly 28 unwired-service surfaces through the named helper '
+                . '(measured at the cure commit, rotated 31 -> 28 by S-server-once-24 when the '
+                . 'shadowed transcode pair and box-set rail left the portal; a new '
+                . 'optional-collaborator arm must name its surface too, '
                 . 'and retiring one rotates this pin in the same commit)'
         );
     }

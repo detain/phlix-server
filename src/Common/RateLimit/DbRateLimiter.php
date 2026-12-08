@@ -14,6 +14,7 @@ namespace Phlix\Common\RateLimit;
 use Closure;
 use Phlix\Common\Database\PruneDeadline;
 use Phlix\Common\Database\RetentionPrune;
+use Phlix\Shared\Database\WriteResult;
 use Workerman\MySQL\Connection;
 
 /**
@@ -190,9 +191,13 @@ final class DbRateLimiter implements RateLimiterInterface
             [$key, $reset, $now, $now, $now, $reset]
         );
 
-        // slot 0 / off-protocol => the UPDATE clause never ran (or its result
-        // is untrustworthy): the window opened to a single hit at OUR reset.
-        $window = self::decodeSlot($slot);
+        // slot 0 / off-protocol / failed statement => the UPDATE clause never
+        // ran (or its result is untrustworthy): the window opened to a single
+        // hit at OUR reset. The failure arm is decided by the estate SSOT
+        // helper (S342) — wroteNothing(false/null) — and every numeric shape
+        // still goes through decodeSlot, whose off-protocol arms (0, '0',
+        // non-digit, beyond-band) return null and reach the same branch.
+        $window = WriteResult::wroteNothing($slot) ? null : self::decodeSlot($slot);
 
         if ($window === null) {
             // Bounded reclamation of stale rows — a window-opening event is

@@ -228,24 +228,6 @@ class WebPortalRouterParentalEnforcementTest extends TestCase
         $this->assertSame(['b'], $this->column($resp, 'recommendations', 'id'));
     }
 
-    public function testCollectionMembersDropOverCap(): void
-    {
-        $repo = $this->itemRepo(['a' => 'PG-13', 'b' => 'NC-17']);
-        $collections = $this->collectionService(
-            ['id' => 1, 'tmdb_collection_id' => 10, 'name' => 'Set'],
-            [
-                ['id' => 'a', 'name' => 'A', 'type' => 'movie', 'tmdb_part_order' => 1],
-                ['id' => 'b', 'name' => 'B', 'type' => 'movie', 'tmdb_part_order' => 2],
-            ],
-            $repo
-        );
-
-        $router = $this->makeRouter($repo, false, $this->pg13Filter(), null, null, $collections);
-        $resp = $router->getCollection($this->cappedRequest(), ['id' => '1']);
-
-        $this->assertSame(['a'], $this->column($resp, 'members', 'id'));
-    }
-
     public function testGetMediaItemCollectionBlocksOverCapItem(): void
     {
         $repo = $this->createMock(ItemRepository::class);

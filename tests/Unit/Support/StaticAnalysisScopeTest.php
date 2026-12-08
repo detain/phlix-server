@@ -1614,10 +1614,19 @@ final class StaticAnalysisScopeTest extends TestCase
         // any of this step's files existed (132_login_rate_limit_identifier_
         // bin.sql from the auth wave, whose adding commit is pushed and
         // rewrite-forbidden and owes its own ledger row).
+        // 2026-12-08 rotation (CI-sweep, measured-from-red): 135 -> 143, +8
+        // execution-wave migrations 134_webhook_logs_fk (6365ca3b),
+        // 135_webhook_subscription_secret (ba27e842),
+        // 136_media_streams_item_index_unique (30b2881b),
+        // 137_media_markers_unique (8bd6a271),
+        // 138_library_scan_jobs_owner_token (7f455d86),
+        // 139_music_track_lyrics_replay_gain (3e6e9f9f),
+        // 140_media_items_version_group (307339ea),
+        // 141_media_item_people_join_table (7625cef6).
         self::assertCount(
-            135,
+            143,
             $sql,
-            'the applied chain left the recorded 135-file size — rotating this '
+            'the applied chain left the recorded .sql size — rotating this '
             . 'floor in the commit that ships (or recovers) a migration is the '
             . 'same duty as the corpus floors above; DOWN means replay breaks '
             . 'for fresh databases, re-derive from git history'

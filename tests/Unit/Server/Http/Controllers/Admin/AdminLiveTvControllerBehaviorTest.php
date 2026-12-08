@@ -32,7 +32,9 @@ use Psr\Container\ContainerInterface;
  *
  *  - `createRecording` normalisation: numeric-string window bounds are cast to
  *    int, untrusted `program_id`/`priority`/`title` fall back to null /
- *    {@see Recorder::PRIORITY_NORMAL} / 'Untitled Recording' — and the whole
+ *    {@see Recorder::PRIORITY_NORMAL} / 'Untitled Recording' — the acting
+ *    identity rides last as `user_id` (S-server-once-37b: HTTP-started rows
+ *    carry their owner; a session without one stamps null) — and the whole
  *    required-field validation answers BEFORE the Recorder is even resolved.
  *  - `createSeriesRule` option whitelist: only `title` (string) and the five
  *    integer knobs are forwarded, and only when their types are exact — a
@@ -64,6 +66,7 @@ final class AdminLiveTvControllerBehaviorTest extends TestCase
                     'title' => 'Movie Night',
                     'program_id' => 'pg-3',
                     'priority' => 8,
+                    'user_id' => 'admin-1',
                 ];
             }))
             ->willReturn(['id' => 'rec-9']);
@@ -77,7 +80,7 @@ final class AdminLiveTvControllerBehaviorTest extends TestCase
                     'title' => 'Movie Night',
                     'program_id' => 'pg-3',
                     'priority' => 8,
-                ]),
+                ], 'admin-1'),
                 [],
             );
 
@@ -102,6 +105,7 @@ final class AdminLiveTvControllerBehaviorTest extends TestCase
                     'title' => 'Untitled Recording',
                     'program_id' => null,
                     'priority' => Recorder::PRIORITY_NORMAL,
+                    'user_id' => null,
                 ];
             }))
             ->willReturn([]);
@@ -486,11 +490,12 @@ final class AdminLiveTvControllerBehaviorTest extends TestCase
     /**
      * @param array<array-key, mixed> $body
      */
-    private function post(array $body): Request
+    private function post(array $body, ?string $userId = null): Request
     {
         $request = new Request();
         $request->method = 'POST';
         $request->body = $body;
+        $request->userId = $userId;
 
         return $request;
     }

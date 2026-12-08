@@ -127,6 +127,9 @@ final class ErrorCodesContractTest extends TestCase
         // Provider/storage internals: an upstream HTTP status and OAuth
         // authorization codes (request params, not errors) riding `code` keys.
         ['file' => 'Media/Storage/ArtworkStorage.php', 'expr' => '$httpCode', 'channel' => 'rest', 'reason' => 'upstream HTTP status in an own response shape, not an Error.code'],
+        ['file' => 'LiveTv/Tuners/Iptv/M3UParser.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'StreamUrlGuard::responseStatus() HTTP status int in the fetch-hop return shape (code/headers/body), not an Error.code'],
+        ['file' => 'LiveTv/Tuners/Iptv/XmlTvParser.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'StreamUrlGuard::responseStatus() HTTP status int in the fetch-hop return shape (code/headers/body), not an Error.code'],
+        ['file' => 'Media/Metadata/LocalNfoProvider.php', 'expr' => '$error->code', 'channel' => 'rest', 'reason' => 'LibXMLError::code int into logger context on the NFO parse-fallback, not an Error.code'],
         ['file' => 'Server/Integrations/Trakt/TraktApi.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'OAuth authorization code POST param, not an error'],
         ['file' => 'Plugins/OAuth2/AbstractOAuth2Provider.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'OAuth authorization code POST param, not an error'],
         ['file' => 'Plugins/Oidc/OidcProvider.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'OIDC authorization code POST param, not an error'],
@@ -135,7 +138,6 @@ final class ErrorCodesContractTest extends TestCase
         // The Quick-Connect pairing code and per-field plugin validation codes are
         // code-named fields from their own vocabularies, not Error.code emissions.
         ['file' => 'Server/Http/Controllers/Auth/QuickConnectController.php', 'expr' => '$pair->code', 'channel' => 'rest', 'reason' => 'Quick-Connect pairing code value, not an error code'],
-        ['file' => 'Server/Http/Controllers/PluginAdminController.php', 'expr' => '$err->code', 'channel' => 'rest', 'reason' => 'per-field validation code from the shared plugin-config vocabulary'],
         // Emitter-builder interiors: the values are checked at every call site.
         ['file' => 'Server/Http/Controllers/PluginAdminController.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'jsonError() builder body; literals guarded at call sites'],
         ['file' => 'Server/Http/Controllers/PluginCatalogController.php', 'expr' => '$code', 'channel' => 'rest', 'reason' => 'jsonError() builder body; literals guarded at call sites'],

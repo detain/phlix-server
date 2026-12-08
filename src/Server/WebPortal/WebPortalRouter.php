@@ -23,7 +23,6 @@ use Phlix\Media\CollectionService;
 use Phlix\Media\Library\LibraryManager;
 use Phlix\Media\Music\MusicLibraryService;
 use Phlix\Media\RecommendationService;
-use Phlix\Media\Library\IndexBuckets;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\RatingGate;
 use Phlix\Media\Library\MediaItemShaper;
@@ -44,12 +43,9 @@ use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\UserItemDataRepository;
-use Phlix\Media\Metadata\TmdbApiKeyResolver;
-use Phlix\Media\Metadata\TmdbProvider;
 use Phlix\Media\Playback\PlaybackPreferences;
 use Phlix\Media\Streaming\ClientCapabilities;
 use Phlix\Server\Http\Controllers\MediaUserDataController;
-use Phlix\Server\Http\Controllers\MediaPosterController;
 use Phlix\Server\Http\Controllers\MediaRatingsController;
 use Phlix\Server\Http\Controllers\ThemesController;
 use Phlix\Server\Http\Controllers\TranscodeController;
@@ -78,8 +74,6 @@ class WebPortalRouter
     /** @var Router The underlying router instance for dispatching requests */
     private Router $router;
 
-    /** @var LibraryManager Manages media libraries */
-    private LibraryManager $libraryManager;
 
     /** @var ItemRepository Provides access to media items */
     private ItemRepository $itemRepository;
@@ -123,8 +117,6 @@ class WebPortalRouter
     /** @var UserAvatarController|null Handles avatar upload/delete routes; null when not wired */
     private ?UserAvatarController $userAvatarController;
 
-    /** @var TranscodeController|null Handles transcode job start/status routes; null when not wired */
-    private ?TranscodeController $transcodeController;
 
     /**
      * @var ThemesController|null Serves the S85 theme catalogue (built-in +
@@ -259,9 +251,13 @@ class WebPortalRouter
     ) {
         // SessionManager and AuthManager are accepted for future middleware wiring
         // but not stored — see WebPortalRouter routes for authenticated endpoints.
-        unset($sessionManager, $authManager);
+        // S-server-once-24: $libraryManager and $transcodeController join them —
+        // the rails that consumed them were shadow copies deleted in favour of
+        // the sole Application registrations; the parameters stay required /
+        // positional-stable for the wiring provider and tests that construct
+        // this class.
+        unset($sessionManager, $authManager, $libraryManager, $transcodeController);
 
-        $this->libraryManager = $libraryManager;
         $this->itemRepository = $itemRepository;
         $this->playbackController = $playbackController;
         $this->playbackMarkerService = $playbackMarkerService;
@@ -276,7 +272,6 @@ class WebPortalRouter
         $this->avatarStorage = $avatarStorage;
         $this->userAvatarController = $userAvatarController;
         $this->mediaRatingsController = $mediaRatingsController;
-        $this->transcodeController = $transcodeController;
         $this->themesController = $themesController;
         $this->artworkStorage = $artworkStorage;
         $this->settings = $settings;
@@ -294,8 +289,6 @@ class WebPortalRouter
      * Registers all API routes for the web portal.
      *
      * Route structure:
-     * - GET /api/v1/libraries - List all libraries with item counts
-     * - GET /api/v1/libraries/{id} - Get single library details
      * - GET /api/v1/libraries/{id}/items - Get items in a library
      * - GET /api/v1/media/{id} - Get media item details with streams
      * - GET /api/v1/media/{id}/playback - Get playback information
@@ -332,16 +325,35 @@ class WebPortalRouter
         );
 
         $this->router->group('', function (Router $r): void {
-            // P4-S1: similar items endpoint — wrapped in its own auth group
-            // to require auth middleware (data leakage prevention).
-            // Cannot pass middleware to Router::get() directly; use a nested group.
-            $r->group('', function (Router $r): void {
-                $r->get('/api/v1/media/{id}/similar', [$this, 'getSimilarItems']);
-            }, [new AuthMiddleware()]);
+            // P4-S1: similar items endpoint — auth-required (data leakage
+            // prevention). S-server-once-24: the nested auth group this rail
+            // carried was redundant — the enclosing group already applies
+            // [$auth], and a route inside a group composes that chain exactly
+            // once. The double AuthMiddleware record it left on the rail (and
+            // in openapi.yaml's x-phlix-middleware) is gone.
+            $r->get('/api/v1/media/{id}/similar', [$this, 'getSimilarItems']);
 
-            // Library routes
-            $r->get('/api/v1/libraries', [$this, 'getLibraries']);
-            $r->get('/api/v1/libraries/{id}', [$this, 'getLibrary']);
+            // S-server-once-34: people browse rails over the derived
+            // media_item_people cast index (migration 141), inside [$auth]
+            // like every other listing surface. The S73 photo rail above
+            // stays OUTSIDE the group (handler-gated artwork cache) and is
+            // byte-untouched; its {personId}/photo template and these
+            // /people + {id}/items templates cannot collide.
+            $r->get('/api/v1/people', [$this, 'getPeople']);
+            $r->get('/api/v1/people/{id}/items', [$this, 'getPersonItems']);
+
+            // Library item rail — the library LISTINGS (GET /api/v1/libraries
+            // and /libraries/{id}) are served solely by LibraryController on
+            // Application; the WebPortalRouter shadow copies were deleted by
+            // S-server-once-24. While they existed they could only ever answer
+            // behind an Application fall-through — and "byte-identical" was the
+            // r1 review's false premise: fall-through re-emitted the PORTAL
+            // table's answer, so removing a shadow flipped observable miss
+            // envelopes (the DELETE /api/v1/media/{id} miss went 404 "Item not
+            // found" -> 405). The shipped doctrine closes the hole at the
+            // dispatcher: an Application-registered pair's own 404/405 is
+            // terminal (HttpHandler ownership guard), and the composed miss
+            // shapes are pinned by HttpHandlerAppOwnedMissTest.
             $r->get('/api/v1/libraries/{id}/items', [$this, 'getLibraryItems']);
 
             // Media routes
@@ -349,7 +361,6 @@ class WebPortalRouter
             // Static segments registered BEFORE `{id}` so they can't be swallowed as an id.
             $r->get('/api/v1/media/letter-index', [$this, 'getLetterIndex']);
             $r->get('/api/v1/media/facets', [$this, 'getMediaFacets']);
-            $r->get('/api/v1/media/index', [$this, 'getMediaIndex']);
             // P3B-S8: marker-based search — registered before {id} so path is not swallowed
             $r->get('/api/v1/media/search/by-marker', [$this, 'searchByMarker']);
             // Full-text + fuzzy media search — registered before {id} so path is not swallowed
@@ -363,9 +374,9 @@ class WebPortalRouter
             // P4-S3: TMDB box-set collection membership for a media item
             $r->get('/api/v1/media/{id}/collection', [$this, 'getMediaItemCollection']);
 
-            // Transcode routes (HLS job start + status polling)
-            $r->post('/api/v1/media/{id}/transcode', [$this, 'startTranscode']);
-            $r->get('/api/v1/transcode/{jobId}/status', [$this, 'statusTranscode']);
+            // S-server-once-24: the transcode start/status shadow copies that
+            // lived here are deleted — Application's AuthMiddleware-gated
+            // TranscodeController pair is the sole live registration.
 
             // User activity routes
             $r->get('/api/v1/users/me/continue-watching', [$this, 'getContinueWatching']);
@@ -417,8 +428,14 @@ class WebPortalRouter
             $r->post('/api/v1/users/me/avatar', [$this, 'uploadAvatar']);
             $r->delete('/api/v1/users/me/avatar', [$this, 'deleteAvatar']);
 
-            // P4-S3: TMDB box-set collection with members
-            $r->get('/api/v1/collections/{id}', [$this, 'getCollection']);
+            // S-server-once-24: the old P4-S3 shadow copy of
+            // GET /api/v1/collections/{id} lived here; it is deleted. The
+            // Option-A ownership law on CollectionController::show makes
+            // Application answer every miss with the byte-identical 404
+            // 'Collection not found' contract, and the portal copy only fired
+            // behind an Application fall-through 404 — where its numeric-id
+            // arms contradicted that law. Box-set browsing stays on the
+            // /api/v1/media/{id}/collection rail above (KEPT, other path).
 
             // S85: theme catalogue — the SPA's built-in token maps plus every
             // theme a plugin contributed through the S84 ThemeSourceInterface
@@ -469,16 +486,18 @@ class WebPortalRouter
             // authenticated user; see {@see self::scanMusicDirectory()}.
         }, [$auth]);
 
-        // Admin-only: delete a media item (Step 11.6). Gate with AdminMiddleware
-        // so that unauthenticated (401) and non-admin (403) are rejected before
-        // the handler runs; 404 is produced by the handler when the item is missing.
+        // Admin-only rails. Gate with AdminMiddleware so that unauthenticated
+        // (401) and non-admin (403) are rejected before any handler runs.
+        // S-server-once-24: the Step 11.6 DELETE /api/v1/media/{id} shadow
+        // copy and the S323 poster pair lived here too — both deleted; the
+        // Application registrations (AdminMiddleware-gated delete, controller-
+        // self-gated posters) are the sole live rails. What remains is M-1's
+        // music scan, which Application never registers.
         if ($this->userRepository !== null && $this->auditLogger !== null) {
             $adminMiddleware = new AdminMiddleware($this->userRepository, $this->auditLogger);
             $this->router->group(
                 '',
-                function (Router $r) use ($adminMiddleware): void {
-                    $r->delete('/api/v1/media/{id}', [$this, 'deleteMediaItem']);
-
+                function (Router $r): void {
                     // M-1: arbitrary-path music scan — admin-only, mirroring the
                     // sibling `LibraryController::scan` posture through the same
                     // house gate (AdminMiddleware: 401 unauthenticated, 403 +
@@ -487,22 +506,6 @@ class WebPortalRouter
                     // a legacy unwired construction fails closed (no route at all),
                     // never degrades to auth-only — the S282 lesson.
                     $r->post('/api/v1/music/scan', [$this, 'scanMusicDirectory']);
-
-                    // Candidate poster listing (Step 15.1) and poster selection (Step 15.2).
-                    //
-                    // S323: the gate is a REQUIRED constructor argument, not a
-                    // setter. This is one of TWO construction sites for this
-                    // controller — the other is
-                    // {@see \Phlix\Server\Core\Application::getMediaPosterController()}
-                    // — and they must move together: a required parameter cannot
-                    // be satisfied by a construction path that still uses a setter.
-                    $posterController = new MediaPosterController(
-                        $this->itemRepository,
-                        new TmdbProvider($this->tmdbApiKey()),
-                        $adminMiddleware,
-                    );
-                    $r->get('/api/v1/media/{id}/posters', [$posterController, 'listPosters']);
-                    $r->put('/api/v1/media/{id}/poster', [$posterController, 'setPoster']);
                 },
                 [$adminMiddleware]
             );
@@ -523,107 +526,7 @@ class WebPortalRouter
         return $this->router->dispatch($request);
     }
 
-    /**
-     * Retrieves all libraries with item counts.
-     *
-     * Returns a list of all media libraries, each enriched with
-     * an item_count property indicating the number of items in that library.
-     *
-     * @param Request $request The HTTP request (unused)
-     * @param array<string, string> $params Route parameters (unused)
-     *
-     * @return Response JSON response with libraries array
-     *
-     * @api_endpoint GET /api/v1/libraries
-     *
-     * @example Response structure:
-     * ```json
-     * {
-     *   "libraries": [
-     *     {
-     *       "id": "lib_abc123",
-     *       "name": "Movies",
-     *       "type": "video",
-     *       "item_count": 42
-     *     }
-     *   ]
-     * }
-     * ```
-     */
-    public function getLibraries(Request $request, array $params): Response
-    {
-        $libraries = $this->libraryManager->getAllLibraries();
 
-        // Load item counts — ONE batched GROUP BY for the whole page (http-023),
-        // mirroring the daemon twin LibraryController::index() guards exactly:
-        // a missing/non-string id renders item_count 0 via the map default,
-        // identical to the old per-row countByType('') behavior.
-        $countIds = [];
-        foreach ($libraries as $lib) {
-            $libId = is_string($lib['id'] ?? null) ? $lib['id'] : '';
-            if ($libId !== '') {
-                $countIds[] = $libId;
-            }
-        }
-        $counts = $this->itemRepository->countByLibraryAndType($countIds);
-        foreach ($libraries as &$lib) {
-            $libId = is_string($lib['id'] ?? null) ? $lib['id'] : '';
-            $libType = is_string($lib['type'] ?? null) ? $lib['type'] : '';
-            $lib['item_count'] = $counts[$libId][$libType] ?? 0;
-        }
-        unset($lib);
-
-        // L-4 (security scan): absolute filesystem roots are admin-only detail,
-        // mirroring the admin-gated media `files` block below and the daemon
-        // twin LibraryController::index() — both surfaces keep returning the
-        // SAME shape. Local-copy redaction; the LibraryManager cache is intact.
-        if (!$this->isAdminUser($request->userId ?? '')) {
-            foreach ($libraries as &$lib) {
-                unset($lib['paths']);
-            }
-            unset($lib);
-        }
-
-        return (new Response())->json(['libraries' => $libraries]);
-    }
-
-    /**
-     * Retrieves a single library by ID.
-     *
-     * @param Request $request The HTTP request (unused)
-     * @param array<string, string> $params Route parameters including 'id'
-     *
-     * @return Response JSON response with library object or 404 error
-     *
-     * @api_endpoint GET /api/v1/libraries/{id}
-     *
-     * @example Response structure:
-     * ```json
-     * {
-     *   "library": {
-     *     "id": "lib_abc123",
-     *     "name": "Movies",
-     *     "type": "video",
-     *     "paths": ["/mnt/media/movies"]
-     *   }
-     * }
-     * ```
-     */
-    public function getLibrary(Request $request, array $params): Response
-    {
-        $library = $this->libraryManager->getLibrary($params['id']);
-
-        if (!$library) {
-            return (new Response())->errorPlain(404, 'Library not found');
-        }
-
-        // L-4: admin-only `paths`, same as getLibraries() (see there).
-        if (!$this->isAdminUser($request->userId ?? '')) {
-            unset($library['paths']);
-        }
-
-        return (new Response())->json(['library' => $library]);
-    }
 
     /**
      * Retrieves items from a specific library with optional filtering.
@@ -1309,7 +1212,8 @@ class WebPortalRouter
             return (new Response())->json(['letters' => $letters, 'total' => 0]);
         }
 
-        // Use valueBuckets (same internal query as getMediaIndex) to get per-letter counts.
+        // Use valueBuckets (same internal query the deleted getMediaIndex rail
+        // used — S-server-once-24) to get per-letter counts.
         // valueBuckets groups by first-letter expression (article-stripped), matching
         // the letter-grid's expected sort order.
         $rawBuckets = $this->itemRepository->valueBuckets('name', $queryParams, $libraryId);
@@ -1367,64 +1271,123 @@ class WebPortalRouter
     }
 
     /**
-     * Dynamic index bucket endpoint: returns cumulative-offset buckets for any
-     * indexable media field (name, year, rating, runtime, date_added), scoped to
-     * the same filters as `GET /api/v1/media`.
+     * Browse rail over the derived cast index (S-server-once-34).
      *
-     * `GET /api/v1/media/index?field=name&order=asc&libraryId=<uuid>`
+     * `GET /api/v1/people?limit=50&offset=0` — paginated enumeration of every
+     * person appearing in an indexed item's `metadata_json.$.cast`, with the
+     * filmography size per person. The `id` is the person key: TMDB digits
+     * (what GET /api/v1/people/{personId}/photo serves) or the derived sha1
+     * artwork key; feed it to GET /api/v1/people/{id}/items.
+     *
+     * Member-scoped by posture, identical to `GET /api/v1/media`: the route
+     * rides the [$auth] chain and the repo read is library-agnostic (no
+     * per-library ACL exists estate-side for listings); person rows carry no
+     * rating of their own, item access stays gate-filtered at the item rails.
      *
      * @param Request              $request The HTTP request.
      * @param array<string,string> $params  Path params (unused).
      *
-     * @return Response `{ "field": string, "buckets": [{key, label, offset, count}], "total": int }`.
+     * @return Response `{ "people": [{id, name, item_count}], "total", "limit", "offset" }`.
+     *
+     * @api_endpoint GET /api/v1/people
+     * @requires Authentication
      */
-    public function getMediaIndex(Request $request, array $params): Response
+    public function getPeople(Request $request, array $params): Response
     {
+        $limitRaw = $request->queryString('limit');
+        $offsetRaw = $request->queryString('offset');
+        $limit = ($limitRaw !== null && is_numeric($limitRaw)) ? (int) $limitRaw : 50;
+        $offset = ($offsetRaw !== null && is_numeric($offsetRaw)) ? (int) $offsetRaw : 0;
+
+        $result = $this->itemRepository->distinctPeople($limit, $offset);
+
+        return (new Response())->json([
+            'people' => $result['items'],
+            'total' => $result['total'],
+            'limit' => $result['limit'],
+            'offset' => $result['offset'],
+        ]);
+    }
+
+    /**
+     * Filmography rail for one person (S-server-once-34).
+     *
+     * `GET /api/v1/people/{id}/items` — the /api/v1/media listing filtered to
+     * items whose derived cast index contains the person key. Envelope is
+     * shape-identical to getMedia ({items,total,limit,offset}); every media
+     * filter the listing accepts works here too, and the row gate/parent-
+     * subtree posture is byte-copied from getMedia.
+     *
+     * The id is validated against the key grammar BEFORE any lookup (same
+     * 400-precedes-anything ordering as getPersonPhoto): at most 12 digits
+     * (TMDB person id) or 40 lowercase hex (sha1 artwork key). Digit keys and
+     * hex keys are disjoint by length.
+     *
+     * @param Request              $request The HTTP request.
+     * @param array<string,string> $params  Path params: `id` = person key.
+     *
+     * @return Response The getMedia-shaped filmography page.
+     *
+     * @api_endpoint GET /api/v1/people/{id}/items
+     * @requires Authentication
+     */
+    public function getPersonItems(Request $request, array $params): Response
+    {
+        $personKey = $params['id'] ?? '';
+        $keyShapeValid = is_string($personKey)
+            && preg_match('/^(?:[0-9]{1,12}|[0-9a-f]{40})$/', $personKey) === 1;
+        if (! $keyShapeValid) {
+            return (new Response())->errorPlain(400, 'Invalid person ID');
+        }
+
         $queryParams = $this->extractMediaQueryParams($request);
+        $queryParams['person'] = $personKey;
+
+        // Same per-library scoping option as getMedia (?libraryId=).
         $libraryIdRaw = $request->queryString('libraryId');
         $libraryId = ($libraryIdRaw !== null && $libraryIdRaw !== '') ? $libraryIdRaw : null;
 
-        $field = $request->queryString('field') ?? 'name';
-        // Resolve unknown field to the default (same logic as IndexBuckets::build).
-        $validIndexFields = [
-            IndexBuckets::FIELD_NAME,
-            IndexBuckets::FIELD_YEAR,
-            IndexBuckets::FIELD_RATING,
-            IndexBuckets::FIELD_RUNTIME,
-            IndexBuckets::FIELD_DATE_ADDED,
-            IndexBuckets::FIELD_GENRE,
-            IndexBuckets::FIELD_ARTIST,
-        ];
-        if (!in_array($field, $validIndexFields, true)) {
-            $field = IndexBuckets::FIELD_NAME;
-        }
-        $order = strtolower($request->queryString('order') ?? 'asc');
-
-        // Finding 2 — drill-down inheritance: an over-cap parent blocks its whole
-        // subtree, so the index for a blocked drill-down carries no buckets / 0
-        // total, consistent with getMedia returning no items.
+        // Finding 2 posture, byte-copied from getMedia: an over-cap parent
+        // blocks its whole subtree, so a capped profile drilling into a
+        // blocked context gets an empty page rather than over-cap rows.
         if ($this->parentSubtreeBlocked($request)) {
+            $limit = isset($queryParams['limit']) && is_numeric($queryParams['limit'])
+                ? (int) $queryParams['limit'] : 50;
+            $offset = isset($queryParams['offset']) && is_numeric($queryParams['offset'])
+                ? (int) $queryParams['offset'] : 0;
             return (new Response())->json([
-                'field' => $field,
-                'buckets' => [],
+                'items' => [],
                 'total' => 0,
+                'limit' => $limit,
+                'offset' => $offset,
             ]);
         }
 
-        $rawBuckets = $this->itemRepository->valueBuckets($field, $queryParams, $libraryId);
+        $result = $this->itemRepository->query($queryParams, $libraryId);
 
-        $indexBuckets = new IndexBuckets();
-        $buckets = $indexBuckets->build($field, $rawBuckets, $order);
-        $buckets = $indexBuckets->withOffsets($buckets);
+        // Gate backstop identical to getMedia: drop over-cap rows even where
+        // the SQL cap admitted them.
+        $rows = $result['items'];
+        $gate = $this->gate();
+        if ($gate !== null) {
+            $filter = $gate->resolveFilterForUser($request->userId ?? '');
+            if ($filter !== null) {
+                $rows = $gate->filterItems($rows, $filter, 'id');
+            }
+        }
 
-        $total = array_sum(array_column($buckets, 'count'));
+        $items = array_map(function (array $item): array {
+            return $this->shapeMediaItem($item);
+        }, $rows);
 
         return (new Response())->json([
-            'field' => $field,
-            'buckets' => $buckets,
-            'total' => $total,
+            'items' => $items,
+            'total' => $result['total'],
+            'limit' => $result['limit'],
+            'offset' => $result['offset'],
         ]);
     }
+
 
     /**
      * Extracts and normalizes media query parameters from the request.
@@ -2477,28 +2440,6 @@ class WebPortalRouter
         return $this->mediaUserDataController->markUnwatched($request, $params);
     }
 
-    /**
-     * Delete a media item (admin only, Step 11.6).
-     *
-     * Uses the same logic as MediaItemController::delete() since that
-     * controller is not stored in WebPortalRouter.
-     *
-     * @param array<string, string> $params Route params including 'id'.
-     *
-     * @api_endpoint DELETE /api/v1/media/{id}
-     */
-    public function deleteMediaItem(Request $request, array $params): Response
-    {
-        $item = $this->itemRepository->findById($params['id']);
-
-        if (!$item) {
-            return (new Response())->errorPlain(404, 'Item not found');
-        }
-
-        $this->itemRepository->delete($params['id']);
-
-        return (new Response())->json(['message' => 'Item deleted successfully.']);
-    }
 
     /**
      * List the authenticated user's favorited media items (E10).
@@ -2734,83 +2675,6 @@ class WebPortalRouter
         return (new Response())->json(['collection' => $collection]);
     }
 
-    /**
-     * Retrieves a TMDB box-set collection with all its member items (P4-S3).
-     *
-     * Returns the collection details including all movies in the collection,
-     * ordered by their TMDB part order.
-     * Requires authentication.
-     *
-     * @param Request $request The HTTP request (unused).
-     * @param array<string, string> $params Route parameters including 'id' (collection ID).
-     *
-     * @return Response JSON response with collection object, members array, or 404 error.
-     *
-     * @api_endpoint GET /api/v1/collections/{id}
-     *
-     * @requires Authentication
-     *
-     * @example Response structure:
-     * ```json
-     * {
-     *   "collection": {
-     *     "id": 123,
-     *     "tmdb_collection_id": 10,
-     *     "name": "The Lord of the Rings Collection",
-     *     "overview": "...]",
-     *     "poster_url": "https://image.tmdb.org/t/p/w500/...",
-     *     "backdrop_url": "https://image.tmdb.org/t/p/w1280/..."
-     *   },
-     *   "members": [
-     *     {
-     *       "id": "abc-123",
-     *       "name": "The Lord of the Rings: The Fellowship of the Ring",
-     *       "type": "movie",
-     *       "poster_url": "...",
-     *       "backdrop_url": "...",
-     *       "tmdb_part_order": 1
-     *     }
-     *   ]
-     * }
-     * ```
-     */
-    public function getCollection(Request $request, array $params): Response
-    {
-        if ($this->collectionService === null) {
-            return $this->serviceUnavailable('Collections', 'collection');
-        }
-
-        $collectionId = $params['id'] ?? '';
-        if ($collectionId === '') {
-            return (new Response())->errorPlain(400, 'Collection ID is required');
-        }
-
-        if (!is_numeric($collectionId)) {
-            return (new Response())->errorPlain(400, 'Invalid collection ID');
-        }
-
-        $collection = $this->collectionService->getCollectionById((int) $collectionId);
-
-        if ($collection === null) {
-            return (new Response())->errorPlain(404, 'Collection not found');
-        }
-
-        $members = $this->collectionService->getCollectionMembers((int) $collectionId);
-
-        // Parental cap: drop over-cap members (by effective rating) for a capped
-        // active profile. No-op for the owner / un-capped profile.
-        $filter = $this->resolveRatingFilter($request);
-        $gate = $this->gate();
-        if ($filter !== null && $gate !== null) {
-            $members = $gate->filterItems($members, $filter, 'id');
-        }
-
-        // Re-index members array so keys are strings (required by Response::json())
-        return (new Response())->json([
-            'collection' => $collection,
-            'members' => array_values($members),
-        ]);
-    }
 
     /**
      * Lists every theme the server knows about (S85).
@@ -3025,43 +2889,7 @@ class WebPortalRouter
         return (new Response())->json(['message' => 'Recommendation dismissed.']);
     }
 
-    /**
-     * Starts an on-demand HLS transcode job for a media item.
-     *
-     * Thin delegate to {@see TranscodeController::start()}; responds
-     * 503 when the transcode feature is not wired.
-     *
-     * @param Request $request The HTTP request.
-     * @param array<string, string> $params Route params including 'id'.
-     *
-     * @api_endpoint POST /api/v1/media/{id}/transcode
-     */
-    public function startTranscode(Request $request, array $params): Response
-    {
-        if ($this->transcodeController === null) {
-            return $this->serviceUnavailable('Transcoding', 'transcode');
-        }
-        return $this->transcodeController->start($request, $params);
-    }
 
-    /**
-     * Returns the status of an HLS transcode job.
-     *
-     * Thin delegate to {@see TranscodeController::status()}; responds
-     * 503 when the transcode feature is not wired.
-     *
-     * @param Request $request The HTTP request.
-     * @param array<string, string> $params Route params including 'jobId'.
-     *
-     * @api_endpoint GET /api/v1/transcode/{jobId}/status
-     */
-    public function statusTranscode(Request $request, array $params): Response
-    {
-        if ($this->transcodeController === null) {
-            return $this->serviceUnavailable('Transcoding', 'transcode');
-        }
-        return $this->transcodeController->status($request, $params);
-    }
 
     /**
      * Retrieves the current user's playback preferences (P7-S3).
@@ -3531,27 +3359,5 @@ class WebPortalRouter
         $result = $this->musicLibraryService->scanDirectory($path);
 
         return (new Response())->json($result->toArray());
-    }
-
-    /**
-     * Returns the effective TMDB API key, or an empty string when not set.
-     *
-     * S146 fixed the config path this used to read, but the method still only
-     * ever consulted `config/tmdb.php` / `TMDB_API_KEY` — never the
-     * admin-managed `server_settings` row that the SPA's Settings → Metadata
-     * page actually writes. With `TMDB_API_KEY` unexported (the normal case
-     * once the key is managed from the UI) this returned an empty string
-     * permanently, so the admin poster endpoints registered below behaved as
-     * if no key were configured. Resolution now goes through
-     * {@see TmdbApiKeyResolver}, which prefers the `server_settings` override
-     * and keeps config/env as the fallback.
-     *
-     * The key is captured when routes are registered (constructor time), so a
-     * newly saved key applies on the next worker cycle — see the caching note
-     * on {@see TmdbApiKeyResolver}.
-     */
-    private function tmdbApiKey(): string
-    {
-        return TmdbApiKeyResolver::resolve($this->settings);
     }
 }

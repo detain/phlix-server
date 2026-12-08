@@ -218,7 +218,13 @@ final class ResizeImplementationCensusGuardTest extends TestCase
                 $response = $controller->getThumbnail($request, ['id' => 'photo-golden']);
 
                 $this->assertSame(200, $response->statusCode, "fit={$fit} must serve");
-                $served = base64_decode($response->body, true);
+                // S-http-06 (e37be341) changed the WIRE SHAPE from
+                // text(base64_encode(...)) to raw bytes through body(); the
+                // pre-S456 byte-fidelity law this pin exists for is about the
+                // JPEG RENDER, which is unchanged. Pin the raw served bytes
+                // directly (the old strict base64_decode of a raw JPEG yields
+                // false — the drift this line hid since the wire-shape flip).
+                $served = (string) $response->body;
                 $expected = self::legacyFitJpeg($testFile, 100, 100, $fit);
                 $this->assertNotNull($expected, "oracle must produce bytes for fit={$fit}");
                 $this->assertSame(

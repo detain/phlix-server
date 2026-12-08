@@ -703,6 +703,7 @@ final class UserRepositoryCacheTest extends TestCase
         $aliases = $aliasProp->getValue($this->repo);
         $this->assertCount($cap, $aliases);
 
+        /** @var array<string, array<string, mixed>> $aliases */
         $entry = $aliases['u0@x.test'];
         $this->assertSame(['id', 'expires_at'], array_keys($entry), 'An alias stores a pointer, not a row copy');
 

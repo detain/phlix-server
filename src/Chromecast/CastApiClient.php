@@ -190,6 +190,47 @@ class CastApiClient
 
         $jsonBody = empty($body) ? '' : json_encode($body);
 
+        $this->log('debug', 'Sending HTTP request', ['url' => $url, 'body' => $body]);
+
+        $exchange = $this->exchange($url, (string)$jsonBody);
+
+        if ($exchange['status'] >= 400) {
+            // L2: status code stays (no internal detail), device body + URL go to the log.
+            $this->log('error', 'Cast API returned error status', [
+                'url' => $url,
+                'status' => $exchange['status'],
+                'body' => substr($exchange['body'], 0, 200),
+            ]);
+            throw new \RuntimeException('Cast API returned HTTP ' . $exchange['status']);
+        }
+
+        $decoded = json_decode($exchange['body'], true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            $this->log('warning', 'Failed to decode JSON response', [
+                'error' => json_last_error_msg(),
+                'response' => substr($exchange['body'], 0, 200),
+            ]);
+            return [];
+        }
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * Transport seam (S-server-devices-17 r2): POST $jsonBody to the Cast
+     * endpoint and hand back the raw status line code plus the bounded body.
+     * The stream context, fopen, bounded read, size-cap refusal and their
+     * constant-message throws are carried here verbatim from their former
+     * inline seat in sendHttpRequest() — the extraction is behavior-neutral
+     * and exists so the unit doubles can pin the success arms (status
+     * mapping, JSON decode) without opening any socket.
+     *
+     * @return array{status: int, body: string}
+     *
+     * @throws \RuntimeException When the transport legs fail
+     */
+    protected function exchange(string $url, string $jsonBody): array
+    {
         $context = stream_context_create([
             'http' => [
                 'method' => 'POST',
@@ -202,8 +243,6 @@ class CastApiClient
                 'ignore_errors' => true,
             ],
         ]);
-
-        $this->log('debug', 'Sending HTTP request', ['url' => $url, 'body' => $body]);
 
         $handle = @fopen($url, 'rb', false, $context);
 
@@ -245,28 +284,8 @@ class CastApiClient
 
         // Parse response headers to check status
         $responseHeaders = $http_response_header;
-        $statusCode = $this->extractStatusCode($responseHeaders);
 
-        if ($statusCode >= 400) {
-            // L2: status code stays (no internal detail), device body + URL go to the log.
-            $this->log('error', 'Cast API returned error status', [
-                'url' => $url,
-                'status' => $statusCode,
-                'body' => substr($response, 0, 200),
-            ]);
-            throw new \RuntimeException('Cast API returned HTTP ' . $statusCode);
-        }
-
-        $decoded = json_decode($response, true);
-        if (json_last_error() !== JSON_ERROR_NONE) {
-            $this->log('warning', 'Failed to decode JSON response', [
-                'error' => json_last_error_msg(),
-                'response' => substr($response, 0, 200),
-            ]);
-            return [];
-        }
-
-        return is_array($decoded) ? $decoded : [];
+        return ['status' => $this->extractStatusCode($responseHeaders), 'body' => $response];
     }
 
     /**

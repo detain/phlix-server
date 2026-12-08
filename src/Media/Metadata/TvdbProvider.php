@@ -15,19 +15,18 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Media\Metadata\Dto\MetadataValue;
+use Phlix\Shared\Security\Base64Url;
 
 /**
  * TVDB API provider for TV series metadata.
  *
  * This provider implements the MetadataProviderInterface to fetch TV series metadata
- * from TheTVDB.com API v3. It supports searching for series, retrieving detailed information
+ * from TheTVDB.com API v4 (served by The Movie Database's Plex-backed gateway at
+ * api.plex.tv). It supports searching for series, retrieving detailed information
  * including actors and episodes, and fetching images (posters, banners, season posters).
  *
- * The provider handles language localization, caches responses in-memory, and formats
- * TVDB responses into a standardized metadata structure compatible with the media library.
- *
  * ## API Documentation
- * @see https://api.thetvdb.com/swagger
+ * @see https://developer.thetvdb.com/docs (v4 reference; login at POST /v4/login)
  *
  * ## Supported Media Types
  * - TV Series (complete metadata with seasons and episodes)
@@ -37,59 +36,126 @@ use Phlix\Media\Metadata\Dto\MetadataValue;
  * All methods return arrays. Search results include id, title, overview, poster_path.
  * Details include name, year, overview, genres, actors, episodes, episode_count, season_count.
  * Images are organized by type: posters, banners, season_posters, season_thumbs.
+ * The output keys are the legacy v3-era contract shared with {@see FieldMappers}
+ * and the theme-music lookup; only the wire side moved to v4 (S-14 migration leg).
  *
  * ## Caching
  * Responses are cached in-memory for the duration of the instance lifecycle.
  * Use MetadataHttpClient for persistent caching across requests.
  *
- * ## Authentication — deliberate legacy posture (until S-14)
- * The key rides the `api_key` query param: this client still speaks the v3-era
- * thetvdb interface, whose token ceremony (v4 Bearer login) is owned by the
- * pending S-14 work and is out of scope for the bearer-mode client addition.
- * A URL-visible credential is an accepted trade-off for these lookups —
- * MetadataHttpClient::redactUrl() strips it from every local log leg, and no
- * tvdb construction adopts AUTH_BEARER_IF_TOKEN before S-14.
+ * ## Authentication — v4 token ceremony (S-14 migration)
+ * The v3 `api_key` query-param posture is retired. v4 requires an exchanged JWT:
+ *   1. `POST /v4/login` with `{"apiKey": <v4 server API key>}` → `data.token` (JWT).
+ *   2. Every data call carries `Authorization: Bearer <jwt>` (adopted through
+ *      MetadataHttpClient's AUTH_BEARER_IF_TOKEN mode via {@see setApiKey()}) plus
+ *      the `X-Api-Key` header identifying the server key.
+ * The token is cached on the instance and refreshed before expiry (margin below);
+ * a bearer rejection (401/403) invalidates the cache so the next lookup
+ * re-authenticates, and surfaces a warning-grade line alongside the client's
+ * standard failure logging and ProviderHealthTracker counting.
+ * If login itself fails, lookups fail soft: every method returns its empty shape
+ * and the failure is counted against provider health — never thrown into callers.
+ *
+ * ## Language codes
+ * v3 spoke ISO 639-2 (`eng`); v4 wants BCP-47 primary subtags (`en`).
+ * {@see v4Language()} translates the historic defaults; unknown codes pass through.
  *
  * @author Phlix Development Team
  * @version 1.0.0
- * @description TVDB API provider for TV series metadata with episode support
+ * @description TVDB API v4 provider for TV series metadata with episode support
  * @see MetadataProviderInterface For provider contract
  * @see MetadataHttpClient For HTTP client with persistent caching
  */
 class TvdbProvider implements MetadataProviderInterface
 {
-    /** @var MetadataHttpClient HTTP client for TVDB API requests */
+    /** @var string TVDB v4 gateway base URL (token ceremony + data endpoints). */
+    public const BASE_URL = 'https://api.plex.tv/v4';
+
+    /** @var string v4 login endpoint (POST; the JWT token ceremony entry point). */
+    private const LOGIN_ENDPOINT = '/login';
+
+    /** @var int Login request timeout in seconds (mirrors the client default). */
+    private const LOGIN_TIMEOUT_SECONDS = 10;
+
+    /**
+     * @var int Re-login margin: a token expiring within this window is refreshed
+     * BEFORE use, never mid-flight (acceptance: refresh before expiry).
+     */
+    private const TOKEN_REFRESH_MARGIN_SECONDS = 120;
+
+    /** @var int Fallback lifetime when a JWT carries no parseable `exp` claim. */
+    private const TOKEN_FALLBACK_TTL_SECONDS = 1800;
+
+    /** @var int Minimum gap between login attempts after a failed one (hrtime ns); keeps a dead key from hammering /login on every lookup. */
+    private const LOGIN_RETRY_BACKOFF_NS = 60_000_000_000;
+
+    /** @var int Cap on the login response body bytes. */
+    private const LOGIN_MAX_RESPONSE_BYTES = 65_536;
+
+    /** @var MetadataHttpClient HTTP client for TVDB v4 API requests */
     private MetadataHttpClient $http;
 
-    /** @var string Default language code for API requests (ISO 639-1) */
+    /** @var string Default language code for API requests (ISO 639-2 historic form) */
     private string $language;
 
     /** @var StructuredLogger Structured logger instance */
     private StructuredLogger $logger;
 
+    /** @var string TVDB v4 server API key (rides X-Api-Key + the login body) */
+    private string $apiKey;
+
+    /**
+     * @var callable(string $jsonPayload, int $timeoutSeconds): array<string, mixed>
+     *      Login transport seam — returns `['status' => ?int, 'body' => mixed]`
+     *      (and optionally `errno`/`error` on transport failure). Tests inject a
+     *      fake so the ceremony is hermetic; production uses {@see postLogin()}.
+     */
+    private $loginTransport;
+
+    /** @var string|null Cached v4 bearer token (JWT), null when unauthenticated/invalidated */
+    private ?string $bearerToken = null;
+
+    /** @var int Unix epoch at which the cached token expires (0 = none) */
+    private int $tokenExpiresAt = 0;
+
+    /** @var int hrtime(ns) of the most recent failed login attempt (0 = none since success) */
+    private int $lastLoginFailureNs = 0;
+
     /**
      * Constructor for TvdbProvider.
      *
-     * @param string                  $apiKey   TVDB API v3 authentication key
-     *                                          Get your key at https://www.thetvdb.com/?tab=apiregister
-     * @param string                  $language Default language code (ISO 639-1, default: 'eng')
-     *                                          Supported: 'eng', ' spa', 'ger', 'fre', 'ita', 'jpn', etc.
-     * @param StructuredLogger|null   $logger   Optional logger; defaults to MEDIA channel.
-     * @param MetadataHttpClient|null $http     Optional HTTP client (injected in
-     *                                          tests); defaults to a real TVDB client.
+     * @param string                  $apiKey         TVDB API v4 server key
+     *                                                  (developer.thetvdb.com account token page)
+     * @param string                  $language       Default language code. Historic ISO 639-2
+     *                                                  ('eng', 'ger', ...) is translated to the v4
+     *                                                  BCP-47 form; unknown values pass through.
+     * @param StructuredLogger|null   $logger         Optional logger; defaults to MEDIA channel.
+     * @param MetadataHttpClient|null $http           Optional HTTP client (injected in
+     *                                                tests); defaults to a real bearer-capable v4 client.
+     * @param callable|null           $loginTransport Optional POST seam for the /login ceremony
+     *                                                (tests); defaults to {@see postLogin()}.
      */
     public function __construct(
         string $apiKey,
         string $language = 'eng',
         ?StructuredLogger $logger = null,
-        ?MetadataHttpClient $http = null
+        ?MetadataHttpClient $http = null,
+        ?callable $loginTransport = null
     ) {
+        $this->apiKey = $apiKey;
+        // Bearer-capable self-build (S-14, mirroring S-metadata-05's TMDB posture):
+        // the client starts with an empty key — data calls only ever run after a
+        // successful login adopts the JWT, so the query-param fallback never fires.
         $this->http = $http ?? new MetadataHttpClient(
-            'https://api.thetvdb.com',
-            $apiKey
+            self::BASE_URL,
+            '',
+            10,
+            null,
+            MetadataHttpClient::AUTH_BEARER_IF_TOKEN
         );
         $this->language = $language;
         $this->logger = $logger ?? LoggerFactory::get(LogChannels::MEDIA);
+        $this->loginTransport = $loginTransport ?? [$this, 'postLogin'];
     }
 
     /**
@@ -117,19 +183,13 @@ class TvdbProvider implements MetadataProviderInterface
     {
         $language = MetadataValue::asString($options['language'] ?? null, $this->language);
 
-        $params = [
-            'name' => $query,
-            'language' => $language,
-        ];
-
-        $outcome = $this->http->getResult('/search/series', $params);
-        $response = $outcome->body();
+        $response = $this->request('/search/query', [
+            'query' => $query,
+            'type' => 'series',
+            'language' => self::v4Language($language),
+        ], 'search', ['query' => $query]);
 
         if ($response === null || !isset($response['data'])) {
-            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', 'search', $outcome, [
-                'query' => $query,
-                'endpoint' => '/search/series',
-            ]);
             return [];
         }
 
@@ -138,25 +198,27 @@ class TvdbProvider implements MetadataProviderInterface
         $output = [];
         foreach ($results as $result) {
             $output[] = [
-                'id' => MetadataValue::asString($result['id'] ?? null),
+                'id' => MetadataValue::asString(self::pick($result, 'id')),
                 'title' => MetadataValue::asString(
-                    $result['seriesName'] ?? ($result['alias'] ?? null)
+                    self::pick($result, 'name', 'seriesName', 'alias')
                 ),
-                'original_title' => MetadataValue::asString($result['seriesName'] ?? null),
-                'overview' => MetadataValue::asString($result['overview'] ?? null),
-                'poster_path' => MetadataValue::asNullableString($result['poster'] ?? null),
-                'banner_path' => MetadataValue::asNullableString($result['banner'] ?? null),
-                'first_aired' => MetadataValue::asString($result['firstAired'] ?? null),
-                'network' => MetadataValue::asNullableString($result['network'] ?? null),
-                'status' => MetadataValue::asNullableString($result['status'] ?? null),
-                'rating' => MetadataValue::asNullableFloat($result['siteRating'] ?? null),
+                'original_title' => MetadataValue::asString(
+                    self::pick($result, 'name', 'seriesName')
+                ),
+                'overview' => MetadataValue::asString(self::pick($result, 'overview')),
+                'poster_path' => MetadataValue::asNullableString(self::pick($result, 'image', 'poster')),
+                'banner_path' => MetadataValue::asNullableString(self::pick($result, 'banner')),
+                'first_aired' => MetadataValue::asString(self::pick($result, 'firstAired')),
+                'network' => MetadataValue::asNullableString(self::pick($result, 'network')),
+                'status' => MetadataValue::asNullableString(self::pick($result, 'status')),
+                'rating' => MetadataValue::asNullableFloat(self::pick($result, 'siteRating')),
             ];
         }
 
         $this->logger->debug('TvdbProvider: search', [
             'query' => $query,
             'result_count' => count($output),
-            'endpoint' => '/search/series',
+            'endpoint' => '/search/query',
         ]);
 
         return $output;
@@ -179,36 +241,37 @@ class TvdbProvider implements MetadataProviderInterface
         $language = MetadataValue::asString($options['language'] ?? null, $this->language);
 
         $params = [
-            'language' => $language,
+            'language' => self::v4Language($language),
         ];
 
         // Fetch series details
-        $seriesResult = $this->http->getResult("/series/{$externalId}", $params);
-        $seriesResponse = $seriesResult->body();
+        $seriesResponse = $this->request("/series/{$externalId}", $params, 'getDetails', [
+            'tvdb_id' => $externalId,
+        ]);
 
         if ($seriesResponse === null || !isset($seriesResponse['data'])) {
-            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', 'getDetails', $seriesResult, [
-                'tvdb_id' => $externalId,
-                'endpoint' => "/series/{$externalId}",
-            ]);
             return [];
         }
 
         $series = MetadataValue::asAssoc($seriesResponse['data']);
 
-        // Fetch actors
-        $actorsResponse = $this->http->get("/series/{$externalId}/actors", $params);
+        // Fetch actors (v4 renamed the v3 /actors collection to /people)
+        $actorsResponse = $this->request("/series/{$externalId}/people", $params, 'getDetails.actors', [
+            'tvdb_id' => $externalId,
+        ]);
         $actors = $this->formatActors(
             MetadataValue::asAssocList($actorsResponse['data'] ?? null)
         );
 
-        // Fetch episodes
-        $episodesResponse = $this->http->get("/series/{$externalId}/episodes", $params);
+        // Fetch episodes (v4 replaces the plain /episodes list with /episodes/all)
+        $episodesResponse = $this->request("/series/{$externalId}/episodes/all", $params, 'getDetails.episodes', [
+            'tvdb_id' => $externalId,
+        ]);
         $episodes = $this->formatEpisodes(
             MetadataValue::asAssocList($episodesResponse['data'] ?? null)
         );
 
-        $firstAired = MetadataValue::asString($series['firstAired'] ?? null);
+        $firstAired = MetadataValue::asString(self::pick($series, 'firstAired'));
         $year = null;
         if ($firstAired !== '') {
             $timestamp = strtotime($firstAired);
@@ -218,18 +281,18 @@ class TvdbProvider implements MetadataProviderInterface
         }
 
         $details = [
-            'name' => MetadataValue::asString($series['seriesName'] ?? null),
-            'original_name' => MetadataValue::asString($series['seriesName'] ?? null),
-            'overview' => MetadataValue::asString($series['overview'] ?? null),
+            'name' => MetadataValue::asString(self::pick($series, 'name', 'seriesName')),
+            'original_name' => MetadataValue::asString(self::pick($series, 'name', 'seriesName')),
+            'overview' => MetadataValue::asString(self::pick($series, 'overview')),
             'year' => $year,
-            'first_aired' => MetadataValue::asNullableString($series['firstAired'] ?? null),
-            'network' => MetadataValue::asNullableString($series['network'] ?? null),
-            'genre' => $this->parseGenres(MetadataValue::asString($series['genre'] ?? null)),
-            'rating' => MetadataValue::asNullableFloat($series['siteRating'] ?? null),
-            'runtime' => MetadataValue::asNullableInt($series['runtime'] ?? null),
-            'status' => MetadataValue::asNullableString($series['status'] ?? null),
-            'imdb_id' => MetadataValue::asNullableString($series['imdbId'] ?? null),
-            'tvdb_id' => MetadataValue::asNullableString($series['id'] ?? null),
+            'first_aired' => MetadataValue::asNullableString(self::pick($series, 'firstAired')),
+            'network' => MetadataValue::asNullableString(self::pick($series, 'network')),
+            'genre' => $this->parseGenres($series),
+            'rating' => MetadataValue::asNullableFloat(self::pick($series, 'siteRating')),
+            'runtime' => MetadataValue::asNullableInt(self::pick($series, 'runtime')),
+            'status' => MetadataValue::asNullableString(self::pick($series, 'status')),
+            'imdb_id' => MetadataValue::asNullableString(self::pick($series, 'imdbId')),
+            'tvdb_id' => MetadataValue::asNullableString(self::pick($series, 'id')),
             'actors' => $actors,
             'episodes' => $episodes,
             'episode_count' => count($episodes),
@@ -249,6 +312,10 @@ class TvdbProvider implements MetadataProviderInterface
     /**
      * Get images (posters, banners, season posters) for a TV series.
      *
+     * v4 serves the same /images/query keyType table; if the upstream deprecates a
+     * legacy keyType (seasonwide), that bucket fails soft to empty through the
+     * standard failure path while the other buckets still return.
+     *
      * @param string $externalId TVDB series ID
      * @return array<string, array<int, array{
      *                url: string,
@@ -264,53 +331,32 @@ class TvdbProvider implements MetadataProviderInterface
      */
     public function getImages(string $externalId): array
     {
-        $params = ['keyType' => 'poster'];
+        $bucketTypes = [
+            'posters' => ['keyType' => 'poster', 'label' => 'poster'],
+            'banners' => ['keyType' => 'series', 'label' => 'banner'],
+            'season_posters' => ['keyType' => 'season', 'label' => 'season_poster'],
+            'season_thumbs' => ['keyType' => 'seasonwide', 'label' => 'season_thumb'],
+        ];
 
-        // Get posters
-        $posterResponse = $this->http->get(
-            "/series/{$externalId}/images/query",
-            array_merge($params, ['keyType' => 'poster'])
-        );
-        $posters = $this->formatImages(
-            MetadataValue::asAssocList($posterResponse['data'] ?? null),
-            'poster'
-        );
-
-        // Get banners
-        $bannerResponse = $this->http->get(
-            "/series/{$externalId}/images/query",
-            array_merge($params, ['keyType' => 'series'])
-        );
-        $banners = $this->formatImages(
-            MetadataValue::asAssocList($bannerResponse['data'] ?? null),
-            'banner'
-        );
-
-        // Get season posters
-        $seasonPosterResponse = $this->http->get(
-            "/series/{$externalId}/images/query",
-            array_merge($params, ['keyType' => 'season'])
-        );
-        $seasonPosters = $this->formatImages(
-            MetadataValue::asAssocList($seasonPosterResponse['data'] ?? null),
-            'season_poster'
-        );
-
-        // Get season thumbs
-        $seasonThumbResponse = $this->http->get(
-            "/series/{$externalId}/images/query",
-            array_merge($params, ['keyType' => 'seasonwide'])
-        );
-        $seasonThumbs = $this->formatImages(
-            MetadataValue::asAssocList($seasonThumbResponse['data'] ?? null),
-            'season_thumb'
-        );
+        $groups = [];
+        foreach ($bucketTypes as $group => $spec) {
+            $response = $this->request(
+                "/series/{$externalId}/images/query",
+                ['keyType' => $spec['keyType']],
+                'getImages.' . $group,
+                ['tvdb_id' => $externalId]
+            );
+            $groups[$group] = $this->formatImages(
+                MetadataValue::asAssocList($response['data'] ?? null),
+                $spec['label']
+            );
+        }
 
         return [
-            'posters' => $posters,
-            'banners' => $banners,
-            'season_posters' => $seasonPosters,
-            'season_thumbs' => $seasonThumbs,
+            'posters' => $groups['posters'],
+            'banners' => $groups['banners'],
+            'season_posters' => $groups['season_posters'],
+            'season_thumbs' => $groups['season_thumbs'],
         ];
     }
 
@@ -349,44 +395,44 @@ class TvdbProvider implements MetadataProviderInterface
     {
         $language = MetadataValue::asString($options['language'] ?? null, $this->language);
 
-        $params = ['language' => $language];
-
-        // First get all episodes to find the right one
-        $outcome = $this->http->getResult("/series/{$seriesId}/episodes/query", array_merge($params, [
-            'airedSeason' => $season,
-            'airedEpisode' => $episode,
-        ]));
-        $response = $outcome->body();
+        // v4 dropped the v3 /episodes/query season+episode param names; the
+        // all-list plus an exact client-side match keeps the lookup shape honest.
+        $response = $this->request("/series/{$seriesId}/episodes/all", [
+            'language' => self::v4Language($language),
+        ], 'getEpisode', [
+            'tvdb_id' => $seriesId,
+            'season' => $season,
+            'episode' => $episode,
+        ]);
 
         if ($response === null || !isset($response['data'])) {
-            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', 'getEpisode', $outcome, [
-                'tvdb_id' => $seriesId,
-                'season' => $season,
-                'episode' => $episode,
-                'endpoint' => "/series/{$seriesId}/episodes/query",
-            ]);
             return [];
         }
 
-        $data = MetadataValue::asAssocList($response['data']);
-        if ($data === []) {
-            return [];
+        $rows = MetadataValue::asAssocList($response['data']);
+
+        foreach ($rows as $row) {
+            $seasonNumber = MetadataValue::asInt(self::pick($row, 'seasonNumber', 'airedSeason'), 0);
+            $episodeNumber = MetadataValue::asInt(self::pick($row, 'number', 'airedEpisodeNumber'), -1);
+            if ($seasonNumber === $season && $episodeNumber === $episode) {
+                $formatted = $this->formatEpisodes([$row]);
+
+                return [
+                    'id' => $formatted[0]['id'],
+                    'series_id' => $seriesId,
+                    'name' => $formatted[0]['name'],
+                    'overview' => $formatted[0]['overview'],
+                    'season_number' => $season,
+                    'episode_number' => $episode,
+                    'first_aired' => $formatted[0]['first_aired'],
+                    'runtime' => $formatted[0]['runtime'],
+                    'rating' => $formatted[0]['rating'],
+                    'thumbnail' => $formatted[0]['thumbnail'],
+                ];
+            }
         }
 
-        $episodeData = $data[0];
-
-        return [
-            'id' => MetadataValue::asString($episodeData['id'] ?? null),
-            'series_id' => $seriesId,
-            'name' => MetadataValue::asString($episodeData['episodeName'] ?? null),
-            'overview' => MetadataValue::asString($episodeData['overview'] ?? null),
-            'season_number' => MetadataValue::asInt($episodeData['airedSeason'] ?? null, $season),
-            'episode_number' => MetadataValue::asInt($episodeData['airedEpisodeNumber'] ?? null, $episode),
-            'first_aired' => MetadataValue::asNullableString($episodeData['firstAired'] ?? null),
-            'runtime' => MetadataValue::asNullableInt($episodeData['runtime'] ?? null),
-            'rating' => MetadataValue::asNullableFloat($episodeData['siteRating'] ?? null),
-            'thumbnail' => MetadataValue::asNullableString($episodeData['filename'] ?? null),
-        ];
+        return [];
     }
 
     /**
@@ -412,22 +458,313 @@ class TvdbProvider implements MetadataProviderInterface
     {
         $language = MetadataValue::asString($options['language'] ?? null, $this->language);
 
-        $outcome = $this->http->getResult("/series/{$seriesId}/episodes/query", [
-            'language' => $language,
-            'airedSeason' => $season,
+        $response = $this->request("/series/{$seriesId}/episodes/all", [
+            'language' => self::v4Language($language),
+        ], 'getSeasonEpisodes', [
+            'tvdb_id' => $seriesId,
+            'season' => $season,
         ]);
-        $response = $outcome->body();
 
         if ($response === null || !isset($response['data'])) {
-            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', 'getSeasonEpisodes', $outcome, [
-                'tvdb_id' => $seriesId,
-                'season' => $season,
-                'endpoint' => "/series/{$seriesId}/episodes/query",
-            ]);
             return [];
         }
 
-        return $this->formatEpisodes(MetadataValue::asAssocList($response['data']));
+        $formatted = $this->formatEpisodes(MetadataValue::asAssocList($response['data']));
+
+        $output = [];
+        foreach ($formatted as $row) {
+            if ($row['season_number'] === $season) {
+                $output[] = $row;
+            }
+        }
+
+        return $output;
+    }
+
+    /**
+     * Perform one authenticated v4 data call.
+     *
+     * Guides the whole read path: a cached-or-fresh bearer token first, then the
+     * client GET with the X-Api-Key header, then outcome logging. Any failure
+     * returns null so every public method collapses to its empty shape (fail
+     * soft); an auth rejection additionally invalidates the cached token so the
+     * next lookup re-runs the login ceremony.
+     *
+     * @param string $endpoint v4 path relative to {@see BASE_URL}
+     * @param array<string, mixed> $params query params (credentials never among them)
+     * @param string $operation label used in outcome logs
+     * @param array<string, mixed> $context extra log context
+     * @return array<string, mixed>|null decoded envelope, null on any failure
+     */
+    private function request(string $endpoint, array $params, string $operation, array $context = []): ?array
+    {
+        if ($this->ensureBearerToken() === null) {
+            return null;
+        }
+
+        $result = $this->http->getResult($endpoint, $params, ['x-api-key' => $this->apiKey]);
+
+        if (!$result->isSuccess()) {
+            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', $operation, $result, $context);
+
+            if ($result->isAuthFailure()) {
+                $this->invalidateBearerToken();
+            }
+
+            return null;
+        }
+
+        $body = $result->body();
+
+        if (!is_array($body)) {
+            return null;
+        }
+
+        if (!isset($body['data'])) {
+            // 2xx envelope without a payload: keep the historic DEBUG miss line.
+            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', $operation, $result, $context);
+        }
+
+        return $body;
+    }
+
+    /**
+     * Return a usable bearer token, running or refreshing the login ceremony as needed.
+     *
+     * @return string|null the JWT, or null when the ceremony is unavailable (bad key,
+     *                     transport failure, or throttled after a recent failure)
+     */
+    private function ensureBearerToken(): ?string
+    {
+        if (
+            $this->bearerToken !== null
+            && time() < $this->tokenExpiresAt - self::TOKEN_REFRESH_MARGIN_SECONDS
+        ) {
+            return $this->bearerToken;
+        }
+
+        $this->bearerToken = null;
+
+        $nowNs = hrtime(true);
+        if (
+            $this->lastLoginFailureNs !== 0
+            && $nowNs - $this->lastLoginFailureNs < self::LOGIN_RETRY_BACKOFF_NS
+        ) {
+            return null;
+        }
+
+        $token = $this->login();
+
+        if ($token === null) {
+            $this->lastLoginFailureNs = $nowNs;
+
+            return null;
+        }
+
+        $this->lastLoginFailureNs = 0;
+
+        return $token;
+    }
+
+    /**
+     * Execute the v4 POST /login ceremony and adopt the returned JWT.
+     *
+     * Failures are logged through the shared outcome vocabulary and counted
+     * against {@see ProviderHealthTracker} — the tracker seat the acceptance
+     * criteria name for the fail-soft path — then return null for the caller's
+     * empty-shape fallback.
+     */
+    private function login(): ?string
+    {
+        $payload = json_encode(['apiKey' => $this->apiKey], JSON_UNESCAPED_SLASHES);
+        $transport = $this->loginTransport;
+        /** @var array<string, mixed> $response */
+        $response = $transport(is_string($payload) ? $payload : '', self::LOGIN_TIMEOUT_SECONDS);
+
+        $status = $response['status'] ?? null;
+        $body = $response['body'] ?? null;
+
+        $result = $status === null
+            ? MetadataHttpResult::fromTransportError(
+                MetadataValue::asInt($response['errno'] ?? null),
+                MetadataValue::asString($response['error'] ?? 'login transport failure')
+            )
+            : MetadataHttpResult::classify(MetadataValue::asInt($status), is_array($body) ? $body : []);
+
+        if (!$result->isSuccess()) {
+            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', 'login', $result, [
+                'endpoint' => self::LOGIN_ENDPOINT,
+            ]);
+            $this->http->health()->recordFailure(
+                'tvdb',
+                $result->kind,
+                ['endpoint' => self::LOGIN_ENDPOINT]
+            );
+
+            return null;
+        }
+
+        $data = MetadataValue::asAssoc(is_array($body) ? ($body['data'] ?? null) : null);
+        $token = MetadataValue::asString($data['token'] ?? (is_array($body) ? ($body['token'] ?? null) : null));
+
+        if ($token === '') {
+            $invalid = MetadataHttpResult::failure(MetadataFailureKind::InvalidBody, MetadataValue::asInt($status));
+            ProviderOutcomeLog::record($this->logger, 'TvdbProvider', 'login', $invalid, [
+                'endpoint' => self::LOGIN_ENDPOINT,
+            ]);
+            $this->http->health()->recordFailure(
+                'tvdb',
+                MetadataFailureKind::InvalidBody,
+                ['endpoint' => self::LOGIN_ENDPOINT]
+            );
+
+            return null;
+        }
+
+        $this->bearerToken = $token;
+        $this->tokenExpiresAt = self::tokenExpiryEpoch($token)
+            ?? (time() + self::TOKEN_FALLBACK_TTL_SECONDS);
+        $this->http->setApiKey($token);
+
+        $this->logger->info('TvdbProvider: v4 bearer token acquired', [
+            'endpoint' => self::LOGIN_ENDPOINT,
+            'expires_at' => $this->tokenExpiresAt,
+        ]);
+
+        return $token;
+    }
+
+    /**
+     * Drop the cached token after the gateway rejected it; the next lookup re-authenticates.
+     */
+    private function invalidateBearerToken(): void
+    {
+        $this->bearerToken = null;
+        $this->tokenExpiresAt = 0;
+        $this->http->setApiKey('');
+
+        // Warning-grade signal distinct from the client's own failure line:
+        // this one names the ceremony reaction, not just the HTTP outcome.
+        $this->logger->warning('TvdbProvider: bearer token rejected; the next lookup will re-authenticate', []);
+    }
+
+    /**
+     * Production login transport: strict-TLS cURL POST to the v4 gateway.
+     *
+     * Deliberately separate from MetadataHttpClient (GET-only by design); mirrors
+     * the client's synchronous cURL hardening: no redirect following, verified
+     * peer + name, HTTPS-only protocol, bounded response body.
+     *
+     * @return array{status: int|null, body: mixed, errno?: int, error?: string}
+     */
+    public function postLogin(string $jsonPayload, int $timeoutSeconds): array
+    {
+        $handle = curl_init(self::BASE_URL . self::LOGIN_ENDPOINT);
+
+        if ($handle === false) {
+            return ['status' => null, 'body' => null, 'errno' => 0, 'error' => 'curl_init failed'];
+        }
+
+        $buffer = '';
+
+        curl_setopt_array($handle, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $jsonPayload,
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/json',
+                'Accept: application/json',
+                'User-Agent: ' . MetadataHttpClient::DEFAULT_USER_AGENT,
+            ],
+            CURLOPT_HEADER => false,
+            CURLOPT_TIMEOUT => $timeoutSeconds,
+            CURLOPT_CONNECTTIMEOUT => $timeoutSeconds,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_WRITEFUNCTION => static function (\CurlHandle $handle, string $chunk) use (&$buffer): int {
+                return MetadataHttpClient::writeBoundedChunk($chunk, $buffer, self::LOGIN_MAX_RESPONSE_BYTES);
+            },
+        ]);
+
+        $completed = curl_exec($handle);
+        $errno = curl_errno($handle);
+        $error = curl_error($handle);
+        $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+        curl_close($handle);
+
+        if ($completed === false || $errno !== 0) {
+            return ['status' => null, 'body' => null, 'errno' => $errno, 'error' => $error];
+        }
+
+        return ['status' => $status, 'body' => json_decode($buffer, true)];
+    }
+
+    /**
+     * Parse the JWT `exp` claim (epoch seconds); null when absent or malformed.
+     */
+    private static function tokenExpiryEpoch(string $jwt): ?int
+    {
+        $segments = explode('.', $jwt);
+
+        if (count($segments) !== 3) {
+            return null;
+        }
+
+        // E-17 delegation (CI-sweep 2026-12-08, measured-from-red): the raw
+        // strtr+base64_decode copy went through the shared kernel — the same
+        // strict arm HubJwtValidator:325 already uses. The kernel's
+        // never-false law reports failure as '', which this method folds to
+        // null exactly where the false-guard stood; json_decode of a
+        // pathologically-empty payload decoded null before too. Zero
+        // observable change on any input.
+        $payload = Base64Url::decode($segments[1], true);
+
+        if ($payload === '') {
+            return null;
+        }
+
+        $claims = json_decode($payload, true);
+
+        if (!is_array($claims)) {
+            return null;
+        }
+
+        $exp = $claims['exp'] ?? null;
+
+        return is_int($exp) && $exp > 0 ? $exp : null;
+    }
+
+    /**
+     * First present-and-non-null value among candidate keys (v3/v4 name widening
+     * parsed once at the boundary; output contract stays the legacy key set).
+     *
+     * @param array<array-key, mixed> $row
+     */
+    private static function pick(array $row, string ...$keys): mixed
+    {
+        foreach ($keys as $key) {
+            $value = $row[$key] ?? null;
+
+            if ($value === null) {
+                continue;
+            }
+
+            if (is_array($value)) {
+                $inner = self::pick($value, 'name', 'status');
+
+                if ($inner !== null) {
+                    return $inner;
+                }
+
+                return null;
+            }
+
+            return $value;
+        }
+
+        return null;
     }
 
     /**
@@ -445,13 +782,28 @@ class TvdbProvider implements MetadataProviderInterface
     {
         $output = [];
         foreach ($actors as $actor) {
+            $role = self::pick($actor, 'role');
+
+            if ($role === null && is_array($actor['roles'] ?? null)) {
+                foreach ($actor['roles'] as $entry) {
+                    $candidate = is_array($entry)
+                        ? ($entry['character'] ?? ($entry['role'] ?? ($entry['name'] ?? null)))
+                        : (is_string($entry) ? $entry : null);
+
+                    if (is_string($candidate) && $candidate !== '') {
+                        $role = $candidate;
+                        break;
+                    }
+                }
+            }
+
             $output[] = [
                 'name' => MetadataValue::asString(
-                    $actor['personName'] ?? ($actor['actorName'] ?? null)
+                    self::pick($actor, 'name', 'personName', 'actorName')
                 ),
-                'role' => MetadataValue::asString($actor['role'] ?? null),
-                'image_url' => MetadataValue::asNullableString($actor['image'] ?? null),
-                'sort_order' => MetadataValue::asInt($actor['sortOrder'] ?? null),
+                'role' => MetadataValue::asString($role),
+                'image_url' => MetadataValue::asNullableString(self::pick($actor, 'image')),
+                'sort_order' => MetadataValue::asInt(self::pick($actor, 'sortOrder')),
             ];
         }
         return $output;
@@ -478,15 +830,15 @@ class TvdbProvider implements MetadataProviderInterface
         $output = [];
         foreach ($episodes as $episode) {
             $output[] = [
-                'id' => MetadataValue::asString($episode['id'] ?? null),
-                'name' => MetadataValue::asString($episode['episodeName'] ?? null),
-                'overview' => MetadataValue::asString($episode['overview'] ?? null),
-                'season_number' => MetadataValue::asInt($episode['airedSeason'] ?? null, 1),
-                'episode_number' => MetadataValue::asInt($episode['airedEpisodeNumber'] ?? null),
-                'first_aired' => MetadataValue::asNullableString($episode['firstAired'] ?? null),
-                'runtime' => MetadataValue::asNullableInt($episode['runtime'] ?? null),
-                'rating' => MetadataValue::asNullableFloat($episode['siteRating'] ?? null),
-                'thumbnail' => MetadataValue::asNullableString($episode['filename'] ?? null),
+                'id' => MetadataValue::asString(self::pick($episode, 'id')),
+                'name' => MetadataValue::asString(self::pick($episode, 'name', 'episodeName')),
+                'overview' => MetadataValue::asString(self::pick($episode, 'synopsis', 'overview')),
+                'season_number' => MetadataValue::asInt(self::pick($episode, 'seasonNumber', 'airedSeason'), 1),
+                'episode_number' => MetadataValue::asInt(self::pick($episode, 'number', 'airedEpisodeNumber')),
+                'first_aired' => MetadataValue::asNullableString(self::pick($episode, 'airDate', 'firstAired')),
+                'runtime' => MetadataValue::asNullableInt(self::pick($episode, 'runtime')),
+                'rating' => MetadataValue::asNullableFloat(self::pick($episode, 'siteRating')),
+                'thumbnail' => MetadataValue::asNullableString(self::pick($episode, 'image', 'filename', 'fileName')),
             ];
         }
         return $output;
@@ -511,28 +863,49 @@ class TvdbProvider implements MetadataProviderInterface
         foreach ($images as $image) {
             $ratingsInfo = MetadataValue::asAssoc($image['ratingsInfo'] ?? null);
             $output[] = [
-                'url' => MetadataValue::asString($image['fileName'] ?? null),
+                'url' => MetadataValue::asString(self::pick($image, 'image', 'fileName', 'filename')),
                 'type' => $type,
-                'width' => MetadataValue::asInt($image['resolution'] ?? null),
+                'width' => MetadataValue::asInt(self::pick($image, 'resolution')),
                 'rating' => MetadataValue::asNullableFloat($ratingsInfo['average'] ?? null),
-                'language' => MetadataValue::asNullableString($image['language'] ?? null),
+                'language' => MetadataValue::asNullableString(self::pick($image, 'language')),
             ];
         }
         return $output;
     }
 
     /**
-     * Parse pipe-separated genre string into array.
+     * Parse the series genre payload into a clean list.
      *
-     * @param string $genres Pipe-separated genre string (e.g., "Action|Drama|Sci-Fi|")
+     * v3 carried a pipe-separated string on `genre`; v4 carries a list under
+     * `genres`. Both shapes enter here and parse to one trusted form.
+     *
+     * @param array<string, mixed> $series Series record (either dialect)
      * @return array<int, string> Array of unique, trimmed genre names
      */
-    private function parseGenres(string $genres): array
+    private function parseGenres(array $series): array
     {
-        if (empty($genres)) {
+        $genres = $series['genres'] ?? $series['genre'] ?? null;
+
+        if (is_array($genres)) {
+            $names = [];
+            foreach ($genres as $genre) {
+                $name = MetadataValue::asString(self::pick(is_array($genre) ? $genre : ['v' => $genre], 'name', 'v'));
+
+                if ($name !== '') {
+                    $names[] = $name;
+                }
+            }
+
+            return array_values(array_unique($names));
+        }
+
+        $joined = MetadataValue::asString($genres);
+
+        if ($joined === '') {
             return [];
         }
-        return array_values(array_filter(array_map('trim', explode('|', $genres))));
+
+        return array_values(array_filter(array_map('trim', explode('|', $joined))));
     }
 
     /**
@@ -549,5 +922,38 @@ class TvdbProvider implements MetadataProviderInterface
             $seasons[$season] = true;
         }
         return count($seasons);
+    }
+
+    /**
+     * Translate the historic ISO 639-2 language codes to v4's BCP-47 primary subtags.
+     *
+     * Unknown codes (including already-BCP-47 values) pass through lower-cased;
+     * callers built on the v3-era 'eng' default keep working.
+     */
+    private static function v4Language(string $language): string
+    {
+        return match (strtolower($language)) {
+            'eng' => 'en',
+            'spa' => 'es',
+            'ger', 'deu' => 'de',
+            'fre', 'fra' => 'fr',
+            'ita' => 'it',
+            'por' => 'pt',
+            'nld', 'dut' => 'nl',
+            'swe' => 'sv',
+            'dan' => 'da',
+            'fin' => 'fi',
+            'nor' => 'no',
+            'pol' => 'pl',
+            'rus' => 'ru',
+            'jpn' => 'ja',
+            'kor' => 'ko',
+            'chi', 'zho' => 'zh',
+            'tur' => 'tr',
+            'heb' => 'he',
+            'hin' => 'hi',
+            'ara' => 'ar',
+            default => strtolower($language),
+        };
     }
 }

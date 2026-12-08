@@ -63,10 +63,14 @@ final class InlineErrorEnvelopeExtinctionTest extends TestCase
         // Batch-1 census at conversion: WebPortalRouter 56 sites,
         // MediaItemController 36 sites. These numbers move only when a
         // deliberate batch adds or retires sites alongside this pin.
+        // Staircase 56 -> 52: c94a14b0 'delete shadowed WebPortalRouter route
+        // copies' removed five errorPlain sites (one per deleted copy) and
+        // 7625cef6 'feat(people): derived cast index' added one — measured
+        // -5/+1 against the batch-1 pin, red-first.
         self::assertSame(
-            56,
+            52,
             substr_count((string) file_get_contents(self::WPR_FILE), '->errorPlain('),
-            'WebPortalRouter errorPlain census drifted from batch-1 (56)',
+            'WebPortalRouter errorPlain census drifted from batch-1 (56 -> 52)',
         );
         self::assertSame(
             36,
@@ -226,8 +230,13 @@ final class InlineErrorEnvelopeExtinctionTest extends TestCase
         // ->error(, so the adjacent-only form would silently undercount it.
         // The equality pin doubles as a pollution guard: adding a logger
         // ->error( to any file reddens this census for a conscious re-pin.
+        // Staircase 16 -> 17 for QuickConnectController: a4a2ba83 'feat: live
+        // account-status law at the mint seam and provider success leg' added
+        // one genuine (new Response())->error(403, $e->errorCode, ...) seam
+        // site — measured from red, still no logger pollution (bare-total
+        // equality re-verified at re-pin time).
         $expected = [
-            'QuickConnectController' => 16,
+            'QuickConnectController' => 17,
             'SignedUrlMiddleware' => 2,
             'AdminMiddleware' => 2,
             'DlnaAllowlistMiddleware' => 1,

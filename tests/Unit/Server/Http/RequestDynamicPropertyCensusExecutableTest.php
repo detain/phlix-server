@@ -1743,7 +1743,26 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // ItemRepositoryVersionGroupTest.php (the create() twin-probe pins) plus
     // tests/Integration/Media/VersionGroupRealDbTest.php (migration-140 and
     // group-law proofs). Measured from the phpunit red (2313), not predicted.
-    private const EXPECTED_PHP_FILES = 2313;
+    // -3 are S-server-stream-18: src/Media/Streaming/StreamManager.php and
+    // StreamState.php retired with the now-playing re-home onto
+    // PlaybackController::getActivePlaybackStates(), plus their companion
+    // tests/Unit/Media/Streaming/StreamStateTest.php. Rotated from the
+    // phpunit red (2310), not predicted.
+    // +1 is 8da8e591 (S-server-stream-18 r2 fix):
+    // tests/Integration/Session/ActivePlaybackStatesIntegrationTest.php — the
+    // commit added it without moving this pin (the same silence S431 exists to
+    // end; the 87→88/100→101 retroactive-catch class), so the tip sat at a
+    // measured 2311. +4 are S-server-once-30: src/Media/Library/
+    // LibraryRescanSweep.php plus tests/Unit/Media/Library/
+    // LibraryRescanSweepTest.php and LibraryRescanSweepWiringTest.php and
+    // tests/Integration/Media/Library/LibraryRescanSweepRealDbTest.php.
+    // Absorbed here because this commit moves the count anyway; measured from
+    // the phpunit red (2315), not predicted.
+    // +2 are S-server-once-37: src/Server/Http/Controllers/LiveTvController.php
+    // plus tests/Unit/LiveTv/LiveTvMemberRoutesTest.php — the member LiveTV
+    // read/play landing pair. Rotated from the phpunit red (2317), not
+    // predicted.
+    private const EXPECTED_PHP_FILES = 2317;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -1958,7 +1977,23 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // +1 is the playlist carryover family (a441bfef-era export/import tests,
     // file-set adjudicated against 7510c8ba). Rotated from the phpunit red
     // (532), not predicted.
-    private const EXPECTED_DECLARED_READS = 533;
+    // +1 is S-server-once-34: the `$request->userId ?? ''` gate-resolution
+    // read in the new getPersonItems handler (byte-copied from getMedia's
+    // rating-gate idiom — declared-token seeds this staircase has carried
+    // since its first re-pin). Rotated from the phpunit red (534), not
+    // predicted.
+    // +14 are S-server-once-37: the $request->userId / $request->query
+    // declared reads in src/Server/Http/Controllers/LiveTvController.php plus
+    // the $request-> property seeds in tests/Unit/LiveTv/
+    // LiveTvMemberRoutesTest.php (declared-token seeds — the same class this
+    // staircase has carried since its first re-pin). Rotated from the phpunit
+    // red (548), not predicted.
+    // +2 are S-server-once-37b: the paired $request->userId reads in the
+    // createRecording stamp line (is_string guard + ternary value) of
+    // src/Server/Http/Controllers/Admin/AdminLiveTvController.php —
+    // declared-token reads this staircase has carried since its first
+    // re-pin. Rotated from the phpunit red (550), not predicted.
+    private const EXPECTED_DECLARED_READS = 550;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2449,7 +2484,26 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (declared-token seed on a Request-typed variable — the idiom this
     // staircase has carried since its first re-pin). Rotated from the phpunit
     // red (1448), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1456;
+    // -14 is NOT this step: S-server-once-34's delta writes ZERO Request-root
+    // properties (added-line probe across the whole diff — src AND tests —
+    // counts none; the people rails only read $request->queryString() method
+    // calls and the declared userId READ ledgered above). The tree at base
+    // 944d665f measures 1442 against the committed 1456: pre-existing origin
+    // drift (the retroactive-catch class this staircase and the adopters
+    // counter both document), red before any file of this step existed.
+    // Absorbed here so the count is once again the measured truth; rotated
+    // from the phpunit red on this step tree (1442), not predicted.
+    // +16 are S-server-once-37: the $request->method / $request->path /
+    // $request->userId / $request->query declared-property seeds in
+    // tests/Unit/LiveTv/LiveTvMemberRoutesTest.php — the member-rail harness
+    // builds Requests by direct assignment, the family idiom. Rotated from
+    // the phpunit red (1458), not predicted.
+    // +1 is S-server-once-37b: the $request->userId = $userId fixture seed in
+    // the post() helper of tests/Unit/Server/Http/Controllers/
+    // Admin/AdminLiveTvControllerBehaviorTest.php — declared-token seed on a
+    // Request-typed variable, the idiom this staircase has carried since its
+    // first re-pin. Rotated from the phpunit red (1459), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1459;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

@@ -763,8 +763,16 @@ class LocalNfoProvider implements MetadataProviderInterface
 
             // Look for anchored ID patterns (the gap limit admits the real
             // shapes 'tmdb: 12345' and 'themoviedb.org/movie/550' but not
-            // narrative prose with numbers buried in it)
-            if (preg_match('/\b(?:themoviedb|tmdb)\b[^\d]{0,12}?(\d{1,10})\b/i', $line, $matches) === 1) {
+            // narrative prose with numbers buried in it). The gap is a greedy
+            // \D{1,12}: byte-equivalent to the previous [^\d]{0,12}? — a
+            // zero-length gap is unreachable because the preceding \b cannot
+            // hold between a token letter and a digit, and \D can never cross
+            // a digit, so both engines land on the same first digit run — but
+            // it avoids the bounded-LAZY quantifier that reproduced a null
+            // match ONLY on the CI-bundled PCRE2 (2026-12-08 CI Unit leg;
+            // host PCRE 10.49 never reproduced). Same refusal law, no JIT
+            // backtracking shape.
+            if (preg_match('/\b(?:themoviedb|tmdb)\b\D{1,12}(\d{1,10})\b/i', $line, $matches) === 1) {
                 $result['external_ids']['tmdb'] = $matches[1];
             }
             // IMDb ids only in canonical tt-form: bare years glued to an
@@ -772,7 +780,7 @@ class LocalNfoProvider implements MetadataProviderInterface
             if (preg_match('/\btt(\d{7,8})\b/', $line, $matches) === 1) {
                 $result['external_ids']['imdb'] = 'tt' . $matches[1];
             }
-            if (preg_match('/\b(?:thetvdb|tvdb)\b[^\d]{0,12}?(\d{1,10})\b/i', $line, $matches) === 1) {
+            if (preg_match('/\b(?:thetvdb|tvdb)\b\D{1,12}(\d{1,10})\b/i', $line, $matches) === 1) {
                 $result['external_ids']['tvdb'] = $matches[1];
                 $result['type'] = 'tvshow';
             }

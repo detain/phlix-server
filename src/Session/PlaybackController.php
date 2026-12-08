@@ -287,6 +287,52 @@ class PlaybackController
     }
 
     /**
+     * Read the admin dashboard's "now playing" view of `playback_state`.
+     *
+     * Returns every row currently marked 'playing' or 'paused' together with
+     * its owning session's user, newest tick first. The session JOIN is the
+     * freshness boundary: progress rows cascade-delete with their session,
+     * and a stop flips status to 'stopped' — so an active-status row joined
+     * to a live session is exactly a live playback. Honest limit: there is
+     * no idle sweep, so a client that vanishes mid-play leaves its row until
+     * the session itself expires (S-server-stream-18 re-home: this replaced
+     * the admin dashboard's poll of a streaming subsystem that no caller
+     * ever fed, which made the endpoint permanently empty).
+     *
+     * @return list<array{
+     *     id: string, session_id: string, media_item_id: string, user_id: string,
+     *     position_ticks: int, duration_ticks: int, playback_status: string
+     * }>
+     */
+    public function getActivePlaybackStates(): array
+    {
+        $result = $this->db->query(
+            "SELECT playback_state.id, playback_state.session_id, playback_state.media_item_id,
+                    playback_state.position_ticks, playback_state.duration_ticks,
+                    playback_state.playback_status, sessions.user_id
+             FROM playback_state
+             INNER JOIN sessions ON sessions.id = playback_state.session_id
+             WHERE playback_state.playback_status IN ('playing', 'paused')
+             ORDER BY playback_state.updated_at DESC"
+        );
+
+        $states = [];
+        foreach (RowMap::listFromMixed($result) as $row) {
+            $states[] = [
+                'id' => RowMap::str($row, 'id', ''),
+                'session_id' => RowMap::str($row, 'session_id', ''),
+                'media_item_id' => RowMap::str($row, 'media_item_id', ''),
+                'user_id' => RowMap::str($row, 'user_id', ''),
+                'position_ticks' => RowMap::intFromNumeric($row, 'position_ticks', 0),
+                'duration_ticks' => RowMap::intFromNumeric($row, 'duration_ticks', 0),
+                'playback_status' => RowMap::str($row, 'playback_status', ''),
+            ];
+        }
+
+        return $states;
+    }
+
+    /**
      * Get playback progress for a user and media item.
      *
      * Returns the most recent playback state across all of the user's sessions.

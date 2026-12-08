@@ -915,11 +915,13 @@ final class CollectionsOwnerGateTest extends TestCase
     {
         $manager = $this->createMock(CollectionManager::class);
         $users = $this->createMock(UserRepository::class);
+        $connection = $this->createMock(Connection::class);
 
-        $container = new class ($manager, $users) implements ContainerInterface {
+        $container = new class ($manager, $users, $connection) implements ContainerInterface {
             public function __construct(
                 private readonly CollectionManager $manager,
                 private readonly UserRepository $users,
+                private readonly Connection $connection,
             ) {
             }
 
@@ -931,6 +933,12 @@ final class CollectionsOwnerGateTest extends TestCase
                 if ($id === UserRepository::class) {
                     return $this->users;
                 }
+                if ($id === \Phlix\Media\Library\ItemRepository::class) {
+                    // a441bfef (M3U/JSON export-import) gave the collections
+                    // controller its item-repo leg; sanctioned, in-handler
+                    // read-only — the AdminMiddleware law below is unaffected.
+                    return new \Phlix\Media\Library\ItemRepository($this->connection);
+                }
                 if ($id === AdminMiddleware::class) {
                     throw new \RuntimeException(
                         'the folded collection loaders must never resolve AdminMiddleware again'
@@ -941,7 +949,9 @@ final class CollectionsOwnerGateTest extends TestCase
 
             public function has(string $id): bool
             {
-                return $id === CollectionManager::class || $id === UserRepository::class;
+                return $id === CollectionManager::class
+                    || $id === UserRepository::class
+                    || $id === \Phlix\Media\Library\ItemRepository::class;
             }
         };
 

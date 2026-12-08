@@ -25,28 +25,53 @@ class RaopClientTest extends TestCase
         $this->assertStringContainsString('mpeg4-generic', $payload);
     }
 
-    public function test_flush_sends_rtsp_flush_command(): void
+    /**
+     * FLUSH now rides the recording transportDouble (S-server-devices-17): the
+     * old version dialed 192.168.1.100:7000 and only asserted array keys, so
+     * the wire was never examined and the CSeq parse never ran.
+     */
+    public function test_flush_sends_rtsp_flush_command_and_parses_cseq(): void
     {
-        $client = new RaopClient('192.168.1.100', 7000);
+        $recorder = new RaopWireRecorder("RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n");
+        $client = $this->transportDouble($recorder);
 
         $result = $client->flush(0);
 
-        $this->assertArrayHasKey('cseq', $result);
-        $this->assertArrayHasKey('rtp_time', $result);
+        $this->assertSame(1, $result['cseq']);
         $this->assertSame(0, $result['rtp_time']);
         $this->assertSame('flushed', $result['status']);
+
+        $request = $recorder->sent[0];
+        $this->assertStringContainsString('FLUSH * RTSP/1.0', $request);
+        $this->assertStringContainsString('CSeq: 1', $request);
+        $this->assertStringNotContainsString('RTP-Info', $request);
     }
 
-    public function test_get_rtp_info_parses_response(): void
+    public function test_flush_with_rtp_time_carries_the_rtp_info_header(): void
     {
-        $client = new RaopClient('192.168.1.100', 7000);
+        $recorder = new RaopWireRecorder("RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n");
+        $client = $this->transportDouble($recorder);
+
+        $result = $client->flush(1234);
+
+        $this->assertSame(1234, $result['rtp_time']);
+        $this->assertStringContainsString('RTP-Info: seq=1234;rtptime=1234', $recorder->sent[0]);
+    }
+
+    public function test_get_rtp_info_sends_get_parameter_and_reports_the_double_host(): void
+    {
+        $recorder = new RaopWireRecorder("RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n");
+        $client = $this->transportDouble($recorder);
 
         $result = $client->getRtpInfo();
 
-        $this->assertArrayHasKey('cseq', $result);
-        $this->assertArrayHasKey('latency_ms', $result);
-        $this->assertArrayHasKey('device_host', $result);
-        $this->assertSame('192.168.1.100', $result['device_host']);
+        $this->assertSame(1, $result['cseq']);
+        $this->assertSame(220, $result['latency_ms']);
+        $this->assertSame('127.0.0.1', $result['device_host']);
+
+        $request = $recorder->sent[0];
+        $this->assertStringContainsString('GET_PARAMETER * RTSP/1.0', $request);
+        $this->assertStringContainsString('RTP-Info: rtsp://localhost/stream', $request);
     }
 
     public function test_get_latency_returns_default_value(): void

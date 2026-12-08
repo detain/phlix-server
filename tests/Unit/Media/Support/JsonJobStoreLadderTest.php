@@ -130,7 +130,7 @@ final class JsonJobStoreLadderTest extends TestCase
         $this->assertSame(
             ['alpha'],
             array_map(
-                static fn (string $name): string => preg_replace('/^\d{20}-|\.job\.json$/', '', $name),
+                static fn (string $name): string => (string) preg_replace('/^\d{20}-|\.job\.json$/', '', $name),
                 $this->pendingNames($store)
             ),
             'the requeued entry keeps its identity (sanitized id in the name)'

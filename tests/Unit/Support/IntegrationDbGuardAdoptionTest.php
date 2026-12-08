@@ -659,7 +659,26 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // adopter was `tests/Integration/Media/Music/UuidSeedReplayPkCollisionIntegrationTest.php`,
     // which bab33ff2 added without moving this pin; S-once-36 absorbs that
     // drift here so the count is once again the measured truth.
-    private const EXPECTED_ADOPTERS = 101;
+    // 101→102 is the same retroactive-catch class as the 83→84 precedent:
+    // 8da8e591 (S-server-stream-18 r2 fix) added
+    // `tests/Integration/Session/ActivePlaybackStatesIntegrationTest.php`
+    // (carrying `use RequiresRealDatabase;`) without moving this counter.
+    // 102→103 is S-server-once-30: +
+    // `tests/Integration/Media/Library/LibraryRescanSweepRealDbTest.php` —
+    // the real-MySQL proof that the scheduled rescan sweep enqueues exactly
+    // one deduped `rescan` row per library through the shipped
+    // ScanJobRepository, refuses a second while one is active, and carries
+    // the persisted last-run row across reconstructed repositories; it
+    // declares `use RequiresRealDatabase;`. Measured from the phpunit red
+    // (103), not predicted.
+    // 103→104 is S-server-once-34: +
+    // `tests/Integration/Media/PeopleIndexMigration141RealDbTest.php` — the
+    // real-MySQL proof of the derived `media_item_people` cast index
+    // (migration 141 apply, JSON_TABLE backfill key-grammar equality vs the
+    // PHP write path, replay no-op, FK cascade); it declares
+    // `use UsesScratchDatabase;`. Measured from the phpunit red (104), not
+    // predicted.
+    private const EXPECTED_ADOPTERS = 104;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

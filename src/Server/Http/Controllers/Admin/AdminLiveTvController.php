@@ -594,6 +594,11 @@ final class AdminLiveTvController
      * POST /api/v1/admin/livetv/recordings
      * Body: { channel_id, start_time, end_time, title, program_id?, priority? }
      *
+     * The acting identity is stamped as `user_id` (S-server-once-37b): an
+     * HTTP-started recording belongs to whoever created it, so the member
+     * visibility law's "own" arm is real; only scheduler/series-rule passes
+     * leave the row NULL (household-visible system capture).
+     *
      * @param Request              $request Body parameters.
      * @param array<string, string> $params  Path parameters (unused).
      *
@@ -626,6 +631,7 @@ final class AdminLiveTvController
                 'title' => is_string($title) ? $title : 'Untitled Recording',
                 'program_id' => is_string($body['program_id'] ?? null) ? $body['program_id'] : null,
                 'priority' => is_int($body['priority'] ?? null) ? $body['priority'] : Recorder::PRIORITY_NORMAL,
+                'user_id' => is_string($request->userId ?? null) ? $request->userId : null,
             ]);
 
             return (new Response())->json([

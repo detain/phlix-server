@@ -377,6 +377,10 @@ class Recorder
      *   - series_rule_id: string|null Optional - series rule that created this
      *   - pre_padding_seconds: int Pre-recording padding (default: 60)
      *   - post_padding_seconds: int Post-recording padding (default: 60)
+     *   - user_id: string|null Optional - the member whose session created the
+     *     row (S-server-once-37b: HTTP-started recordings carry their owner so
+     *     the member visibility law's "own" arm is real; scheduler/series-rule
+     *     passes stay absent → NULL → household-visible system rows)
      * @return array<string, mixed> The scheduled recording
      *
      * @throws \RuntimeException When the inserted row cannot be re-read
@@ -400,12 +404,15 @@ class Recorder
         $startTime = RowAccess::int($data, 'start_time');
         $title = RowAccess::string($data, 'title', 'Untitled Recording');
 
+        $userIdRaw = $data['user_id'] ?? null;
+        $userId = is_string($userIdRaw) && $userIdRaw !== '' ? $userIdRaw : null;
+
         $this->db->query(
             "INSERT INTO livetv_recordings
              (recording_id, channel_id, program_id, title, description, start_time, end_time,
               priority, quality, storage_path, status, series_rule_id,
-              pre_padding_seconds, post_padding_seconds, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+              pre_padding_seconds, post_padding_seconds, user_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
             [
                 $recordingId,
                 $data['channel_id'],
@@ -421,6 +428,7 @@ class Recorder
                 $data['series_rule_id'] ?? null,
                 $data['pre_padding_seconds'] ?? 60,
                 $data['post_padding_seconds'] ?? 60,
+                $userId,
             ]
         );
 
@@ -1694,7 +1702,6 @@ class Recorder
      * tests instead of real wall time. Production reads {@see hrtime()}, the
      * monotonic clock every interval in this class is measured on
      * ([S-server-stream-22]; the repo's Monotonic Time law, as practised by
-     * {@see \Phlix\Media\Streaming\StreamState} and
      * {@see \Phlix\LiveTv\ComskipRunner}).
      *
      * @return int Monotonic nanoseconds

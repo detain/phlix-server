@@ -59,8 +59,9 @@ class TranscodeManager
      * parameters are exactly the shape PHP-DI's `autowire()` SKIPS, so a
      * `?DashStreamer $dashStreamer = null` would resolve to null under the
      * container and silently emit no manifest at all — the failure mode this
-     * whole subsystem already suffered (`StreamManager::setDashStreamer()` has
-     * never had a caller, which is why the library was dead). A hard `new` of a
+     * whole subsystem already suffered (the retired streaming manager's dash
+     * setter never had a caller, which is why the library was dead). A hard
+     * `new` of a
      * dependency-free formatter cannot degrade.
      */
     private DashStreamer $dashStreamer;
@@ -861,10 +862,9 @@ class TranscodeManager
      *                                          assigns. Resolved lazily per segment against the sidecar's
      *                                          on-disk presence (extraction runs detached in the background,
      *                                          so a very-early segment request degrades to "no burn-in yet"
-     *                                          rather than failing). This shape matches
-     *                                          {@see \Phlix\Media\Streaming\StreamManager::getSubtitleBurnInConfig()}'s
-     *                                          return keys 1:1, so a caller with a live StreamManager-tracked
-     *                                          stream can spread that config straight into `$options`.
+     *                                          rather than failing). This shape is the burn-in config
+     *                                          contract: the resolved keys spread 1:1 straight into
+     *                                          `$options`.
      *
      * @return array{
      *     job_id: string, status: string, master_url: string, hls_url: string, dash_url: string|null, reused: bool,
@@ -4374,8 +4374,9 @@ class TranscodeManager
      *                                                                    toggle (per-type text-track
      *                                                                    ordinal), or null to disable.
      * @param bool                                  $forceSubtitleBurnIn SV-1.6 force flag (carried
-     *                                                                    through for parity with
-     *                                                                    {@see \Phlix\Media\Streaming\StreamManager::getSubtitleBurnInConfig()};
+     *                                                                    through for parity with the
+     *                                                                    burn-in config contract documented
+     *                                                                    on ensureHlsJob();
      *                                                                    not yet consumed by the
      *                                                                    encode path itself).
      * @param array<string, mixed>|null             $persistedColorMeta SV-1.1(a) persisted video-stream

@@ -272,6 +272,39 @@ class RendererControlClient
             'renderer' => $this->rendererUrl,
         ]);
 
+        $response = $this->postSoap($this->rendererUrl, $action, $soapAction, $soapBody);
+
+        if ($response === null) {
+            return ['error' => 1, 'description' => 'Connection failed'];
+        }
+
+        return $this->parseSoapResponse($response, $action);
+    }
+
+    /**
+     * Transport seam for the SOAP POST (S-server-devices-17).
+     *
+     * Everything that touches the wire lives here: the bounded, redirect-free
+     * stream-wrapper POST. A unit double overrides this method to replay
+     * canned renderer XML (or null) so the SOAP verb, envelope and error
+     * classification above execute without dialing a LAN device — the
+     * previous #[Group('network')] exile meant none of them ran in CI at all.
+     *
+     * Contract is byte-identical to the pre-extraction private path: every
+     * transport failure (refused connect, unreadable body, body past
+     * LanEndpointGuard's cap) collapses to a null result, which the caller
+     * maps to the historical error-1 envelope. The two distinguishing error
+     * logs are emitted here, unchanged.
+     *
+     * @param string $url        Renderer control URL (constructor-validated LAN endpoint)
+     * @param string $action     SOAP action name (log context only)
+     * @param string $soapAction Full SOAPACTION header value
+     * @param string $envelope   Request body
+     *
+     * @return string|null Raw response bytes, or null on any transport failure
+     */
+    protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
+    {
         $context = stream_context_create([
             'http' => [
                 'timeout' => 10,
@@ -285,21 +318,21 @@ class RendererControlClient
                     'Accept: text/xml',
                     'Connection: close',
                 ]),
-                'content' => $soapBody,
+                'content' => $envelope,
                 'ignore_errors' => true,
             ],
         ]);
 
         // Bounded, redirect-free read: a control response is never followed to another
         // host and is capped so a hostile/compromised renderer cannot balloon worker memory.
-        $handle = @fopen($this->rendererUrl, 'rb', false, $context);
+        $handle = @fopen($url, 'rb', false, $context);
 
         if ($handle === false) {
             $this->logger->error('SOAP request failed', [
                 'action' => $action,
-                'renderer' => $this->rendererUrl,
+                'renderer' => $url,
             ]);
-            return ['error' => 1, 'description' => 'Connection failed'];
+            return null;
         }
 
         $response = @stream_get_contents($handle, LanEndpointGuard::MAX_RESPONSE_BYTES + 1);
@@ -308,12 +341,12 @@ class RendererControlClient
         if (!is_string($response) || strlen($response) > LanEndpointGuard::MAX_RESPONSE_BYTES) {
             $this->logger->error('SOAP response unreadable or oversized', [
                 'action' => $action,
-                'renderer' => $this->rendererUrl,
+                'renderer' => $url,
             ]);
-            return ['error' => 1, 'description' => 'Connection failed'];
+            return null;
         }
 
-        return $this->parseSoapResponse($response, $action);
+        return $response;
     }
 
     /**

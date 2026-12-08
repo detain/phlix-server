@@ -385,6 +385,117 @@ final class VersionGroupRealDbTest extends \PHPUnit\Framework\TestCase
         $this->assertFalse($judgedById[$b]['constraints']['meets_playback_constraints'], 'the hevc source does not');
     }
 
+    /**
+     * S-server-once-36e (the leg deferred by fix 8821eba4): the twin probe's
+     * SELECT ... FOR UPDATE serializes concurrent creators. Writer A holds the
+     * twin's row lock through its mint stamp and its own INSERT; writer B — on
+     * its own session with innodb_lock_wait_timeout lowered to 1s — is blocked
+     * inside its create() transaction and rolls back cleanly through the
+     * exception path; after A commits, B's fresh create adopts A's group via
+     * the ordinary locking-probe adoption. Net effect: three rows, ONE group
+     * value, zero stranded single-member groups — the double-mint the r1 review
+     * merely bounded is now impossible under this protocol.
+     */
+    public function test_concurrent_creates_converge_on_one_group(): void
+    {
+        $db = $this->requireDb();
+        $this->runMigration($db, self::MIGRATION);
+
+        $libraryId = $this->uuid();
+        $key = 'movie:tt0000001';
+        $twin = (new ItemRepository($db))->create([
+            'id' => $this->uuid(),
+            'library_id' => $libraryId,
+            'name' => 'Big Buck Bunny',
+            'type' => 'movie',
+            'path' => '/movies/bbb.mkv',
+            'metadata_json' => ['canonical_key' => $key],
+        ]);
+        $this->assertNull($this->groupOf($db, $twin), 'the seed twin starts ungrouped');
+
+        // Writer A: replicate the create() adoption protocol by hand — locking
+        // probe, compare-and-set mint stamp, own INSERT — and LEAVE THE
+        // TRANSACTION OPEN so B must collide with the twin's row lock.
+        $connA = $this->newScratchConnection();
+        $idA = $this->uuid();
+        $groupA = $this->uuid();
+        $connA->beginTrans();
+        $locked = $connA->query(
+            'SELECT id, version_group FROM media_items
+             WHERE library_id = ? AND type = ? AND canonical_key = ? AND id <> ?
+             ORDER BY id LIMIT 1 FOR UPDATE',
+            [$libraryId, 'movie', $key, $idA]
+        );
+        $this->assertNotSame([], $locked, 'A must find (and lock) the ungrouped twin');
+        $stampedA = $connA->query(
+            'UPDATE media_items SET version_group = ? WHERE id = ? AND version_group IS NULL',
+            [$groupA, $twin]
+        );
+        $this->assertSame(1, $stampedA, 'A wins the compare-and-set on the still-ungrouped twin');
+        $connA->query(
+            'INSERT INTO media_items (id, library_id, name, type, path, canonical_key, version_group)
+             VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [$idA, $libraryId, 'Big Buck Bunny (4K remux)', 'movie', '/movies/bbb-4k.mkv', $key, $groupA]
+        );
+
+        // Writer B: the same create() path on a second session, starved to a
+        // 1s lock-wait budget. Its locking probe must block behind A, and the
+        // 1205 must surface through create()'s rollback-and-rethrow path.
+        $connB = $this->newScratchConnection();
+        $connB->query('SET SESSION innodb_lock_wait_timeout = 1');
+        $idB = $this->uuid();
+        $blocked = false;
+        try {
+            (new ItemRepository($connB))->create([
+                'id' => $idB,
+                'library_id' => $libraryId,
+                'name' => 'Big Buck Bunny (extended)',
+                'type' => 'movie',
+                'path' => '/movies/bbb-ext.mkv',
+                'metadata_json' => ['canonical_key' => $key],
+            ]);
+        } catch (\Throwable $e) {
+            $blocked = true;
+            $this->assertStringContainsString(
+                'Lock wait timeout exceeded',
+                $e->getMessage(),
+                'B must be convicted by the twin row lock held by A'
+            );
+        }
+        $this->assertTrue($blocked, 'the FOR UPDATE probe did not serialize B behind A');
+
+        $partial = $db->query('SELECT id FROM media_items WHERE id = ?', [$idB]);
+        $this->assertSame([], $partial, 'B\'s rolled-back create must leave no partial row');
+
+        $connA->commitTrans();
+
+        // B's retry: the locking probe now returns A's committed group, adopted
+        // with no mint and no second stamp — ordinary grouped-twin adoption.
+        $retryB = (new ItemRepository($this->newScratchConnection()))->create([
+            'id' => $this->uuid(),
+            'library_id' => $libraryId,
+            'name' => 'Big Buck Bunny (extended)',
+            'type' => 'movie',
+            'path' => '/movies/bbb-ext.mkv',
+            'metadata_json' => ['canonical_key' => $key],
+        ]);
+
+        $this->assertSame($groupA, $this->groupOf($db, $retryB), 'the loser adopts the committed group');
+        $this->assertSame($groupA, $this->groupOf($db, $twin), 'the twin keeps the winner\'s single mint');
+        $this->assertSame($groupA, $this->groupOf($db, $idA), 'the winner row shares the group');
+
+        $distinct = $db->query(
+            'SELECT COUNT(DISTINCT version_group) AS n FROM media_items
+             WHERE library_id = ? AND type = ? AND canonical_key = ?',
+            [$libraryId, 'movie', $key]
+        );
+        $this->assertSame(
+            1,
+            (int) $distinct[0]['n'],
+            'the concurrent double-mint stranding is closed: one group value survives'
+        );
+    }
+
     // ------------------------------------------------------------------
 
     private function requireDb(): Connection

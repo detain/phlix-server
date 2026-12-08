@@ -130,14 +130,22 @@ final class AuthServicesProviderControllerWiringTest extends TestCase
     }
 
     /**
-     * A Connection whose bucket read always reports an over-budget window, so the
-     * container-injected {@see \Phlix\Common\RateLimit\DbRateLimiter} trips at
-     * once.
+     * A Connection whose read-through statement always reports an over-budget
+     * window, so the container-injected {@see \Phlix\Common\RateLimit\DbRateLimiter}
+     * trips at once.
+     *
+     * Protocol note (CI-sweep 2026-12-08, measured-from-red): S-server-platform-13
+     * (bd2a3f9a) folded hit() from SELECT-then-UPSERT into ONE read-through
+     * upsert whose post-write window ships on the OK-packet insert-id — the
+     * packed slot is `attempts * 2^32 + reset_at`, which decodeSlot unpacks.
+     * The old `[['attempts' => ..., 'reset_at' => ...]]` row this mock used to
+     * return is now merely OFF-PROTOCOL (decodeSlot → null → "window opened to
+     * one hit"), which is exactly why all four limiter legs stopped tripping.
      */
     private function overLimitDb(): Connection
     {
         $db = $this->createMock(Connection::class);
-        $db->method('query')->willReturn([['attempts' => 999, 'reset_at' => time() + 600]]);
+        $db->method('query')->willReturn(999 * 4294967296 + time() + 600);
 
         return $db;
     }

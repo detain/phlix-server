@@ -44,6 +44,11 @@ final class MediaItemCreateAtomicityRealDbTest extends TestCase
         . " GENERATED ALWAYS AS (CASE WHEN type IN ('episode','movie','audio','book','track','audiobook')"
         . " AND path IS NOT NULL AND path <> '' THEN SHA1(path) ELSE NULL END) STORED,"
         . " canonical_key VARCHAR(255) NULL,"
+        // create() lists version_group in every media_items INSERT (migration
+        // 140, S-server-once-36/36e locked-adoption seam) — the scratch schema
+        // carries the column so the atomicity proof runs against the shape the
+        // repository actually writes (re-anchored 2026-12-08 CI sweep).
+        . " version_group CHAR(36) NULL,"
         . " sort_title VARCHAR(255) NULL,"
         . " content_rating VARCHAR(32) NULL,"
         . " metadata_json JSON"
@@ -57,6 +62,18 @@ final class MediaItemCreateAtomicityRealDbTest extends TestCase
         . " PRIMARY KEY (media_item_id, genre)"
         . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
 
+    // Derived cast index reconciled by create()/syncCastRows() (migration 141,
+    // S-server-once-34) — shape mirrors the live table exactly (2026-12-08 sweep).
+    private const PEOPLE_DDL =
+        "CREATE TABLE media_item_people ("
+        . " media_item_id CHAR(36) NOT NULL,"
+        . " person_key VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,"
+        . " name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,"
+        . " PRIMARY KEY (media_item_id, person_key),"
+        . " INDEX idx_media_item_people_person_key (person_key),"
+        . " CONSTRAINT fk_media_item_people_media_item_id FOREIGN KEY (media_item_id) REFERENCES media_items (id) ON DELETE CASCADE"
+        . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -67,6 +84,7 @@ final class MediaItemCreateAtomicityRealDbTest extends TestCase
 
         $this->db->query(self::ITEMS_DDL);
         $this->db->query(self::GENRES_DDL);
+        $this->db->query(self::PEOPLE_DDL);
     }
 
     protected function tearDown(): void

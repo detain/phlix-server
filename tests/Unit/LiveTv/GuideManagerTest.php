@@ -434,7 +434,9 @@ class GuideManagerTest extends TestCase
             self::rawProgramRow('pC', 'ch2', 1_000_100, 1_000_200),
         ];
 
+        /** @var int $listingSelects */
         $listingSelects = 0;
+        /** @var int $programSelects */
         $programSelects = 0;
         $this->mockDb->method('query')
             ->willReturnCallback(

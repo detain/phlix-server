@@ -267,23 +267,24 @@ class ApplicationFactoryMethodsTest extends TestCase
      * 2. MusicLibraryService(db, musicScanner)
      * 3. LibraryManager(db, scanner, watcher, musicLibraryService,
      *      logger?, itemRepository?, artworkStorage?,
-     *      embeddedSubtitleCache?) <-- 8 arguments total
+     *      embeddedSubtitleCache?, mediaAssetArtifacts?) <-- 9 arguments total
      */
-    public function testLibraryManagerReceivesEightArguments(): void
+    public function testLibraryManagerReceivesNineArguments(): void
     {
         // Get the LibraryManager constructor to verify parameter count
         $ref = new \ReflectionClass(LibraryManager::class);
         $constructor = $ref->getConstructor();
 
         $this->assertNotNull($constructor);
-        // 4 required (db, scanner, watcher, musicLibraryService) + 4 optional
+        // 4 required (db, scanner, watcher, musicLibraryService) + 5 optional
         // (logger, itemRepository, artworkStorage — the latter two wire the
-        // fine-grained maintenance ops, migration 084 — and
-        // embeddedSubtitleCache, the stream-32 cache-eviction seam).
+        // fine-grained maintenance ops, migration 084 — embeddedSubtitleCache,
+        // the stream-32 cache-eviction seam, and mediaAssetArtifacts, the
+        // S-server-library-15 artifact-pruner seam, c3472bca).
         $this->assertCount(
-            8,
+            9,
             $constructor->getParameters(),
-            'LibraryManager should have 8 parameters (4 required + 4 optional)',
+            'LibraryManager should have 9 parameters (4 required + 5 optional)',
         );
 
         // Verify the 4th parameter is MusicLibraryService

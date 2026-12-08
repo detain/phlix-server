@@ -270,7 +270,7 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
     public function testUnbuildableGateDeniesEvenWithinCapItem(): void
     {
         $fastPaths = $this->makeFastPathsGateArm(
-            static fn (string $class): mixed => throw new \RuntimeException('gate definition exploded'),
+            static fn (string $class): never => throw new \RuntimeException('gate definition exploded'),
             $this->itemWithRating('PG'),
         );
 
@@ -311,7 +311,7 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
         $absent = new class extends \RuntimeException implements NotFoundExceptionInterface {
         };
         $fastPaths = $this->makeFastPathsGateArm(
-            static fn (string $class): mixed => throw $absent,
+            static fn (string $class): never => throw $absent,
             $this->itemWithRating('R'),
         );
 
@@ -336,7 +336,7 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
             ->with('u1', 'media/m1/stream', 'play');
 
         $fastPaths = $this->makeFastPathsGateArm(
-            static fn (string $class): mixed => throw new \RuntimeException('gate definition exploded'),
+            static fn (string $class): never => throw new \RuntimeException('gate definition exploded'),
             $this->itemWithRating('PG'),
             $audit,
         );

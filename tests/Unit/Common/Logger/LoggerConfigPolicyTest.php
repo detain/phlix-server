@@ -145,6 +145,7 @@ class LoggerConfigPolicyTest extends TestCase
             $monolog = (new ReflectionProperty(StructuredLogger::class, 'logger'))->getValue($logger);
             $attached = $monolog->getHandlers();
             $this->assertCount(1, $attached, 'the fallback sink must attach when nothing else did');
+            /** @var array<int, mixed> $attached */
             $this->assertInstanceOf(WhatFailureGroupHandler::class, $attached[0]);
             $inner = (new ReflectionProperty(WhatFailureGroupHandler::class, 'handlers'))->getValue($attached[0]);
             $this->assertInstanceOf(StreamHandler::class, $inner[0]);

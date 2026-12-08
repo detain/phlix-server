@@ -641,9 +641,16 @@ class Application
             return $controller->handle($request, $params);
         });
 
-        // Media index endpoint (Step 8.3) — auth-gated, mirrors WebPortalRouter.
-        // Returns bucket metadata for any indexable field (name, year, rating,
-        // runtime, date_added), scoped to the same filters as GET /api/v1/media.
+        // Media index endpoint (Step 8.3) — auth-gated, and since
+        // S-server-once-24 the SOLE registration: the WebPortalRouter shadow
+        // rail it mirrored is deleted (Application dispatches first and this
+        // handler never 404s, so the portal copy was unreachable for every
+        // wired construction). Returns bucket metadata for any indexable
+        // field (name, year, rating, runtime, date_added), scoped to the same
+        // filters as GET /api/v1/media — specifically the ten keys this
+        // closure reads (search/yearFrom/yearTo/libraryId/field/order via
+        // queryString + genres/ratings/actors/companies via $request->query);
+        // openapi.yaml now documents exactly that surface.
         if ($this->container !== null) {
             $container = $this->container;
             $this->router->group(
@@ -653,7 +660,10 @@ class Application
                         Request $request,
                         array $params
                     ) use ($container): Response {
-                        // Extract media query params (mirrors WebPortalRouter::extractMediaQueryParams)
+                        // Extract media query params (pattern from the legacy
+                        // WebPortalRouter extractor — this closure reads only
+                        // the ten keys below; the portal rail is gone per
+                        // S-server-once-24.)
                         $paramsArr = [];
                         $search = $request->queryString('search');
                         if ($search !== null && $search !== '') {
@@ -832,9 +842,11 @@ class Application
         // master/variant/subtitle URLs for the result.
         //
         // `status` ungated *appeared* safe because an anonymous probe with a
-        // made-up job id gets a 401 — but that 401 is the HttpHandler fall-through
-        // (this router 404s the unknown job, WebPortalRouter's copy of the path is
-        // inside an AuthMiddleware group and answers the 401). A REAL job id never
+        // made-up job id gets a 401 — but that 401 was the HttpHandler
+        // fall-through (this router 404s the unknown job, and WebPortalRouter's
+        // then-live shadow copy of the path, inside its AuthMiddleware group,
+        // answered the 401; S-server-once-24 deleted that copy, so the gate
+        // registered here is now the only defence on every outcome). A REAL job id never
         // 404s here, so it was answered 200 to an anonymous caller, handing back
         // the signed `master_url`, `variants[].url` and subtitle URLs
         // ({@see \Phlix\Server\Http\Controllers\TranscodeController::status()}).
@@ -1118,6 +1130,10 @@ class Application
 
         // Live TV / DVR admin routes — tuners, channels, guide, recordings, series rules (2.4).
         $this->loadLiveTvAdminRoutes();
+
+        // Live TV member read/play routes — guide/channels/recordings + play
+        // (phlix-server-once-001). Mutations stay in the admin group above.
+        $this->loadLiveTvMemberRoutes();
 
         // SyncPlay group watching routes (3.5).
         $this->loadSyncPlayRoutes();
@@ -1698,6 +1714,64 @@ class Application
                 'routes: admin LiveTV endpoints not registered: ' . $e->getMessage(),
             );
             // LiveTV admin wiring failed — the endpoints are absent; logged, never silent (M8).
+        }
+    }
+
+    /**
+     * Registers Live TV / DVR member JSON API routes (phlix-server-once-001).
+     *
+     * Opens the READ and PLAY half of the LiveTV surface to authenticated
+     * members behind {@see \Phlix\Server\Http\Middleware\AuthMiddleware}:
+     * visible channels, the rating-capped guide, own + system recordings, and
+     * a minted signed playback URL. Every mutation (tuners, channel edits,
+     * guide refresh, create/delete recordings, series rules) stays in the
+     * admin group above — the split IS the fix.
+     *
+     * Fail-closed and logged exactly like the admin loader: a wiring failure
+     * leaves the member endpoints absent, never half-registered.
+     *
+     * @since 3.0 (phlix-server-once-001)
+     */
+    private function loadLiveTvMemberRoutes(): void
+    {
+        if ($this->container === null) {
+            return;
+        }
+
+        try {
+            /** @var \Phlix\Server\Http\Controllers\LiveTvController $controller */
+            $controller = $this->container->get(\Phlix\Server\Http\Controllers\LiveTvController::class);
+
+            $this->router->group(
+                '/api/v1/livetv',
+                function (Router $r) use ($controller): void {
+                    // Channels (2 endpoints) — VISIBLE rows only.
+                    $r->get('/channels', [$controller, 'listChannels']);
+                    $r->get('/channels/{id}', [$controller, 'getChannel']);
+
+                    // Guide / EPG (2 endpoints) — rating-capped reads.
+                    $r->get('/guide', [$controller, 'listGuide']);
+                    $r->get('/guide/programs/{id}', [$controller, 'getProgram']);
+
+                    // Recordings (3 endpoints) — own + system, capped; play
+                    // mints the signed URL (media link first, DVR bytes after).
+                    $r->get('/recordings', [$controller, 'listRecordings']);
+                    $r->get('/recordings/{id}', [$controller, 'getRecording']);
+                    $r->get('/recordings/{id}/play', [$controller, 'playRecording']);
+
+                    // Series rules (2 endpoints) — capped READ only; every rule
+                    // mutation stays admin-only (capture templates are shared
+                    // policy, not ownership).
+                    $r->get('/series-rules', [$controller, 'listSeriesRules']);
+                    $r->get('/series-rules/{id}', [$controller, 'getSeriesRule']);
+                },
+                [new \Phlix\Server\Http\Middleware\AuthMiddleware()],
+            );
+        } catch (\Throwable $e) {
+            LoggerFactory::get(LogChannels::APPLICATION)->error(
+                'routes: member LiveTV endpoints not registered: ' . $e->getMessage(),
+            );
+            // LiveTV member wiring failed — the endpoints are absent; logged, never silent (M8).
         }
     }
 
@@ -4774,10 +4848,11 @@ class Application
      * true; it is now removed, matching the shape S282 established on
      * `getLibraryController()`.
      *
-     * ⚠ This is one of TWO construction sites for this controller. The other is
-     * {@see \Phlix\Server\WebPortal\WebPortalRouter::registerRoutes()}, which
-     * hand-builds it for the CGI dispatch path. Both pass the gate as a required
-     * constructor argument; neither may go back to a setter.
+     * ⚠ This is now the SOLE construction site: the hand-built twin inside
+     * {@see \Phlix\Server\WebPortal\WebPortalRouter::registerRoutes()} was deleted
+     * by S-server-once-24 (its poster rails were shadowed by the registrations
+     * below, which the controller self-gates). The gate stays a REQUIRED
+     * constructor argument; it may never go back to a setter.
      *
      * @return \Phlix\Server\Http\Controllers\MediaPosterController The controller instance.
      */

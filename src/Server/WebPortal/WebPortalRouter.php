@@ -506,7 +506,6 @@ class WebPortalRouter
                     // a legacy unwired construction fails closed (no route at all),
                     // never degrades to auth-only — the S282 lesson.
                     $r->post('/api/v1/music/scan', [$this, 'scanMusicDirectory']);
-
                 },
                 [$adminMiddleware]
             );
@@ -3361,5 +3360,4 @@ class WebPortalRouter
 
         return (new Response())->json($result->toArray());
     }
-
 }

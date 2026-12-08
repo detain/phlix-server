@@ -373,7 +373,8 @@ final class HttpHandler
             // other table also misses. S-server-once-24 refined the signal: the
             // Application table's 404/405 is TERMINAL whenever it registers the
             // exact (method, path) — see the ownership guard on the first branch.
-            if (($appStatus !== 404 && $appStatus !== 405)
+            if (
+                ($appStatus !== 404 && $appStatus !== 405)
                 || $this->application->getRouter()->hasRouteFor($request->method, $request->path)
             ) {
                 // S-server-once-24 (r1 review, Critical): a 404/405 that the

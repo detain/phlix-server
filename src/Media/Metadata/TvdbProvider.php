@@ -15,6 +15,7 @@ use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Media\Metadata\Dto\MetadataValue;
+use Phlix\Shared\Security\Base64Url;
 
 /**
  * TVDB API provider for TV series metadata.
@@ -711,9 +712,16 @@ class TvdbProvider implements MetadataProviderInterface
             return null;
         }
 
-        $payload = base64_decode(strtr($segments[1], '-_', '+/'), true);
+        // E-17 delegation (CI-sweep 2026-12-08, measured-from-red): the raw
+        // strtr+base64_decode copy went through the shared kernel — the same
+        // strict arm HubJwtValidator:325 already uses. The kernel's
+        // never-false law reports failure as '', which this method folds to
+        // null exactly where the false-guard stood; json_decode of a
+        // pathologically-empty payload decoded null before too. Zero
+        // observable change on any input.
+        $payload = Base64Url::decode($segments[1], true);
 
-        if ($payload === false) {
+        if ($payload === '') {
             return null;
         }
 

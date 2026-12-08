@@ -785,7 +785,7 @@ final class CollectionController
 
         $data = $body['data'] ?? null;
         if ($data === null || (!is_string($data) && !is_array($data))) {
-            return (new Response())->status(400)->json(['error' => 'data is required (the exported playlist payload)']);
+            return (new Response())->status(400)->json(['error' => 'Data is required (the exported playlist payload)']);
         }
 
         $raw = $format === 'm3u'
@@ -810,7 +810,7 @@ final class CollectionController
         if (is_string($data)) {
             $decoded = json_decode($data, true);
             if (!is_array($decoded)) {
-                return (new Response())->status(400)->json(['error' => 'data is not valid JSON']);
+                return (new Response())->status(400)->json(['error' => 'Data is not valid JSON']);
             }
 
             $data = $decoded;

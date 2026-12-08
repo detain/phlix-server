@@ -381,7 +381,24 @@ final class SyncPlayBridgeListener
             return $accepted;
         }
 
+        $write = null;
+        $except = null;
         while (true) {
+            // 2026-12-09 CI-greening: probe readiness before accepting.
+            // A readability select on a listening socket answers instantly
+            // (zero timeout) and reports exactly whether the kernel backlog
+            // holds a pending connection; the speculative non-blocking accept
+            // it replaces occasionally surfaced a PHP-level 'Accept failed:
+            // Connection timed out' diagnostic under the paraunit-8 lattice
+            // (deterministic at CI + local K=8, clean solo/serial). Gating on
+            // readiness preserves this loop's documented semantics — accept
+            // all CURRENTLY pending connections, then stop — while removing
+            // the empty-backlog accept path the diagnostic came from.
+            $readable = [$server];
+            if (@stream_select($readable, $write, $except, 0) < 1) {
+                break;
+            }
+
             // Local handle: the warn() inside the refusal arm would otherwise
             // invalidate any narrowing on the property mid-loop.
             $client = @stream_socket_accept($server, 0);

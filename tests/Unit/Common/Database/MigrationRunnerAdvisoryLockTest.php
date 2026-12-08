@@ -64,7 +64,7 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
     private static function acquireSql(): string
     {
         return sprintf(
-            "SELECT GET_LOCK('%s', %d) AS acquired",
+            "SELECT GET_LOCK(CONCAT('%s:', DATABASE()), %d) AS acquired",
             MigrationRunner::LOCK_NAME,
             MigrationRunner::LOCK_TIMEOUT_SECONDS
         );
@@ -72,7 +72,7 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
 
     private static function releaseSql(): string
     {
-        return sprintf("SELECT RELEASE_LOCK('%s')", MigrationRunner::LOCK_NAME);
+        return sprintf("SELECT RELEASE_LOCK(CONCAT('%s:', DATABASE()))", MigrationRunner::LOCK_NAME);
     }
 
     /**

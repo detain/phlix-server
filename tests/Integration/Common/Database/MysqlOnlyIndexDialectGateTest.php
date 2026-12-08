@@ -163,11 +163,11 @@ final class MysqlOnlyIndexDialectGateTest extends TestCase
         $this->assertSame(
             [
                 sprintf(
-                    "SELECT GET_LOCK('%s', %d) AS acquired",
+                    "SELECT GET_LOCK(CONCAT('%s:', DATABASE()), %d) AS acquired",
                     MigrationRunner::LOCK_NAME,
                     MigrationRunner::LOCK_TIMEOUT_SECONDS
                 ),
-                sprintf("SELECT RELEASE_LOCK('%s')", MigrationRunner::LOCK_NAME),
+                sprintf("SELECT RELEASE_LOCK(CONCAT('%s:', DATABASE()))", MigrationRunner::LOCK_NAME),
             ],
             $lockCalls,
             'the re-run brackets itself with exactly the acquire/release pair'

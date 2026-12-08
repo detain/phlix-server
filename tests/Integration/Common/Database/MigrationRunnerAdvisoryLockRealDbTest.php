@@ -94,7 +94,7 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
         // ── Session A acquires the advisory lock (this is what a migration
         //    run in progress looks like to the rest of the world).
         $holder = $this->newScratchConnection();
-        $acquired = $holder->query(sprintf("SELECT GET_LOCK('%s', %d) AS acquired", MigrationRunner::LOCK_NAME, MigrationRunner::LOCK_TIMEOUT_SECONDS));
+        $acquired = $holder->query(sprintf("SELECT GET_LOCK(CONCAT('%s:', DATABASE()), %d) AS acquired", MigrationRunner::LOCK_NAME, MigrationRunner::LOCK_TIMEOUT_SECONDS));
         $firstRow = is_array($acquired) ? reset($acquired) : false;
         self::assertTrue(
             self::isAcquiredVerdict($firstRow),
@@ -121,7 +121,7 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
         self::assertSame([], $this->tablesInScratch(), 'a refused run touches nothing: no ledger bootstrap, no statements');
 
         // ── Session A releases; session C runs the same files to completion.
-        $released = $holder->query(sprintf("SELECT RELEASE_LOCK('%s')", MigrationRunner::LOCK_NAME));
+        $released = $holder->query(sprintf("SELECT RELEASE_LOCK(CONCAT('%s:', DATABASE()))", MigrationRunner::LOCK_NAME));
         self::assertTrue(
             self::isAcquiredVerdict(is_array($released) ? reset($released) : false),
             'RELEASE_LOCK must return 1 on the holding session'
@@ -145,12 +145,12 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
         // And the clean run released the lock on its own session: a fresh
         // session can acquire it again immediately.
         $probe = $this->newScratchConnection();
-        $again = $probe->query(sprintf("SELECT GET_LOCK('%s', %d) AS acquired", MigrationRunner::LOCK_NAME, MigrationRunner::LOCK_TIMEOUT_SECONDS));
+        $again = $probe->query(sprintf("SELECT GET_LOCK(CONCAT('%s:', DATABASE()), %d) AS acquired", MigrationRunner::LOCK_NAME, MigrationRunner::LOCK_TIMEOUT_SECONDS));
         self::assertTrue(
             self::isAcquiredVerdict(is_array($again) ? reset($again) : false),
             'the lock must be free after a clean run — never leaked'
         );
-        $probe->query(sprintf("SELECT RELEASE_LOCK('%s')", MigrationRunner::LOCK_NAME));
+        $probe->query(sprintf("SELECT RELEASE_LOCK(CONCAT('%s:', DATABASE()))", MigrationRunner::LOCK_NAME));
     }
 
     public function testARefusedRunLeavesAHealthyLedgerUntouchedAndReplayable(): void
@@ -161,7 +161,7 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
 
         // A second holder (simulating a concurrent run elsewhere)...
         $holder = $this->newScratchConnection();
-        $acquired = $holder->query(sprintf("SELECT GET_LOCK('%s', %d) AS acquired", MigrationRunner::LOCK_NAME, MigrationRunner::LOCK_TIMEOUT_SECONDS));
+        $acquired = $holder->query(sprintf("SELECT GET_LOCK(CONCAT('%s:', DATABASE()), %d) AS acquired", MigrationRunner::LOCK_NAME, MigrationRunner::LOCK_TIMEOUT_SECONDS));
         self::assertTrue(self::isAcquiredVerdict(is_array($acquired) ? reset($acquired) : false));
 
         // ...refuses this runner WITHOUT rewriting anything: same ledger rows,
@@ -171,7 +171,7 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
         self::assertSame([MigrationRunner::LOCK_REFUSAL_MESSAGE], $refused['errors']);
         self::assertSame($before, $this->db->query('SELECT name FROM schema_migrations'));
 
-        $holder->query(sprintf("SELECT RELEASE_LOCK('%s')", MigrationRunner::LOCK_NAME));
+        $holder->query(sprintf("SELECT RELEASE_LOCK(CONCAT('%s:', DATABASE()))", MigrationRunner::LOCK_NAME));
 
         // After release the same files are a clean steady-state no-op replay
         // (ledger-skip), proving the refusal left no half-applied state.

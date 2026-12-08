@@ -446,12 +446,12 @@ class NewsletterGenerator
      * @param array<int, array{
      *     media_item_id: string,
      *     name: string,
+     *     poster_initial: string,
      *     play_count: int,
-     *     poster_url?: string|null
+     *     poster_url: string|null
      * }> $topMedia
-     *        Top media items. `poster_url` is present on every row the caller
-     *        builds; it was absent from this shape, so the only caller was
-     *        passing a type this signature rejected.
+     *        Top media items. The shape mirrors getTopMedia()'s @return —
+     *        every row the only caller builds carries both poster keys.
      *
      * @return string Plain text email body
      */

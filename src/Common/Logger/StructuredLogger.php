@@ -201,7 +201,7 @@ class StructuredLogger implements LoggerInterface
                     }
 
                     /**
-                     * @param array<int, LogRecord> $records
+                     * @param array<array-key, LogRecord> $records
                      */
                     public function handleBatch(array $records): void
                     {

@@ -82,18 +82,6 @@
       <exclude>tests/Unit/Discovery/Mdns/MdnsMulticastJoinTest.php</exclude>
       <exclude>tests/Unit/Discovery/Ssdp/SsdpMulticastJoinTest.php</exclude>
       <exclude>tests/Unit/Dlna/SsdpMSearchListenerTest.php</exclude>
-      <!--
-        2026-12-08 CI-greening: HdHomeRunDiscoveryTest carries a CLASS-level
-        #[Group('network')] (added in the 1968e3f3 dependency-era sweep; its
-        tests issue real SSDP M-SEARCH broadcasts), so the file-level groups
-        exclusion above collects ZERO tests from it while paraunit still
-        enumerates the file — reported as 'NO TESTS EXECUTED' and fatal per
-        the S485 verdict contract. Excluding it from this suite is what the
-        class docblock already promises ('Excluded from the default Unit run;
-        opt in via the network group'); phpunit.xml stays untouched, so a
-        developer's serial run still executes it.
-      -->
-      <exclude>tests/Unit/LiveTv/Tuners/HdHomeRun/HdHomeRunDiscoveryTest.php</exclude>
     </testsuite>
     <testsuite name="Integration">
       <directory suffix="Test.php">tests/Integration</directory>

@@ -219,6 +219,27 @@ final class InMemoryPluginsTable
             return isset($this->rows[self::toStr($params[0])]) ? [[1]] : [];
         }
 
+        // S498 cross-worker pin, re-anchored 2026-12-08: phlix-server-plugins-20
+        // (0152a9a4) moved ThemeRegistryFleetSync::stamp() onto this narrow
+        // `name,enabled,version` projection. Answering it as an empty set (the
+        // old fall-through) pinned every worker to the empty generation, so the
+        // stamp never changed and peer flush stopped taking effect. Mirror the
+        // SQL semantics exactly: full projection, ORDER BY name.
+        if (str_starts_with($normalized, 'SELECT NAME,ENABLED,VERSION FROM PLUGINS')) {
+            $names = array_keys($this->rows);
+            sort($names, SORT_STRING);
+            $projection = [];
+            foreach ($names as $name) {
+                $row = $this->rows[$name];
+                $projection[] = [
+                    'name' => $row['name'],
+                    'enabled' => $row['enabled'],
+                    'version' => $row['version'],
+                ];
+            }
+            return $projection;
+        }
+
         if (
             str_starts_with($normalized, 'SELECT ID, NAME, VERSION, TYPE, ENTRY, ENABLED, INSTALLED_AT, SETTINGS_JSON, MANIFEST_JSON FROM PLUGINS WHERE NAME')
         ) {

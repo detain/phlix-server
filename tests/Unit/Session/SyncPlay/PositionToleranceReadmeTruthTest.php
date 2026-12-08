@@ -74,7 +74,15 @@ final class PositionToleranceReadmeTruthTest extends TestCase
         $configDir = dirname(__DIR__, 4) . '/config';
         $hits = [];
         foreach ((array) glob($configDir . '/*.php') as $file) {
-            if (preg_match('/tolerance/i', (string) file_get_contents((string) $file))) {
+            // 2026-12-08 CI-sweep narrowing, measured-from-red: /tolerance/i
+            // false-convicted config/livetv.php, whose only hit is the prose
+            // word in a DNS-rebind-tolerance comment (StreamUrlGuard posture
+            // law — nothing to do with the sync window). The scan now looks
+            // for the vocabulary a real sync-tolerance knob would use
+            // (GroupState serializes 'position_tolerance', SyncPlayManager
+            // reports 'tolerance_ms'); a future shipped knob named any of
+            // those still reddens this guard exactly as before.
+            if (preg_match('/position_tolerance|sync_tolerance|tolerance_ms/i', (string) file_get_contents((string) $file))) {
                 $hits[] = basename((string) $file);
             }
         }

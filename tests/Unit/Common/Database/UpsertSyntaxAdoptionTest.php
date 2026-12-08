@@ -175,7 +175,7 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                 is_repeat = new_row.is_repeat,
                 is_film = new_row.is_film,
                 updated_at = NOW()',
-            'line' => 462,
+            'line' => 660,
             'n' => 1,
         ],
         [
@@ -1089,11 +1089,11 @@ final class UpsertSyntaxAdoptionTest extends TestCase
              VALUES (?, ?, ?)
               AS new_row
              ON DUPLICATE KEY UPDATE position = new_row.position"'],
-        'src/LiveTv/GuideManager.php:462#1' => ['src/LiveTv/GuideManager.php', '"INSERT INTO livetv_programs
+        'src/LiveTv/GuideManager.php:660#1' => ['src/LiveTv/GuideManager.php', '"INSERT INTO livetv_programs
              (program_id, channel_id, title, description, start_time, end_time,
               category, series_id, episode_number, episode_title, rating_system,
               rating, year, series_episode, is_repeat, is_film, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+             VALUES $placeholders
               AS new_row
              ON DUPLICATE KEY UPDATE
                 title = new_row.title,

@@ -103,6 +103,7 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         'tests/Support/Coroutine/RunsInCoroutine.php',
         'tests/Unit/Admin/S3ClientCoroutineForkTest.php',
         'tests/Unit/Common/Database/PhlixMySQLConnectionTest.php',
+        'tests/Unit/Common/Database/PooledMySQLConnectionIdleProbeGateTest.php',
         'tests/Unit/Common/Database/PooledMySQLConnectionTest.php',
         'tests/Unit/Common/Net/ProviderUrlAllowlistTest.php',
         'tests/Unit/Common/Runtime/CoroutineChannelWaitTest.php',
@@ -116,7 +117,10 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         'tests/Unit/Media/Markers/ChapterMarkerServiceCoroutineForkTest.php',
         'tests/Unit/Media/MediaAsset/MediaAssetWorkerCoroutineForkTest.php',
         'tests/Unit/Media/Metadata/LibraryMetadataMatcherCoroutineForkTest.php',
+        'tests/Unit/Media/Metadata/LibraryMetadataMatcherFanOutWidthTest.php',
+        'tests/Unit/Media/Metadata/MetadataHttpClientAsyncTransportTest.php',
         'tests/Unit/Media/Metadata/MetadataHttpClientCoroutineForkTest.php',
+        'tests/Unit/Media/Metadata/MetadataHttpResultTest.php',
         'tests/Unit/Media/SimilarityWorkerCoroutineForkTest.php',
         'tests/Unit/Media/Storage/ArtworkFetchSsrfTest.php',
         'tests/Unit/Media/Storage/ArtworkStorageTest.php',
@@ -131,6 +135,7 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         'tests/Unit/Plugins/Catalog/PluginCatalogServiceTest.php',
         'tests/Unit/Plugins/OAuth2/OAuth2HttpClientCoroutineForkTest.php',
         'tests/Unit/Roku/RokuEcpClientTest.php',
+        'tests/Unit/Server/Arr/WorkermanArrTransportTest.php',
         'tests/Unit/Server/Coroutine/ContextIsolationTest.php',
         'tests/Unit/Server/Integrations/Trakt/HttpClientCoroutineForkTest.php',
         'tests/Unit/Server/Runtime/CuratedHookDeliveryProbeTest.php',
@@ -138,6 +143,8 @@ final class SwooleGatedCoverageGuardTest extends TestCase
         'tests/Unit/Support/Coroutine/SwooleGatedCoverageGuardTest.php',
         'tests/Unit/Support/StaticAnalysisScopeTest.php',
         'tests/Unit/Webhooks/WebhookHttpClientCoroutineForkTest.php',
+        'tests/Unit/Webhooks/WebhookHttpClientTest.php',
+        'tests/Unit/Webhooks/WebhookServiceTest.php',
     ];
 
     /**

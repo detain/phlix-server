@@ -65,6 +65,13 @@ final class TokenMintCensusTest extends TestCase
         'Media/Metadata/ThemeMusic/ThemeMusicResolver.php' => 'atomic-write temp suffix, not security state (E-14 Atomic lane territory)',
         'Session/SyncPlay/SyncPlayBridge.php' => 'per-boot bridge tripwire secret; security state but outside this lane (16B) — named-generator follow-up row',
         'Server/Runtime/BootIdentity.php' => '8-byte process-label boot identity, observability only, gates nothing',
+        'Admin/S3Client.php' => 'atomic-download .part collision suffix, not security state (E-14 Atomic lane territory)',
+        'Common/Logger/StructuredLogger.php' => 'per-process fallback request-id, opaque observability correlation, gates nothing',
+        'Media/Markers/Detection/MarkerCandidateStore.php' => 'atomic-write temp suffix, not security state (E-14 Atomic lane territory)',
+        'Media/Support/JsonJobStore.php' => 'atomic-write temp suffix, not security state (E-14 Atomic lane territory)',
+        'Server/Http/Controllers/Admin/AdminWebhooksController.php' => 'webhook HMAC signing secret; security state but outside this lane (32B) — named-generator follow-up row (ba27e842 leg)',
+        'Server/Workerman/HttpHandler.php' => 'per-request START/END log correlation uid, opaque, gates nothing (observability only)',
+        'Webhooks/WebhookService.php' => 'webhook HMAC signing secret; security state but outside this lane (32B) — named-generator follow-up row (ba27e842 leg)',
     ];
 
     /**

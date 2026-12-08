@@ -13306,17 +13306,21 @@ components:
           description: "Machine-readable dotted error code (e.g. auth.not_admin)."
           enum:
             # W2 error-code doctrine: pinned by tests/Unit/Contracts/ErrorCodesOpenApiEnumContractTest
-            # to the set of codes src/ can actually place on this field (@phlix/contracts v0.5.5 order).
-            # The registry grew three codes since v0.5.1 and none is REST-emittable from src/: the
-            # v0.5.3 pair (leaf_hub_id_already_bound is hub-federation, syncplay.queue_limit_exceeded
-            # rides the WS error_code channel) and v0.5.5's common.not_found (RESERVED for the hub's
-            # 404 fallback flips), so the exact-equality law correctly keeps all three out of this enum.
+            # to the exact set of codes src/ can place on this field, in @phlix/contracts
+            # registry order (vendored fixture tests/Fixtures/Contracts/error-codes.json).
+            # Staircase 2026-12-08: the enum gained auth.missing_credentials, not_found and the
+            # identity.* quartet (AccountLinkController + the jsonError(404, 'not_found') job-miss
+            # leg) and retired plugin.install.failed / plugin.update.failed /
+            # plugin.update.no_source — their literal emitters are gone from src/ (per-field
+            # validation-code migration). rest_emittable_codes() governs; red-first on the
+            # exact-equality law.
             - "auth.required"
             - "auth.not_admin"
             - "auth.signups_disabled"
             - "auth.account_pending"
             - "auth.account_disabled"
             - "auth.password_change_required"
+            - "auth.missing_credentials"
             - "auth.invalid_credentials"
             - "hub.not_enrolled"
             - "hub.token_required"
@@ -13329,13 +13333,10 @@ components:
             - "plugin.url.required"
             - "plugin.url.invalid_scheme"
             - "plugin.url.blocked"
-            - "plugin.install.failed"
             - "plugin.enable.failed"
             - "plugin.settings.invalid"
             - "plugin.settings.validation_failed"
             - "plugin.test_not_supported"
-            - "plugin.update.failed"
-            - "plugin.update.no_source"
             - "plugin.catalog.url.required"
             - "plugin.catalog.url.duplicate"
             - "plugin.catalog.url.invalid"
@@ -13366,4 +13367,9 @@ components:
             - "provider_unavailable"
             - "invalid_request"
             - "invalid_payload"
+            - "not_found"
             - "update_check_dispatch_failed"
+            - "identity.missing_id"
+            - "identity.not_found"
+            - "identity.last_sign_in_method"
+            - "identity.already_linked"

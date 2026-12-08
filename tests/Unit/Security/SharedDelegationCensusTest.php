@@ -287,7 +287,11 @@ final class SharedDelegationCensusTest extends TestCase
      * @var array<string, int>
      */
     private const FAMILY_FORWARD_SITES = [
-        self::F_BASE64URL => 9,
+        // CI-sweep 2026-12-08 rotation (measured-from-red, adjudicated gain): Base64Url 9 -> 10 -
+        // Media/Metadata/TvdbProvider.php JWT-expiry parser delegated its strtr copy onto
+        // the kernel (E-17); WriteResult 26 -> 27 - DbRateLimiter::hit() adopted
+        // WriteResult::wroteNothing for the failure arm in this lane.
+        self::F_BASE64URL => 10,
         self::F_ED25519_PEM => 4,
         self::F_HMAC => 4,
         self::F_CREDENTIAL_DIGEST => 5,
@@ -319,7 +323,7 @@ final class SharedDelegationCensusTest extends TestCase
         // via cf1f8b4e, PluginSettingsRepository via 457a5728, WebhookService via
         // 64b2aefd; none rotated the census). UpsertSyntax 39 -> 38: retiring
         // StreamManager removes its one session-row adapt() forward.
-        self::F_DB_WRITE_RESULT => 26,
+        self::F_DB_WRITE_RESULT => 27,
         self::F_DB_UUID => 2,
         self::F_DB_UPSERT_SYNTAX => 38,
         // V059 row 5: the srv RowMap is a thin delegate — one static forward
@@ -349,6 +353,7 @@ final class SharedDelegationCensusTest extends TestCase
             'Hub/Ed25519KeyManager.php' => ['encode'],
             'Hub/HubClient.php' => ['decode'],
             'Hub/HubJwtValidator.php' => ['decode'],
+            'Media/Metadata/TvdbProvider.php' => ['decode'],
             'Plugins/OAuth2/Pkce.php' => ['encode'],
         ],
         self::F_ED25519_PEM => [
@@ -475,6 +480,9 @@ final class SharedDelegationCensusTest extends TestCase
             'Auth/UserRepository.php' => ['affectedRows'],
             'Auth/WebAuthn/WebAuthnChallengeStore.php' => ['wroteNothing'],
             'Casting/CastingSessionStore.php' => ['wroteNothing'],
+            // CI-sweep 2026-12-08: DbRateLimiter::hit() joined the family when
+            // its failure arm was routed through the SSOT helper.
+            'Common/RateLimit/DbRateLimiter.php' => ['wroteNothing'],
             'Media/Library/ScanJobRepository.php' => ['wroteNothing', 'wroteNothing'],
             'Media/Music/MusicLibraryScanner.php' => ['wroteNothing'],
             'Plugins/OAuth2/DbOAuth2StateStore.php' => ['wroteNothing', 'wroteNothing'],

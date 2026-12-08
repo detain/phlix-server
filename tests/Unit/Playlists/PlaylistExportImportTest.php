@@ -348,7 +348,7 @@ final class PlaylistExportImportTest extends TestCase
         $response = $controller->import($this->request(['name' => 'X', 'library_id' => 'lib-1']), []);
 
         self::assertSame(400, $response->statusCode);
-        self::assertStringContainsString('data is required', (string)json_decode($response->body, true)['error']);
+        self::assertStringContainsString('Data is required', (string)json_decode($response->body, true)['error']);
     }
 
     public function testImportRejectsMalformedJsonAndForeignFormat(): void
@@ -360,7 +360,7 @@ final class PlaylistExportImportTest extends TestCase
             'name' => 'X', 'library_id' => 'lib-1', 'data' => '{not json',
         ]), []);
         self::assertSame(400, $badJson->statusCode);
-        self::assertSame('data is not valid JSON', json_decode($badJson->body, true)['error'] ?? null);
+        self::assertSame('Data is not valid JSON', json_decode($badJson->body, true)['error'] ?? null);
 
         $badFormat = $controller->import($this->request([
             'name' => 'X', 'library_id' => 'lib-1', 'format' => 'm3u8', 'data' => '#EXTM3U',

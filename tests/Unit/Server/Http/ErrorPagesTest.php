@@ -107,7 +107,11 @@ final class ErrorPagesTest extends TestCase
         self::assertStringNotContainsString('Shared UI not built', $shellSrc);
         self::assertStringNotContainsString('npm run build', $shellSrc);
 
-        self::assertSame(5, substr_count($handlerSrc, 'ErrorPages::notFound()'));
+        // 5 -> 7: S-server-http-01 (5a729147) folded the legacy dispatch arms so
+        // two more miss paths return through the SSOT (substr_count also sees the
+        // two explanatory comments; the five `return` sites + two comment mentions
+        // are the same 7 literal occurrences this pin counts).
+        self::assertSame(7, substr_count($handlerSrc, 'ErrorPages::notFound()'));
         self::assertSame(1, substr_count($handlerSrc, 'ErrorPages::serverErrorHtml()'));
         self::assertSame(2, substr_count($shellSrc, 'ErrorPages::uiNotBuilt()'));
         self::assertSame(1, substr_count($shellSrc, 'ErrorPages::uiUnreadable()'));

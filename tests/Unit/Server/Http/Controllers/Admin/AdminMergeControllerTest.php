@@ -544,6 +544,8 @@ final class AdminMergeControllerTest extends TestCase
              * versus the single batch the controller now performs.
              *
              * @param array<int, string> $ids
+             *
+             * @psalm-suppress LessSpecificImplementedReturnType -- test double's rows are array<mixed> by design
              */
             public function findByIds(array $ids, bool $applyProfileTagFilter = true): array
             {

@@ -130,6 +130,6 @@ final class MarkerCandidateStoreLadderTest extends TestCase
         $store->clear();
 
         $files = array_merge((array) glob($this->dir . '/*'), (array) glob($this->dir . '/.*'));
-        $this->assertSame([], array_filter($files, 'is_file'));
+        $this->assertSame([], array_filter($files, static fn (mixed $f): bool => is_string($f) && is_file($f)));
     }
 }

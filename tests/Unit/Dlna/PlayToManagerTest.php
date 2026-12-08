@@ -62,64 +62,17 @@ class PlayToManagerTest extends TestCase
      * @param list<array<string, string>> $renderers
      * @param list<string|null>|null      $nextReplies canned SOAP replies for the next built client
      */
-    private function manager(array $renderers, ?array $nextReplies = null): PlayToManager
+    private function manager(array $renderers, ?array $nextReplies = null): RecordingPlayToManager
     {
         $this->rendererDiscoveryMock
             ->method('discoverRenderers')
             ->willReturn($renderers);
 
-        $manager = new class ($this->rendererDiscoveryMock, $this->playbackControllerMock, $this->logger) extends PlayToManager {
-            /** @var list<RendererControlClient> */
-            public array $builtClients = [];
-
-            /** @var list<string|null>|null */
-            public ?array $nextReplies = null;
-
-            public ?StructuredLogger $controlLogger = null;
-
-            protected function createControlClient(string $avTransportUrl): RendererControlClient
-            {
-                $logger = $this->controlLogger;
-                $client = new class ($avTransportUrl, $logger) extends RendererControlClient {
-                    /** @var list<string> */
-                    public array $actions = [];
-
-                    /** @var list<array{action:string,envelope:string}> */
-                    public array $calls = [];
-
-                    /** @var list<string|null>|null */
-                    public ?array $replies = null;
-
-                    public function __construct(string $url, ?StructuredLogger $logger)
-                    {
-                        parent::__construct($url, $logger);
-                    }
-
-                    protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
-                    {
-                        $this->actions[] = $action;
-                        $this->calls[] = ['action' => $action, 'envelope' => $envelope];
-
-                        if ($this->replies !== null) {
-                            return array_shift($this->replies);
-                        }
-
-                        return sprintf(
-                            '<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body>'
-                            . '<%1$sResponse xmlns="urn:schemas-upnp-org:service:AVTransport:1"/>'
-                            . '</Body></Envelope>',
-                            $action
-                        );
-                    }
-                };
-
-                $client->replies = $this->nextReplies;
-                $this->builtClients[] = $client;
-
-                return $client;
-            }
-        };
-
+        $manager = new RecordingPlayToManager(
+            $this->rendererDiscoveryMock,
+            $this->playbackControllerMock,
+            $this->logger
+        );
         $manager->controlLogger = $this->logger;
         $manager->nextReplies = $nextReplies;
 
@@ -287,5 +240,68 @@ class PlayToManagerTest extends TestCase
         $this->assertInstanceOf(PlayToSession::class, $session);
         $this->assertSame(PlayToSession::STATE_IDLE, $session->getState());
         $this->assertSame(['SetAVTransportURI', 'Play'], $manager->builtClients[0]->actions);
+    }
+}
+
+/**
+ * Named recording client double (was an inline anonymous class): the
+ * manager's builtClients list must carry the recording members for
+ * PHPStan/Psalm, which anonymous-class types cannot express through the
+ * factory's declared return type. Records the dispatched action verbs and
+ * raw envelopes on the protected postSoap() seam, replaying queued canned
+ * replies (null entry = SOAP Fault) or an empty success envelope.
+ */
+final class SessionRecordingControlClient extends RendererControlClient
+{
+    /** @var list<string> */
+    public array $actions = [];
+
+    /** @var list<array{action:string,envelope:string}> */
+    public array $calls = [];
+
+    /** @var list<string|null>|null */
+    public ?array $replies = null;
+
+    protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
+    {
+        $this->actions[] = $action;
+        $this->calls[] = ['action' => $action, 'envelope' => $envelope];
+
+        if ($this->replies !== null) {
+            return array_shift($this->replies);
+        }
+
+        return sprintf(
+            '<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body>'
+            . '<%1$sResponse xmlns="urn:schemas-upnp-org:service:AVTransport:1"/>'
+            . '</Body></Envelope>',
+            $action
+        );
+    }
+}
+
+/**
+ * Named manager double: routes createControlClient() at the recording
+ * client above and keeps every built client observable via public
+ * builtClients.
+ */
+final class RecordingPlayToManager extends PlayToManager
+{
+    /** @var list<SessionRecordingControlClient> */
+    public array $builtClients = [];
+
+    /** @var list<string|null>|null */
+    public ?array $nextReplies = null;
+
+    public ?StructuredLogger $controlLogger = null;
+
+    protected function createControlClient(string $avTransportUrl): RendererControlClient
+    {
+        $client = new SessionRecordingControlClient($avTransportUrl, $this->controlLogger);
+
+        $client->replies = $this->nextReplies;
+        $this->builtClients[] = $client;
+
+        return $client;
     }
 }

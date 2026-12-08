@@ -55,50 +55,9 @@ class RendererControlClientTest extends TestCase
      *
      * @param list<string|null>|null $replies
      */
-    private function double(?array $replies = null): RendererControlClient
+    private function double(?array $replies = null): RecordingRendererControlDouble
     {
-        return new class ($this->logger, $replies) extends RendererControlClient {
-            /** @var list<array{url:string,action:string,soapAction:string,envelope:string}> */
-            public array $calls = [];
-
-            /**
-             * @param list<string|null>|null $replies canned raw bodies, consumed in order
-             */
-            public function __construct(StructuredLogger $logger, private ?array $replies)
-            {
-                parent::__construct('http://192.168.1.100:8200/control/AVTransport', $logger);
-            }
-
-            protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
-            {
-                $this->calls[] = [
-                    'url' => $url,
-                    'action' => $action,
-                    'soapAction' => $soapAction,
-                    'envelope' => $envelope,
-                ];
-
-                if ($this->replies === null) {
-                    return self::successXml($action);
-                }
-
-                return array_shift($this->replies);
-            }
-
-            /**
-             * Default-namespace success envelope for the given action. The
-             * production parser resolves the action response element under the
-             * service namespace; empty-body responses are the normal success
-             * shape for transport actions.
-             */
-            public static function successXml(string $action): string
-            {
-                return sprintf(
-                    '<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body><%1$sResponse xmlns="urn:schemas-upnp-org:service:AVTransport:1"/></Body></Envelope>',
-                    $action
-                );
-            }
-        };
+        return new RecordingRendererControlDouble($this->logger, $replies);
     }
 
     public function testEveryVerbTargetsTheRendererWithItsOwnSoapAction(): void
@@ -279,5 +238,57 @@ class RendererControlClientTest extends TestCase
         $this->assertTrue(RendererControlClient::failed(['error' => 1]));
         $this->assertSame('Renderer control request failed', RendererControlClient::errorDescription([]));
         $this->assertSame('boom', RendererControlClient::errorDescription(['description' => 'boom']));
+    }
+}
+
+/**
+ * Named recording double (was an inline anonymous class): the factory's
+ * declared return type must carry the recording members for PHPStan/Psalm,
+ * which anonymous-class returns cannot. Records the four postSoap() seam
+ * arguments and replays queued raw responses; a null queue entry means
+ * "connection failed" — the exact production return contract of the seam.
+ * With no queue given, each action is answered by an empty success response.
+ */
+final class RecordingRendererControlDouble extends RendererControlClient
+{
+    /** @var list<array{url:string,action:string,soapAction:string,envelope:string}> */
+    public array $calls = [];
+
+    /**
+     * @param list<string|null>|null $replies canned raw bodies, consumed in order
+     */
+    public function __construct(StructuredLogger $logger, private ?array $replies)
+    {
+        parent::__construct('http://192.168.1.100:8200/control/AVTransport', $logger);
+    }
+
+    protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
+    {
+        $this->calls[] = [
+            'url' => $url,
+            'action' => $action,
+            'soapAction' => $soapAction,
+            'envelope' => $envelope,
+        ];
+
+        if ($this->replies === null) {
+            return self::successXml($action);
+        }
+
+        return array_shift($this->replies);
+    }
+
+    /**
+     * Default-namespace success envelope for the given action. The
+     * production parser resolves the action response element under the
+     * service namespace; empty-body responses are the normal success
+     * shape for transport actions.
+     */
+    public static function successXml(string $action): string
+    {
+        return sprintf(
+            '<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body><%1$sResponse xmlns="urn:schemas-upnp-org:service:AVTransport:1"/></Body></Envelope>',
+            $action
+        );
     }
 }

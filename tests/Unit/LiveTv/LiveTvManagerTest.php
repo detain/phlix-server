@@ -409,7 +409,8 @@ class LiveTvManagerTest extends TestCase
         self::assertSame(1, $manager->releaseExpiredTunes(), 'at the deadline the probe is released');
         self::assertSame(0, $manager->releaseExpiredTunes(), 'release is idempotent');
 
-        $last = $writes[count($writes) - 1];
+        $last = end($writes);
+        self::assertIsArray($last);
         self::assertStringContainsString('UPDATE livetv_tuners SET status = ?', $last[0]);
         self::assertSame(['idle', 'hdhr_t1'], $last[1], 'the DB row is written back to idle');
 

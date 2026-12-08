@@ -178,6 +178,7 @@ class SubtitleStyleOptionsTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage($slot . ' is outside the ARGB-hex allowlist');
 
+        /** @psalm-suppress InvalidArgument -- single named-arg spread: other ctor params keep defaults */
         new SubtitleStyleOptions(...[$slot => $color]);
     }
 

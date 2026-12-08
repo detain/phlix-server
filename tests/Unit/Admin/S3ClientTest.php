@@ -355,6 +355,7 @@ class S3ClientTest extends TestCase
         // Payload header is the hash of the EXACT bytes sent.
         $this->assertSame(hash('sha256', $captured['body']), $captured['headers']['x-amz-content-sha256']);
 
+        /** @var array{body: null|string, bodyWasStream: bool, headers: array<string, string>, method: string, url: string} $captured */
         $this->assertSignatureMatchesWire($captured);
 
         unlink($tempFile);
@@ -396,6 +397,7 @@ class S3ClientTest extends TestCase
             'Wire query must be the strict RFC3986 sorted form the signature covers — never http_build_query.'
         );
 
+        /** @var array{body: null|string, bodyWasStream: bool, headers: array<string, string>, method: string, url: string} $captured */
         $this->assertSignatureMatchesWire($captured);
     }
 

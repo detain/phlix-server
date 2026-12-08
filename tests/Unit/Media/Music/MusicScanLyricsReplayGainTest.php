@@ -15,7 +15,6 @@ use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Media\Music\MusicLibraryScanner;
 use Phlix\Media\Transcoding\FfmpegRunner;
 use PHPUnit\Framework\TestCase;
-use ReflectionMethod;
 use Workerman\MySQL\Connection;
 
 /**
@@ -425,6 +424,9 @@ final class MusicScanLyricsReplayGainTest extends TestCase
     //  Persistence: INSERT shape, NULL-safe predicate, gain-change UPDATE.
     // ------------------------------------------------------------------
 
+    /**
+     * @return array{0: string, 1: SkipSchemaConnection}
+     */
     private function persistFixture(): array
     {
         $dir = sys_get_temp_dir() . '/p35-scan-' . bin2hex(random_bytes(6));

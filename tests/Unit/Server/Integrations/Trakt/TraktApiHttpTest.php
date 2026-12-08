@@ -262,7 +262,7 @@ final class TraktApiHttpTest extends TestCase
     public function testAuthenticationFailurePropagatesWithoutRetry(): void
     {
         $http = new ScriptedTraktHttpClient([
-            static fn(array $call): array => throw new TraktAuthenticationException(
+            static fn(array $call): never => throw new TraktAuthenticationException(
                 'Unauthorized - token invalid or expired'
             ),
         ]);
@@ -288,7 +288,7 @@ final class TraktApiHttpTest extends TestCase
     public function testGenericApiErrorPropagatesImmediatelyOnHistory(): void
     {
         $http = new ScriptedTraktHttpClient([
-            static fn(array $call): array => throw new TraktApiException('server exploded', 500),
+            static fn(array $call): never => throw new TraktApiException('server exploded', 500),
         ]);
         $api = new TraktApi($http, 'cid', 'csecret');
 
@@ -311,7 +311,7 @@ final class TraktApiHttpTest extends TestCase
     {
         $body = [['id' => 9]];
         $http = new ScriptedTraktHttpClient([
-            static fn(array $call): array => throw new TraktRateLimitException('slow down', 30),
+            static fn(array $call): never => throw new TraktRateLimitException('slow down', 30),
             static fn(array $call): array => [
                 'body' => $body,
                 'headers' => ['x-pagination-page-count' => '1'],
@@ -333,8 +333,8 @@ final class TraktApiHttpTest extends TestCase
     public function testRateLimitedHistoryThenSecondaryErrorPropagates(): void
     {
         $http = new ScriptedTraktHttpClient([
-            static fn(array $call): array => throw new TraktRateLimitException('slow down', 5),
-            static fn(array $call): array => throw new TraktApiException('secondary boom', 500),
+            static fn(array $call): never => throw new TraktRateLimitException('slow down', 5),
+            static fn(array $call): never => throw new TraktApiException('secondary boom', 500),
         ]);
         $api = new TraktApi($http, 'cid', 'csecret');
 
@@ -701,7 +701,7 @@ final class TraktApiHttpTest extends TestCase
                 'name' => 5,
                 'joined_at' => null,
             ],
-            static fn(array $call): array => throw new TraktApiException('gone'),
+            static fn(array $call): never => throw new TraktApiException('gone'),
         ]);
         $api = new TraktApi($http, 'cid', 'csecret');
 
@@ -748,6 +748,7 @@ final class ScriptedTraktHttpClient implements HttpClientInterface
      * @param array<mixed> $params
      * @param array<mixed> $headers
      * @return array<mixed>
+     * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
     public function get(string $url, array $params = [], array $headers = []): array
     {
@@ -758,6 +759,7 @@ final class ScriptedTraktHttpClient implements HttpClientInterface
      * @param array<mixed> $params
      * @param array<mixed> $headers
      * @return array<mixed>
+     * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
     public function getWithHeaders(string $url, array $params = [], array $headers = []): array
     {
@@ -768,6 +770,7 @@ final class ScriptedTraktHttpClient implements HttpClientInterface
      * @param array<mixed> $data
      * @param array<mixed> $headers
      * @return array<mixed>
+     * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
     public function post(string $url, array $data = [], array $headers = []): array
     {

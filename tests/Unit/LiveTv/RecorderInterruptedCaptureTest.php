@@ -6,7 +6,6 @@ namespace Phlix\Tests\Unit\LiveTv;
 
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
-use Phlix\Config\EffectiveConfig;
 use Phlix\LiveTv\Dto\ResultSet;
 use Phlix\LiveTv\Recorder;
 use Phlix\LiveTv\TimeShift\DbTimeShiftSessionStore;

@@ -14,7 +14,6 @@ use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Database\ConnectionPool;
 use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\LoggerFactory;
-use Phlix\Config\JobQueuePaths;
 use Phlix\Media\Library\ItemRepository;
 use Phlix\Media\Library\LibraryManager;
 use Phlix\Media\Markers\MarkerService;

@@ -25,32 +25,9 @@ class RokuEcpClientTest extends TestCase
     /**
      * @param array<string, string|null> $responses path => canned body (null = unreachable)
      */
-    private function double(array $responses = []): RokuEcpClient
+    private function double(array $responses = []): RecordingEcpClient
     {
-        return new class ($responses) extends RokuEcpClient {
-            /** @var list<array{method:string,url:string,body:string|null}> */
-            public array $requests = [];
-
-            /** @param array<string, string|null> $responses */
-            public function __construct(private array $responses)
-            {
-                parent::__construct('192.168.1.100', 8060);
-            }
-
-            protected function hasDeferredPlayTimer(): bool
-            {
-                return false;
-            }
-
-            protected function fetchBlocking(string $method, string $url, ?string $body): ?string
-            {
-                $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];
-
-                $path = (string) parse_url($url, PHP_URL_PATH);
-
-                return array_key_exists($path, $this->responses) ? $this->responses[$path] : '';
-            }
-        };
+        return new RecordingEcpClient($responses);
     }
 
     public function testSendKeypressPostsTheKeyToTheInputEndpoint(): void
@@ -95,7 +72,7 @@ class RokuEcpClientTest extends TestCase
                 return false;
             }
 
-            protected function fetchBlocking(string $method, string $url, ?string $body): ?string
+            protected function fetchBlocking(string $method, string $url, ?string $body): string
             {
                 $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];
 
@@ -334,5 +311,36 @@ class RokuEcpClientTest extends TestCase
             array_search('sibling-ran', $order, true),
             'sibling must run during the cooperative sleep (Coroutine::sleep, not usleep).'
         );
+    }
+}
+
+/**
+ * Named recording double (was an inline anonymous class): the factory's
+ * declared return type must carry the $requests recording member for
+ * PHPStan/Psalm. Canned path=>body responses; an unknown path answers ''.
+ */
+final class RecordingEcpClient extends RokuEcpClient
+{
+    /** @var list<array{method:string,url:string,body:string|null}> */
+    public array $requests = [];
+
+    /** @param array<string, string|null> $responses */
+    public function __construct(private array $responses)
+    {
+        parent::__construct('192.168.1.100', 8060);
+    }
+
+    protected function hasDeferredPlayTimer(): bool
+    {
+        return false;
+    }
+
+    protected function fetchBlocking(string $method, string $url, ?string $body): ?string
+    {
+        $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];
+
+        $path = (string) parse_url($url, PHP_URL_PATH);
+
+        return array_key_exists($path, $this->responses) ? $this->responses[$path] : '';
     }
 }

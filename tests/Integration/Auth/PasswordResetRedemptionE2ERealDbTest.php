@@ -24,7 +24,6 @@ use Phlix\Server\Http\Controllers\Auth\PasswordResetController;
 use Phlix\Server\Http\Request;
 use Phlix\Tests\Support\Database\UsesScratchDatabase;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use Workerman\MySQL\Connection;
 
 /**

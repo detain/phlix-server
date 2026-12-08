@@ -318,6 +318,7 @@ class UpnpIgdClientTest extends TestCase
             public array $serviceLookups = [];
 
             /** @var list<array{url: string, action: string, body: string}> */
+            /** @var list<array{url: string, action: string, body: string}> */
             public array $soaps = [];
 
             /** @param array<string, mixed> $options */
@@ -326,7 +327,7 @@ class UpnpIgdClientTest extends TestCase
                 parent::__construct(new NullLogger(), 500);
             }
 
-            protected function fetchDeviceDescription(string $locationUrl): ?string
+            protected function fetchDeviceDescription(string $locationUrl): string
             {
                 $this->descriptionRequests[] = $locationUrl;
 
@@ -373,8 +374,10 @@ class UpnpIgdClientTest extends TestCase
         $this->assertSame(['http://192.168.1.1:1900/description.xml'], $client->descriptionRequests);
         $this->assertSame(['http://192.168.1.1:1900/desc.xml'], $client->serviceLookups);
         $this->assertCount(1, $client->soaps);
-        $this->assertSame('http://192.168.1.1:1900/wanipctrl', $client->soaps[0]['url']);
-        $this->assertSame('AddPortMapping', $client->soaps[0]['action']);
+        /** @var list<array{url: string, action: string, body: string}> $soaps */
+        $soaps = $client->soaps;
+        $this->assertSame('http://192.168.1.1:1900/wanipctrl', $soaps[0]['url']);
+        $this->assertSame('AddPortMapping', $soaps[0]['action']);
         $needles = [
             '<NewRemoteHost></NewRemoteHost>',
             '<NewExternalPort>32400</NewExternalPort>',
@@ -387,7 +390,7 @@ class UpnpIgdClientTest extends TestCase
             '<u:AddPortMapping xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">',
         ];
         foreach ($needles as $needle) {
-            $this->assertStringContainsString($needle, $client->soaps[0]['body']);
+            $this->assertStringContainsString($needle, $soaps[0]['body']);
         }
     }
 

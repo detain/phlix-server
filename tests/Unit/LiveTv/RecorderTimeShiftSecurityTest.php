@@ -204,6 +204,7 @@ final class RecorderTimeShiftSecurityTest extends TestCase
      */
     private function roundTripDb(array &$state): Connection
     {
+        /** @var array{insert: list<mixed>|null, pid_update: mixed, deleted: bool} $state */
         $state = ['insert' => null, 'pid_update' => null, 'deleted' => false];
 
         /** @var Connection&MockObject $db */
@@ -332,6 +333,7 @@ final class RecorderTimeShiftSecurityTest extends TestCase
         /** @var list<string> $warnings */
         $warnings = [];
         /** @var array{insert: ?array<int,mixed>, pid_update: mixed, deleted: bool} $state */
+        /** @var array{insert: list<mixed>|null, pid_update: mixed, deleted: bool} $state */
         $state = ['insert' => null, 'pid_update' => null, 'deleted' => false];
         $db = $this->roundTripDb($state);
         $recorder = $this->startGuardRecorder(
@@ -370,6 +372,7 @@ final class RecorderTimeShiftSecurityTest extends TestCase
         /** @var list<string> $warnings */
         $warnings = [];
         /** @var array{insert: ?array<int,mixed>, pid_update: mixed, deleted: bool} $state */
+        /** @var array{insert: list<mixed>|null, pid_update: mixed, deleted: bool} $state */
         $state = ['insert' => null, 'pid_update' => null, 'deleted' => false];
         $db = $this->roundTripDb($state);
         $recorder = $this->startGuardRecorder(
@@ -402,6 +405,7 @@ final class RecorderTimeShiftSecurityTest extends TestCase
         /** @var list<string> $warnings */
         $warnings = [];
         /** @var array{insert: ?array<int,mixed>, pid_update: mixed, deleted: bool} $state */
+        /** @var array{insert: list<mixed>|null, pid_update: mixed, deleted: bool} $state */
         $state = ['insert' => null, 'pid_update' => null, 'deleted' => false];
         $db = $this->roundTripDb($state);
         $recorder = $this->startGuardRecorder(

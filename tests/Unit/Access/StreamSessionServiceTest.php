@@ -348,6 +348,7 @@ class StreamSessionServiceTest extends TestCase
      */
     public function testRegisterStreamRefusesWhenTheConditionalInsertWritesNothing(): void
     {
+        /** @var string|null $insertSql */
         $insertSql = null;
         $db = $this->createMock(Connection::class);
         $db->method('query')->willReturnCallback(

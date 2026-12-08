@@ -447,7 +447,7 @@ class TvdbProviderTest extends TestCase
 
     public function testSearchMapsV4DialectToLegacyKeys(): void
     {
-        $body = json_encode(['data' => [[
+        $body = (string) json_encode(['data' => [[
             'id' => 81189,
             'name' => 'Breaking Bad',
             'overview' => 'A teacher turned kingpin.',
@@ -478,7 +478,7 @@ class TvdbProviderTest extends TestCase
 
     public function testSearchStillMapsLegacyV3Dialect(): void
     {
-        $body = json_encode(['data' => [[
+        $body = (string) json_encode(['data' => [[
             'id' => 81189,
             'seriesName' => 'Breaking Bad',
             'poster' => 'old.jpg',
@@ -494,7 +494,7 @@ class TvdbProviderTest extends TestCase
     public function testObjectShapedV4FieldsUnwrapThroughPick(): void
     {
         // v4 sometimes serves name as a {"name":...,"status":"verified"} object.
-        $body = json_encode(['data' => [[
+        $body = (string) json_encode(['data' => [[
             'id' => 1,
             'name' => ['name' => 'The Wire', 'status' => 'verified'],
             'status' => 'ended',
@@ -522,7 +522,7 @@ class TvdbProviderTest extends TestCase
     public function testGetDetailsComposesSeriesPeopleAndEpisodesAll(): void
     {
         $steps = [
-            [200, json_encode(['data' => [
+            [200, (string) json_encode(['data' => [
                 'id' => 81189,
                 'name' => 'Breaking Bad',
                 'overview' => 'Chemistry.',
@@ -534,14 +534,14 @@ class TvdbProviderTest extends TestCase
                 'imdbId' => 'tt0903747',
                 'genres' => ['Drama', ['name' => 'Crime'], 'Drama'],
             ]])],
-            [200, json_encode(['data' => [[
+            [200, (string) json_encode(['data' => [[
                 'id' => 1,
                 'name' => 'Bryan Cranston',
                 'role' => 'Walter White',
                 'image' => 'cranston.jpg',
                 'sortOrder' => 1,
             ]]])],
-            [200, json_encode(['data' => [
+            [200, (string) json_encode(['data' => [
                 ['id' => 10, 'name' => 'Pilot', 'seasonNumber' => 1, 'number' => 1, 'airDate' => '2008-01-20'],
                 ['id' => 11, 'name' => 'Cat in the Bag', 'seasonNumber' => 1, 'number' => 2],
                 ['id' => 12, 'name' => '7x7', 'seasonNumber' => 7, 'number' => 7],
@@ -575,7 +575,7 @@ class TvdbProviderTest extends TestCase
     {
         $steps = [
             [200, '{"data":{"id":1,"name":"X"}}'],
-            [200, json_encode(['data' => [[
+            [200, (string) json_encode(['data' => [[
                 'name' => 'Aaron Paul',
                 'roles' => [['character' => 'Jesse Pinkman']],
             ]]])],
@@ -590,7 +590,7 @@ class TvdbProviderTest extends TestCase
 
     public function testGetSeasonEpisodesFiltersToTheRequestedSeason(): void
     {
-        $body = json_encode(['data' => [
+        $body = (string) json_encode(['data' => [
             ['id' => 1, 'name' => 'S1E1', 'seasonNumber' => 1, 'number' => 1],
             ['id' => 2, 'name' => 'S2E1', 'seasonNumber' => 2, 'number' => 1],
             ['id' => 3, 'name' => 'S2E2', 'seasonNumber' => 2, 'number' => 2, 'image' => 's2e2.jpg'],
@@ -623,12 +623,12 @@ class TvdbProviderTest extends TestCase
 
     public function testGetImagesBuildsFourBucketsAndFailsSoftPerBucket(): void
     {
-        $poster = json_encode(['data' => [[
+        $poster = (string) json_encode(['data' => [[
             'image' => 'p.jpg',
             'resolution' => '1000x1500',
             'ratingsInfo' => ['average' => 9.1],
         ]]]);
-        $banner = json_encode(['data' => [['fileName' => 'b.jpg']]]);
+        $banner = (string) json_encode(['data' => [['fileName' => 'b.jpg']]]);
 
         // posters ok, banners ok, season_posters 400, season_thumbs ok — the
         // failing bucket degrades to empty; its keyType may be deprecated.

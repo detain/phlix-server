@@ -124,7 +124,9 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
         self::assertSame(self::acquireSql(), $log[0]);
         // Last query releases it; the migration statement and the ledger
         // bookkeeping all happened strictly in between.
-        self::assertSame(self::releaseSql(), $log[count($log) - 1]);
+        $lastLogged = end($log);
+        self::assertNotFalse($lastLogged);
+        self::assertSame(self::releaseSql(), $lastLogged);
         $between = array_slice($log, 1, -1);
         $statementSeen = false;
         foreach ($between as $sql) {
@@ -167,7 +169,9 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
 
         self::assertSame([], $result['errors']);
         self::assertSame(['001_first.sql'], $result['applied']);
-        self::assertSame(self::releaseSql(), $log[count($log) - 1]);
+        $lastLogged = end($log);
+        self::assertNotFalse($lastLogged);
+        self::assertSame(self::releaseSql(), $lastLogged);
     }
 
     /**
@@ -304,7 +308,9 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
 
         self::assertSame(['Syntax error near BAD STATEMENT'], $result['errors']);
         // The lock is released even though the run failed — no leaked lock.
-        self::assertSame(self::releaseSql(), $log[count($log) - 1]);
+        $lastLogged = end($log);
+        self::assertNotFalse($lastLogged);
+        self::assertSame(self::releaseSql(), $lastLogged);
     }
 
     public function testAReleaseFailureIsSwallowedAndDoesMaskNothing(): void

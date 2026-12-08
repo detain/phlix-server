@@ -102,7 +102,7 @@ class HubJwtValidatorTest extends TestCase
     }
 
     /**
-     * @param array{iss: string, aud: string, sub: string, hub_user_id: string, server_id: string} $baseClaims
+     * @param array<string, string|int> $baseClaims
      */
     private function validClaims(array $baseClaims): array
     {

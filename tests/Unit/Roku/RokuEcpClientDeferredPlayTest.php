@@ -211,7 +211,12 @@ final class RokuEcpClientDeferredPlayTest extends TestCase
         $this->assertStringContainsString('listener blew up', (string) $logged[0][1]['error']);
 
         // --- failure arm: POST fails, listener blows up on (false, reason) --
+        // Reset the by-reference accumulators; the @var documents their shape
+        // for static analysis, which cannot see the closure-side writes past
+        // a literal reassignment (same types as the success-arm declarations).
+        /** @var list<array{0: string, 1: array<string, mixed>}> $logged */
         $logged = [];
+        /** @var list<array{0: bool, 1: string|null}> $seen */
         $seen = [];
         $client = new RokuEcpClientDeferredPlayDouble($logger);
         $client->playMedia(self::MEDIA_URL, 'video/mp4', 'Title', '', $notify);

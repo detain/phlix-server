@@ -431,6 +431,7 @@ final class PluginCatalogControllerTest extends TestCase
         PluginInstallJobRepository|MockInterface|null $jobs = null,
     ): PluginCatalogController {
         if ($jobs !== null) {
+            /** @psalm-suppress InvalidPropertyAssignmentValue -- Mockery return is the intersection at runtime */
             $this->jobs = $jobs;
         }
         $settings = $this->createMock(SettingsRepository::class);

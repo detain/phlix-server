@@ -5172,6 +5172,7 @@ class ItemRepositoryTest extends TestCase
      */
     public function testSearchFilterBindsSanitizedFullTextTermNotRawOperators(): void
     {
+        /** @var list<mixed>|null $captured */
         $captured = null;
         $db = $this->createMock(Connection::class);
         $db->method('query')->willReturnCallback(
@@ -5602,7 +5603,7 @@ class ItemRepositoryTest extends TestCase
                         $failNext = false;
                         throw new \PDOException(
                             'SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry',
-                            '23000'
+                            23000
                         );
                     }
                 }
@@ -5637,7 +5638,7 @@ class ItemRepositoryTest extends TestCase
                     $attempts++;
                     throw new \PDOException(
                         'SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry',
-                        '23000'
+                        23000
                     );
                 }
                 return [];

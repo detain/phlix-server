@@ -559,6 +559,7 @@ final class RetryAfterRateLimitHttpClient implements HttpClientInterface
      * @param array<mixed> $params
      * @param array<mixed> $headers
      * @return array<mixed>
+     * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
     public function get(string $url, array $params = [], array $headers = []): array
     {
@@ -573,6 +574,7 @@ final class RetryAfterRateLimitHttpClient implements HttpClientInterface
      * @param array<mixed> $params
      * @param array<mixed> $headers
      * @return array<mixed>
+     * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
     public function getWithHeaders(string $url, array $params = [], array $headers = []): array
     {

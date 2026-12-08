@@ -4413,7 +4413,7 @@ class RelayConsumerTest extends TestCase
         // keeps the pre-firewall verbatim behavior. Chunked and Upgrade heads no
         // longer route here — the frame-tracked scan pins cover them.
         $this->sendDataToChannel(1, 'more-stuck-bytes');
-        $this->assertSame('more-stuck-bytes', $local->sent[1]);
+        $this->assertSame(['hold-one', 'more-stuck-bytes'], $local->sent);
         $this->assertFalse($local->closed);
     }
 

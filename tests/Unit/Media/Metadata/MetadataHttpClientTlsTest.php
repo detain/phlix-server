@@ -8,7 +8,6 @@ use Phlix\Common\Http\TlsStreamContext;
 use Phlix\Media\Metadata\MetadataHttpClient;
 use Phlix\Server\Integrations\Trakt\HttpClient as TraktHttpClient;
 use Phlix\Tests\Unit\Plugins\OutboundTlsContextCensusTest;
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use ReflectionProperty;

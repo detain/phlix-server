@@ -1309,31 +1309,31 @@ final class UpsertSyntaxAdoptionTest extends TestCase
                  VALUES " . implode(\', \', $rowPlaceholders) . "
                   AS new_row
                  ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + new_row.request_count,
-                     error_count     = error_count + new_row.error_count,
-                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
-                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max),
-                     bytes_in        = bytes_in + new_row.bytes_in,
-                     bytes_out       = bytes_out + new_row.bytes_out,
-                     h_le_10         = h_le_10 + new_row.h_le_10,
-                     h_le_50         = h_le_50 + new_row.h_le_50,
-                     h_le_100        = h_le_100 + new_row.h_le_100,
-                     h_le_250        = h_le_250 + new_row.h_le_250,
-                     h_le_500        = h_le_500 + new_row.h_le_500,
-                     h_le_1000       = h_le_1000 + new_row.h_le_1000,
-                     h_le_2500       = h_le_2500 + new_row.h_le_2500,
-                     h_le_5000       = h_le_5000 + new_row.h_le_5000,
-                     h_gt_5000       = h_gt_5000 + new_row.h_gt_5000"'],
+                     request_count   = metrics_rollup.request_count + new_row.request_count,
+                     error_count     = metrics_rollup.error_count + new_row.error_count,
+                     duration_ms_sum = metrics_rollup.duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(metrics_rollup.duration_ms_max, new_row.duration_ms_max),
+                     bytes_in        = metrics_rollup.bytes_in + new_row.bytes_in,
+                     bytes_out       = metrics_rollup.bytes_out + new_row.bytes_out,
+                     h_le_10         = metrics_rollup.h_le_10 + new_row.h_le_10,
+                     h_le_50         = metrics_rollup.h_le_50 + new_row.h_le_50,
+                     h_le_100        = metrics_rollup.h_le_100 + new_row.h_le_100,
+                     h_le_250        = metrics_rollup.h_le_250 + new_row.h_le_250,
+                     h_le_500        = metrics_rollup.h_le_500 + new_row.h_le_500,
+                     h_le_1000       = metrics_rollup.h_le_1000 + new_row.h_le_1000,
+                     h_le_2500       = metrics_rollup.h_le_2500 + new_row.h_le_2500,
+                     h_le_5000       = metrics_rollup.h_le_5000 + new_row.h_le_5000,
+                     h_gt_5000       = metrics_rollup.h_gt_5000 + new_row.h_gt_5000"'],
         'src/Stats/Metrics/MetricsFlushService.php:308#1' => ['src/Stats/Metrics/MetricsFlushService.php', '"INSERT INTO metrics_route_rollup
                  (bucket_started_at, worker_id, method, route,
                   request_count, error_count, duration_ms_sum, duration_ms_max)
                  VALUES " . implode(\', \', $rowPlaceholders) . "
                   AS new_row
                  ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + new_row.request_count,
-                     error_count     = error_count + new_row.error_count,
-                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
-                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)"'],
+                     request_count   = metrics_route_rollup.request_count + new_row.request_count,
+                     error_count     = metrics_route_rollup.error_count + new_row.error_count,
+                     duration_ms_sum = metrics_route_rollup.duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(metrics_route_rollup.duration_ms_max, new_row.duration_ms_max)"'],
         'src/Stats/Metrics/MetricsFlushService.php:377#1' => ['src/Stats/Metrics/MetricsFlushService.php', '"INSERT INTO metrics_connections
                  (connection_id, worker_id, kind, user_id, remote_ip, session_id,
                   media_item_id, bytes_in, bytes_out, bytes_in_rate, bytes_out_rate,

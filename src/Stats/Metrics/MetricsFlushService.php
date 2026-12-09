@@ -19,7 +19,7 @@ use Workerman\MySQL\Connection;
  *
  * Invoked from a per-worker `Workerman\Timer` (wired in step S2). Each worker
  * only ever writes rows keyed by its own `worker_id`, so the UPSERTs
- * (`INSERT ... ON DUPLICATE KEY UPDATE col = col + new_row.col`) never contend
+ * (`INSERT ... ON DUPLICATE KEY UPDATE col = <table>.col + new_row.col`) never contend
  * across workers and no locking is required. Rates for the live-connection panel
  * are derived from the delta between successive flushes divided by the flush
  * interval (previous cumulative byte counts are tracked here per connection).
@@ -239,21 +239,21 @@ final class MetricsFlushService
                  VALUES " . implode(', ', $rowPlaceholders) . "
                   AS new_row
                  ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + new_row.request_count,
-                     error_count     = error_count + new_row.error_count,
-                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
-                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max),
-                     bytes_in        = bytes_in + new_row.bytes_in,
-                     bytes_out       = bytes_out + new_row.bytes_out,
-                     h_le_10         = h_le_10 + new_row.h_le_10,
-                     h_le_50         = h_le_50 + new_row.h_le_50,
-                     h_le_100        = h_le_100 + new_row.h_le_100,
-                     h_le_250        = h_le_250 + new_row.h_le_250,
-                     h_le_500        = h_le_500 + new_row.h_le_500,
-                     h_le_1000       = h_le_1000 + new_row.h_le_1000,
-                     h_le_2500       = h_le_2500 + new_row.h_le_2500,
-                     h_le_5000       = h_le_5000 + new_row.h_le_5000,
-                     h_gt_5000       = h_gt_5000 + new_row.h_gt_5000"),
+                     request_count   = metrics_rollup.request_count + new_row.request_count,
+                     error_count     = metrics_rollup.error_count + new_row.error_count,
+                     duration_ms_sum = metrics_rollup.duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(metrics_rollup.duration_ms_max, new_row.duration_ms_max),
+                     bytes_in        = metrics_rollup.bytes_in + new_row.bytes_in,
+                     bytes_out       = metrics_rollup.bytes_out + new_row.bytes_out,
+                     h_le_10         = metrics_rollup.h_le_10 + new_row.h_le_10,
+                     h_le_50         = metrics_rollup.h_le_50 + new_row.h_le_50,
+                     h_le_100        = metrics_rollup.h_le_100 + new_row.h_le_100,
+                     h_le_250        = metrics_rollup.h_le_250 + new_row.h_le_250,
+                     h_le_500        = metrics_rollup.h_le_500 + new_row.h_le_500,
+                     h_le_1000       = metrics_rollup.h_le_1000 + new_row.h_le_1000,
+                     h_le_2500       = metrics_rollup.h_le_2500 + new_row.h_le_2500,
+                     h_le_5000       = metrics_rollup.h_le_5000 + new_row.h_le_5000,
+                     h_gt_5000       = metrics_rollup.h_gt_5000 + new_row.h_gt_5000"),
                 $params
             );
 
@@ -308,10 +308,10 @@ final class MetricsFlushService
                  VALUES " . implode(', ', $rowPlaceholders) . "
                   AS new_row
                  ON DUPLICATE KEY UPDATE
-                     request_count   = request_count + new_row.request_count,
-                     error_count     = error_count + new_row.error_count,
-                     duration_ms_sum = duration_ms_sum + new_row.duration_ms_sum,
-                     duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)"),
+                     request_count   = metrics_route_rollup.request_count + new_row.request_count,
+                     error_count     = metrics_route_rollup.error_count + new_row.error_count,
+                     duration_ms_sum = metrics_route_rollup.duration_ms_sum + new_row.duration_ms_sum,
+                     duration_ms_max = GREATEST(metrics_route_rollup.duration_ms_max, new_row.duration_ms_max)"),
                 $params
             );
 

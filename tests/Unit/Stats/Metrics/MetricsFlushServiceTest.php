@@ -106,8 +106,14 @@ final class MetricsFlushServiceTest extends TestCase
         $q = $overall[0];
         $this->assertStringContainsString('ON DUPLICATE KEY UPDATE', $q['sql']);
         $this->assertStringContainsString('AS new_row', $q['sql']);
-        $this->assertStringContainsString('request_count   = request_count + new_row.request_count', $q['sql']);
-        $this->assertStringContainsString('duration_ms_max = GREATEST(duration_ms_max, new_row.duration_ms_max)', $q['sql']);
+        $this->assertStringContainsString(
+            'request_count   = metrics_rollup.request_count + new_row.request_count',
+            $q['sql']
+        );
+        $this->assertStringContainsString(
+            'duration_ms_max = GREATEST(metrics_rollup.duration_ms_max, new_row.duration_ms_max)',
+            $q['sql']
+        );
         // DB-clock law (S-metadata-11): the bucket stamp rides FROM_UNIXTIME of a
         // bound epoch second, never a process-TZ formatted string, and the
         // warning-1287 VALUES() form is gone from the modern arm.
@@ -466,5 +472,95 @@ final class MetricsFlushServiceTest extends TestCase
 
         $this->assertCount(1, $this->queriesMatching('INSERT INTO metrics_rollup'));
         $this->assertCount(1, $this->queriesMatching('INSERT INTO metrics_route_rollup'));
+    }
+
+    /**
+     * Drift law for the production SQL text: under the `AS new_row` upsert
+     * protocol every existing-row reference in the ON DUPLICATE KEY UPDATE
+     * section must be qualified with the target table name. Bare names are
+     * ambiguous to MySQL (SQLSTATE[23000] 1052 "Column 'request_count' in
+     * field list is ambiguous") - the live production failure this cure
+     * removed. Pinned per statement so neither the SQL nor the docblock law
+     * can regress to the broken shape unnoticed.
+     */
+    public function test_on_duplicate_key_update_existing_row_references_are_table_qualified(): void
+    {
+        $src = \file_get_contents(\dirname(__DIR__, 4) . '/src/Stats/Metrics/MetricsFlushService.php');
+        $this->assertIsString($src);
+
+        // The class docblock must state the qualified law, never the broken form.
+        $this->assertStringContainsString('col = <table>.col + new_row.col', $src);
+        $this->assertStringNotContainsString('ON DUPLICATE KEY UPDATE col = col + new_row.col', $src);
+
+        $rollup = $this->onDuplicateRegion($src, 'metrics_rollup');
+        $this->assertStringContainsString(
+            'GREATEST(metrics_rollup.duration_ms_max, new_row.duration_ms_max)',
+            $rollup
+        );
+        $this->assertStringNotContainsString('GREATEST(duration_ms_max,', $rollup);
+
+        $routes = $this->onDuplicateRegion($src, 'metrics_route_rollup');
+        $this->assertStringContainsString(
+            'GREATEST(metrics_route_rollup.duration_ms_max, new_row.duration_ms_max)',
+            $routes
+        );
+        $this->assertStringNotContainsString('GREATEST(duration_ms_max,', $routes);
+
+        foreach (['request_count', 'error_count', 'duration_ms_sum'] as $column) {
+            $this->assertQualified($rollup, 'metrics_rollup', $column);
+            $this->assertQualified($routes, 'metrics_route_rollup', $column);
+        }
+        $accumulatorColumns = [
+            'bytes_in', 'bytes_out', 'h_le_10', 'h_le_50', 'h_le_100', 'h_le_250',
+            'h_le_500', 'h_le_1000', 'h_le_2500', 'h_le_5000', 'h_gt_5000',
+        ];
+        foreach ($accumulatorColumns as $column) {
+            $this->assertQualified($rollup, 'metrics_rollup', $column);
+        }
+
+        // The connections upsert is pure assignment (col = new_row.col): it has
+        // no existing-row reference at all, so it needs no qualification - and
+        // must not silently grow accumulation semantics (would re-open 1052).
+        $connections = $this->onDuplicateRegion($src, 'metrics_connections');
+        $this->assertStringNotContainsString(' + new_row.', $connections);
+    }
+
+    /**
+     * The column may only be incremented through its table-qualified name.
+     */
+    private function assertQualified(string $region, string $table, string $column): void
+    {
+        $this->assertStringContainsString(
+            $table . '.' . $column . ' + new_row.' . $column,
+            $region,
+            'existing-row accumulation for ' . $column . ' must name ' . $table . ' explicitly'
+        );
+        $this->assertStringNotContainsString(
+            '= ' . $column . ' + new_row.' . $column,
+            $region,
+            'bare (ambiguous) existing-row reference for ' . $column . ' must not return'
+        );
+    }
+
+    /**
+     * Extract the ON DUPLICATE KEY UPDATE section of one upsert statement,
+     * from its anchor to the closing quote of the SQL literal.
+     */
+    private function onDuplicateRegion(string $src, string $table): string
+    {
+        $insert = \strpos($src, 'INSERT INTO ' . $table);
+        if (!\is_int($insert)) {
+            $this->fail('missing INSERT anchor for ' . $table);
+        }
+        $update = \strpos($src, 'ON DUPLICATE KEY UPDATE', $insert);
+        if (!\is_int($update)) {
+            $this->fail('missing ON DUPLICATE KEY UPDATE section for ' . $table);
+        }
+        $end = \strpos($src, '"),', $update);
+        if (!\is_int($end)) {
+            $this->fail('unterminated SQL literal for ' . $table);
+        }
+
+        return \substr($src, $update, $end - $update);
     }
 }

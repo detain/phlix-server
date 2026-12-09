@@ -1762,7 +1762,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // plus tests/Unit/LiveTv/LiveTvMemberRoutesTest.php — the member LiveTV
     // read/play landing pair. Rotated from the phpunit red (2317), not
     // predicted.
-    private const EXPECTED_PHP_FILES = 2317;
+    // +1 is S-exec-1052: tests/Integration/Stats/
+    // MetricsFlushRollupCollisionRealDbTest.php — the real-MySQL proof of the
+    // metrics-flush ODKU 1052 cure (qualified existing-row refs under
+    // AS new_row). Rotated from the phpunit red (2318), not predicted.
+    private const EXPECTED_PHP_FILES = 2318;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

@@ -678,7 +678,14 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // PHP write path, replay no-op, FK cascade); it declares
     // `use UsesScratchDatabase;`. Measured from the phpunit red (104), not
     // predicted.
-    private const EXPECTED_ADOPTERS = 104;
+    // 104→105 is S-exec-1052: +
+    // `tests/Integration/Stats/MetricsFlushRollupCollisionRealDbTest.php` —
+    // the real-MySQL proof that two metrics-flush ticks on the same
+    // (bucket_started_at, worker_id) accumulate under the qualified
+    // `AS new_row` upsert instead of dying with 1052; it declares
+    // `use UsesScratchDatabase;`. Measured from the phpunit red (105), not
+    // predicted.
+    private const EXPECTED_ADOPTERS = 105;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

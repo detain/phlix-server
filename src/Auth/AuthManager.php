@@ -21,6 +21,7 @@ use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Util\RowMap;
 use Phlix\Stats\StatsCollector;
 use Phlix\Session\SessionManager;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -2091,6 +2092,39 @@ class AuthManager
             return null;
         }
 
+        $sessionId = JwtHandler::sessionIdClaim($payload);
+        $claimedProfileId = JwtHandler::profileIdClaim($payload);
+
+        // S-server-auth-16 (phlix-server-auth-019): the two live per-request
+        // reads below — family liveness (`auth_token_sessions.status` by `sid`)
+        // and profile ownership (`user_profiles` by claim + account) — are two
+        // single-row SELECTs that ran back to back on every authenticated
+        // request carrying both claims. Batched here into ONE round trip with
+        // a UNION ALL probe. The D-1a law (de573d6e) forbids MEMOIZATION, not
+        // statement batching: every request still pays a fresh read and the
+        // verdict never goes stale. Any shape the batch cannot serve (absent
+        // claim, unwired adjudicator, blank claim whose sequential path
+        // resolves the account default) and any THROWN batch fall back to the
+        // sequential legs EXACTLY — a thrown batch cannot be attributed to one
+        // leg while the legs' error contracts differ (a session throw
+        // propagates, a profile throw refuses null), so refusal semantics
+        // never move.
+        $batch = null;
+        if (
+            $sessionId !== null
+            && $claimedProfileId !== null
+            && trim($claimedProfileId) !== ''
+            && $this->tokenSessions !== null
+            && $this->profileManager !== null
+            && $this->db !== null
+        ) {
+            try {
+                $batch = $this->probeSessionAndProfileClaim($this->db, $sessionId, $userId, trim($claimedProfileId));
+            } catch (\Throwable) {
+                $batch = null;
+            }
+        }
+
         // CP-029 / D-1a: the family layer. A token carrying a `sid` claim can
         // authenticate only while its family row says 'active' — per-device
         // sign-out and reuse revocation land HERE on the access path (the
@@ -2102,11 +2136,13 @@ class AuthManager
         // token = watermark-only decision, unchanged. Present claim against an
         // UNWIRED store fails closed — this server signed the claim, so its
         // adjudicator missing is an anomaly, not a legacy shape.
-        $sessionId = JwtHandler::sessionIdClaim($payload);
-        if ($sessionId !== null) {
+        if ($sessionId !== null && $batch === null) {
             if ($this->tokenSessions === null || !$this->tokenSessions->isSessionActive($sessionId)) {
                 return null;
             }
+        }
+        if ($batch !== null && !$batch['sessionActive']) {
+            return null;
         }
 
         // S80: the profile the token was minted for, verified against the account on
@@ -2128,9 +2164,22 @@ class AuthManager
         // than admitting them as the default. That lookup is not retried through
         // resolveProfileForUser(): the retry re-ran the same claim lookup, and an unowned
         // claim there fell back to the default.
-        $claimedProfileId = JwtHandler::profileIdClaim($payload);
         if ($claimedProfileId === null) {
             $profileId = $this->resolveProfileForUser($userId, null);
+        } elseif ($batch !== null) {
+            // The batch carried the ownership verdict: an absent profile probe
+            // row is exactly what ProfileNotOwnedException means on the
+            // sequential leg — same refusal, same log line, no default
+            // degrade (the law above this chain governs both paths alike).
+            if ($batch['profileId'] === '') {
+                $this->logger->info('Access token profile claim no longer owned; refusing the token', [
+                    'user_id' => $userId,
+                ]);
+
+                return null;
+            }
+
+            $profileId = $batch['profileId'];
         } elseif ($this->profileManager === null) {
             $this->logger->warning(
                 'Access token profile claim cannot be verified with no profile resolver wired; refusing the token',
@@ -2165,6 +2214,61 @@ class AuthManager
             'session_id' => $sessionId,
             'profile_id' => $profileId,
         ];
+    }
+
+    /**
+     * ONE-round-trip probe of the two live reads the access path needs when a
+     * token carries both the `sid` and `profile_id` claims (S-server-auth-16).
+     *
+     * The two legs are single-row lookups against different tables; MySQL
+     * joins them into a single statement with UNION ALL, and the probe column
+     * keeps each leg's verdict attributable. The profile leg is PARENTHESIZED
+     * so its LIMIT binds that leg, not the union. Both reads stay LIVE — this
+     * is the statement-batching form of the D-1a requirement, not a cache.
+     *
+     * Callers MUST treat a throw as "no batch": re-run the sequential legs
+     * verbatim, so each leg's own error contract (session throws propagate,
+     * profile throws refuse null) survives an infrastructure failure on the
+     * shared statement.
+     *
+     * @param Connection $db               The request's connection.
+     * @param string     $sessionId        The `sid` claim (family id).
+     * @param string     $userId           The token's subject account.
+     * @param string     $claimedProfileId The `profile_id` claim, trimmed and
+     *                                     non-blank (the batch gate ensures).
+     *
+     * @return array{sessionActive: bool, profileId: string} The family
+     *     liveness verdict and the owned-profile id ('' = the account does
+     *     not own the claimed profile right now).
+     */
+    private function probeSessionAndProfileClaim(
+        Connection $db,
+        string $sessionId,
+        string $userId,
+        string $claimedProfileId
+    ): array {
+        $sessionActive = false;
+        $profileId = '';
+
+        $rows = RowMap::listFromMixed($db->query(
+            "SELECT 'session' AS probe, status AS value FROM auth_token_sessions WHERE id = ?"
+            . ' UNION ALL '
+            . " (SELECT 'profile' AS probe, id AS value FROM user_profiles WHERE id = ? AND user_id = ? LIMIT 1)",
+            [$sessionId, $claimedProfileId, $userId]
+        ));
+
+        foreach ($rows as $row) {
+            $probe = RowMap::str($row, 'probe', '');
+            $value = RowMap::str($row, 'value', '');
+
+            if ($probe === 'session') {
+                $sessionActive = $value === 'active';
+            } elseif ($probe === 'profile') {
+                $profileId = $value;
+            }
+        }
+
+        return ['sessionActive' => $sessionActive, 'profileId' => $profileId];
     }
 
     /**

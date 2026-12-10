@@ -13314,6 +13314,10 @@ components:
             # plugin.update.no_source — their literal emitters are gone from src/ (per-field
             # validation-code migration). rest_emittable_codes() governs; red-first on the
             # exact-equality law.
+            # Staircase 2026-12-11: the enum gained provider.not_configured / provider.unknown /
+            # provider.not_found — S-server-http-15 moved the AuthProviderController family from
+            # snake tokens in `error` to human labels + these registry-declared code channels.
+            # No code was invented: all three pre-existed in the @phlix/contracts registry.
             - "auth.required"
             - "auth.not_admin"
             - "auth.signups_disabled"
@@ -13373,3 +13377,6 @@ components:
             - "identity.not_found"
             - "identity.last_sign_in_method"
             - "identity.already_linked"
+            - "provider.not_configured"
+            - "provider.unknown"
+            - "provider.not_found"

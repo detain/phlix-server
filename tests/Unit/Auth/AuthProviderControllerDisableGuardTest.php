@@ -192,5 +192,16 @@ final class AuthProviderControllerDisableGuardTest extends TestCase
             'Sign-in-method safety check could not run — no change was saved. Restore the database connection and retry.',
             $body['error'],
         );
+        // S-server-http-15 (phlix-server-http-019): the `message` field is a
+        // fixed generic constant — the wrapped store failure's text (the mock
+        // settings store throws RuntimeException('store down'), which the
+        // policy re-raises inside AuthMethodGuardCheckFailedException) is
+        // logged server-side and must never reach the wire. The sentinel's
+        // absence from the ENTIRE body is the permanent anti-leak arm.
+        $this->assertSame(
+            'An internal error occurred while handling the provider request. The details were logged server-side.',
+            $body['message'],
+        );
+        $this->assertStringNotContainsString('store down', $response->body);
     }
 }

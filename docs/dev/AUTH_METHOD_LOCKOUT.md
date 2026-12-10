@@ -103,7 +103,9 @@ rewriting their data.
   refused, but `GET`/`DELETE` of your own registered passkeys stays available — the
   documented escape hatch for cleaning up credentials of a disabled factor.
 - A provider disable where the provider was never configured is a different, older
-  answer: `409 not_configured` (nothing to do with the lock-out guard).
+  answer: `409` with `code: "provider.not_configured"` (since S-server-http-15 the
+  `error` field carries the human label `Provider is not configured`; the stable
+  machine discriminator is the code) — nothing to do with the lock-out guard.
 
 ## Recovery when nobody can sign in
 

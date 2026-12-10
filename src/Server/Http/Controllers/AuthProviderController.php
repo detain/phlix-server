@@ -16,8 +16,11 @@ use Phlix\Auth\AuthMethodLockoutException;
 use Phlix\Auth\AuthMethodPolicy;
 use Phlix\Auth\AuthProviderBootstrapper;
 use Phlix\Auth\AuthProviderRegistry;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
+use Throwable;
 
 /**
  * Admin API controller for managing external auth providers.
@@ -41,6 +44,24 @@ use Phlix\Server\Http\Response;
  */
 final class AuthProviderController
 {
+    /**
+     * M-SERVER-05 (S-server-http-15): the operator-facing `message` carried by
+     * the 500 envelope this class emits. The guard-check arm used to answer
+     * `'message' => $e->getMessage()` — a `AuthMethodGuardCheckFailedException`
+     * wraps the store failure underneath (a re-thrown `PDOException` whose
+     * message begins `'SQL:' . <the full statement>`), so that arm shipped the
+     * whole statement onto the wire. The exception's class, message and origin
+     * are logged server-side instead ({@see logFailure()}); the wire carries
+     * this constant. The envelope SHAPE is unchanged
+     * (`{success:false, error:<SH-042 copy>, message:<this constant>}`) and no
+     * wire error codes are added — contract law. Mirrors the twin arm in
+     * {@see \Phlix\Server\Http\Controllers\Admin\AdminSettingsController}.
+     */
+    // Concatenated to keep the PSR-12 warning-strict src gate happy; the
+    // runtime value is one flat string.
+    private const GENERIC_FAILURE_MESSAGE = 'An internal error occurred while handling the provider request. '
+        . 'The details were logged server-side.';
+
     /** @var AuthProviderRegistry The provider registry. */
     private AuthProviderRegistry $registry;
 
@@ -150,11 +171,20 @@ final class AuthProviderController
         }
 
         if (!$this->bootstrapper->isConfigured($name)) {
-            return (new Response())->status(409)->json([
-                'error' => 'not_configured',
-                'name' => $name,
-                'message' => "Configure the '{$name}' provider before enabling it.",
-            ]);
+            // S-server-http-15 (phlix-server-http-017): human label in `error`,
+            // machine token in `code` — the bare `not_configured` snake token
+            // was the only thing a client could key on; the registry already
+            // declares provider.not_configured, so the code channel is a pure
+            // addition (no new wire code, contract law).
+            return (new Response())->error(
+                409,
+                'provider.not_configured',
+                'Provider is not configured',
+                [
+                    'name' => $name,
+                    'message' => "Configure the '{$name}' provider before enabling it.",
+                ]
+            );
         }
 
         $live = $this->bootstrapper->enable($name);
@@ -238,13 +268,20 @@ final class AuthProviderController
                 // arrive here — the protocol re-raises those unwrapped after
                 // rollback, exactly as a throwing disable() escaped the old
                 // pre-write try, keeping the dispatcher 500 shape unchanged.
+                //
+                // S-server-http-15 (phlix-server-http-019): the detail is
+                // logged server-side, never echoed on the wire; the `error`
+                // copy is byte-identical (SH-042 operator contract), the
+                // `message` now carries the generic constant.
+                self::logFailure('Provider disable safety check failed', $e);
+
                 return (new Response())->status(500)->json([
                     'success' => false,
                     // SH-042: same operator-facing copy as the admin settings
                     // surface (byte-identical across both controllers).
                     'error' => 'Sign-in-method safety check could not run — no change was saved.'
                         . ' Restore the database connection and retry.',
-                    'message' => $e->getMessage(),
+                    'message' => self::GENERIC_FAILURE_MESSAGE,
                 ]);
             }
         }
@@ -263,12 +300,18 @@ final class AuthProviderController
      */
     private function unknownProvider(string $name): Response
     {
-        return (new Response())->status(404)->json([
-            'error' => 'unknown_provider',
-            'name' => $name,
-            'message' => "No toggleable auth provider named '{$name}'. "
-                . 'Toggleable providers: ' . implode(', ', AuthProviderBootstrapper::TOGGLEABLE) . '.',
-        ]);
+        // S-server-http-15 (phlix-server-http-017): `unknown_provider` snake
+        // token → human label + provider.unknown code (registry-declared).
+        return (new Response())->error(
+            404,
+            'provider.unknown',
+            'Unknown auth provider',
+            [
+                'name' => $name,
+                'message' => "No toggleable auth provider named '{$name}'. "
+                    . 'Toggleable providers: ' . implode(', ', AuthProviderBootstrapper::TOGGLEABLE) . '.',
+            ]
+        );
     }
 
     /**
@@ -283,10 +326,14 @@ final class AuthProviderController
         $name = $params['name'] ?? '';
 
         if (!$this->registry->hasProvider($name)) {
-            return (new Response())->status(404)->json([
-                'error' => 'provider_not_found',
-                'message' => "No auth provider registered with name '{$name}'.",
-            ]);
+            // S-server-http-15 (phlix-server-http-017): `provider_not_found`
+            // snake token → human label + provider.not_found code.
+            return (new Response())->error(
+                404,
+                'provider.not_found',
+                'Auth provider not found',
+                ['message' => "No auth provider registered with name '{$name}'."]
+            );
         }
 
         $provider = $this->registry->getProvider($name);
@@ -306,5 +353,28 @@ final class AuthProviderController
         ];
 
         return (new Response())->json(['schema' => $schema]);
+    }
+
+    /**
+     * Log a caught 500-path failure server-side, M-SERVER-05.
+     *
+     * The wire envelope carries {@see self::GENERIC_FAILURE_MESSAGE}; the
+     * exception's class, message, file and line go to the `http` log channel
+     * — the same seam and channel the admin-settings twin uses
+     * ({@see \Phlix\Server\Http\Controllers\Admin\AdminSettingsController::logFailure()}).
+     * Detail NEVER returns on the response: the wrapped store failure is a
+     * `PDOException` whose message embeds the full SQL statement
+     * ({@see \Phlix\Common\Database\PhlixMySQLConnection::query()}).
+     *
+     * @param array<string, mixed> $context Extra key/value pairs to log.
+     */
+    private static function logFailure(string $event, Throwable $e, array $context = []): void
+    {
+        LoggerFactory::get(LogChannels::HTTP)->error($event, $context + [
+            'exception' => $e::class,
+            'message'   => $e->getMessage(),
+            'file'      => $e->getFile(),
+            'line'      => $e->getLine(),
+        ]);
     }
 }

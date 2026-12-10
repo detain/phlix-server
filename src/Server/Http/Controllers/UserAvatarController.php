@@ -98,7 +98,22 @@ class UserAvatarController
         try {
             $avatarPath = $this->avatarStorage->store($userId, $tmpPath);
         } catch (\InvalidArgumentException $e) {
-            return (new Response())->status(400)->json(['error' => $e->getMessage()]);
+            // S-server-http-15 (phlix-server-http-019): the validation copies
+            // (MIME/empty/dimension/size — see AvatarStorage::validateTmpFile)
+            // no longer ride the wire via getMessage(); the rejected upload's
+            // actual reason is logged server-side (house R20-05 posture, as the
+            // RuntimeException arm below already does) and the client gets the
+            // fixed label + the registry-declared invalid_request token.
+            LoggerFactory::get(LogChannels::HTTP)->error(
+                'avatar upload rejected by validation',
+                ['exception' => $e::class, 'message' => $e->getMessage()]
+            );
+
+            return (new Response())->error(
+                400,
+                'invalid_request',
+                'Avatar upload rejected: the submitted file was not a valid image.'
+            );
         } catch (\RuntimeException $e) {
             // R20-05: generic client copy (house voice, cf. AuthController's
             // "temporarily unavailable" lines); the exception itself — message

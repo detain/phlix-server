@@ -120,10 +120,13 @@ final class UserAvatarControllerTest extends TestCase
         $response = $controller->uploadAvatar($req, []);
 
         $this->assertSame(400, $response->statusCode);
-        /** @var array{error: string} $body */
+        /** @var array{error: string, code: string} $body */
         $body = json_decode($response->body, true);
         $this->assertStringContainsString('Avatar', $body['error']);
         $this->assertStringContainsString('not a valid image', $body['error']);
+        // S-server-http-15: validation detail is logged, not echoed; the wire
+        // carries the fixed label + the registry invalid_request token.
+        $this->assertSame('invalid_request', $body['code']);
     }
 
     public function testUploadAvatarReturns500WhenStorageFails(): void

@@ -119,7 +119,19 @@ class TranscodeController
         try {
             $job = $this->transcodeManager->ensureHlsJob($mediaId, $profile, $options);
         } catch (\InvalidArgumentException $e) {
-            return (new Response())->status(404)->json(['error' => $e->getMessage()]);
+            // S-server-http-15 (phlix-server-http-019): the only copy this arm
+            // can carry is the curated 'Media item not found' throw
+            // (TranscodeManager::ensureHlsJob); the message is a constant now,
+            // not $e->getMessage(), with the not_found machine token on the
+            // registry-declared code channel. The thrown text is logged so a
+            // divergence between the curated copy and a future throw site is
+            // visible server-side instead of silently mislabeled on the wire.
+            LoggerFactory::get(LogChannels::HTTP)->error(
+                'HLS job request rejected',
+                ['exception' => $e::class, 'message' => $e->getMessage()]
+            );
+
+            return (new Response())->error(404, 'not_found', 'Media item not found');
         } catch (\RuntimeException $e) {
             // Concurrency exhausted / launch failure — retryable.
             // Consolidated review C2: RuntimeException text can carry

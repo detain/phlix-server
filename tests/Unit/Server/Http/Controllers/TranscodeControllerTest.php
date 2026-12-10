@@ -471,7 +471,10 @@ class TranscodeControllerTest extends TestCase
         $this->assertSame(404, $response->statusCode);
         /** @var array<array-key, mixed> $body */
         $body = json_decode($response->body, true);
+        // S-server-http-15: the curated copy stays byte-ident; the wire no
+        // longer carries $e->getMessage() and gains the not_found code token.
         $this->assertSame('Media item not found', $body['error']);
+        $this->assertSame('not_found', $body['code']);
     }
 
     public function testStartReturns503WhenConcurrencyExhausted(): void

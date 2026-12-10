@@ -122,7 +122,10 @@ final class AuthProviderControllerTest extends TestCase
         $this->assertSame(409, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('not_configured', $body['error']);
+        // S-server-http-15: human label in `error`, provider.not_configured on
+        // the code channel (registry-declared; rotated from measured red).
+        $this->assertSame('Provider is not configured', $body['error']);
+        $this->assertSame('provider.not_configured', $body['code']);
         $this->assertSame('oidc', $body['name']);
     }
 
@@ -142,7 +145,10 @@ final class AuthProviderControllerTest extends TestCase
         $this->assertSame(404, $response->statusCode);
         /** @var array<string, mixed> $body */
         $body = json_decode($response->body, true);
-        $this->assertSame('unknown_provider', $body['error']);
+        // S-server-http-15: `unknown_provider` snake token → human label +
+        // provider.unknown code (rotated from measured red).
+        $this->assertSame('Unknown auth provider', $body['error']);
+        $this->assertSame('provider.unknown', $body['code']);
     }
 
     /**
@@ -207,5 +213,11 @@ final class AuthProviderControllerTest extends TestCase
         $response = $this->controller->getConfigSchema($request, ['name' => 'missing']);
 
         $this->assertSame(404, $response->statusCode);
+        // S-server-http-15: `provider_not_found` snake token → human label +
+        // provider.not_found code.
+        /** @var array<string, mixed> $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame('Auth provider not found', $body['error']);
+        $this->assertSame('provider.not_found', $body['code']);
     }
 }

@@ -13,7 +13,6 @@ namespace Phlix\Tests\Unit\LiveTv;
 
 use Phlix\LiveTv\BoundedBodyReader;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 
 /**
  * S-server-stream-20: pins for the response-body size guard shared by the
@@ -89,9 +88,14 @@ final class BoundedBodyReaderTest extends TestCase
         $this->assertNotFalse($handle);
         fclose($handle);
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Failed to read response body from stream.');
-        /** @var resource $handle already closed — stream_get_contents returns false */
+        // r1 review cure: on PHP 8 a CLOSED resource is rejected by
+        // stream_get_contents() itself with a TypeError before the reader's
+        // false-return arm can answer — the reader carries no is_resource()
+        // guard, so the TypeError is the observable contract for this shape
+        // (the RuntimeException stays the documented arm for a VALID stream
+        // whose read fails, which no local handle shape can force).
+        $this->expectException(\TypeError::class);
+        /** @var resource $handle already closed — PHP 8 rejects it as invalid */
         BoundedBodyReader::read($handle, 4096);
     }
 }

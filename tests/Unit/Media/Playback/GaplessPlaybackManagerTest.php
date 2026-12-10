@@ -135,7 +135,10 @@ final class GaplessPlaybackManagerTest extends TestCase
         $this->assertSame(12, PlaybackPreferences::fromRaw('12', null, null)->crossfadeDuration);
         $this->assertSame(0, PlaybackPreferences::fromRaw('abc', null, null)->crossfadeDuration);
         $this->assertSame(1.0, PlaybackPreferences::fromRaw(null, 2.0, null)->crossfadeFadeOut);
-        $this->assertSame(0.0, PlaybackPreferences::fromRaw(null, -1, null)->crossfadeFadeIn);
+        // r1 review cure: fromRaw's positional order is (duration, fade-OUT,
+        // fade-IN); the -1 clamp arm must feed the THIRD parameter to assert
+        // the fade-in floor, which is what the assertion names.
+        $this->assertSame(0.0, PlaybackPreferences::fromRaw(null, null, -1)->crossfadeFadeIn);
         $this->assertSame(0.8, PlaybackPreferences::fromRaw(null, '0.8', null)->crossfadeFadeOut);
 
         $enabled = PlaybackPreferences::fromRaw(4, null, null);

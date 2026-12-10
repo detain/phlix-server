@@ -139,6 +139,11 @@ final class VendorProfileArgvTest extends TestCase
 
         $this->assertSame(' -c:v h264_v4l2m2m -output_fmt yuv420p', $profile->getCodecArg(
             new HwaccelCapability('v4l2', 'h264_v4l2m2m', 'h264_v4l2m2m', false, ['h264'], [], 1920, 1080, 0),
+            // r1 review cure: the V4L2 builder takes the codec EXPLICITLY
+            // (HwaccelCapability, string $codec) — unlike the AMF leg this
+            // method never infers it from the capability. Passing one argument
+            // was an ArgumentCountError, not a behavior fact.
+            'h264',
         ));
         $this->assertSame(' -preset slow', $profile->getQualityArgs('medium', 0));
         $this->assertSame(' -preset fast', $profile->getQualityArgs('ultra', 0));

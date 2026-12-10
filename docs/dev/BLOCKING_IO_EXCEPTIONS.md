@@ -606,44 +606,12 @@ from about 63 ms to about 32 ms, and it is the next step if the kill rate matter
 
 ## Exception 14 — trickplay local metadata reads (`TrickplayController`, `TrickplayArtefacts`)
 
-Local filesystem metadata under the trickplay root, on two paths.
-
-**Request path (`TrickplayController.php`).** `hasBif()` calls `filesize()` (line
-194) and runs on the item-detail request path (`MediaItemController.php:612`).
-`resolveArtefact()` calls `realpath()` (line 364), and `serveArtefact()` calls
-`stat()` (line 418). The constructor's `realpath()` (line 108, in `resolveRoot()`)
-runs once per process per configured root, memoised, so it is not a per-request
-call.
-
-**Background path (`TrickplayArtefacts.php`).** `isComplete()` reads
-`timeline.json` whole (`timelineGeneration()`, line 140), two stamp files
-(`readStamp()`, line 192) and the BIF header and terminator (`bifIsWhole()`, line
-231). It is not reached from any request. The only callers are:
-
-- `LibraryScanWorker::start()` installs `Timer::add()` (`LibraryScanWorker.php:504`),
-  which calls `runOnce()` once per tick.
-- For a `media_assets` job, `runOnce()` calls `MediaAssetBackfill::reenqueueLibrary()`
-  (`LibraryScanWorker.php:312`).
-- `reenqueueLibrary()` pages the library in pages of 500 (`MediaAssetBackfill.php:128`,
-  `PAGE_SIZE = 500`) and calls `hasArtefacts()` for each item (line 147), which calls
-  `isComplete()` (line 221).
-- The backfill script calls `isComplete()` as well, from the CLI.
-
-Bound. Per request: a fixed number of metadata calls, with no loop over items. Per
-item in the background path: a timeline read (60 entries, about 4 KB now that each
-entry carries its generation), two small stamp reads, a 72-byte BIF read and one
-`stat()`. The per-item loop is bounded by the library's item count and has no cap per
-tick. A single `reenqueueLibrary()` call walks the whole library inside one tick, so
-the event loop is held for the length of that walk, and each item does blocking reads.
-Measured before the generation stamps, on a warm local cache: realpath, stat and
-filesize together about 10 µs; a timeline read and decode about 54 µs. Those figures
-were not re-measured after the stamps.
-
-**No timeout is enforced.** A stalled network mount under `transcode_dir` would
-block the worker for as long as the kernel waits. The bound above assumes a
-local disk. This entry records the calls. It does not claim the register's rule
-(an enforced timeout) is met; the owner decides whether to keep the local-disk
-assumption or move these calls off the event loop.
+| | |
+|---|---|
+| Site | Local filesystem metadata under the trickplay root, on two paths. Request path (`TrickplayController.php`): `hasBif()` calls `filesize()` (line 194). `resolveArtefact()` calls `realpath()` (line 364), and `serveArtefact()` calls `stat()` (line 418). The constructor's `realpath()` (line 108, in `resolveRoot()`) runs once per process per configured root, memoised, so it is not a per-request call. Background path (`TrickplayArtefacts.php`): `isComplete()` reads `timeline.json` whole (`timelineGeneration()`, line 140), two stamp files (`readStamp()`, line 192) and the BIF header and terminator (`bifIsWhole()`, line 231). |
+| Reached from | Request path: `hasBif()` runs on the item-detail request path (`MediaItemController.php:612`). `isComplete()` is not reached from any request. The only callers are: `LibraryScanWorker::start()` installs `Timer::add()` (`LibraryScanWorker.php:504`), which calls `runOnce()` once per tick; for a `media_assets` job, `runOnce()` calls `MediaAssetBackfill::reenqueueLibrary()` (`LibraryScanWorker.php:312`); `reenqueueLibrary()` pages the library in pages of 500 (`MediaAssetBackfill.php:128`, `PAGE_SIZE = 500`) and calls `hasArtefacts()` for each item (line 147), which calls `isComplete()` (line 221); the backfill script calls `isComplete()` as well, from the CLI. |
+| Bound | Per request: a fixed number of metadata calls, with no loop over items. Per item in the background path: a timeline read (60 entries, about 4 KB now that each entry carries its generation), two small stamp reads, a 72-byte BIF read and one `stat()`. The per-item loop is bounded by the library's item count and has no cap per tick. A single `reenqueueLibrary()` call walks the whole library inside one tick, so the event loop is held for the length of that walk, and each item does blocking reads. Measured before the generation stamps, on a warm local cache: realpath, stat and filesize together about 10 µs; a timeline read and decode about 54 µs. Those figures were not re-measured after the stamps. |
+| Timeout | **No timeout is enforced.** A stalled network mount under `transcode_dir` would block the worker for as long as the kernel waits. The bound above assumes a local disk. This entry records the calls. It does not claim the register's rule (an enforced timeout) is met; the owner decides whether to keep the local-disk assumption or move these calls off the event loop. |
 
 ---
 

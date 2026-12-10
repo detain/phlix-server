@@ -1766,7 +1766,20 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // MetricsFlushRollupCollisionRealDbTest.php — the real-MySQL proof of the
     // metrics-flush ODKU 1052 cure (qualified existing-row refs under
     // AS new_row). Rotated from the phpunit red (2318), not predicted.
-    private const EXPECTED_PHP_FILES = 2318;
+    // +9 are the plan-audit-1210 fix lane's nine added files: +1
+    // S-server-auth-16 tests/Unit/Auth/AuthManagerHotPathBatchReadTest.php;
+    // +2 S-server-auth-17 tests/Unit/Auth/TokenSessionRepositoryPruneThrottleTest.php
+    // and tests/Integration/Auth/AuthTokenSessionsMigration144RealDbTest.php;
+    // +5 S-server-stream-20 tests/Unit/Media/Playback/GaplessPlaybackManagerTest.php,
+    // tests/Unit/Media/Transcoding/HardwareAcceleratorTest.php,
+    // tests/Unit/Media/Transcoding/Hwaccel/ShellTimeoutTest.php,
+    // tests/Unit/Media/Transcoding/Hwaccel/VendorProfileArgvTest.php and
+    // tests/Unit/LiveTv/BoundedBodyReaderTest.php; +1 S-server-once-34
+    // tests/Unit/Server/WebPortal/WebPortalRouterPeopleRailsTest.php. The
+    // rotations belong to those commits by law but were MISSED there; this
+    // forward-fix carries them, rotated from the phpunit red (2327), not
+    // predicted — disclosed in the r2 register erratum.
+    private const EXPECTED_PHP_FILES = 2327;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

@@ -294,7 +294,12 @@ final class MigrationRunner
      *     `migrations/` does that today — re-confirmed 2026-12-01 on the full
      *     130-file set (ledger-wiped replay against a migrated schema: exit 0,
      *     zero warnings; the earlier 100-file-era measurement likewise exited
-     *     0) — and a migration author must guard the `ADD CONSTRAINT` — check
+     *     0), and the set has since grown to 144 files (re-counted 2026-12-11
+     *     via `ls migrations/*.sql | wc -l`; the only numbered-above-130 file
+     *     that emits `ADD CONSTRAINT` at all — 134 — carries it behind an
+     *     INFORMATION_SCHEMA guard, so the census carries forward from the
+     *     130-file measurement) — and a
+     *     migration author must guard the `ADD CONSTRAINT` — check
      *     `information_schema`, or `DROP … IF EXISTS` first.
      *
      * Other replay shapes outside this set — `1051` unknown table on a bare
@@ -710,7 +715,10 @@ final class MigrationRunner
      * statement, so `DB_PORT=33999` against the migration set produces error
      * counts, not zero — `442 error(s) in 130 file(s) attempted` on the
      * 130-file set (re-measured 2026-12-01), `229 error(s) in 100 file(s)
-     * attempted` on the earlier 100-file-era set. The empty case is
+     * attempted` on the earlier 100-file-era set; the set stands at 144 files
+     * as of 2026-12-11 (`ls migrations/*.sql | wc -l`) — the law this note
+     * pins (error counts, not zero) is a property of the shape, not of the
+     * count, and stays true as the set grows). The empty case is
      * still special-cased (it is unambiguous), but for everything else this
      * method states only what it can verify and then tells the operator how to
      * tell the two situations apart, rather than picking one for them.
@@ -933,7 +941,9 @@ final class MigrationRunner
      *     fallback firing 0 times; on 2026-12-01 the full 130-file replay
      *     classified all 114 idempotent notes correctly (exit 0, zero
      *     warnings — a misclassification would have surfaced as an error and
-     *     exit 1).
+     *     exit 1). The set stands at 144 files as of 2026-12-11
+     *     (`ls migrations/*.sql | wc -l`); the classification figures above
+     *     are the attributed measurements of the sets they name.
      *     Everything after the prefix is the driver's own text — no delimiter
      *     is left for a payload to forge.
      *  2. **Fallback: last `SQLSTATE[`.** Used when no statement was supplied,

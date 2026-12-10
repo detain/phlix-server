@@ -92,6 +92,20 @@ class TokenSessionRepository
     private const REVOKED_RETENTION_SECONDS = TokenTtlPolicy::MAX_REFRESH_TTL + self::PRUNE_GRACE_SECONDS;
 
     /**
+     * Minimum interval between grant-ledger sweeps for one repository
+     * instance (S-server-auth-17, phlix-server-auth-020; mirrors the
+     * auth-021 idiom in {@see DbLoginRateLimitStore::$lastSweepHrtimeNs}).
+     * The sweep is a janitor — the auth decisions never consult it, the
+     * crypto `exp` check refuses an expired token before any grant lookup —
+     * so running its two bounded DELETEs on EVERY mint (refresh rotation is a
+     * write on the auth hot path) taxed exactly the busiest moments of the
+     * server for zero correctness. Once per ~60 s per worker prunes nothing
+     * the next tick would not; the first write on a fresh instance still
+     * sweeps, keeping the D1a parity cure's bound honest at steady state.
+     */
+    private const int PRUNE_THROTTLE_NS = 60_000_000_000;
+
+    /**
      * Ceiling for {@see listActiveSessions()}. Capability-neutral: revoking a
      * family never requires seeing it in the list, so the honest bound trades
      * an unbounded per-request read for a capped page the UI cannot outgrow.
@@ -100,6 +114,13 @@ class TokenSessionRepository
 
     /** @var Connection Database connection (Workerman MySQL, same handle family as UserRepository) */
     private Connection $db;
+
+    /**
+     * hrtime() stamp of this instance's last ledger sweep (0 = never).
+     * Monotonic per the repo timing law — intervals use hrtime(true), not
+     * time(), so an NTP step can neither stretch nor shrink the throttle.
+     */
+    private int $lastSweepHrtimeNs = 0;
 
     /**
      * @param Connection $db Live MySQL connection.
@@ -239,7 +260,9 @@ class TokenSessionRepository
      *
      * The insert first runs {@see pruneExpired()} — the write-time sweep that
      * keeps the ledger bounded without a cron (D1a parity cure 2026-11-11,
-     * hub-consistent semantics on the server's own bounded-DELETE idiom).
+     * hub-consistent semantics on the server's own bounded-DELETE idiom) —
+     * throttled to one sweep per {@see self::PRUNE_THROTTLE_NS} per instance
+     * (S-server-auth-17); the first write on a fresh instance always sweeps.
      *
      * @param string   $jti       The new refresh token's `jti`.
      * @param string   $sessionId Family that owns it.
@@ -252,7 +275,12 @@ class TokenSessionRepository
      */
     public function recordGrant(string $jti, string $sessionId, ?int $expiresAt = null): void
     {
-        $this->pruneExpired();
+        $nowNs = hrtime(true);
+        if ($this->lastSweepHrtimeNs === 0 || $nowNs - $this->lastSweepHrtimeNs >= self::PRUNE_THROTTLE_NS) {
+            $this->lastSweepHrtimeNs = $nowNs;
+            $this->pruneExpired();
+        }
+
         $this->db->query(
             'INSERT INTO auth_refresh_grants (jti, session_id, expires_at) VALUES (?, ?, FROM_UNIXTIME(?))',
             [$jti, $sessionId, $expiresAt]

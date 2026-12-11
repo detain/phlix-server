@@ -19,6 +19,8 @@ use Phlix\Server\Integrations\Trakt\TraktOAuthStateStore;
 use Phlix\Server\Integrations\Trakt\TraktOperatorConfig;
 use Phlix\Server\Integrations\Trakt\TraktSettings;
 use Phlix\Plugins\Repository\PluginRepository;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Token;
 use Phlix\Admin\SettingsRepository;
 use Phlix\Server\Http\Request;
@@ -139,9 +141,14 @@ final class TraktOAuthController
 
         // Initialize the token cipher from the shared v0.60.0 SSOT (the
         // plugin may not be installed, so the key can be absent). Degrades
-        // to storing plaintext tokens when the cipher is unavailable; the
-        // host logger is injected so the operator-facing degrade notices
-        // keep flowing (the shared class logs only through its seam).
+        // to storing plaintext tokens when the cipher is unavailable. The
+        // shared class logs only through its injected seam, so the seam is
+        // pinned to the AUTH channel — the same channel the retired
+        // server-side cipher hardcoded its three operator notices to
+        // (key-file warning, plaintext-degrade warning, legacy-passthrough
+        // notice). The container's default LoggerInterface is the
+        // APPLICATION channel; passing it through would silently move the
+        // "tokens stored in PLAINTEXT" warning off the auth log (PLATE-12b r1).
         if (
             $tokenEncryptionKey !== null
             && class_exists(\Phlix\Shared\Security\SodiumTokenCipher::class)
@@ -149,7 +156,7 @@ final class TraktOAuthController
             $this->cipher = \Phlix\Shared\Security\SodiumTokenCipher::fromConfig(
                 $tokenEncryptionKey,
                 null,
-                $this->logger,
+                LoggerFactory::get(LogChannels::AUTH),
             );
         } else {
             $this->cipher = null;

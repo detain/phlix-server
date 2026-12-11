@@ -8,7 +8,9 @@ use DI\ContainerBuilder;
 use Phlix\Common\Container\ContainerFactory;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Database\ConnectionPool;
+use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\Controllers\TraktOAuthController;
 use Phlix\Server\Http\RequestContext;
@@ -277,6 +279,40 @@ final class TraktOAuthFactoryWiringGuardTest extends TestCase
             $cipher,
             'With the documented TRAKT_TOKEN_ENCRYPTION_KEY set, tokens MUST encrypt at rest '
             . '(M-4b). A null cipher here means the factory stopped reading the config.'
+        );
+    }
+
+    public function testCipherOperatorNoticesFlowOnTheAuthChannel(): void
+    {
+        // PLATE-12b r1: the retired server cipher hardcoded its three
+        // operator notices (key-file warning, plaintext-degrade warning,
+        // legacy-passthrough notice) to the AUTH channel. The shared class
+        // logs only through its injected seam, so the PRODUCTION wiring —
+        // not just the test seam — must hand it an AUTH-channel logger; a
+        // silently app-channel-bound logger would move the "tokens stored
+        // in PLAINTEXT" warning off the auth log monitoring watches.
+        putenv(self::ENV_KEY . '=' . bin2hex(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+
+        $cipher = $this->privateProperty($this->builtController(), 'cipher');
+        $this->assertInstanceOf(SodiumTokenCipher::class, $cipher);
+
+        $logger = (new ReflectionObject($cipher))->getProperty('logger')->getValue($cipher);
+
+        $this->assertInstanceOf(
+            StructuredLogger::class,
+            $logger,
+            'The production cipher seam must receive a real channel logger — a null logger keeps '
+            . 'the one-shot latches but DROPS the operator notices entirely (shared-class posture).'
+        );
+
+        $channel = (new ReflectionObject($logger))->getProperty('channel')->getValue($logger);
+
+        $this->assertSame(
+            LogChannels::AUTH,
+            $channel,
+            'Cipher posture notices MUST land on the AUTH channel (where the retired server class '
+            . 'emitted them); the container default LoggerInterface is the APPLICATION channel, so '
+            . 'passing it through unchanged silently re-homes a security-posture warning (PLATE-12b r1).'
         );
     }
 

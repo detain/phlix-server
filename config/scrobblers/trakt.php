@@ -50,7 +50,9 @@ return [
     /**
      * Token-at-rest encryption key for the OAuth tokens stored in
      * `plugins.settings_json` (M-4b, security audit 2026-09-30 — this key was
-     * documented by TraktOAuthController and SodiumTokenCipher::fromConfig()
+     * documented by TraktOAuthController and the cipher SSOT's
+     * `SodiumTokenCipher::fromConfig()` (phlix-shared v0.60.0; the server's
+     * duplicated copy was retired onto it in PLATE-12b)
      * since 0.14.0 but never read by ANY wiring, so tokens were always written
      * in plaintext). Accepts raw 32 bytes, 64-char hex, or base64 of 32 bytes.
      * Posture (S-server-metadata-25, findings -013/-043): an unusable or empty

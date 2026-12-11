@@ -41,9 +41,11 @@
  * ## The contract it enforces (per AC, plan_updates.md:6260)
  *
  * Fails the job when a required extension is absent — including `sodium`
- * (`src/Hub/HubJwtValidator.php`, `src/Server/Integrations/Trakt/SodiumTokenCipher.php`)
- * and `hash` (`src/Auth/SignedUrl.php`, `src/Auth/JwtHandler.php`), the two the
- * audit found named nowhere, proven with a negative control at PR time.
+ * (`src/Hub/HubJwtValidator.php`, and the shared cipher SSOT
+ * `vendor/detain/phlix-shared/src/Security/SodiumTokenCipher.php` since
+ * phlix-shared v0.60.0) and `hash` (`src/Auth/SignedUrl.php`,
+ * `src/Auth/JwtHandler.php`), the two the audit found named nowhere, proven
+ * with a negative control at PR time.
  *
  * ## Usage
  *

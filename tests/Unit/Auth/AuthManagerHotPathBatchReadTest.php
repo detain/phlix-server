@@ -107,6 +107,13 @@ final class AuthManagerHotPathBatchReadTest extends TestCase
         $this->assertStringContainsString('UNION ALL', $rec->sqls[0]);
         $this->assertStringContainsString('auth_token_sessions', $rec->sqls[0]);
         $this->assertStringContainsString('user_profiles', $rec->sqls[0]);
+        // Statement-shape pins (r1 Minor-1): the mock answers independently of
+        // the SQL text, so only these literals keep a mislabeled or unparenthesized
+        // leg from surviving the suite — on a real DB either feeds the wrong row
+        // into the wrong verdict.
+        $this->assertStringStartsWith("SELECT 'session' AS probe", $rec->sqls[0], 'the liveness leg leads');
+        $this->assertStringContainsString("(SELECT 'profile' AS probe", $rec->sqls[0], 'parenthesized profile leg');
+        $this->assertStringContainsString('AND user_id = ? LIMIT 1)', $rec->sqls[0], 'LIMIT binds the leg');
     }
 
     public function test_batch_session_verdict_refuses_before_the_profile_verdict(): void

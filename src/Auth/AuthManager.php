@@ -2231,6 +2231,8 @@ class AuthManager
      * profile throws refuse null) survives an infrastructure failure on the
      * shared statement.
      *
+     * @see TokenSessionRepository::isSessionActive the liveness predicate the session leg mirrors.
+     *
      * @param Connection $db               The request's connection.
      * @param string     $sessionId        The `sid` claim (family id).
      * @param string     $userId           The token's subject account.

@@ -5795,8 +5795,9 @@ class Application
         // M-4b: read the documented-at-rest key from the SAME file/env the
         // controller reads for credentials (settings overlay deliberately NOT
         // applied — the key is config/env-only, never a server_settings value).
-        // SodiumTokenCipher::fromConfig() validates shape and degrades to
-        // plaintext storage on an unusable value, exactly as documented.
+        // Shared SodiumTokenCipher::fromConfig() (v0.60.0 cipher SSOT) validates
+        // shape and degrades to plaintext storage on an unusable value, exactly
+        // as documented.
         $traktFileConfig = \Phlix\Server\Integrations\Trakt\TraktOperatorConfig::load(
             \Phlix\Server\Http\Controllers\TraktOAuthController::defaultConfigFile(),
             null

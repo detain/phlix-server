@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "4c1cb885bdd8e626628687de02609ad8",
+    "content-hash": "b2cd9af6c80444f9bc23c09df197aaf4",
     "packages": [
         {
             "name": "brick/math",
@@ -418,16 +418,16 @@
         },
         {
             "name": "detain/phlix-shared",
-            "version": "v0.59.0",
+            "version": "v0.60.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/detain/phlix-shared.git",
-                "reference": "6b43adb3ab3472e21c1edabf08ac1e1da6d5999b"
+                "reference": "c61cdd1d905c171dc9e107fa2996b90fa5b53b5d"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/detain/phlix-shared/zipball/6b43adb3ab3472e21c1edabf08ac1e1da6d5999b",
-                "reference": "6b43adb3ab3472e21c1edabf08ac1e1da6d5999b",
+                "url": "https://api.github.com/repos/detain/phlix-shared/zipball/c61cdd1d905c171dc9e107fa2996b90fa5b53b5d",
+                "reference": "c61cdd1d905c171dc9e107fa2996b90fa5b53b5d",
                 "shasum": ""
             },
             "require": {
@@ -447,6 +447,7 @@
             "suggest": {
                 "ext-curl": "Required only for the bundled blocking Arr\\Transport\\CurlArrTransport (CLI/test use). Event-loop (Workerman/Webman) consumers should inject an async ArrTransportInterface instead and do not need ext-curl.",
                 "ext-pdo": "The Database\\ transaction-mutex machine throws PDOException for catch-shape parity with the estate connections it was extracted from; the class itself performs no I/O, so the extension is only needed by consumers catching its refusals with the MySQL layer.",
+                "ext-sodium": "Required by Security\\Ed25519Pem to expand an RFC 8410 PKCS#8 Ed25519 seed into its 64-byte libsodium secret key (the native ED25519 PRIVATE KEY dialect and extractSeedFromPkcs8() work without it), and by Security\\SodiumTokenCipher to construct or derive a cipher at all — an extension-less runtime gets a named RuntimeException from the guarded seams and an honest null from fromConfig() (once-per-worker PLAINTEXT-degrade warning), never a fatal undefined-function error.",
                 "workerman/http-client": "Event-loop (Workerman/Webman) consumers should inject a workerman/http-client-backed Arr\\Transport\\ArrTransportInterface so *arr API calls do not block the worker; the bundled CurlArrTransport is blocking and for CLI/test only."
             },
             "type": "library",
@@ -462,9 +463,9 @@
             "description": "Shared interfaces, DTOs, event names, and protocol types used by both phlix-server and phlix-hub. Composer-installable, PHP 8.3+, zero I/O by charter — bundled I/O is confined to the Arr/ namespace: the blocking CurlArrTransport default (CLI/test posture) and TrashGuidesProvider's own blocking stream fetches (no transport seam there); event-loop consumers should inject an async ArrTransportInterface unless their runtime hooks curl (phlix-hub's S425 position).",
             "support": {
                 "issues": "https://github.com/detain/phlix-shared/issues",
-                "source": "https://github.com/detain/phlix-shared/tree/v0.59.0"
+                "source": "https://github.com/detain/phlix-shared/tree/v0.60.0"
             },
-            "time": "2026-11-20T17:53:48+00:00"
+            "time": "2026-12-11T00:08:02+00:00"
         },
         {
             "name": "directorytree/ldaprecord",

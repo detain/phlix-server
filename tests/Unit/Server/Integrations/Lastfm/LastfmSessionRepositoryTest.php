@@ -7,7 +7,7 @@ namespace Phlix\Tests\Unit\Server\Integrations\Lastfm;
 use PHPUnit\Framework\TestCase;
 use Phlix\Server\Integrations\Lastfm\LastfmSessionRepository;
 use Phlix\Common\Logger\LoggerFactory;
-use Phlix\Server\Integrations\Trakt\SodiumTokenCipher;
+use Phlix\Shared\Security\SodiumTokenCipher;
 use Workerman\MySQL\Connection;
 
 /**

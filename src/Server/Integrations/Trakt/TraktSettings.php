@@ -102,7 +102,7 @@ final class TraktSettings
      * Graceful degrade: when no cipher is supplied the tokens
      * are stored as-is.
      *
-     * @param mixed $cipher Optional encryptor (must be null or implement TokenCipher)
+     * @param mixed $cipher Optional encryptor (null, or a Phlix\Shared\Security\TokenCipherInterface)
      *
      * @return array<string, mixed>
      *
@@ -116,9 +116,9 @@ final class TraktSettings
             return $data;
         }
 
-        // Only encrypt if the cipher is a valid TokenCipher instance.
-        // This allows the method to accept mixed values while degrading
-        // gracefully when passed an invalid cipher.
+        // Only encrypt if the cipher exposes encrypt() — the shared
+        // TokenCipherInterface contract. This allows the method to accept
+        // mixed values while degrading gracefully when passed an invalid cipher.
         if (is_object($cipher) && method_exists($cipher, 'encrypt')) {
             if ($this->accessToken !== null) {
                 $data['access_token'] = $cipher->encrypt($this->accessToken);
@@ -136,7 +136,7 @@ final class TraktSettings
      *
      * Inverse of {@see toStorageArray()}: when a cipher is supplied the
      * `access_token` / `refresh_token` fields are run through
-     * {@see TokenCipher::decrypt()} — legacy untagged plaintext rows pass
+     * {@see \Phlix\Shared\Security\TokenCipherInterface::decrypt()} — legacy untagged plaintext rows pass
      * through unchanged (drop-in upgrade path), while a recognised `v1:`
      * envelope that fails authentication yields null. In that case the token
      * is dropped and {@see self::$needsReauth} is set so callers surface a

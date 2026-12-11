@@ -11,9 +11,11 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Integrations\Trakt;
 
-use Phlix\Server\Integrations\Trakt\SodiumTokenCipher;
+use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Shared\Security\SodiumTokenCipher;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 
 /**
  * M-4b (security audit 2026-09-30): the server wires `token_encryption_key`
@@ -39,6 +41,15 @@ use PHPUnit\Framework\TestCase;
  *    a racing worker already occupies is never clobbered, so every racer
  *    converges on the winner's bytes or degrades loudly (r1 of -25).
  *
+ * PLATE-12b (shared v0.60.0 cipher promotion): the server-side family
+ * RETIRED onto {@see \Phlix\Shared\Security\SodiumTokenCipher} — no shim.
+ * This suite now pins the SAME laws against the shared class, plus the
+ * server posture duty the shared kernel deliberately leaves to the host:
+ * notices only reach the AUTH channel when the host injects its logger
+ * (the shared class logs through its seam and stays silent without one).
+ * Wire compatibility with pre-rewire ciphertext is pinned separately in
+ * CipherSharedDelegationTest.
+ *
  * @package Phlix\Tests\Unit\Server\Integrations\Trakt
  */
 final class SodiumTokenCipherTest extends TestCase
@@ -53,9 +64,9 @@ final class SodiumTokenCipherTest extends TestCase
         SodiumTokenCipher::resetWarningLatchesForTesting();
     }
 
-    private function cipher(): SodiumTokenCipher
+    private function cipher(?LoggerInterface $logger = null): SodiumTokenCipher
     {
-        return new SodiumTokenCipher(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+        return new SodiumTokenCipher(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES), $logger);
     }
 
     public function test_encrypt_tags_output_with_version_prefix(): void
@@ -166,9 +177,12 @@ final class SodiumTokenCipherTest extends TestCase
         $log = self::capturedErrorLog(static function (): void {
             // Same worker, several degrade opportunities, mixed reasons
             // (no key configured vs configured-but-unusable): one line total.
-            SodiumTokenCipher::fromConfig(null);
-            SodiumTokenCipher::fromConfig('');
-            SodiumTokenCipher::fromConfig('too-short');
+            // The host injects its AUTH-channel logger — the shared class
+            // keeps the latches but stays silent without that seam (PLATE-12b).
+            $logger = LoggerFactory::get(LogChannels::AUTH);
+            SodiumTokenCipher::fromConfig(null, null, $logger);
+            SodiumTokenCipher::fromConfig('', null, $logger);
+            SodiumTokenCipher::fromConfig('too-short', null, $logger);
         });
 
         $this->assertSame(
@@ -177,7 +191,7 @@ final class SodiumTokenCipherTest extends TestCase
             'the silent-plaintext boot must warn once, never zero times and never per call'
         );
         $this->assertStringContainsString('PLAINTEXT', $log);
-        $this->assertStringContainsString('TRAKT_TOKEN_ENCRYPTION_KEY', $log);
+        $this->assertStringContainsString('token_encryption_key setting', $log);
     }
 
     public function test_from_config_derives_a_0600_key_file_and_stays_stable_across_instances(): void
@@ -250,7 +264,7 @@ final class SodiumTokenCipherTest extends TestCase
 
             $log = self::capturedErrorLog(function () use ($keyFile): void {
                 $this->assertNull(
-                    SodiumTokenCipher::fromConfig(null, $keyFile),
+                    SodiumTokenCipher::fromConfig(null, $keyFile, LoggerFactory::get(LogChannels::AUTH)),
                     'a derivation whose path is already taken must degrade to null, never overwrite-and-adopt'
                 );
             });
@@ -275,7 +289,7 @@ final class SodiumTokenCipherTest extends TestCase
             );
             $this->assertSame(
                 [],
-                glob($dir . '/trakt-token-key-*') ?: [],
+                glob($dir . '/phlix-token-cipher-key-*') ?: [],
                 'the losing temp candidate is unlinked, never leaked beside the winner'
             );
         } finally {
@@ -319,8 +333,9 @@ final class SodiumTokenCipherTest extends TestCase
     public function test_key_file_failure_is_warned_exactly_once_per_worker(): void
     {
         $log = self::capturedErrorLog(static function (): void {
-            SodiumTokenCipher::fromConfig(null, '/dev/null/trakt.key');
-            SodiumTokenCipher::fromConfig(null, '/dev/null/trakt.key');
+            $logger = LoggerFactory::get(LogChannels::AUTH);
+            SodiumTokenCipher::fromConfig(null, '/dev/null/trakt.key', $logger);
+            SodiumTokenCipher::fromConfig(null, '/dev/null/trakt.key', $logger);
         });
 
         $this->assertSame(
@@ -332,9 +347,10 @@ final class SodiumTokenCipherTest extends TestCase
 
     public function test_legacy_passthrough_is_noted_exactly_once_per_worker(): void
     {
-        $cipher = $this->cipher();
-
-        $log = self::capturedErrorLog(function () use ($cipher): void {
+        $log = self::capturedErrorLog(function (): void {
+            // Built inside the capture window so the shared class's note
+            // lands on the AUTH channel the harness is reading (PLATE-12b).
+            $cipher = $this->cipher(LoggerFactory::get(LogChannels::AUTH));
             $this->assertSame('legacy-one', $cipher->decrypt('legacy-one'));
             $this->assertSame('legacy-two', $cipher->decrypt('legacy-two'));
             // A recognised envelope must not churn the note either way.

@@ -137,13 +137,20 @@ final class TraktOAuthController
         $this->settings = $settings;
         $this->plugins = $plugins;
 
-        // Initialize token cipher if available (plugin may not be installed).
-        // Degrades to storing plaintext tokens when cipher is unavailable.
+        // Initialize the token cipher from the shared v0.60.0 SSOT (the
+        // plugin may not be installed, so the key can be absent). Degrades
+        // to storing plaintext tokens when the cipher is unavailable; the
+        // host logger is injected so the operator-facing degrade notices
+        // keep flowing (the shared class logs only through its seam).
         if (
             $tokenEncryptionKey !== null
-            && class_exists(\Phlix\Server\Integrations\Trakt\SodiumTokenCipher::class)
+            && class_exists(\Phlix\Shared\Security\SodiumTokenCipher::class)
         ) {
-            $this->cipher = \Phlix\Server\Integrations\Trakt\SodiumTokenCipher::fromConfig($tokenEncryptionKey);
+            $this->cipher = \Phlix\Shared\Security\SodiumTokenCipher::fromConfig(
+                $tokenEncryptionKey,
+                null,
+                $this->logger,
+            );
         } else {
             $this->cipher = null;
         }

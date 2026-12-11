@@ -1778,8 +1778,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Unit/Server/WebPortal/WebPortalRouterPeopleRailsTest.php. The
     // rotations belong to those commits by law but were MISSED there; this
     // forward-fix carries them, rotated from the phpunit red (2327), not
-    // predicted — disclosed in the r2 register erratum.
-    private const EXPECTED_PHP_FILES = 2327;
+    // predicted — disclosed in the r2 register erratum. -1 PLATE-12b (shared
+    // v0.60.0 cipher SSOT promotion): -2 retired src/Server/Integrations/Trakt/
+    // {TokenCipher,SodiumTokenCipher}.php, +1 tests/Unit/Server/Integrations/
+    // Trakt/CipherSharedDelegationTest.php; rotated from the measured red
+    // (2326) in the same commit.
+    private const EXPECTED_PHP_FILES = 2326;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

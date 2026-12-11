@@ -13,8 +13,8 @@ namespace Phlix\Server\Integrations\Lastfm;
 
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
-use Phlix\Server\Integrations\Trakt\TokenCipher;
 use Phlix\Shared\Database\UpsertSyntax;
+use Phlix\Shared\Security\TokenCipherInterface;
 use Workerman\MySQL\Connection;
 
 /**
@@ -26,12 +26,13 @@ use Workerman\MySQL\Connection;
  * from their account settings.
  *
  * At-rest posture (S-server-metadata-25, finding -013): an optional
- * {@see TokenCipher} leg encrypts the session key before it lands in the
- * column and decrypts it on read. The shared Trakt cipher round-trips
- * legacy untagged plaintext rows unchanged, so enabling a cipher over an
- * existing table is drop-in; a recognised envelope that fails
- * authentication makes the row read as "not connected" (re-authorization
- * needed) rather than handing a raw `v1:` string to Last.fm.
+ * {@see TokenCipherInterface} leg (the phlix-shared v0.60.0 cipher SSOT)
+ * encrypts the session key before it lands in the column and decrypts it
+ * on read. The shared cipher round-trips legacy untagged plaintext rows
+ * unchanged, so enabling a cipher over an existing table is drop-in; a
+ * recognised envelope that fails authentication makes the row read as
+ * "not connected" (re-authorization needed) rather than handing a raw
+ * `v1:` string to Last.fm.
  *
  * @package Phlix\Server\Integrations\Lastfm
  * @since 0.15.0
@@ -40,14 +41,14 @@ class LastfmSessionRepository
 {
     /**
      * @param Connection   $db     Workerman MySQL connection (positional params).
-     * @param TokenCipher|null $cipher Optional at-rest cipher for the session
+     * @param TokenCipherInterface|null $cipher Optional at-rest cipher for the session
      *                                 key. Null (the default) stores and reads
      *                                 the key as-is, preserving the legacy
      *                                 wiring for every existing caller.
      */
     public function __construct(
         private readonly Connection $db,
-        private readonly ?TokenCipher $cipher = null,
+        private readonly ?TokenCipherInterface $cipher = null,
     ) {
     }
 

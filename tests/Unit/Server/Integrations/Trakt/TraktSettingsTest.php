@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Integrations\Trakt;
 
-use Phlix\Server\Integrations\Trakt\SodiumTokenCipher;
+use Phlix\Shared\Security\SodiumTokenCipher;
 use Phlix\Server\Integrations\Trakt\TraktSettings;
 use PHPUnit\Framework\TestCase;
 

@@ -12,7 +12,7 @@ use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\Controllers\TraktOAuthController;
 use Phlix\Server\Http\RequestContext;
-use Phlix\Server\Integrations\Trakt\SodiumTokenCipher;
+use Phlix\Shared\Security\SodiumTokenCipher;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use ReflectionMethod;

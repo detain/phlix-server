@@ -46,7 +46,8 @@ class InertSettingRepairsTest extends TestCase
      * now reads.
      *
      * Bootstraps EffectiveConfig with an override flipping `upnp_enabled` to
-     * false and asserts `EffectiveConfig::file('port-forward')` reflects it.
+     * true — the opposite of its default-deny shipped default — and asserts
+     * `EffectiveConfig::file('port-forward')` reflects it.
      *
      * **Scope, stated honestly.** This proves the value resolves and overlays; it
      * does NOT by itself prove `NetworkServicesProvider` consumes that path —
@@ -61,22 +62,24 @@ class InertSettingRepairsTest extends TestCase
     {
         $configDir = __DIR__ . '/../../../config';
 
-        // Baseline: no overrides -> the shipped default (true).
+        // Baseline: no overrides -> the shipped default. Default-deny posture
+        // (S-server-devices-23): upnp_enabled now ships FALSE.
         EffectiveConfig::bootstrap($this->emptyOverrideDb(), null, $configDir);
         $baseline = EffectiveConfig::file('port-forward');
         $baselinePf = $baseline['port_forwarding'] ?? null;
         $this->assertIsArray($baselinePf);
-        $this->assertTrue(
+        $this->assertFalse(
             $baselinePf['upnp_enabled'] ?? null,
-            'Shipped default for upnp_enabled should be true.'
+            'Shipped default for upnp_enabled should be false (default-deny).'
         );
 
-        // With an override -> false must be observed at the SAME path the
-        // provider now reads.
+        // With a TRUE override -> the override must be observable at the SAME
+        // path the provider reads (non-vacuous precisely because the shipped
+        // default is now false: false -> true only an applied override moves).
         EffectiveConfig::bootstrap(
             $this->overrideDb([
                 ['setting_key' => 'port-forward.port_forwarding.upnp_enabled',
-                 'setting_value' => '0', 'value_type' => 'bool'],
+                 'setting_value' => '1', 'value_type' => 'bool'],
             ]),
             null,
             $configDir
@@ -85,11 +88,11 @@ class InertSettingRepairsTest extends TestCase
         $overlaid = EffectiveConfig::file('port-forward');
         $overlaidPf = $overlaid['port_forwarding'] ?? null;
         $this->assertIsArray($overlaidPf);
-        $this->assertFalse(
+        $this->assertTrue(
             $overlaidPf['upnp_enabled'] ?? null,
-            'A saved upnp_enabled=false override must be visible via '
+            'A saved upnp_enabled=true override must be visible via '
             . 'EffectiveConfig::file("port-forward"), which is what '
-            . 'NetworkServicesProvider now reads. If this is true, the setting is '
+            . 'NetworkServicesProvider now reads. If this is false, the setting is '
             . 'inert again.'
         );
     }

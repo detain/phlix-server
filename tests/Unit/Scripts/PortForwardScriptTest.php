@@ -6,55 +6,179 @@ namespace Phlix\Tests\Unit\Scripts;
 
 use PHPUnit\Framework\TestCase;
 
+/**
+ * CLI-surface tests for scripts/port-forward.php.
+ *
+ * S-server-devices-23 (phlix-server-devices-022, owner ruling option A):
+ * the exposure knobs ship DEFAULT-DENY. Both posture arms are pinned here
+ * at script level (subprocess `exec` with the knobs absent/armed — no live
+ * network is ever attempted: the disabled short-circuit returns before any
+ * router contact, and `status` only reads config + persisted state), plus
+ * the shipped config values themselves.
+ */
 class PortForwardScriptTest extends TestCase
 {
+    /** @var list<string> Env knobs the posture depends on (restored in tearDown). */
+    private const TOUCHED_ENV = [
+        'PHLIX_PORT_FORWARD_AUTO',
+        'PHLIX_UPNP_ENABLED',
+    ];
+
+    /** @var array<string, string|false> */
+    private array $envBackup = [];
+
+    protected function setUp(): void
+    {
+        foreach (self::TOUCHED_ENV as $key) {
+            $this->envBackup[$key] = getenv($key);
+            putenv($key);
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->envBackup as $key => $value) {
+            putenv($value === false ? $key : $key . '=' . $value);
+        }
+        $this->envBackup = [];
+    }
+
+    private function scriptPath(): string
+    {
+        return dirname(__DIR__, 3) . '/scripts/port-forward.php';
+    }
+
+    /**
+     * Run the CLI with the current process environment (which setUp has just
+     * scrubbed of the posture knobs); exec() children inherit putenv changes.
+     *
+     * @return array{output: string, exitCode: int}
+     */
+    private function runScript(string $command): array
+    {
+        $output = [];
+        $exitCode = 0;
+        exec('php ' . escapeshellarg($this->scriptPath()) . ' ' . $command . ' 2>&1', $output, $exitCode);
+
+        return ['output' => implode("\n", $output), 'exitCode' => $exitCode];
+    }
+
     public function testScriptFileExists(): void
     {
-        $scriptPath = __DIR__ . '/../../../scripts/port-forward.php';
-        $this->assertFileExists($scriptPath);
+        $this->assertFileExists($this->scriptPath());
     }
 
     public function testScriptIsValidPhp(): void
     {
-        $scriptPath = __DIR__ . '/../../../scripts/port-forward.php';
         $output = [];
         $exitCode = 0;
-        exec('php -l ' . escapeshellarg($scriptPath) . ' 2>&1', $output, $exitCode);
+        exec('php -l ' . escapeshellarg($this->scriptPath()) . ' 2>&1', $output, $exitCode);
         $this->assertStringContainsString('No syntax errors', implode("\n", $output));
     }
 
     public function testScriptRespondsToHelpCommand(): void
     {
-        $scriptPath = __DIR__ . '/../../../scripts/port-forward.php';
-        $output = [];
-        $exitCode = 0;
-        exec('php ' . $scriptPath . ' help 2>&1', $output, $exitCode);
-        $outputStr = implode("\n", $output);
-        $this->assertStringContainsString('Usage:', $outputStr);
-        $this->assertStringContainsString('status', $outputStr);
-        $this->assertStringContainsString('enable', $outputStr);
-        $this->assertStringContainsString('disable', $outputStr);
-        $this->assertStringContainsString('info', $outputStr);
+        $result = $this->runScript('help');
+        $this->assertStringContainsString('Usage:', $result['output']);
+        $this->assertStringContainsString('status', $result['output']);
+        $this->assertStringContainsString('enable', $result['output']);
+        $this->assertStringContainsString('disable', $result['output']);
+        $this->assertStringContainsString('info', $result['output']);
+        // Posture disclosure in the usage text (guided enable flow).
+        $this->assertStringContainsString('default-deny', $result['output']);
     }
 
     public function testScriptRespondsToStatusCommand(): void
     {
-        $scriptPath = __DIR__ . '/../../../scripts/port-forward.php';
-        $output = [];
-        $exitCode = 0;
-        exec('php ' . $scriptPath . ' status 2>&1', $output, $exitCode);
-        $outputStr = implode("\n", $output);
-        $this->assertStringContainsString('Port Forwarding Status', $outputStr);
-        $this->assertStringContainsString('Enabled:', $outputStr);
+        $result = $this->runScript('status');
+        $this->assertStringContainsString('Port Forwarding Status', $result['output']);
+        $this->assertStringContainsString('Enabled:', $result['output']);
     }
 
     public function testScriptRespondsToInfoCommand(): void
     {
-        $scriptPath = __DIR__ . '/../../../scripts/port-forward.php';
-        $output = [];
-        $exitCode = 0;
-        exec('php ' . $scriptPath . ' info 2>&1', $output, $exitCode);
-        $outputStr = implode("\n", $output);
-        $this->assertStringContainsString('Network Information', $outputStr);
+        $result = $this->runScript('info');
+        $this->assertStringContainsString('Network Information', $result['output']);
+    }
+
+    // ------------------------------------------------------------------
+    // S-server-devices-23 — default-deny posture, both arms pinned.
+    // ------------------------------------------------------------------
+
+    /**
+     * Fresh-config arm: with the env knobs unset, the shipped config answers
+     * FALSE for both exposure keys — nothing can create a mapping.
+     */
+    public function test_shipped_config_defaults_to_default_deny(): void
+    {
+        $config = require dirname(__DIR__, 3) . '/config/port-forward.php';
+        $this->assertIsArray($config);
+        $section = $config['port_forwarding'] ?? null;
+        $this->assertIsArray($section);
+
+        $this->assertFalse($section['auto'] ?? null, 'auto must ship OFF (default-deny, S-server-devices-23).');
+        $this->assertFalse($section['upnp_enabled'] ?? null, 'upnp_enabled must ship OFF (default-deny).');
+    }
+
+    /**
+     * Fresh-config arm at the CLI: `enable` under the shipped default refuses
+     * BEFORE any router contact and names the opt-in door (no live network —
+     * the disabled short-circuit is deterministic).
+     */
+    public function test_enable_under_default_deny_reports_disabled_guidance(): void
+    {
+        $result = $this->runScript('enable');
+
+        $this->assertStringContainsString('DISABLED: automatic port forwarding is off (default-deny posture).', $result['output']);
+        $this->assertStringContainsString('PHLIX_PORT_FORWARD_AUTO=true', $result['output']);
+        $this->assertStringNotContainsString('SUCCESS', $result['output']);
+        // The generic cascade-failure report (which implies a network attempt)
+        // must NOT appear — the run short-circuited on the posture guard.
+        $this->assertStringNotContainsString('FAILED', $result['output']);
+    }
+
+    /**
+     * Fresh-config arm on the status readout: posture line shows DISABLED.
+     */
+    public function test_status_shows_default_deny_posture(): void
+    {
+        $result = $this->runScript('status');
+
+        $this->assertStringContainsString('Automatic: DISABLED', $result['output']);
+        $this->assertStringNotContainsString('Automatic: ENABLED', $result['output']);
+    }
+
+    /**
+     * Opt-in arm: an explicit true word arms the posture — the config section
+     * answers TRUE and the status readout says ENABLED. `status` only reads
+     * config and persisted state, so arming it here creates no mapping and
+     * touches no network.
+     */
+    public function test_opt_in_env_arms_the_posture(): void
+    {
+        putenv('PHLIX_PORT_FORWARD_AUTO=true');
+
+        $config = require dirname(__DIR__, 3) . '/config/port-forward.php';
+        $section = $config['port_forwarding'] ?? null;
+        $this->assertIsArray($section);
+        $this->assertTrue($section['auto'] ?? null, 'explicit opt-in must arm auto.');
+
+        $result = $this->runScript('status');
+        $this->assertStringContainsString('Automatic: ENABLED', $result['output']);
+    }
+
+    /**
+     * Opt-in arm for the second knob only: PHLIX_UPNP_ENABLED arms the UPnP
+     * leg without touching `auto` (the two doors are independent).
+     */
+    public function test_upnp_opt_in_env_arms_only_its_own_knob(): void
+    {
+        putenv('PHLIX_UPNP_ENABLED=yes');
+
+        $config = require dirname(__DIR__, 3) . '/config/port-forward.php';
+        $section = $config['port_forwarding'] ?? null;
+        $this->assertIsArray($section);
+        $this->assertTrue($section['upnp_enabled'] ?? null, 'explicit opt-in must arm upnp_enabled.');
+        $this->assertFalse($section['auto'] ?? null, 'UPnP opt-in must not arm auto.');
     }
 }

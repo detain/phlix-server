@@ -9,8 +9,10 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * S-server-once-22 (phlix-server-once-006): the port-forward env knobs are read
- * from the REAL process environment — getenv-first via EnvConfig — and the
- * documented opt-out copy actually opts out.
+ * from the REAL process environment — getenv-first via EnvConfig — and every
+ * documented word actually means what it says. (S-server-devices-23 later
+ * flipped the SHIPPED defaults to default-deny — owner ruling option A — so
+ * unset now answers OFF; the true words arm the knobs explicitly.)
  *
  * The former reader went through the `$_ENV` superglobal with `(bool)` casts.
  * Under PHP's common `variables_order = "GPCS"` (CLI, systemd, most images)
@@ -76,8 +78,10 @@ final class PortForwardEnvFlagsTest extends TestCase
     {
         $section = $this->loadSection();
 
-        $this->assertTrue($section['auto'] ?? null, 'auto ships ON (owner-gated default).');
-        $this->assertTrue($section['upnp_enabled'] ?? null);
+        // Default-deny posture (S-server-devices-23, owner ruling option A):
+        // both exposure knobs ship OFF; a fresh install creates no mappings.
+        $this->assertFalse($section['auto'] ?? null, 'auto ships OFF (default-deny, opt-in only).');
+        $this->assertFalse($section['upnp_enabled'] ?? null, 'upnp_enabled ships OFF (default-deny, opt-in only).');
         $this->assertSame(32400, $section['port'] ?? null);
         $this->assertSame(8080, $section['external_http_port'] ?? null);
         $this->assertSame(8443, $section['external_https_port'] ?? null);
@@ -92,15 +96,17 @@ final class PortForwardEnvFlagsTest extends TestCase
         $this->assertTrue($this->loadSection()['auto'] ?? null);
     }
 
-    public function test_documented_opt_out_copy_disables_both_knobs(): void
+    public function test_false_words_keep_the_door_closed(): void
     {
         putenv('PHLIX_PORT_FORWARD_AUTO=false');
         putenv('PHLIX_UPNP_ENABLED=false');
 
         $section = $this->loadSection();
 
-        // The old `(bool) $_ENV[...]` reader answered TRUE for the string
-        // 'false' — this is the conviction pin for the README/quickstart copy.
+        // A regression to a bare `(bool) 'false'` cast would answer TRUE and
+        // silently arm the knob an operator spelled off — this is that
+        // conviction pin (the words still mean FALSE under the default-deny
+        // posture).
         $this->assertFalse($section['auto'] ?? null);
         $this->assertFalse($section['upnp_enabled'] ?? null);
     }
@@ -143,7 +149,7 @@ final class PortForwardEnvFlagsTest extends TestCase
     }
 
     #[DataProvider('trueWords')]
-    public function test_every_true_word_keeps_forwarding_armed(string $raw): void
+    public function test_every_true_word_opts_in_to_forwarding(string $raw): void
     {
         putenv('PHLIX_PORT_FORWARD_AUTO=' . $raw);
 
@@ -164,10 +170,10 @@ final class PortForwardEnvFlagsTest extends TestCase
     }
 
     /**
-     * Regression pin: the reader must not fall back to the `$_ENV` superglobal.
-     * putenv() does not refresh `$_ENV` after process start, so a superglobal
-     * reader cannot see any of the cases above — while a getenv-first reader
-     * does not care whether `$_ENV` was populated at startup at all.
+     * Regression pin: the reader must not fall back to the `$_ENV` superglobal,
+     * and the exposure knobs must not regress to the opt-out verb — reading
+     * them through `EnvConfig::bool()` (default false) IS the source-level
+     * expression of the default-deny posture (S-server-devices-23).
      */
     public function test_config_file_reads_no_superglobals(): void
     {
@@ -177,7 +183,8 @@ final class PortForwardEnvFlagsTest extends TestCase
         $src = $this->stripComments($raw);
 
         $this->assertStringNotContainsString('$_ENV', $src);
-        $this->assertStringContainsString('EnvConfig::boolOptOut', $src);
+        $this->assertStringContainsString('EnvConfig::bool(', $src);
+        $this->assertStringNotContainsString('boolOptOut', $src);
         $this->assertStringContainsString('EnvConfig::integer', $src);
         $this->assertStringContainsString('EnvConfig::text', $src);
     }

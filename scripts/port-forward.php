@@ -23,7 +23,10 @@ function getPortForwardService(): PortForwardService
     $config = file_exists($configFile) ? (require $configFile) : [];
     $pfConfig = is_array($config['port_forwarding'] ?? null) ? $config['port_forwarding'] : [];
 
-    $autoEnabled = (bool) ($pfConfig['auto'] ?? true);
+    // Default-deny posture (S-server-devices-23): a missing `auto` key reads
+    // OFF, exactly like the shipped config's default — this CLI never arms
+    // exposure by accident.
+    $autoEnabled = (bool) ($pfConfig['auto'] ?? false);
     $portRaw = $pfConfig['port'] ?? 32400;
     $port = is_numeric($portRaw) ? (int) $portRaw : 32400;
 
@@ -46,6 +49,13 @@ function cmdStatus(): void
     echo "Port Forwarding Status\n";
     echo "=======================\n";
     echo "Enabled:  " . ($status['enabled'] ? 'YES' : 'NO') . "\n";
+    // Posture readout (S-server-devices-23): `auto` is the opt-in door — a
+    // fresh default-deny install shows DISABLED regardless of any persisted
+    // mapping state.
+    echo "Automatic: " . ($svc->isAutoEnabled()
+        ? 'ENABLED (opt-in armed)'
+        : 'DISABLED (default-deny; opt in with PHLIX_PORT_FORWARD_AUTO=true'
+            . ' or the port-forward admin settings)') . "\n";
     echo "Method:   " . ($status['method'] ?? 'none') . "\n";
     echo "External IP: " . ($status['external_ip'] ?? 'unknown') . "\n";
     echo "Port:     " . $status['port'] . "\n";
@@ -92,13 +102,25 @@ function cmdEnable(): void
         echo "SUCCESS: Port forwarding active via {$result['method']}\n";
         echo "Endpoint: {$result['public_endpoint']}\n";
         echo "External IP: {$result['external_ip']}\n";
-    } else {
-        echo "FAILED: Automatic port forwarding not available.\n";
-        echo "External IP detected: " . ($result['external_ip'] ?? 'unknown') . "\n";
-        echo "\nManual instructions:\n";
-        $instructions = $svc->getManualInstructions();
-        echo $instructions['instructions'] . "\n";
+        return;
     }
+
+    // Default-deny posture (S-server-devices-23): `auto` off short-circuits
+    // before any router contact — say so and show the opt-in door instead of
+    // the generic "not available" cascade report.
+    if (($result['method'] ?? null) === 'disabled') {
+        echo "DISABLED: automatic port forwarding is off (default-deny posture).\n";
+        echo "To opt in, set PHLIX_PORT_FORWARD_AUTO=true (plus PHLIX_UPNP_ENABLED=true\n";
+        echo "for the UPnP IGD leg) or the matching port-forward admin settings,\n";
+        echo "then re-run `php scripts/port-forward.php enable`.\n";
+        return;
+    }
+
+    echo "FAILED: Automatic port forwarding not available.\n";
+    echo "External IP detected: " . ($result['external_ip'] ?? 'unknown') . "\n";
+    echo "\nManual instructions:\n";
+    $instructions = $svc->getManualInstructions();
+    echo $instructions['instructions'] . "\n";
 }
 
 function cmdDisable(): void
@@ -196,7 +218,7 @@ function cmdHelp(): void
     echo "Usage: php scripts/port-forward.php <command>\n";
     echo "\nCommands:\n";
     echo "  status   Show current port forwarding status\n";
-    echo "  enable   Attempt automatic port forwarding\n";
+    echo "  enable   Attempt automatic port forwarding (default-deny: opt in first)\n";
     echo "  renew    Force one NAT-PMP §3.3 renewal attempt now\n";
     echo "  disable  Remove port mappings and disable\n";
     echo "  info     Display network info and candidate hostnames\n";

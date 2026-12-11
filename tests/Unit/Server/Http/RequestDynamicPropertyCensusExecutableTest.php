@@ -2014,7 +2014,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // src/Server/Http/Controllers/Admin/AdminLiveTvController.php —
     // declared-token reads this staircase has carried since its first
     // re-pin. Rotated from the phpunit red (550), not predicted.
-    private const EXPECTED_DECLARED_READS = 550;
+    // +2 are S-ui-admin-28 server leg: the $request->query presence probes in
+    // src/Server/Http/Controllers/Admin/AdminUserController.php::list() (the
+    // array_key_exists checks for `limit` and `offset`) — declared-token
+    // reads this staircase has carried since its first re-pin. Rotated from
+    // the phpunit red (552), not predicted.
+    private const EXPECTED_DECLARED_READS = 552;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2524,7 +2529,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Admin/AdminLiveTvControllerBehaviorTest.php — declared-token seed on a
     // Request-typed variable, the idiom this staircase has carried since its
     // first re-pin. Rotated from the phpunit red (1459), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1459;
+    // +5 are S-ui-admin-28 server leg: the $request->query = [...] fixture
+    // seeds of the five new pagination tests in tests/Unit/Server/Http/
+    // Controllers/Admin/AdminUserControllerTest.php — declared-token seeds,
+    // the idiom this staircase has carried since its first re-pin. Rotated
+    // from the phpunit red (1464), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1464;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

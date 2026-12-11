@@ -872,6 +872,123 @@ final class AdminUserControllerTest extends TestCase
     }
 
     // ─────────────────────────────────────────────────────────────────
+    // list() server-side pagination (S-ui-admin-28 server leg)
+    // ─────────────────────────────────────────────────────────────────
+
+    public function testListPaginatedModeQueriesWindowAndReportsTotal(): void
+    {
+        $page = [
+            ['id' => '1', 'username' => 'alice', 'status' => 'active'],
+            ['id' => '2', 'username' => 'bob', 'status' => 'active'],
+        ];
+
+        $repo = $this->createMock(UserRepository::class);
+        $repo->expects($this->once())
+            ->method('countForList')
+            ->with(null)
+            ->willReturn(11);
+        $repo->expects($this->once())
+            ->method('listPage')
+            ->with(null, 2, 4)
+            ->willReturn($page);
+        $repo->expects($this->never())->method('findAll');
+        $repo->expects($this->never())->method('listByStatus');
+
+        $request = new Request();
+        $request->query = ['limit' => '2', 'offset' => '4'];
+
+        $controller = new AdminUserController($repo);
+        $response = $controller->list($request);
+
+        $this->assertSame(200, $response->statusCode);
+        /** @var array{users: list<array<string, mixed>>, pagination: array<string, int>} $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame($page, $body['users']);
+        $this->assertSame(['limit' => 2, 'offset' => 4, 'total' => 11, 'count' => 2], $body['pagination']);
+    }
+
+    public function testListPaginatedModeHonoursStatusFilter(): void
+    {
+        $repo = $this->createMock(UserRepository::class);
+        $repo->expects($this->once())
+            ->method('countForList')
+            ->with('pending')
+            ->willReturn(1);
+        $repo->expects($this->once())
+            ->method('listPage')
+            ->with('pending', 5, 0)
+            ->willReturn([['id' => '3', 'username' => 'nina', 'status' => 'pending']]);
+
+        $request = new Request();
+        $request->query = ['status' => 'pending', 'limit' => '5'];
+
+        $controller = new AdminUserController($repo);
+        $body = json_decode($controller->list($request)->body, true);
+
+        $this->assertSame(['limit' => 5, 'offset' => 0, 'total' => 1, 'count' => 1], $body['pagination']);
+    }
+
+    public function testListPaginatedModeIgnoresInvalidStatusFilter(): void
+    {
+        $repo = $this->createMock(UserRepository::class);
+        $repo->expects($this->once())->method('countForList')->with(null)->willReturn(0);
+        // Only `offset` given: limit falls back to PageLimit::DEFAULT (50).
+        $repo->expects($this->once())->method('listPage')->with(null, 50, 3)->willReturn([]);
+
+        $request = new Request();
+        $request->query = ['status' => 'banana', 'offset' => '3'];
+
+        $controller = new AdminUserController($repo);
+        $body = json_decode($controller->list($request)->body, true);
+
+        $this->assertSame([], $body['users']);
+        $this->assertSame(['limit' => 50, 'offset' => 3, 'total' => 0, 'count' => 0], $body['pagination']);
+    }
+
+    public function testListPaginatedModeClampsOversizedLimitAtTheBoundary(): void
+    {
+        $repo = $this->createMock(UserRepository::class);
+        $repo->expects($this->once())->method('countForList')->willReturn(0);
+        $repo->expects($this->once())
+            ->method('listPage')
+            // queryPageSize clamps to PageLimit::MAX (100) before the repo sees it.
+            ->with(null, 100, 0)
+            ->willReturn([]);
+
+        $request = new Request();
+        $request->query = ['limit' => '100000'];
+
+        $controller = new AdminUserController($repo);
+        $body = json_decode($controller->list($request)->body, true);
+
+        $this->assertSame(100, $body['pagination']['limit']);
+    }
+
+    public function testListLegacyModeKeepsFullFetchAndMirrorsPagination(): void
+    {
+        $all = [
+            ['id' => '1', 'username' => 'alice', 'status' => 'active'],
+            ['id' => '2', 'username' => 'bob', 'status' => 'disabled'],
+        ];
+
+        $repo = $this->createMock(UserRepository::class);
+        // Back-compat law (admin-046): no limit/offset keys => the pre-existing
+        // seam is used verbatim; the new query methods are never touched.
+        $repo->expects($this->once())->method('findAll')->willReturn($all);
+        $repo->expects($this->never())->method('listPage');
+        $repo->expects($this->never())->method('countForList');
+
+        $request = new Request();
+        $request->query = [];
+
+        $controller = new AdminUserController($repo);
+        $body = json_decode($controller->list($request)->body, true);
+
+        $this->assertSame($all, $body['users']);
+        $this->assertSame(['limit' => 2, 'offset' => 0, 'total' => 2, 'count' => 2], $body['pagination']);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
     // approve() (S1)
     // ─────────────────────────────────────────────────────────────────
 

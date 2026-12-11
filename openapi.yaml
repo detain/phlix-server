@@ -4165,11 +4165,31 @@ paths:
       operationId: "get_api_v1_admin_users"
       tags: ["Administration"]
       summary: "List"
-      description: "List (get /api/v1/admin/users)."
+      description: "List (get /api/v1/admin/users). Presence of limit/offset switches to server-side pagination; without them every row is returned (legacy shape preserved)."
       x-phlix-middleware: [AdminMiddleware]
       security:
         - bearerAuth: []
         - sessionCookie: []
+      parameters:
+        - name: "status"
+          in: query
+          required: false
+          description: "Account-status filter (pending, active or disabled); invalid values ignored."
+          schema:
+            type: string
+            enum: [pending, active, disabled]
+        - name: "limit"
+          in: query
+          required: false
+          description: "Page size (1-100, default 50); clamped server-side."
+          schema:
+            type: integer
+        - name: "offset"
+          in: query
+          required: false
+          description: "Rows to skip (non-negative); switches the response to paginated mode."
+          schema:
+            type: integer
       responses:
         "200":
           description: "Success."
@@ -4177,7 +4197,24 @@ paths:
             application/json:
               schema:
                 type: object
-                additionalProperties: true
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  pagination:
+                    type: object
+                    properties:
+                      limit:
+                        type: integer
+                      offset:
+                        type: integer
+                      total:
+                        type: integer
+                      count:
+                        type: integer
+                additionalProperties: false
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

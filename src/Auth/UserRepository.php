@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Auth;
 
 use Phlix\Auth\Dto\UserRow;
+use Phlix\Common\Http\PageLimit;
 use Phlix\Common\Logger\LogChannels;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Common\Uuid;
@@ -662,6 +663,80 @@ class UserRepository
         $result = $this->db->query('SELECT * FROM users WHERE status = ?', [$status]);
 
         return array_map(UserRow::forWire(...), RowMap::listFromMixed($result));
+    }
+
+    /**
+     * Paginated slice of the admin users listing (S-ui-admin-28 server leg).
+     *
+     * Backs `GET /api/v1/admin/users?limit=..&offset=..`. The ORDER BY is
+     * deterministic (`username ASC, id ASC` — username is UNIQUE by schema,
+     * so `id` is a defensive tie-break only): without a stable order, LIMIT
+     * pages overlap or drop rows between requests. The limit is clamped
+     * through {@see PageLimit} here as defense in depth — the estate law is
+     * that no caller-supplied `?limit=` may ever reach a `LIMIT ?` unclamped
+     * (resident Workerman worker, one request must not OOM the process).
+     *
+     * Hydrated through {@see UserRow::forWire()} like {@see findAll()} and
+     * {@see listByStatus()}: the credential columns never reach a caller of
+     * the admin listing (SRV-M12).
+     *
+     * @param ?string $status null = all users; otherwise one of 'pending',
+     *                        'active', 'disabled' (validated by the caller at
+     *                        the HTTP boundary; the value is bound, never
+     *                        interpolated).
+     * @param int     $limit  Requested page size (clamped to PageLimit::MIN..MAX).
+     * @param int     $offset Rows to skip (clamped non-negative).
+     *
+     * @return array<int, array<string, mixed>> Wire-safe rows for one page
+     *         (empty when the page lies past the last row).
+     *
+     * @since S-ui-admin-28 (server leg)
+     */
+    public function listPage(?string $status, int $limit, int $offset): array
+    {
+        $limit = PageLimit::clamp($limit);
+        $offset = PageLimit::clampOffset($offset);
+
+        $sql = 'SELECT * FROM users';
+        $binds = [];
+        if ($status !== null) {
+            $sql .= ' WHERE status = ?';
+            $binds[] = $status;
+        }
+        $sql .= ' ORDER BY username ASC, id ASC LIMIT ? OFFSET ?';
+        $binds[] = $limit;
+        $binds[] = $offset;
+
+        $result = $this->db->query($sql, $binds);
+
+        return array_map(UserRow::forWire(...), RowMap::listFromMixed($result));
+    }
+
+    /**
+     * Total row count behind {@see listPage()} for the same status filter.
+     *
+     * Fully parameterized (unlike the literal-predicate seam in
+     * {@see countUsers()}) — the status value is bound, so the house law on
+     * interpolated predicates does not apply here.
+     *
+     * @param ?string $status null = count all users; otherwise one of
+     *                        'pending', 'active', 'disabled'.
+     *
+     * @return int Total matching rows (>= 0) across all pages.
+     *
+     * @since S-ui-admin-28 (server leg)
+     */
+    public function countForList(?string $status): int
+    {
+        $sql = 'SELECT COUNT(*) AS c FROM users';
+        if ($status === null) {
+            $row = UserRow::firstFromMixed($this->db->query($sql));
+        } else {
+            $sql .= ' WHERE status = ?';
+            $row = UserRow::firstFromMixed($this->db->query($sql, [$status]));
+        }
+
+        return UserRow::int($row, 'c', 0);
     }
 
     /**

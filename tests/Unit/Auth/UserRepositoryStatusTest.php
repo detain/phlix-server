@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Auth;
 
 use Phlix\Auth\UserRepository;
+use Phlix\Common\Http\PageLimit;
 use PHPUnit\Framework\TestCase;
 use Workerman\MySQL\Connection;
 
@@ -180,6 +181,122 @@ final class UserRepositoryStatusTest extends TestCase
 
         $repo = new UserRepository($db);
         $this->assertSame([], $repo->listByStatus('disabled'));
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // listPage() / countForList() — S-ui-admin-28 server leg pagination
+    // ─────────────────────────────────────────────────────────────────
+
+    public function test_list_page_orders_deterministically_and_binds_window(): void
+    {
+        $rows = [
+            ['id' => 'u-1', 'username' => 'nina', 'status' => 'pending'],
+            ['id' => 'u-2', 'username' => 'omar', 'status' => 'active'],
+        ];
+
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                'SELECT * FROM users ORDER BY username ASC, id ASC LIMIT ? OFFSET ?',
+                [20, 40],
+            )
+            ->willReturn($rows);
+
+        $repo = new UserRepository($db);
+        $result = $repo->listPage(null, 20, 40);
+
+        $this->assertCount(2, $result);
+        $this->assertSame('nina', $result[0]['username']);
+    }
+
+    public function test_list_page_with_status_filter_binds_status_first(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                'SELECT * FROM users WHERE status = ? ORDER BY username ASC, id ASC LIMIT ? OFFSET ?',
+                ['pending', 10, 0],
+            )
+            ->willReturn([]);
+
+        $repo = new UserRepository($db);
+        $this->assertSame([], $repo->listPage('pending', 10, 0));
+    }
+
+    public function test_list_page_clamps_oversized_limit_and_negative_offset(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with(
+                $this->anything(),
+                // Defense in depth: the repo re-clamps through PageLimit even
+                // if a future caller forgets to pass through queryPageSize().
+                [PageLimit::MAX, 0],
+            )
+            ->willReturn([]);
+
+        $repo = new UserRepository($db);
+        $repo->listPage(null, 100_000, -5);
+    }
+
+    public function test_list_page_rows_are_credential_free(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturn([
+            [
+                'id' => 'u-1',
+                'username' => 'nina',
+                'status' => 'pending',
+                'password_hash' => 'secret-hash',
+                'password_reset_token' => 'reset-token',
+                'provider_data' => '{"raw":true}',
+            ],
+        ]);
+
+        $repo = new UserRepository($db);
+        $result = $repo->listPage(null, 10, 0);
+
+        $this->assertCount(1, $result);
+        // SRV-M12: the forWire hydration cannot be bypassed by the paged seam.
+        $this->assertArrayNotHasKey('password_hash', $result[0]);
+        $this->assertArrayNotHasKey('password_reset_token', $result[0]);
+        $this->assertArrayNotHasKey('provider_data', $result[0]);
+    }
+
+    public function test_count_for_list_without_filter_is_literal_sql(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with('SELECT COUNT(*) AS c FROM users')
+            ->willReturn([['c' => 7]]);
+
+        $repo = new UserRepository($db);
+        $this->assertSame(7, $repo->countForList(null));
+    }
+
+    public function test_count_for_list_with_status_is_parameterized(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->with('SELECT COUNT(*) AS c FROM users WHERE status = ?', ['pending'])
+            ->willReturn([['c' => 3]]);
+
+        $repo = new UserRepository($db);
+        $this->assertSame(3, $repo->countForList('pending'));
+    }
+
+    public function test_count_for_list_falls_back_to_zero_on_query_miss(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturn(null);
+
+        $repo = new UserRepository($db);
+        $this->assertSame(0, $repo->countForList('disabled'));
     }
 
     // ─────────────────────────────────────────────────────────────────

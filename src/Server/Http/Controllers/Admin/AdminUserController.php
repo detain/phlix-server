@@ -97,36 +97,78 @@ final class AdminUserController
     }
 
     /**
-     * List users, optionally filtered by account status.
+     * List users, optionally filtered by account status and/or paginated.
      *
      * `GET /api/v1/admin/users` returns every user; `?status=pending`
      * (or active|disabled) narrows the list — used by the admin UI to render
      * the pending-approval queue (S1). Each row includes the `status` column.
      *
-     * The rows arrive already credential-free: {@see UserRepository::findAll()}
-     * and {@see UserRepository::listByStatus()} hydrate through
-     * {@see UserRow::forWire()}, so `password_hash`, `password_reset_token` and
-     * `provider_data` structurally cannot reach this response (SRV-M12). This
-     * method must keep serializing the repository rows verbatim — a future
-     * "enrichment" that re-reads a raw row (e.g. via `findById()`) has to pass
-     * it through the same helper first.
+     * S-ui-admin-28 (server leg): `?limit=`/`?offset=` switch the response to
+     * server-side pagination (page size clamped through
+     * {@see \Phlix\Common\Http\PageLimit}, deterministic `username ASC, id`
+     * order). The switch is key-presence, so the legacy no-params call shape
+     * is untouched: it still fetches every row through the same
+     * `findAll()`/`listByStatus()` seam. The `pagination` metadata object is
+     * always present (additive key — `users` keeps its exact prior shape in
+     * both modes); in legacy mode it mirrors the full list it returned.
      *
-     * @param Request|null $request The HTTP request (optional `status` query).
+     * The rows arrive already credential-free: {@see UserRepository::findAll()},
+     * {@see UserRepository::listByStatus()} and {@see UserRepository::listPage()}
+     * hydrate through {@see UserRow::forWire()}, so `password_hash`,
+     * `password_reset_token` and `provider_data` structurally cannot reach this
+     * response (SRV-M12). This method must keep serializing the repository rows
+     * verbatim — a future "enrichment" that re-reads a raw row (e.g. via
+     * `findById()`) has to pass it through the same helper first.
      *
-     * @return Response 200 { users: User[] } — wire-safe rows, never the raw
-     *         users-table rows (no credential columns; see above).
+     * @param Request|null $request The HTTP request (optional `status`,
+     *                              `limit`, `offset` query parameters).
+     *
+     * @return Response 200 { users: User[], pagination: { limit, offset,
+     *         total, count } } — wire-safe rows, never the raw users-table
+     *         rows (no credential columns; see above).
      */
     public function list(?Request $request = null): Response
     {
         $status = $request !== null ? $request->queryString('status') : null;
+        $statusFilter = is_string($status) && in_array($status, ['pending', 'active', 'disabled'], true)
+            ? $status
+            : null;
 
-        if (is_string($status) && in_array($status, ['pending', 'active', 'disabled'], true)) {
-            $users = $this->userRepository->listByStatus($status);
-        } else {
-            $users = $this->userRepository->findAll();
+        if (
+            $request !== null
+            && (array_key_exists('limit', $request->query) || array_key_exists('offset', $request->query))
+        ) {
+            $limit = $request->queryPageSize('limit');
+            $offset = $request->queryOffset('offset');
+            $total = $this->userRepository->countForList($statusFilter);
+            $users = $this->userRepository->listPage($statusFilter, $limit, $offset);
+
+            return (new Response())->json([
+                'users' => $users,
+                'pagination' => [
+                    'limit' => $limit,
+                    'offset' => $offset,
+                    'total' => $total,
+                    'count' => count($users),
+                ],
+            ]);
         }
 
-        return (new Response())->json(['users' => $users]);
+        // Legacy unpaginated shape (admin-046 back-compat): every row, same
+        // repository seam as before this change.
+        $users = $statusFilter !== null
+            ? $this->userRepository->listByStatus($statusFilter)
+            : $this->userRepository->findAll();
+
+        return (new Response())->json([
+            'users' => $users,
+            'pagination' => [
+                'limit' => count($users),
+                'offset' => 0,
+                'total' => count($users),
+                'count' => count($users),
+            ],
+        ]);
     }
 
     /**

@@ -121,6 +121,23 @@ class PortForwardScriptTest extends TestCase
     }
 
     /**
+     * Source-level posture pin (S-server-devices-23 r1): the CLI's `auto`
+     * fallback must read false at the source, so a stripped or absent config
+     * section can never silently re-arm exposure. Mirrors the source-law
+     * idiom of PortForwardEnvFlagsTest::test_config_file_reads_no_superglobals
+     * (neither token appears inside the script's comments, so raw text is the
+     * honest surface).
+     */
+    public function test_script_auto_fallback_reads_false_at_source(): void
+    {
+        $raw = file_get_contents(dirname(__DIR__, 3) . '/scripts/port-forward.php');
+        $this->assertIsString($raw);
+
+        $this->assertStringContainsString("'auto'] ?? false", $raw);
+        $this->assertStringNotContainsString("'auto'] ?? true", $raw);
+    }
+
+    /**
      * Fresh-config arm at the CLI: `enable` under the shipped default refuses
      * BEFORE any router contact and names the opt-in door (no live network —
      * the disabled short-circuit is deterministic).
@@ -129,7 +146,10 @@ class PortForwardScriptTest extends TestCase
     {
         $result = $this->runScript('enable');
 
-        $this->assertStringContainsString('DISABLED: automatic port forwarding is off (default-deny posture).', $result['output']);
+        $this->assertStringContainsString(
+            'DISABLED: automatic port forwarding is off (default-deny posture).',
+            $result['output']
+        );
         $this->assertStringContainsString('PHLIX_PORT_FORWARD_AUTO=true', $result['output']);
         $this->assertStringNotContainsString('SUCCESS', $result['output']);
         // The generic cascade-failure report (which implies a network attempt)

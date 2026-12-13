@@ -141,7 +141,7 @@ final class ThemesControllerTest extends TestCase
             'the AC requires built-ins to be listed WITH their token maps, not as bare descriptors',
         );
         $this->assertIsArray($nocturne['tokens']);
-        $this->assertCount(53, $nocturne['tokens']);
+        $this->assertCount(57, $nocturne['tokens']);
     }
 
     public function testAPluginRegisteredThemeIsListedWithItsTokenMapAndProvenance(): void
@@ -337,7 +337,7 @@ final class ThemesControllerTest extends TestCase
             }
         }
 
-        $this->assertSame(3 * 53 + 3, $checked, 'every token of every listed theme must be checked');
+        $this->assertSame(3 * 57 + 3, $checked, 'every token of every listed theme must be checked');
 
         // The sanitiser's trim is observable on the wire, not just internally.
         $this->assertSame('#08070a', $themes[3]['tokens']['--bg']);

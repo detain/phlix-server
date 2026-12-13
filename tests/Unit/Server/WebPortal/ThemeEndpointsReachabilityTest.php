@@ -331,7 +331,7 @@ final class ThemeEndpointsReachabilityTest extends TestCase
 
         // ...with their token maps, which is the acceptance criterion.
         $this->assertIsArray($themes[0]['tokens']);
-        $this->assertCount(53, $themes[0]['tokens']);
+        $this->assertCount(57, $themes[0]['tokens']);
         $this->assertSame('#0b0a08', $themes[0]['tokens']['--bg']);
         $this->assertTrue($themes[0]['builtIn']);
 

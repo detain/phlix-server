@@ -1623,8 +1623,16 @@ final class StaticAnalysisScopeTest extends TestCase
         // 139_music_track_lyrics_replay_gain (3e6e9f9f),
         // 140_media_items_version_group (307339ea),
         // 141_media_item_people_join_table (7625cef6).
+        // 2026-12-13 rotation (PLATE2-SRV-INFO, measured-from-red): 143 -> 145,
+        // +2 split attribution: +1 is THIS step (145_lastfm_sessions_session_
+        // key_width.sql, the 089-family mirror widening lastfm_sessions.
+        // session_key to the plugin's landed 255 shape), +1 is PRE-EXISTING
+        // foreign drift ALREADY red before any of this step's files existed
+        // (144_auth_token_sessions_sort_index.sql from 3534cb2f S-server-auth-
+        // 17, shipped without rotating this floor; that lane owes the ledger
+        // row — recorded here, not silently absorbed).
         self::assertCount(
-            143,
+            145,
             $sql,
             'the applied chain left the recorded .sql size — rotating this '
             . 'floor in the commit that ships (or recovers) a migration is the '

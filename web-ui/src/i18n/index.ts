@@ -13,10 +13,14 @@
  * from this client (the estate i18n audit finding this wiring closes).
  *
  * Unlike the vendored-bundle clients (Tizen, Windows), this consumer's
- * `@phlix/ui` pin (resolved from `web-ui/package.json`) SHIPS the locale
- * bundles from its main entry — `LOCALE_MESSAGES` / `ES_MESSAGES`…`JA_MESSAGES` /
- * `PhlixLocaleCode` — so there is nothing to re-vendor: the ui package IS the
- * catalog SSOT here, and ui upgrades flow through the pin.
+ * `@phlix/ui` pin (resolved from `web-ui/package.json`) IS the catalog SSOT —
+ * nothing is re-vendored, and ui upgrades flow through the pin. Since the
+ * v1.1.0 redesign (phlix-ui-shell-009 / S-ui-shell-25) the six catalogs ship as
+ * LAZY loaders off the main entry — `loadLocaleMessages(code)` /
+ * `LOCALE_CODES` / `PhlixLocaleCode` — each a dynamic-import chunk, so hosting
+ * the app never drags six translations into the entry graph. The cost of the
+ * chunking is that resolving a catalog is an await, and boot is the only
+ * caller that cares (see the async boot in src/main.ts).
  *
  * ## Merge semantics we rely on (mirrored from ui `mergeMessages`)
  *
@@ -55,15 +59,16 @@
  *
  * ## Adding a 7th locale — two lines here, once ui ships it
  *
- * 1. Bump the `@phlix/ui` pin to a release whose `LOCALE_MESSAGES` includes the tag.
+ * 1. Bump the `@phlix/ui` pin to a release whose `LOCALE_CODES` includes the tag.
  * 2. Add it to `SUPPORTED_LOCALES` and one registry line:
- *    `xx: () => freshCopy(LOCALE_MESSAGES.xx)`. The registry-parity test fails
- *    until both halves agree, so a ui-side addition cannot drift unseen here.
+ *    `xx: async () => freshCopy(await loadLocaleMessages('xx'))`. The
+ *    registry-parity test fails until both halves agree, so a ui-side addition
+ *    cannot drift unseen here.
  *
  * @copyright 2026 Joe Huss <detain@interserver.net>
  * @license   MPL-2.0
  */
-import { LOCALE_MESSAGES } from '@phlix/ui';
+import { loadLocaleMessages } from '@phlix/ui';
 import type { PhlixLocaleCode, PhlixMessages, PhlixMessagesConfig } from '@phlix/ui';
 
 /** Locales this client can resolve. Union = 'en' plus every tag ui ships a
@@ -105,19 +110,23 @@ function englishNoop(): PhlixMessagesConfig {
 }
 
 /**
- * Locale → catalog factory. Factories (not constants) keep module-load lazy and
- * hand each caller a fresh object. Registry order is irrelevant; lookup is a
- * property access — and `hasOwnProperty` on THIS table is the support test
- * below, so adding a locale here is the single act that makes it supported.
+ * Locale → catalog factory. Since the v1.1.0 loader redesign each non-English
+ * arm awaits ui's memoised dynamic import and hands the caller a FRESH copy —
+ * the loader resolves with the identical bundle object on every call, so the
+ * two-level copy is what keeps the "consumer mutation cannot poison the
+ * catalog" law the static registry enforced before chunking. Registry order is
+ * irrelevant; lookup is a property access — and `hasOwnProperty` on THIS table
+ * is the support test below, so adding a locale here is the single act that
+ * makes it supported.
  */
-const MESSAGE_CATALOGS: Record<SupportedLocale, () => PhlixMessagesConfig> = {
-    en: englishNoop,
-    es: () => freshCopy(LOCALE_MESSAGES.es),
-    fr: () => freshCopy(LOCALE_MESSAGES.fr),
-    de: () => freshCopy(LOCALE_MESSAGES.de),
-    it: () => freshCopy(LOCALE_MESSAGES.it),
-    pt_BR: () => freshCopy(LOCALE_MESSAGES.pt_BR),
-    ja: () => freshCopy(LOCALE_MESSAGES.ja),
+const MESSAGE_CATALOGS: Record<SupportedLocale, () => Promise<PhlixMessagesConfig>> = {
+    en: async () => englishNoop(),
+    es: async () => freshCopy(await loadLocaleMessages('es')),
+    fr: async () => freshCopy(await loadLocaleMessages('fr')),
+    de: async () => freshCopy(await loadLocaleMessages('de')),
+    it: async () => freshCopy(await loadLocaleMessages('it')),
+    pt_BR: async () => freshCopy(await loadLocaleMessages('pt_BR')),
+    ja: async () => freshCopy(await loadLocaleMessages('ja')),
 };
 
 /** Inputs `resolveLocale` considers, highest priority first. */
@@ -190,14 +199,23 @@ export function resolveLocale(signals: LocaleSignals = {}): SupportedLocale {
 }
 
 /**
- * The ui `PhlixAppConfig.messages` override map for a locale. The input is
- * parsed (Law 2): anything unsupported — including a mistyped locale — selects
- * the fallback (empty) catalog rather than throwing at boot.
+ * The ui `PhlixAppConfig.messages` override map for a locale, resolved through
+ * ui's lazy loader (v1.1.0 contract: the await resolves the locale's chunk).
+ * The input is parsed (Law 2): anything unsupported — including a mistyped
+ * locale — selects the fallback (empty) catalog rather than throwing at boot.
+ * A failed chunk download boots English with a console notice instead: boot
+ * must never strand the SPA unmounted over a translation fetch, and the
+ * unhandled rejection would do exactly that.
  */
-export function messagesForLocale(locale: string): PhlixMessagesConfig {
+export async function messagesForLocale(locale: string): Promise<PhlixMessagesConfig> {
     const parsed = normalizeLocaleTag(locale);
     const effective: SupportedLocale = isSupportedLocale(parsed) ? parsed : FALLBACK_LOCALE;
-    return MESSAGE_CATALOGS[effective]();
+    try {
+        return await MESSAGE_CATALOGS[effective]();
+    } catch (error) {
+        console.warn(`[i18n] locale bundle "${effective}" failed to load — booting English`, error);
+        return englishNoop();
+    }
 }
 
 /**
@@ -207,8 +225,8 @@ export function messagesForLocale(locale: string): PhlixMessagesConfig {
  * shell ships as its pre-boot default).
  *
  * Every registry key is already a legal language tag EXCEPT the Portuguese
- * one: the catalog is keyed `pt_BR` (mirroring ui's `LOCALE_MESSAGES.pt_BR`
- * export), and the underscore form is not valid BCP-47 — the attribute must
+ * one: the catalog is keyed `pt_BR` (mirroring the ui package's `pt_BR` tag in
+ * `LOCALE_CODES`), and the underscore form is not valid BCP-47 — the attribute must
  * read `pt-BR`. Normalising the separator is the entire rule, so a future
  * region-keyed locale (zh_CN …) maps itself correctly with zero maintenance.
  *

@@ -1417,6 +1417,9 @@ breaks hls.js, and scale widths are forced even (`force_divisible_by=2` in the v
 | `PHLIX_HWACCEL_RENDER_DEVICE` | `/dev/dri/renderD128` (historical default) | no | live | `src/Media/Transcoding/Subtitles/SubtitleBurner.php` `resolveDevice()` + `Hwaccel/ToneMapping/Vendor/{Vaapi,Qsv}ToneMapper.php` (`EnvConfig::nullableText`, const `RENDER_DEVICE_ENV`) — the Intel render node passed to FFmpeg for hardware subtitle burn-in and tone-mapping. Precedence: explicitly-injected device > this env > default; unset/empty resolves to the historical `/dev/dri/renderD128` |
 | `PATH` | inherited daemon environment | no | live | `src/Common/Process/Bounded.php` `resolveInPath()` + `src/Media/Transcoding/TranscodeManager.php` `findExecutable()` — resolves `ffmpeg`/`ffprobe` and bounded child programs at launch; `/usr/bin` and `/bin` are always appended to the search list, so an empty `PATH` still finds system installs without any fork |
 
+Owner decision 2026-12-12: 100 GiB ratified for the host (the 2 GiB draft is superseded); the
+tabled `HLS_CACHE_MAX_BYTES` default above is unchanged.
+
 **Segment-cache persistence (`PHLIX_SEGMENT_DIR`).** Unset, the cache keeps its
 historical default `sys_get_temp_dir()/phlix_hls` — byte-identical to every
 pre-C5 install. But the shipped systemd unit runs `PrivateTmp=true`, so that path

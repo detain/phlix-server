@@ -1,0 +1,2 @@
+function e(){let e=0;async function t(t,n){let r=++e,i;try{i={ok:!0,value:await t()}}catch(e){i={ok:!1,error:e}}let a=r===e;try{if(!a)return`stale`;if(i.ok)try{return n.apply(i.value),`applied`}catch(e){if(!n.fail)throw e;return n.fail(e),`failed`}return n.fail?.(i.error),`failed`}finally{a&&n.settle?.()}}return{run:t}}export{e as t};
+//# sourceMappingURL=useSequencedFetch-0ec7MUMi-CaT8m7Rt.js.map

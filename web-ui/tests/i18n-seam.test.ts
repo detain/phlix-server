@@ -111,16 +111,32 @@ describe('end-to-end: client messages override reaches ui-rendered strings (real
     });
 
     it('omitting messages renders the untouched English default (behavior-preservation pin)', async () => {
-        const baseline = createPhlixApp({ app: 'server', apiBase: 'http://phlix.invalid' });
-        const html = await renderProbe(baseline, ['common.retry']);
-        assert.equal(renderedText(html, 'common.retry'), 'Retry');
+        // v1.1.0 mirror law (phlix-ui-player-032 r1 M-1, shipped in this pin):
+        // createPhlixApp merges window.__PHLIX__ IN through readConfig() and
+        // mirrors the merged config back member-preservingly — so a second app
+        // built in the SAME process inherits the first app's mirrored members,
+        // messages among them (the OVERRIDE app from this suite's header would
+        // otherwise leak 'ZZZ-TEST' into the baseline). A production page boots
+        // exactly one app in a fresh window, so the honest face of this
+        // behavior-preservation claim is a clean mirror: clear it around the
+        // baseline build, restore after.
+        const seamWindow = window as unknown as { __PHLIX__?: unknown };
+        const mirror = seamWindow.__PHLIX__;
+        delete seamWindow.__PHLIX__;
+        try {
+            const baseline = createPhlixApp({ app: 'server', apiBase: 'http://phlix.invalid' });
+            const html = await renderProbe(baseline, ['common.retry']);
+            assert.equal(renderedText(html, 'common.retry'), 'Retry');
+        } finally {
+            if (mirror !== undefined) seamWindow.__PHLIX__ = mirror;
+        }
     });
 
     it('the en boot (empty override) renders byte-identical English defaults', async () => {
         const enApp = createPhlixApp({
             app: 'server',
             apiBase: 'http://phlix.invalid',
-            messages: messagesForLocale(resolveLocale({ navigatorLanguage: 'en-US' })),
+            messages: await messagesForLocale(resolveLocale({ navigatorLanguage: 'en-US' })),
         });
         const html = await renderProbe(enApp, ['common.retry', 'common.close', 'player.play', 'shell.browse']);
         // ui English defaults at the pinned sha — any drift here is a ui-side
@@ -135,7 +151,7 @@ describe('end-to-end: client messages override reaches ui-rendered strings (real
         const esApp = createPhlixApp({
             app: 'server',
             apiBase: 'http://phlix.invalid',
-            messages: messagesForLocale(resolveLocale({ navigatorLanguage: 'es-MX' })),
+            messages: await messagesForLocale(resolveLocale({ navigatorLanguage: 'es-MX' })),
         });
         const html = await renderProbe(esApp, ['common.retry', 'common.close']);
         assert.equal(renderedText(html, 'common.retry'), 'Reintentar');

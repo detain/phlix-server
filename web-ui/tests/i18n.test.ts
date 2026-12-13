@@ -13,7 +13,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LOCALE_MESSAGES } from '@phlix/ui';
+import { LOCALE_CODES, loadLocaleMessages } from '@phlix/ui';
 import type { PhlixMessagesConfig } from '@phlix/ui';
 import {
     resolveLocale,
@@ -111,40 +111,44 @@ describe('resolveLocale priority (explicit → env → navigator → fallback)',
 });
 
 describe('messagesForLocale', () => {
-    it('en resolves to an EMPTY override (ui English defaults pass through untouched)', () => {
-        assert.deepEqual(messagesForLocale('en'), {});
-        assert.deepEqual(messagesForLocale('EN-US'), {});
+    it('en resolves to an EMPTY override (ui English defaults pass through untouched)', async () => {
+        assert.deepEqual(await messagesForLocale('en'), {});
+        assert.deepEqual(await messagesForLocale('EN-US'), {});
     });
 
-    it('unsupported/mistyped locales select the fallback catalog without throwing', () => {
-        assert.deepEqual(messagesForLocale('klingon'), messagesForLocale(FALLBACK_LOCALE));
-        assert.deepEqual(messagesForLocale(''), messagesForLocale(FALLBACK_LOCALE));
+    it('unsupported/mistyped locales select the fallback catalog without throwing', async () => {
+        assert.deepEqual(await messagesForLocale('klingon'), await messagesForLocale(FALLBACK_LOCALE));
+        assert.deepEqual(await messagesForLocale(''), await messagesForLocale(FALLBACK_LOCALE));
     });
 
-    it('returns a fresh two-level copy per call (registry data is unshared and unmutatable)', () => {
-        const a = messagesForLocale('es');
-        const b = messagesForLocale('es');
+    it('returns a fresh two-level copy per call (registry data is unshared and unmutatable)', async () => {
+        const a = await messagesForLocale('es');
+        const b = await messagesForLocale('es');
         assert.notEqual(a, b);
         assert.deepEqual(a, b);
-        // Mutating one copy must not bleed into the next — the groups are copies too.
+        // Mutating one copy must not bleed into the next — the groups are copies
+        // too, and ui's loader memoises the bundle OBJECT underneath (the exact
+        // sharing that freshCopy defends against).
         const firstGroup = Object.keys(a)[0] as keyof typeof a;
         const anyKey = Object.keys(a[firstGroup] as object)[0];
         (a[firstGroup] as Record<string, string>)[anyKey] = 'ZZZ-MUTATED';
         assert.notEqual((b[firstGroup] as Record<string, string>)[anyKey], 'ZZZ-MUTATED');
-        assert.notEqual(messagesForLocale('es') && (messagesForLocale('es')[firstGroup] as Record<string, string>)[anyKey], 'ZZZ-MUTATED');
+        const c = await messagesForLocale('es');
+        assert.notEqual((c[firstGroup] as Record<string, string>)[anyKey], 'ZZZ-MUTATED');
     });
 
-    it('the six estate locales resolve to complete, non-empty override maps', () => {
+    it('the six estate locales resolve to complete, non-empty override maps', async () => {
+        const esBundle = await loadLocaleMessages('es');
         for (const locale of SUPPORTED_LOCALES) {
             if (locale === 'en') continue;
-            const cfg = messagesForLocale(locale);
+            const cfg = await messagesForLocale(locale);
             assert.ok(Object.keys(cfg).length > 0, `${locale} must carry groups`);
-            assert.deepEqual(Object.keys(cfg).sort(), Object.keys(LOCALE_MESSAGES.es).sort(), `${locale} group set == ui bundle group set`);
+            assert.deepEqual(Object.keys(cfg).sort(), Object.keys(esBundle).sort(), `${locale} group set == ui es bundle group set`);
         }
     });
 
-    it('the result is a legal PhlixMessagesConfig for the ui seam (type-level pin)', () => {
-        const cfg: PhlixMessagesConfig = messagesForLocale(resolveLocale({ navigatorLanguage: 'ja-JP' }));
+    it('the result is a legal PhlixMessagesConfig for the ui seam (type-level pin)', async () => {
+        const cfg: PhlixMessagesConfig = await messagesForLocale(resolveLocale({ navigatorLanguage: 'ja-JP' }));
         assert.ok(cfg);
     });
 });
@@ -170,8 +174,8 @@ describe('documentLangFor (BCP-47 value for <html lang>)', () => {
 });
 
 describe('registry parity with the @phlix/ui pin (drift guard)', () => {
-    it('SUPPORTED_LOCALES minus en == exactly the tags ui LOCALE_MESSAGES ships', () => {
-        const uiTags = Object.keys(LOCALE_MESSAGES).sort();
+    it('SUPPORTED_LOCALES minus en == exactly the tags ui LOCALE_CODES ships', () => {
+        const uiTags = [...LOCALE_CODES].sort();
         const clientTags = SUPPORTED_LOCALES.filter((locale) => locale !== 'en').sort();
         assert.deepEqual(clientTags, uiTags);
     });
@@ -189,8 +193,8 @@ describe('wiring source pins (mechanical proofs the seam is reachable)', () => {
             'main.ts must capture the resolved boot locale in a binding',
         );
         assert.ok(
-            /messages:\s*messagesForLocale\(bootLocale\)/.test(main),
-            'main.ts must pass messagesForLocale(bootLocale) into createPhlixApp',
+            /messages:\s*await messagesForLocale\(bootLocale\)/.test(main),
+            'main.ts must pass await messagesForLocale(bootLocale) into createPhlixApp',
         );
         // The document language must be stamped from the SAME binding, before
         // mount — a page that renders first and fixes lang later lets assistive

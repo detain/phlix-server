@@ -146,6 +146,10 @@ class PortForwardScriptTest extends TestCase
     {
         $result = $this->runScript('enable');
 
+        // Guidance refusal is an ORDINARY exit (S-server-devices-23 r1-info):
+        // the informative non-error path must not exit non-zero — the
+        // cascade-failure FAILED branch is what signals a real problem.
+        $this->assertSame(0, $result['exitCode'], 'disabled-guidance output: ' . $result['output']);
         $this->assertStringContainsString(
             'DISABLED: automatic port forwarding is off (default-deny posture).',
             $result['output']
@@ -164,6 +168,8 @@ class PortForwardScriptTest extends TestCase
     {
         $result = $this->runScript('status');
 
+        // The readout is a success path in both postures (same r1-info cure).
+        $this->assertSame(0, $result['exitCode'], 'posture readout: ' . $result['output']);
         $this->assertStringContainsString('Automatic: DISABLED', $result['output']);
         $this->assertStringNotContainsString('Automatic: ENABLED', $result['output']);
     }

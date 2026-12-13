@@ -138,6 +138,26 @@ final class ThemeTokenAllowlist
     ];
 
     /**
+     * Overlay scrim pair, added at tokens v0.2.4 (tokens PLATE-12u /
+     * phlix-ui-design-058, S-ui-design-42): the dim layer behind modals and
+     * the light picker, and its backdrop-filter blur. `--scrim-blur` is kept
+     * a px scalar (e.g. `4px`) so consumers write
+     * `backdrop-filter: blur(var(--scrim-blur))`; per-theme scrims are
+     * rgba() colours (nocturne `rgba(0, 0, 0, 0.60)`, daylight the warm
+     * `rgba(42, 32, 23, 0.45)` — flat black would crush the cream palette —
+     * midnight `rgba(0, 0, 0, 0.70)` for OLED separation). phlix-ui mirrors
+     * the same pair in its `THEME_TOKEN_ALLOWLIST`
+     * (`src/composables/themeTokens.ts`), declared between `--ambient` and
+     * the legacy aliases exactly as colors.css declares them.
+     *
+     * @var list<string>
+     */
+    public const SCRIM = [
+        '--scrim',
+        '--scrim-blur',
+    ];
+
+    /**
      * Legacy `--color-*` aliases. The "un-migrated components" justification
      * S84 wrote here no longer holds, and this replaces it with a measured
      * census (2026-09-05, each repo at its origin/master tip):
@@ -171,6 +191,14 @@ final class ThemeTokenAllowlist
      *    seats phlix-ui's own `src/pages/deadColorTokens.test.ts` pins as
      *    positive cure shape, S-ui-pages-48). The keep reasons below are
      *    unaffected. [finding phlix-themes-002 / DOCSYNC R-002]
+     *    ADDITION 2026-12-12 — tokens v0.2.4 (TOK-S13 / phlix-tokens-034)
+     *    re-declared two near-miss aliases inside every theme block:
+     *    `--color-muted` (points at `--text-muted`, which has live seats)
+     *    and `--surface-1` (points at `--surface-2` — the `-1` tier does
+     *    not exist, so it lands on the `-2` step). Both join the roster;
+     *    the 2026-12-01 ten-of-22 census stands for the 22 aliases that
+     *    existed then, and the two new ones measure zero `var()` consumers
+     *    estate-wide today.
      *
      *  - WHY THEY STAY ANYWAY. Two measured, mechanical reasons — this is a
      *    deprecation cycle, not a server-side edit:
@@ -181,7 +209,7 @@ final class ThemeTokenAllowlist
      *         so dropping an entry here reddens that guard until tokens
      *         catches up.
      *      2. The three built-in token maps in `Phlix\Theming\BuiltInThemes`
-     *         declare all 53 keys — these 13 included (measured: 53 keys and
+     *         declare all 57 keys — these 13 included (measured: 57 keys and
      *         the aliases present in each) — so every `GET /api/v1/themes`
      *         body carries them, and that body is md5-pinned byte-for-byte
      *         across repos: `GOLDEN_MD5` in this repo's
@@ -209,6 +237,8 @@ final class ThemeTokenAllowlist
         '--color-text',
         '--color-text-secondary',
         '--color-text-muted',
+        '--color-muted',
+        '--surface-1',
         '--color-text-subtle',
         '--color-primary',
         '--color-primary-hover',
@@ -228,7 +258,7 @@ final class ThemeTokenAllowlist
     /**
      * Every allowed token name, in colors.css declaration order.
      *
-     * @return list<string> The 53 settable semantic tokens.
+     * @return list<string> The 57 settable semantic tokens.
      *
      * @since 0.44.0
      */
@@ -241,6 +271,7 @@ final class ThemeTokenAllowlist
             self::BORDER,
             self::STATUS,
             self::ATMOSPHERE,
+            self::SCRIM,
             self::LEGACY_ALIAS,
         );
     }

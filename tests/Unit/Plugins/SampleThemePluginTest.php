@@ -57,8 +57,13 @@ final class SampleThemePluginTest extends TestCase
      */
     private const UI_TWIN = 'phlix-ui/src/test/fixtures/themes-with-sample-plugin.golden.json';
 
-    /** md5 of both copies. Update BOTH files together, then this constant. */
-    private const GOLDEN_MD5 = '53e91af9519f749156b7da4f5faeaa13';
+    /** md5 of both copies. Update BOTH files together, then this constant.
+     *  2026-12-12 disclosure: the phlix-ui twin has long-standing FORMATTING
+     *  drift — it is pretty-printed 4-space while this copy is compact JSON —
+     *  so today the two are semantically equal, not byte-identical; the
+     *  content-move law still holds (both copies advance with every value
+     *  change, and this md5 is re-pinned from the produced body). */
+    private const GOLDEN_MD5 = '6d67c1d42e673d6e1e05ac26a9f36ae7';
 
     /** The two theme ids the sample plugin contributes. */
     private const SAMPLE_IDS = ['sample-dusk', 'sample-dusk-high-contrast'];
@@ -186,7 +191,7 @@ final class SampleThemePluginTest extends TestCase
 
         $dusk = $registry->get('sample-dusk');
         self::assertNotNull($dusk);
-        // A BUILT-IN base: the server knows its full 53-token map and
+        // A BUILT-IN base: the server knows its full 57-token map and
         // publishes it in the list — but the wire never flattens, so the SPA
         // layers it via `data-theme` plus `setProperty` overrides.
         self::assertSame('midnight', $dusk->extends);

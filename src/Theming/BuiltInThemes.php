@@ -33,8 +33,8 @@ namespace Phlix\Theming;
  * Transcribed from the three theme blocks of
  * `@phlix/tokens/src/css/colors.css` — `:root, [data-theme='nocturne']`,
  * `[data-theme='daylight']`, `[data-theme='midnight']` — the same file
- * {@see ThemeTokenAllowlist} is derived from. Each block declares all 53
- * allowlisted properties, so each theme here has exactly 53 tokens. `dark` is
+ * {@see ThemeTokenAllowlist} is derived from. Each block declares all 57
+ * allowlisted properties, so each theme here has exactly 57 tokens. `dark` is
  * read from each block's `color-scheme`.
  *
  * colors.css lives in a **different repository** (`phlix-tokens`). Since S228
@@ -52,7 +52,7 @@ namespace Phlix\Theming;
  *
  * ## `var()` chains are resolved, on purpose
  *
- * colors.css writes ~30 of each theme's 53 tokens as references
+ * colors.css writes ~32 of each theme's 57 tokens as references
  * (`--accent: var(--amber-500)`, `--color-bg: var(--bg)`). Those are resolved
  * to literals here (`#f5a524`, `#0b0a08`) for two reasons: `var(...)` is
  * rejected outright by {@see ThemeTokenValidator}'s value grammar, so an
@@ -138,7 +138,7 @@ final class BuiltInThemes
                 '--surface-glass-strong' => 'rgba(20, 16, 11, 0.82)',
                 '--text' => '#f3ece1',
                 '--text-muted' => '#b8ab98',
-                '--text-subtle' => '#918370',
+                '--text-subtle' => '#9a8c79',
                 '--text-faint' => '#544a3f',
                 '--text-on-accent' => '#2a1804',
                 '--border' => '#2b2419',
@@ -155,6 +155,8 @@ final class BuiltInThemes
                 '--grain-opacity' => '0.05',
                 '--vignette' => 'rgba(0, 0, 0, 0.55)',
                 '--ambient' => 'rgba(245, 165, 36, 0.22)',
+                '--scrim' => 'rgba(0, 0, 0, 0.60)',
+                '--scrim-blur' => '4px',
                 '--color-bg' => '#0b0a08',
                 '--color-surface' => '#16130f',
                 '--color-surface-hover' => '#211c16',
@@ -163,7 +165,9 @@ final class BuiltInThemes
                 '--color-text' => '#f3ece1',
                 '--color-text-secondary' => '#b8ab98',
                 '--color-text-muted' => '#b8ab98',
-                '--color-text-subtle' => '#918370',
+                '--color-muted' => '#b8ab98',
+                '--surface-1' => '#211c16',
+                '--color-text-subtle' => '#9a8c79',
                 '--color-primary' => '#f5a524',
                 '--color-primary-hover' => '#fbab36',
                 '--color-primary-active' => '#d98209',
@@ -187,8 +191,8 @@ final class BuiltInThemes
             'tokens' => [
                 '--accent' => '#f5a524',
                 '--accent-hover' => '#d98209',
-                '--accent-active' => '#b4610a',
-                '--accent-soft' => 'rgba(217, 130, 9, 0.12)',
+                '--accent-active' => '#c4760e',
+                '--accent-soft' => 'rgba(255, 191, 92, 0.12)',
                 '--accent-ring' => 'rgba(146, 77, 16, 0.85)',
                 '--accent-text' => '#924d10',
                 '--bg' => '#f7f1e6',
@@ -199,23 +203,25 @@ final class BuiltInThemes
                 '--surface-glass-strong' => 'rgba(255, 253, 248, 0.90)',
                 '--text' => '#2a2017',
                 '--text-muted' => '#6b5d49',
-                '--text-subtle' => '#746753',
+                '--text-subtle' => '#6c5f4b',
                 '--text-faint' => '#b7a98f',
                 '--text-on-accent' => '#2a1804',
                 '--border' => '#e3d6c0',
                 '--border-subtle' => '#efe6d6',
                 '--border-strong' => '#d3c2a4',
-                '--error' => '#b53832',
+                '--error' => '#ad3530',
                 '--error-bg' => 'rgba(195, 60, 54, 0.10)',
-                '--success' => '#26743b',
+                '--success' => '#226b37',
                 '--success-bg' => 'rgba(47, 143, 73, 0.10)',
-                '--warning' => '#9b5309',
+                '--warning' => '#8e4d09',
                 '--warning-bg' => 'rgba(180, 97, 10, 0.10)',
-                '--info' => '#2d6a91',
+                '--info' => '#2a6388',
                 '--info-bg' => 'rgba(47, 111, 151, 0.10)',
                 '--grain-opacity' => '0.025',
                 '--vignette' => 'rgba(74, 55, 20, 0.10)',
                 '--ambient' => 'rgba(245, 165, 36, 0.18)',
+                '--scrim' => 'rgba(42, 32, 23, 0.45)',
+                '--scrim-blur' => '4px',
                 '--color-bg' => '#f7f1e6',
                 '--color-surface' => '#fffdf8',
                 '--color-surface-hover' => '#f1e8d8',
@@ -224,19 +230,21 @@ final class BuiltInThemes
                 '--color-text' => '#2a2017',
                 '--color-text-secondary' => '#6b5d49',
                 '--color-text-muted' => '#6b5d49',
-                '--color-text-subtle' => '#746753',
+                '--color-muted' => '#6b5d49',
+                '--surface-1' => '#f1e8d8',
+                '--color-text-subtle' => '#6c5f4b',
                 '--color-primary' => '#f5a524',
                 '--color-primary-hover' => '#d98209',
-                '--color-primary-active' => '#b4610a',
+                '--color-primary-active' => '#c4760e',
                 '--color-border' => '#e3d6c0',
                 '--color-border-subtle' => '#efe6d6',
-                '--color-error' => '#b53832',
+                '--color-error' => '#ad3530',
                 '--color-error-bg' => 'rgba(195, 60, 54, 0.10)',
-                '--color-success' => '#26743b',
+                '--color-success' => '#226b37',
                 '--color-success-bg' => 'rgba(47, 143, 73, 0.10)',
-                '--color-warning' => '#9b5309',
+                '--color-warning' => '#8e4d09',
                 '--color-warning-bg' => 'rgba(180, 97, 10, 0.10)',
-                '--color-info' => '#2d6a91',
+                '--color-info' => '#2a6388',
                 '--color-info-bg' => 'rgba(47, 111, 151, 0.10)',
             ],
         ],
@@ -260,7 +268,7 @@ final class BuiltInThemes
                 '--surface-glass-strong' => 'rgba(0, 0, 0, 0.85)',
                 '--text' => '#ede6da',
                 '--text-muted' => '#a99d8c',
-                '--text-subtle' => '#897a68',
+                '--text-subtle' => '#918270',
                 '--text-faint' => '#463d33',
                 '--text-on-accent' => '#2a1804',
                 '--border' => '#211b12',
@@ -277,6 +285,8 @@ final class BuiltInThemes
                 '--grain-opacity' => '0.06',
                 '--vignette' => 'rgba(0, 0, 0, 0.70)',
                 '--ambient' => 'rgba(245, 165, 36, 0.24)',
+                '--scrim' => 'rgba(0, 0, 0, 0.70)',
+                '--scrim-blur' => '4px',
                 '--color-bg' => '#000000',
                 '--color-surface' => '#0a0807',
                 '--color-surface-hover' => '#141009',
@@ -285,7 +295,9 @@ final class BuiltInThemes
                 '--color-text' => '#ede6da',
                 '--color-text-secondary' => '#a99d8c',
                 '--color-text-muted' => '#a99d8c',
-                '--color-text-subtle' => '#897a68',
+                '--color-muted' => '#a99d8c',
+                '--surface-1' => '#141009',
+                '--color-text-subtle' => '#918270',
                 '--color-primary' => '#f5a524',
                 '--color-primary-hover' => '#fbab36',
                 '--color-primary-active' => '#d98209',

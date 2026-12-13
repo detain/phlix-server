@@ -174,6 +174,16 @@ final class ThemeTokenValidatorTest extends TestCase
         yield 'malformed hex'               => ['#fffff'];
         yield 'rgb with too few arguments'  => ['rgb(0,0)'];
         yield 'rgb with too many arguments' => ['rgba(0,0,0,0,0,0)'];
+        // The px grammar is px ONLY (tokens v0.2.4 --scrim-blur): every other
+        // length unit and every near-miss spelling stays out of production.
+        yield 'rem length'                  => ['4rem'];
+        yield 'em length'                   => ['4em'];
+        yield 'percentage length'           => ['4%'];
+        yield 'space before unit'           => ['4 px'];
+        yield 'doubled unit'                => ['4pxpx'];
+        yield 'unit before number'          => ['px4'];
+        yield 'typo unit'                   => ['4xp'];
+        yield 'calc() composition'          => ['calc(4px + 2px)'];
     }
 
     #[DataProvider('injectionPayloads')]
@@ -234,6 +244,11 @@ final class ThemeTokenValidatorTest extends TestCase
         yield 'one'                   => ['1'];
         yield 'leading-dot number'    => ['.5'];
         yield 'negative number'       => ['-0.2'];
+        yield 'scrim-blur 4px'        => ['4px'];
+        yield 'px upper unit'         => ['4PX'];
+        yield 'leading-dot px'        => ['.5px'];
+        yield 'zero px'               => ['0px'];
+        yield 'nocturne scrim rgba'   => ['rgba(0, 0, 0, 0.60)'];
         yield 'transparent'           => ['transparent'];
         yield 'currentColor'          => ['currentColor'];
         yield 'CURRENTCOLOR'          => ['CURRENTCOLOR'];

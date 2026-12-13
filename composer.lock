@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "b2cd9af6c80444f9bc23c09df197aaf4",
+    "content-hash": "9555ad225fc20d133e5cd8d064e34b00",
     "packages": [
         {
             "name": "brick/math",
@@ -7648,12 +7648,12 @@
         },
         {
             "name": "detain/phlix-tokens",
-            "version": "v0.2.3",
+            "version": "v0.2.4",
             "dist": {
                 "type": "tar",
-                "url": "https://github.com/detain/phlix-tokens/archive/cfae43fd1a666f648efd8b1593ddedbcbb9b37d3.tar.gz",
-                "reference": "cfae43fd1a666f648efd8b1593ddedbcbb9b37d3",
-                "shasum": "68f8a0a62c35f25501f180188434e7be95791d88"
+                "url": "https://github.com/detain/phlix-tokens/archive/9b210f9880443e1db1b1bbadecf87a4a3555adcf.tar.gz",
+                "reference": "9b210f9880443e1db1b1bbadecf87a4a3555adcf",
+                "shasum": "130876da5f16a1056833e558d1f8388288991475"
             },
             "type": "library",
             "description": "Phlix design tokens (@phlix/tokens) — vendored ONLY so tests can diff BuiltInThemes against the real colors.css (S228)."

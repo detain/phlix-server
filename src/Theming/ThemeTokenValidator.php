@@ -26,9 +26,10 @@ use Phlix\Theming\Exception\InvalidThemeDefinition;
  *
  *  - **Key** — exact, case-sensitive membership in
  *    {@see ThemeTokenAllowlist}. Nothing else is settable.
- *  - **Value** — must match ONE of four narrow grammars in full
+ *  - **Value** — must match ONE of five narrow grammars in full
  *    (hex colour, `rgb()/rgba()/hsl()/hsla()` with numeric arguments only,
- *    a bare number, or the keywords `transparent` / `currentColor`).
+ *    a bare number, a px scalar such as `4px`, or the keywords
+ *    `transparent` / `currentColor`).
  *
  * ## Why an allowlist rather than a denylist of `url(` / `expression` / `;`
  *
@@ -112,6 +113,16 @@ final class ThemeTokenValidator
      * number simply makes the property invalid at parse time in the browser).
      */
     private const NUMBER_PATTERN = '/^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\z/';
+
+    /**
+     * A px scalar: `4px`, `0px`, `.5px`. Forced open at tokens v0.2.4, which
+     * keeps `--scrim-blur` a px scalar (values `4px` in all three theme
+     * blocks) so consumers can write `backdrop-filter: blur(var(--scrim-blur))`
+     * — the built-in maps must pass the same grammar as plugin payloads, and
+     * the parity guard is never relaxed instead (ceiling-silence law). The
+     * unit is px ONLY: `rem` / `em` / `%` / `calc()` stay out of the grammar.
+     */
+    private const PX_PATTERN = '/^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?i:px)\z/';
 
     /**
      * `rgb()` / `rgba()` / `hsl()` / `hsla()` over 3 or 4 numeric arguments
@@ -255,7 +266,8 @@ final class ThemeTokenValidator
 
         return preg_match(self::HEX_PATTERN, $trimmed) === 1
             || preg_match(self::FUNCTION_PATTERN, $trimmed) === 1
-            || preg_match(self::NUMBER_PATTERN, $trimmed) === 1;
+            || preg_match(self::NUMBER_PATTERN, $trimmed) === 1
+            || preg_match(self::PX_PATTERN, $trimmed) === 1;
     }
 
     /**
@@ -438,7 +450,7 @@ final class ThemeTokenValidator
                 throw new InvalidThemeDefinition(sprintf(
                     'Theme "%s" from %s sets token "%s" to a value that is not a plain colour or number. '
                     . 'Accepted: #hex, rgb()/rgba()/hsl()/hsla() with numeric arguments, a bare number, '
-                    . 'transparent, currentColor.',
+                    . 'a px scalar (e.g. 4px), transparent, currentColor.',
                     $id,
                     $origin,
                     $key,

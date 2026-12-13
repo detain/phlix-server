@@ -42,11 +42,11 @@ final class ThemeTokenAllowlistTest extends TestCase
         $this->assertSame($this->expected(), ThemeTokenAllowlist::all());
     }
 
-    public function testTheAllowlistHasFiftyThreeEntriesAndNoDuplicates(): void
+    public function testTheAllowlistHasFiftySevenEntriesAndNoDuplicates(): void
     {
         $all = ThemeTokenAllowlist::all();
 
-        $this->assertCount(53, $all);
+        $this->assertCount(57, $all);
         $this->assertSame($all, array_values(array_unique($all)), 'a duplicated token would double-count');
     }
 
@@ -59,6 +59,7 @@ final class ThemeTokenAllowlistTest extends TestCase
             ThemeTokenAllowlist::BORDER,
             ThemeTokenAllowlist::STATUS,
             ThemeTokenAllowlist::ATMOSPHERE,
+            ThemeTokenAllowlist::SCRIM,
             ThemeTokenAllowlist::LEGACY_ALIAS,
         ];
 

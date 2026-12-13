@@ -30,14 +30,16 @@ use PHPUnit\Framework\TestCase;
  * `detain/phlix-tokens` (see the `repositories` block in composer.json), and
  * every check here parses THAT FILE. The chain of custody is
  *
- *   colors.css @ cfae43fd (tag v0.2.3, phlix-tokens)
- *     -> commit-sha archive tarball (archive/cfae43fd...tar.gz — the immutable
+ *   colors.css @ 9b210f98 (tag v0.2.4, phlix-tokens)
+ *     -> commit-sha archive tarball (archive/9b210f98...tar.gz — the immutable
  *        dist form restored in S-server-once-29; the v0.2.1-era tag-idiom URL
  *        could silently roll), fetched by `composer install` with the shasum
  *        verified and recorded in composer.lock
- *        (the stylesheet bytes are identical v0.2.0 == v0.2.1 == v0.2.2 ==
- *        v0.2.3 — the sha below has held across all three bumps; the v0.2.3
- *        train moved dist/ and the TS roster, never src/css/colors.css)
+ *        (the stylesheet bytes were identical v0.2.0 == v0.2.1 == v0.2.2 ==
+ *        v0.2.3 and MOVED at v0.2.4: the PLATE-12u scrim pair, the TOK-S13
+ *        near-miss aliases re-declared inside every theme block, and the
+ *        TOK-S03 contrast-matrix value lifts — the sha below and the
+ *        transcription both rotate in the same commit as the pin bump)
  *     -> vendor/detain/phlix-tokens/src/css/colors.css
  *     -> sha256 asserted equal to {@see self::COLORS_CSS_SHA256} right here
  *     -> parsed and diffed, name-for-name and value-for-value, against the
@@ -53,10 +55,10 @@ use PHPUnit\Framework\TestCase;
 final class ColorsCssParityTest extends TestCase
 {
     /** Commit the pinned tag peels to; the tarball's bytes are that commit's tree. */
-    private const TOKENS_COMMIT = 'cfae43fd1a666f648efd8b1593ddedbcbb9b37d3';
+    private const TOKENS_COMMIT = '9b210f9880443e1db1b1bbadecf87a4a3555adcf';
 
     /** The tag composer.json/composer.lock pin; recorded for the human reader. */
-    private const TOKENS_TAG = 'v0.2.3';
+    private const TOKENS_TAG = 'v0.2.4';
 
     /**
      * sha256 of src/css/colors.css AT {@see TOKENS_COMMIT}.
@@ -67,7 +69,7 @@ final class ColorsCssParityTest extends TestCase
      * composer.json + composer.lock + this constant together, and the parity
      * tests then say, in the same run, whether the transcription followed.
      */
-    private const COLORS_CSS_SHA256 = '495d7b481a6774313e73fd0a143c1a02b12f70a7a66c2295cf3ea37d82beb8a0';
+    private const COLORS_CSS_SHA256 = 'd825bfc84e6cc86d3e243ca281a957985d61f72b52e3413d4fb0721f6b77e8e3';
 
     /**
      * The artifact under test exists and is the exact pinned bytes — the
@@ -155,7 +157,7 @@ final class ColorsCssParityTest extends TestCase
             . 'ThemeTokenAllowlist in the same change — do not relax this assertion.'
         );
 
-        self::assertCount(53, $declared['nocturne'], 'the census measured 53 declarations per theme block at the pin');
+        self::assertCount(57, $declared['nocturne'], 'the census measured 57 declarations per theme block at the v0.2.4 pin (53 through v0.2.3, plus the PLATE-12u scrim pair and the two TOK-S13 near-miss aliases)');
     }
 
     /**

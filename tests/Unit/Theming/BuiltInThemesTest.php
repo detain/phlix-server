@@ -156,14 +156,14 @@ final class BuiltInThemesTest extends TestCase
     }
 
     /**
-     * Each theme block in colors.css declares all 53 allowlisted properties, so
-     * each built-in sets all 53 — a theme that set only some would leave the
+     * Each theme block in colors.css declares all 57 allowlisted properties, so
+     * each built-in sets all 57 — a theme that set only some would leave the
      * rest on the previously-applied theme's values.
      */
     public function testEveryBuiltInSetsTheCompleteAllowlist(): void
     {
         $allowlist = ThemeTokenAllowlist::all();
-        $this->assertCount(53, $allowlist);
+        $this->assertCount(57, $allowlist);
 
         foreach (BuiltInThemes::all() as $id => $theme) {
             $this->assertSame(

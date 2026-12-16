@@ -331,7 +331,7 @@ final class HealthControllerTest extends TestCase
         $hubClient = new HubClient(
             new Ed25519KeyManager($this->dir . '/key.pem'),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->dir,
         );
 

@@ -71,6 +71,10 @@ final class ContainerFactoryTest extends TestCase
     {
         parent::setUp();
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         $this->tempDir = sys_get_temp_dir() . '/phlix_container_' . uniqid('', true);
         mkdir($this->tempDir, 0775, true);
@@ -110,6 +114,10 @@ final class ContainerFactoryTest extends TestCase
         }
         parent::tearDown();
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         $this->rmdir($this->tempDir);
     }
 

@@ -100,6 +100,10 @@ final class HealthRoutesAuthGuardTest extends TestCase
     {
         parent::setUp();
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         // Global AccessScheduleMiddleware reads process-static RequestContext; a
         // leaked user id would flip every dispatch below to a 403. Cleared both ends.
@@ -150,6 +154,10 @@ final class HealthRoutesAuthGuardTest extends TestCase
         RequestContext::setUserId(null);
         RequestContext::setProfileId(null);
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         foreach (glob($this->tempDir . '/*') ?: [] as $file) {
             if (is_file($file)) {

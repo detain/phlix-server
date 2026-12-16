@@ -91,13 +91,31 @@ final class EventDispatcherFactoryTest extends TestCase
             );
         }
 
-        foreach (['', '0', 'false', 'no', 'off', 'maybe'] as $val) {
+        foreach (['', '0', 'false', 'no', 'off'] as $val) {
             putenv(EventDispatcherFactory::DEBUG_ENV_VAR . '=' . $val);
             $this->assertFalse(
                 EventDispatcherFactory::debugEnabled(),
                 "value '{$val}' should be falsy"
             );
         }
+
+        // 2026-12-16 (PHPUnit 12.5.50): the deliberate E-04 junk-value warning is
+        // product behavior, but PHPUnit now captures error_log per test, so an
+        // un-sunk 'maybe' read would surface as test output. Read the junk
+        // through a temp error_log sink and assert the announcement there.
+        putenv(EventDispatcherFactory::DEBUG_ENV_VAR . '=maybe');
+        $sink = tempnam(sys_get_temp_dir(), 'phlix-evtfactory-errlog-');
+        $previous = ini_set('error_log', $sink);
+        try {
+            $answered = EventDispatcherFactory::debugEnabled();
+            $log = (string) @file_get_contents($sink);
+        } finally {
+            ini_set('error_log', $previous);
+            @unlink($sink);
+        }
+        $this->assertFalse($answered, "value 'maybe' should be falsy");
+        $this->assertStringContainsString('neither a true word', $log);
+        $this->assertStringContainsString('PHLIX_DEBUG_EVENTS', $log);
 
         putenv(EventDispatcherFactory::DEBUG_ENV_VAR);
         $this->assertFalse(EventDispatcherFactory::debugEnabled());

@@ -147,7 +147,7 @@ final class BootOverlayConsumerTest extends TestCase
             // A real StructuredLogger (writing nowhere): MediaScanner type-hints
             // the concrete class, while the transcode factories only need a PSR
             // LoggerInterface — StructuredLogger satisfies both.
-            'logger.media' => new StructuredLogger('media', ['handlers' => []]),
+            'logger.media' => new StructuredLogger('media', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'logger.metadata' => new NullLogger(),
             Connection::class => $db,
         ]);

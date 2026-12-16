@@ -59,6 +59,10 @@ final class AdminDlnaServerControllerTest extends TestCase
         }
         $this->e2wLoggerDirs = [];
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 6) . '/config/logger.php');
         parent::tearDown();
     }
 
@@ -391,6 +395,10 @@ final class AdminDlnaServerControllerTest extends TestCase
     {
         // Estate captured-logger idiom (temp logger.php + init/reset).
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 6) . '/config/logger.php');
         $dir = sys_get_temp_dir() . '/phlix_e2w_dlnalog_' . uniqid('', true);
         mkdir($dir, 0700, true);
         $this->e2wLoggerDirs[] = $dir;

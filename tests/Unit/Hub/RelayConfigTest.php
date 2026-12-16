@@ -279,11 +279,18 @@ final class RelayConfigTest extends TestCase
         // This is the second disclosed flip class (fail-closed direction);
         // no deploy artifact sets either knob to junk (install.sh ships bare
         // PHLIX_RELAY_ENABLED=1 only).
-        putenv('PHLIX_RELAY_REQUIRE_TLS=maybe');
-        $this->assertTrue(RelayConfig::fromEnv()->requireTls, 'junk must not fail-open require_tls');
+        // 2026-12-16 (PHPUnit 12.5.50): the deliberate E-04 junk warning lands in
+        // the per-test error_log capture, so route both junk reads through the
+        // file's sink helper and assert the announcement there.
+        $logRequire = $this->capturedErrorLog(function (): void {
+            $this->assertTrue(RelayConfig::fromEnv()->requireTls, 'junk must not fail-open require_tls');
+        }, 'PHLIX_RELAY_REQUIRE_TLS=maybe');
 
-        putenv('PHLIX_RELAY_TLS_VERIFY=maybe');
-        $this->assertTrue(RelayConfig::fromEnv()->relayTlsVerify, 'junk must not fail-open cert verification');
+        $logVerify = $this->capturedErrorLog(function (): void {
+            $this->assertTrue(RelayConfig::fromEnv()->relayTlsVerify, 'junk must not fail-open cert verification');
+        }, 'PHLIX_RELAY_TLS_VERIFY=maybe');
+
+        $this->assertStringContainsString('neither a true word', $logRequire . $logVerify, 'junk answers announce themselves');
 
         putenv('PHLIX_RELAY_TLS_VERIFY= ');
         $this->assertTrue(RelayConfig::fromEnv()->relayTlsVerify, 'whitespace reads not-provided, default ON');
@@ -335,8 +342,15 @@ final class RelayConfigTest extends TestCase
         $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS_VERIFY', '  true  '));
         // Junk keeps the safe default TRUE — disclosed flip class (b): the
         // shadow failed OPEN to FALSE silently for these exact spellings.
-        $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS_VERIFY', 'maybe'));
-        $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS_VERIFY', '-1'));
+        // 2026-12-16 (PHPUnit 12.5.50): sink the deliberate E-04 warnings of the
+        // two junk legs and assert them — the announcement is product behavior.
+        $logMaybe = $this->capturedErrorLog(function (): void {
+            $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS_VERIFY', 'maybe'));
+        }, 'PHLIX_RELAY_TLS_VERIFY=maybe');
+        $logNeg = $this->capturedErrorLog(function (): void {
+            $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS_VERIFY', '-1'));
+        }, 'PHLIX_RELAY_TLS_VERIFY=-1');
+        $this->assertStringContainsString('neither a true word', $logMaybe . $logNeg);
         // Not-provided shapes take the default (preserved).
         $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS_VERIFY', ''));
     }
@@ -351,14 +365,22 @@ final class RelayConfigTest extends TestCase
         $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS', '1'));
         $this->assertTrue($this->configRelayValue('PHLIX_RELAY_TLS', ' yes'));
         $this->assertFalse($this->configRelayValue('PHLIX_RELAY_TLS', 'off'));
-        $this->assertFalse($this->configRelayValue('PHLIX_RELAY_TLS', 'maybe'));
+        // 2026-12-16 (PHPUnit 12.5.50): the junk leg's deliberate E-04 warning
+        // lands in the per-test error_log capture — sink it via the file helper
+        // and assert the announcement here (the answer itself stays preserved).
+        $logTls = $this->capturedErrorLog(function (): void {
+            $this->assertFalse($this->configRelayValue('PHLIX_RELAY_TLS', 'maybe'));
+        }, 'PHLIX_RELAY_TLS=maybe');
         // require_tls: the closure was already boolOptOut-shaped — every
         // spelling preserved ('0' opts out WITHOUT the :47 `?:` swallowing).
         $this->assertTrue($this->configRelayValue('PHLIX_RELAY_REQUIRE_TLS', 'unset'));
         $this->assertTrue($this->configRelayValue('PHLIX_RELAY_REQUIRE_TLS', ''));
         $this->assertFalse($this->configRelayValue('PHLIX_RELAY_REQUIRE_TLS', '0'));
-        $this->assertTrue($this->configRelayValue('PHLIX_RELAY_REQUIRE_TLS', 'maybe'));
+        $logRequire = $this->capturedErrorLog(function (): void {
+            $this->assertTrue($this->configRelayValue('PHLIX_RELAY_REQUIRE_TLS', 'maybe'));
+        }, 'PHLIX_RELAY_REQUIRE_TLS=maybe');
         $this->assertFalse($this->configRelayValue('PHLIX_RELAY_REQUIRE_TLS', 'no'));
+        $this->assertStringContainsString('neither a true word', $logTls . $logRequire, 'both junk legs announce');
     }
 
     public function test_config_relay_file_announces_junk_on_the_production_path(): void
@@ -390,9 +412,15 @@ final class RelayConfigTest extends TestCase
 
     public function test_di_final_junk_keeps_verification_secure_on_and_silence_is_gone(): void
     {
-        $config = $this->relayConfigFromContainer('PHLIX_RELAY_TLS_VERIFY=maybe');
-        // Fail-OPEN shadow (FALSE) is dead: junk keeps the safe ON.
-        $this->assertTrue($config->relayTlsVerify);
+        // 2026-12-16 (PHPUnit 12.5.50): sink + assert the deliberate junk
+        // announcement — this test's own promise ('silence is gone') is now
+        // pinned rather than assumed; the warning is product behavior.
+        $log = $this->capturedErrorLog(function (): void {
+            $config = $this->relayConfigFromContainer('PHLIX_RELAY_TLS_VERIFY=maybe');
+            // Fail-OPEN shadow (FALSE) is dead: junk keeps the safe ON.
+            $this->assertTrue($config->relayTlsVerify);
+        }, 'PHLIX_RELAY_TLS_VERIFY=maybe');
+        $this->assertStringContainsString('neither a true word', $log);
         // require_tls opt-out survives end-to-end on the DI path (preserved).
         $requireOff = $this->relayConfigFromContainer('PHLIX_RELAY_REQUIRE_TLS=0');
         $this->assertFalse($requireOff->requireTls);
@@ -441,19 +469,46 @@ final class RelayConfigTest extends TestCase
      */
     private function capturedErrorLog(callable $run, string $envSet): string
     {
+        // 2026-12-16 (PHPUnit 12.5.50, full-suite evidence): a sink run that
+        // putenvs a junk TLS knob WITHOUT restoring it leaks the junk into every
+        // later RelayConfig construction in the process — fromEnv() and the DI
+        // final pass read all three TLS knobs at once — so the deliberate E-04
+        // announcement re-prints outside its own window and PHPUnit convicts an
+        // innocent test. Clear the two knobs this leg does not set (only the
+        // knob under test can warn) and leave ALL THREE cleared on exit: unset
+        // is the documented baseline every other test in this file starts from,
+        // and it also sweeps leaks left by the bare configRelayValue/
+        // relayConfigFromContainer helpers. STRICTER isolation than the pre-12
+        // silence made observable.
+        $names = ['PHLIX_RELAY_TLS', 'PHLIX_RELAY_REQUIRE_TLS', 'PHLIX_RELAY_TLS_VERIFY'];
+
+        $tested = strtok($envSet, '=');
+        foreach ($names as $name) {
+            if ($name !== $tested) {
+                putenv($name);
+            }
+        }
         putenv($envSet);
-        $path = tempnam(sys_get_temp_dir(), 'srvenvbool-r2-');
+
+        $path = tempnam(sys_get_temp_dir(), 'srvenvbool-r3-');
         $this->assertIsString($path);
+
         $previous = ini_get('error_log');
         ini_set('error_log', $path);
         $log = '';
+
         try {
             $run();
             $log = (string) @file_get_contents($path);
         } finally {
             ini_set('error_log', is_string($previous) ? $previous : '');
             unlink($path);
+
+            foreach ($names as $name) {
+                putenv($name);
+            }
         }
+
         return $log;
     }
 

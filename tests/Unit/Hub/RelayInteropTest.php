@@ -211,7 +211,7 @@ final class RelayInteropTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $hubClient,
-            new StructuredLogger('relay-interop', []),
+            new StructuredLogger('relay-interop', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
             hubConnectionFactory: static fn (string $url): AsyncTcpConnection => $hub,
             localConnectionFactory: static function (string $url) use ($locals): AsyncTcpConnection {
@@ -296,7 +296,7 @@ final class RelayInteropTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $hubClient,
-            new StructuredLogger('relay-interop', []),
+            new StructuredLogger('relay-interop', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
             hubConnectionFactory: static fn (string $url): AsyncTcpConnection => $hub,
             localConnectionFactory: static function (string $url) use ($locals): AsyncTcpConnection {

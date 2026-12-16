@@ -252,6 +252,10 @@ final class LdapProviderTest extends TestCase
     {
         // Estate captured-logger seam (PluginUpdateServiceTest idiom).
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         $dir = sys_get_temp_dir() . '/phlix_s05_ldap_log_' . uniqid('', true);
         mkdir($dir, 0700, true);
         $logPath = $dir . '/app.log';
@@ -298,6 +302,10 @@ final class LdapProviderTest extends TestCase
             $this->assertStringContainsString($marker, $log);
         } finally {
             LoggerFactory::reset();
+            // PHPUnit 12.5.50 captures error_log per test: leave the factory
+            // configured (repo handlers) instead of bare, so a later resolve in
+            // this child never fires the once-014 belt notice as test output.
+            \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
             foreach (glob($dir . '/*') ?: [] as $f) {
                 @unlink($f);
             }

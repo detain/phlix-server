@@ -250,7 +250,7 @@ class RelayConsumerTest extends TestCase
         return new RelayConsumer(
             $config,
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
             hubConnectionFactory: static function (string $url) use ($hub): AsyncTcpConnection {
                 return $hub;
@@ -309,7 +309,7 @@ class RelayConsumerTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
             hubConnectionFactory: static function (string $url) use (&$opened): AsyncTcpConnection {
                 $conn = new FakeRelayConnection($url);
@@ -354,7 +354,7 @@ class RelayConsumerTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-null',
             hubConnectionFactory: static function (string $url) use (&$opened): AsyncTcpConnection {
                 $opened[] = $url;
@@ -400,7 +400,7 @@ class RelayConsumerTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-null2',
             hubConnectionFactory: static function (string $url) use (&$opened): AsyncTcpConnection {
                 // First call returns a real connection (succeeds); the second a
@@ -470,7 +470,7 @@ class RelayConsumerTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-syncclose',
             hubConnectionFactory: static function (string $url) use ($syncClosing): AsyncTcpConnection {
                 return $syncClosing;
@@ -2354,7 +2354,7 @@ class RelayConsumerTest extends TestCase
         return new RelayConsumer(
             $config,
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
         );
     }
@@ -2505,7 +2505,7 @@ class RelayConsumerTest extends TestCase
                     localHttpAddress: '127.0.0.1:8096',
                 ),
                 $this->createMockHubClient(),
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static fn (string $url): AsyncTcpConnection => $hub,
                 localConnectionFactory: static fn (string $url): AsyncTcpConnection
@@ -2558,7 +2558,7 @@ class RelayConsumerTest extends TestCase
                     hubRelayWsUrl: 'ws://hub.example.com:8802',
                 ),
                 $hubClient,
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static fn (string $url): AsyncTcpConnection
                     => new FakeRelayConnection($url),
@@ -2594,7 +2594,7 @@ class RelayConsumerTest extends TestCase
             $consumer = new RelayConsumer(
                 new RelayConfig(requireTls: false, enabled: true),
                 $this->createMockHubClient(),
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static fn (string $url): AsyncTcpConnection
                     => new FakeRelayConnection($url),
@@ -2636,7 +2636,7 @@ class RelayConsumerTest extends TestCase
                     requireTls: true,
                 ),
                 $this->createMockHubClient(),
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static function (string $url) use (&$dialed): AsyncTcpConnection {
                     $dialed++;
@@ -2679,7 +2679,7 @@ class RelayConsumerTest extends TestCase
                 requireTls: true,
             ),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
         );
 
@@ -2696,7 +2696,7 @@ class RelayConsumerTest extends TestCase
         $mandated = new RelayConsumer(
             new RelayConfig(enabled: true, hubRelayWsUrl: 'wss://hub.example.com:8802', requireTls: true),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
         );
         $this->assertFalse(
@@ -2707,7 +2707,7 @@ class RelayConsumerTest extends TestCase
         $off = new RelayConsumer(
             new RelayConfig(requireTls: false, enabled: true, hubRelayWsUrl: 'ws://hub.example.com:8802'),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
         );
         $this->assertFalse(
@@ -2742,7 +2742,7 @@ class RelayConsumerTest extends TestCase
                     hubRelayWsUrl: 'ws://hub.example.com:8802',
                 ),
                 $this->createMockHubClient(),
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static fn (string $url): AsyncTcpConnection => $throwingHub,
                 localConnectionFactory: static fn (string $url): AsyncTcpConnection
@@ -2796,7 +2796,7 @@ class RelayConsumerTest extends TestCase
                     relayTls: false,
                 ),
                 $this->createMockHubClient(),
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static fn (string $url): AsyncTcpConnection => $hub,
                 localConnectionFactory: static fn (string $url): AsyncTcpConnection
@@ -2940,7 +2940,7 @@ class RelayConsumerTest extends TestCase
                     localHttpAddress: '127.0.0.1:8096',
                 ),
                 $this->createMockHubClient(),
-                new StructuredLogger('relay', []),
+                new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 'server-uuid-123',
                 hubConnectionFactory: static fn (string $url): AsyncTcpConnection => $hub,
                 localConnectionFactory: static fn (string $url): AsyncTcpConnection
@@ -3722,7 +3722,7 @@ class RelayConsumerTest extends TestCase
                 localHttpAddress: '127.0.0.1:8096',
             ),
             $this->createMockHubClient(),
-            new StructuredLogger('relay', []),
+            new StructuredLogger('relay', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'server-uuid-123',
             hubConnectionFactory: static function (string $url) use (&$opened): AsyncTcpConnection {
                 $conn = new FakeRelayConnection($url);

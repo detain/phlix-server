@@ -94,7 +94,7 @@ final class RefreshBoundProfileTest extends TestCase
             $repo,
             $jwt,
             $audit ?? $this->createMock(AuditLogger::class),
-            new StructuredLogger('test', ['handlers' => []]),
+            new StructuredLogger('test', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             profileManager: $profiles ?? $this->ownedProfiles(),
             tokenSessions: $tokenSessions,
         );
@@ -503,7 +503,7 @@ final class RefreshBoundProfileTest extends TestCase
             $repo,
             $jwt,
             $this->createMock(AuditLogger::class),
-            new StructuredLogger('test', ['handlers' => []]),
+            new StructuredLogger('test', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
         );
     }
 

@@ -339,10 +339,18 @@ class CollectionManagerTest extends TestCase
             $db
         );
 
-        $this->expectNotToPerformAssertions();
+        // 2026-12-16 (PHPUnit 12.5.50): expectNotToPerformAssertions() now clashes
+        // with the mock's ->with('col-1') parameter rule, which PHPUnit 12 counts
+        // as a performed assertion (risky: 'performed 1'). Pin the real contract
+        // instead — strictly stronger: the early exit is observed (null return)
+        // and the item repository is proven untouched.
+        $itemRepo->expects(self::never())->method('findMediaItemIdsForCollection');
 
         // Should not throw, just return without doing anything
-        $manager->refreshSmartCollection('col-1');
+        $this->assertNull(
+            $manager->refreshSmartCollection('col-1'),
+            'a manual collection has no smart playlist to refresh — early exit'
+        );
     }
 
     /**

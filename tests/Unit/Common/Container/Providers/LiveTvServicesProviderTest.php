@@ -40,7 +40,7 @@ final class LiveTvServicesProviderTest extends TestCase
             Connection::class => $this->createMock(Connection::class),
             // SV-3.1d: the RecordingMediaRegistrar factory resolves ItemRepository.
             ItemRepository::class => $this->createMock(ItemRepository::class),
-            'logger.livetv'   => new StructuredLogger('livetv', []),
+            'logger.livetv'   => new StructuredLogger('livetv', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             'app.config'      => [
                 'ffmpeg' => ['ffmpeg_path' => '/opt/custom/ffmpeg'],
                 'livetv' => [

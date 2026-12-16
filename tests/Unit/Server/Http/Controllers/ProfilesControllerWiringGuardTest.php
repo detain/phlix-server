@@ -174,7 +174,11 @@ final class ProfilesControllerWiringGuardTest extends TestCase
         };
 
         return $this->sharedContainer = ContainerFactory::create([
-            'logger_config_path' => dirname(__DIR__, 4) . '/config/logger.php',
+            // Depth fix (2026-12-16): dirname(__DIR__, 4) resolved tests/, not the
+            // repo root — the nonexistent config left the container's loggers with
+            // zero handlers, and the silent-death notice (once-014) became captured
+            // test output under PHPUnit 12.5.50's per-test error_log capture.
+            'logger_config_path' => dirname(__DIR__, 5) . '/config/logger.php',
             'db_config_path' => null,
         ], $providers);
     }

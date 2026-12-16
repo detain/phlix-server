@@ -54,7 +54,7 @@ final class HubClientHostnameCandidatesTest extends TestCase
         $client = new HubClient(
             $keyManager,
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
             '0.11.0',
             $portForward,

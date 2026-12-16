@@ -192,7 +192,25 @@ class WebhookRetrySweeperWorkerTest extends TestCase
         // the timer callback — an escaped throw would kill the worker and its
         // retry poll with it. The once() expectation above proves the body
         // actually reached the sweep before swallowing the failure.
-        $callback();
+        //
+        // 2026-12-16 (PHPUnit 12.5.50): the containment belt reports the
+        // swallowed failure through error_log, which PHPUnit now captures per
+        // test — route it to a temp sink and assert the belt line there, so
+        // the raw belt becomes an observed pin instead of risky output.
+        $sink = tempnam(sys_get_temp_dir(), 'phlix-sweeper-errlog-');
+        $previous = ini_set('error_log', $sink);
+        try {
+            $callback();
+        } finally {
+            $rawBelt = (string) @file_get_contents($sink);
+            ini_set('error_log', $previous);
+            @unlink($sink);
+        }
+        $this->assertStringContainsString(
+            'WebhookRetrySweeperWorker: contained timer failure in retention sweep: retention db exploded',
+            $rawBelt,
+            'the failSafe belt announces the swallowed retention failure on error_log',
+        );
     }
 
     /**
@@ -310,7 +328,25 @@ class WebhookRetrySweeperWorkerTest extends TestCase
         $service = new WebhookService($connection, $http);
         $worker = new WebhookRetrySweeperWorker($service);
 
-        $this->assertSame(1, $worker->runOnce(), 'only the healthy row may be claimed and attempted');
+        // 2026-12-16 (PHPUnit 12.5.50): the poisoned row's skip is announced on
+        // error_log beside the logger call (the raw belt); PHPUnit captures
+        // error_log per test, so route it to a temp sink and pin the belt line
+        // there — the batch-survival answer stays asserted outside the sink.
+        $sink = tempnam(sys_get_temp_dir(), 'phlix-poisonrow-errlog-');
+        $previous = ini_set('error_log', $sink);
+        try {
+            $attempted = $worker->runOnce();
+        } finally {
+            $rawBelt = (string) @file_get_contents($sink);
+            ini_set('error_log', $previous);
+            @unlink($sink);
+        }
+        $this->assertSame(1, $attempted, 'only the healthy row may be claimed and attempted');
+        $this->assertStringContainsString(
+            'WebhookService: sweeper row 8 skipped: Syntax error',
+            $rawBelt,
+            'the poisoned row announces its skip on the raw belt',
+        );
     }
 
     /**

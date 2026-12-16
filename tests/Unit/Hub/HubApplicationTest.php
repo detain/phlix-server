@@ -17,7 +17,7 @@ class HubApplicationTest extends TestCase
         $hubClient = $this->createMock(HubClient::class);
         $hubClient->method('loadEnrollment')->willReturn(null);
 
-        $app = new HubApplication($hubClient, new StructuredLogger('hub', []));
+        $app = new HubApplication($hubClient, new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]));
 
         $this->assertFalse($app->isEnrolled());
         $this->assertFalse($app->isRunning());
@@ -30,7 +30,7 @@ class HubApplicationTest extends TestCase
             new StoredEnrollment('jwt', 'https://hub/jwks', 'server-1', 'https://hub', time()),
         );
 
-        $app = new HubApplication($hubClient, new StructuredLogger('hub', []));
+        $app = new HubApplication($hubClient, new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]));
 
         $this->assertTrue($app->isEnrolled());
     }
@@ -43,7 +43,7 @@ class HubApplicationTest extends TestCase
         );
         $hubClient->expects($this->once())->method('startHeartbeatLoop');
 
-        $app = new HubApplication($hubClient, new StructuredLogger('hub', []));
+        $app = new HubApplication($hubClient, new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]));
         $app->start();
 
         $this->assertTrue($app->isRunning());
@@ -55,7 +55,7 @@ class HubApplicationTest extends TestCase
         $hubClient->method('loadEnrollment')->willReturn(null);
         $hubClient->expects($this->never())->method('startHeartbeatLoop');
 
-        $app = new HubApplication($hubClient, new StructuredLogger('hub', []));
+        $app = new HubApplication($hubClient, new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]));
         $app->start();
 
         $this->assertFalse($app->isRunning());

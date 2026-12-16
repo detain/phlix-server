@@ -59,6 +59,10 @@ final class JsonJobStoreLadderTest extends TestCase
         $this->logDirs = [];
 
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
     }
 
     private function makeStore(string $class): SimilarityJobStore|CollectionJobStore|MetadataWriteJobStore
@@ -327,6 +331,10 @@ final class JsonJobStoreLadderTest extends TestCase
     private function armLogCapture(): string
     {
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         $dir = sys_get_temp_dir() . '/phlix_ladder_log_' . uniqid('', true);
         mkdir($dir, 0700, true);
         $this->logDirs[] = $dir;

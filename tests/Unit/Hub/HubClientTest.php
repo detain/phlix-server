@@ -49,7 +49,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // The hub replies in the shared ClaimResponse wire format (camelCase).
         $httpClient->method('post')->willReturn(new HttpResponse(200, [], [
@@ -75,7 +75,7 @@ class HubClientTest extends TestCase
         // reachable hostname. It must appear in the claim's hostnameCandidates.
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $capturedPayload = null;
         $httpClient->method('post')->willReturnCallback(
@@ -114,7 +114,7 @@ class HubClientTest extends TestCase
         // The call must carry the operator-supplied hub URL (trailing slash trimmed).
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $httpClient->expects($this->once())
             ->method('post')
@@ -145,7 +145,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
         );
         $result = $client->initiatePairing('https://hub.example.com', 'Test Server');
@@ -163,7 +163,7 @@ class HubClientTest extends TestCase
         $clientNull = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClientNull,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
         );
         $resultNull = $clientNull->initiatePairing('https://hub.example.com', 'Test Server');
@@ -187,7 +187,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
         );
         $result = $client->initiatePairing('https://hub.example.com', 'Test Server');
@@ -212,7 +212,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
         );
 
@@ -234,7 +234,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
         );
 
@@ -257,7 +257,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
         );
 
@@ -269,7 +269,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $httpClient->expects($this->once())
             ->method('get')
@@ -326,7 +326,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // A hub (or an opted-out on-path attacker) must not be able to hand us
         // a path-traversal server_id that later reaches the heartbeat/renew URL.
@@ -352,7 +352,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // JWKS URL on a foreign host would move the trust anchor off the
         // operator-dialed pairing origin (persist-and-use pinning).
@@ -378,7 +378,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // Control: host match with a different port still passes (host-only pin).
         $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
@@ -399,7 +399,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
             'status' => 'pending',
@@ -417,7 +417,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
             'status' => 'claimed',
@@ -439,7 +439,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $httpClient->method('get')->willReturn(new HttpResponse(200, [], [
             'status' => 'expired',
@@ -455,7 +455,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $client->storeEnrollment(
@@ -486,7 +486,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $configDir = $this->tmpDir . '/hub-state';
         $client = new HubClient($keyManager, $httpClient, $logger, $configDir);
@@ -518,7 +518,7 @@ class HubClientTest extends TestCase
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
         $httpClient->expects($this->never())->method('get');
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
 
@@ -533,7 +533,7 @@ class HubClientTest extends TestCase
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
         $httpClient->expects($this->never())->method('get');
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
 
@@ -561,7 +561,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $result = $client->loadEnrollment();
@@ -573,7 +573,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $client->storeEnrollment(
@@ -608,7 +608,7 @@ class HubClientTest extends TestCase
         // so the HTTP-worker health endpoints can read it cross-process.
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
         $stateStore = new RelayStateStore($this->tmpDir);
 
         $client = new HubClient(
@@ -651,7 +651,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
         $stateStore = new RelayStateStore($this->tmpDir);
 
         $client = new HubClient(
@@ -690,7 +690,7 @@ class HubClientTest extends TestCase
         // itself must still run without throwing.
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $client->storeEnrollment(
@@ -714,7 +714,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $client->storeEnrollment(
@@ -739,7 +739,7 @@ class HubClientTest extends TestCase
         // owner's dashboard can list them; the payload must carry them.
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $capturedPayload = null;
         $httpClient->method('post')->willReturnCallback(
@@ -804,7 +804,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
             '0.11.0',
             null,
@@ -838,7 +838,7 @@ class HubClientTest extends TestCase
         // A library-collection failure must never break the heartbeat itself.
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $capturedPayload = null;
         $httpClient->method('post')->willReturnCallback(
@@ -877,7 +877,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $client->storeEnrollment(
@@ -901,7 +901,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // A fresh enrollment (enrolled_at = now) is well inside the 6-day
         // window, so no renew call must be made.
@@ -924,7 +924,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // Enrollment is 6.5 days old: inside the renewal window but the
         // current JWT is still valid (< 7 days), so renew should fire.
@@ -967,7 +967,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $enrollmentPath = $this->tmpDir . '/hub-enrollment.json';
         $renewableData = [
@@ -1002,7 +1002,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // Already fully expired (8 days): the JWT can no longer authenticate
         // a renew, so no renew call must be made and the method returns false.
@@ -1028,7 +1028,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $keys = $client->getPublicKeysJwk();
@@ -1090,7 +1090,7 @@ class HubClientTest extends TestCase
         $client = new RecordingTimerHubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
             '0.11.0',
             null,
@@ -1202,7 +1202,7 @@ class HubClientTest extends TestCase
         $client = new RecordingTimerHubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
             '0.11.0',
             null,
@@ -1230,7 +1230,7 @@ class HubClientTest extends TestCase
         $client = new HubClient(
             new Ed25519KeyManager($this->keyPath),
             $httpClient,
-            new StructuredLogger('hub', []),
+            new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             $this->tmpDir,
             '0.11.0',
             null,
@@ -1323,7 +1323,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // The claim reply's hubBaseUrl is persisted-and-used (heartbeat/renew
         // target); a foreign host would redirect enrollment traffic off the
@@ -1350,7 +1350,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // Control: the pin compares hosts only, so reverse-proxied hubs that
         // advertise another port keep working.
@@ -1403,7 +1403,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
         $validator = new PersistCountingJwtValidator();
 
         // Never-persist boundary: the hub-complete admin route and CLI script
@@ -1430,7 +1430,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
 
@@ -1454,7 +1454,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
         $validator = new PersistCountingJwtValidator();
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir, jwtValidator: $validator);
@@ -1505,7 +1505,7 @@ class HubClientTest extends TestCase
     {
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         $client = new HubClient($keyManager, $httpClient, $logger, $this->tmpDir);
         $client->storeEnrollment(
@@ -1523,7 +1523,7 @@ class HubClientTest extends TestCase
         $keyManager = new Ed25519KeyManager($this->keyPath);
         $httpClient = $this->createMock(HttpClientInterface::class);
         $httpClient->expects($this->never())->method('post');
-        $logger = new StructuredLogger('hub', []);
+        $logger = new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]);
 
         // Enrollment files predate the persist-gate (or can be edited); the
         // heartbeat dialer must re-check before path interpolation.

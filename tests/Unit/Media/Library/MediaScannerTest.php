@@ -2798,7 +2798,13 @@ class MediaScannerTest extends TestCase
                 $completed = true;
             });
         } finally {
-            set_error_handler($previousHandler);
+            // 2026-12-16 (PHPUnit 12.5.50): restore, not re-set — PHPUnit now
+            // tracks the handler STACK DEPTH per test, and set_error_handler
+            // ($previousHandler) leaves ours pushed (a replaced top is still a
+            // live slot), which it rightly reports as 'did not remove its own
+            // error handlers'. Nothing installed a handler between entry and
+            // here, so restore_error_handler() unwinds exactly ours.
+            restore_error_handler();
             // Restore Swoole's default ceiling so it cannot leak into any
             // other test running later in this same process.
             \Swoole\Coroutine::set(['max_coroutine' => 100000]);

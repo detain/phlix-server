@@ -71,6 +71,10 @@ final class AdminHubControllerTest extends TestCase
         }
         $this->loggerDirs = [];
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 6) . '/config/logger.php');
 
         parent::tearDown();
     }
@@ -240,9 +244,26 @@ final class AdminHubControllerTest extends TestCase
         $body = $this->decode($this->controller()->relayStatus($this->request(), [])->body);
         self::assertFalse($body['disabled'], 'empty reads not-provided, default OFF');
 
-        putenv('PHLIX_RELAY_DISABLED=maybe');
-        $body = $this->decode($this->controller()->relayStatus($this->request(), [])->body);
-        self::assertFalse($body['disabled'], 'junk answers the default (now loudly)');
+        // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537):
+        // route the deliberate junk-read warning through a temp sink and
+        // assert it there — the loud answer is product behavior under test,
+        // not test output.
+        $sink = tempnam(sys_get_temp_dir(), 'phlix-relaystatus-errlog-');
+        $previous = ini_set('error_log', $sink);
+        try {
+            putenv('PHLIX_RELAY_DISABLED=maybe');
+            $body = $this->decode($this->controller()->relayStatus($this->request(), [])->body);
+            self::assertFalse($body['disabled'], 'junk answers the default (now loudly)');
+        } finally {
+            $log = (string) @file_get_contents($sink);
+            ini_set('error_log', $previous);
+            @unlink($sink);
+        }
+        self::assertStringContainsString(
+            'neither a true word',
+            $log,
+            'the junk kill-switch read warns through the shared E-04 belt'
+        );
     }
 
     public function testRelayStatusReportsEnrolledFromEnrollmentFile(): void
@@ -634,6 +655,10 @@ final class AdminHubControllerTest extends TestCase
     private function initCapturedLogger(): string
     {
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 6) . '/config/logger.php');
         $dir = sys_get_temp_dir() . '/phlix-e2w-log-' . bin2hex(random_bytes(6));
         mkdir($dir, 0700, true);
         $this->loggerDirs[] = $dir;

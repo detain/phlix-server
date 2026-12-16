@@ -98,7 +98,28 @@ final class RelayTunnelBootTest extends TestCase
     #[DataProvider('envSpellings')]
     public function testEnvDisablesRecognisesOnlyTruthySpellings(string|false|null $raw, bool $expected): void
     {
-        self::assertSame($expected, RelayTunnelBoot::envDisables($raw));
+        // 2026-12-16 (PHPUnit 12.5.50): envDisables delegates to the shared
+        // grammar, so the junk row's deliberate E-04 announcement is routed
+        // through a temp error_log sink and asserted there (the E-04 belt is
+        // pinned for every other spelling), instead of surfacing as test output.
+        $sink = tempnam(sys_get_temp_dir(), 'phlix-tunnelboot-errlog-');
+        self::assertIsString($sink);
+
+        $previous = ini_set('error_log', $sink);
+
+        try {
+            self::assertSame($expected, RelayTunnelBoot::envDisables($raw));
+        } finally {
+            $log = (string) @file_get_contents($sink);
+            ini_set('error_log', \is_string($previous) ? $previous : '');
+            @unlink($sink);
+        }
+
+        if ($raw === 'maybe') {
+            self::assertStringContainsString('neither a true word', $log, 'the junk spelling announces itself');
+        } else {
+            self::assertSame('', $log, 'grammatical spellings stay silent');
+        }
     }
 
     public function testOperatorDisabledWhenOnlyTheControlFileIsSet(): void

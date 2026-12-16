@@ -88,7 +88,7 @@ class HubJwksControllerTest extends TestCase
             $hubClient = new HubClient(
                 new Ed25519KeyManager($keyPath),
                 $this->createMock(HttpClientInterface::class),
-                new StructuredLogger('hub', []),
+                new StructuredLogger('hub', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
                 $tmpDir,
             );
 

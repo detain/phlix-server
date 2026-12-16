@@ -43,6 +43,10 @@ final class PluginUpdateServiceTest extends TestCase
         }
         $this->capturedLoggerDirs = [];
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         parent::tearDown();
     }
 
@@ -401,6 +405,10 @@ final class PluginUpdateServiceTest extends TestCase
     private function capturePluginsLog(): string
     {
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         $dir = sys_get_temp_dir() . '/phlix_s62_log_' . uniqid('', true);
         mkdir($dir, 0700, true);
         $this->capturedLoggerDirs[] = $dir;

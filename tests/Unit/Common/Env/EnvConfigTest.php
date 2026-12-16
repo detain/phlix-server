@@ -263,18 +263,28 @@ final class EnvConfigTest extends TestCase
     {
         putenv('PHLIX_E04_BOOL=maybe');
 
-        self::assertFalse(EnvConfig::bool('PHLIX_E04_BOOL'));
-        self::assertTrue(EnvConfig::bool('PHLIX_E04_BOOL', true));
+        // PHPUnit 12.5.50 captures error_log per test: the deliberate E-04
+        // junk warning belongs to a sink, not to this test's output channel.
+        [$defaultDown, $logDown] = self::readAndCaptureLog(
+            static fn (): bool => EnvConfig::bool('PHLIX_E04_BOOL')
+        );
+        [$defaultUp, $logUp] = self::readAndCaptureLog(
+            static fn (): bool => EnvConfig::bool('PHLIX_E04_BOOL', true)
+        );
+
+        self::assertFalse($defaultDown);
+        self::assertTrue($defaultUp);
+        self::assertStringContainsString('neither a true word', $logDown . $logUp, 'both junk reads warn');
     }
 
     public function test_bool_junk_warns_one_error_log_line_naming_knob_value_and_default(): void
     {
         putenv('PHLIX_E04_BOOL=maybe');
 
-        self::assertFalse(EnvConfig::bool('PHLIX_E04_BOOL'));
-        $log = self::capturedErrorLog(
+        [$answered, $log] = self::readAndCaptureLog(
             static fn (): bool => EnvConfig::bool('PHLIX_E04_BOOL')
         );
+        self::assertFalse($answered, 'the junk value answers the default');
 
         self::assertStringContainsString('PHLIX_E04_BOOL', $log);
         self::assertStringContainsString('maybe', $log);
@@ -329,17 +339,21 @@ final class EnvConfigTest extends TestCase
     {
         putenv('PHLIX_E04_OPTOUT=maybe');
 
-        self::assertTrue(EnvConfig::boolOptOut('PHLIX_E04_OPTOUT'));
-
-        $log = self::capturedErrorLog(
+        // The deliberate junk warning rides a sink (PHPUnit 12 output capture),
+        // never this test's output channel.
+        [$answered, $log] = self::readAndCaptureLog(
             static fn (): bool => EnvConfig::boolOptOut('PHLIX_E04_OPTOUT')
         );
+        self::assertTrue($answered);
 
         self::assertStringContainsString('PHLIX_E04_OPTOUT', $log);
         self::assertStringContainsString('maybe', $log);
 
         // The default is caller-supplied like bool()'s — the verb is not a constant-true.
-        self::assertFalse(EnvConfig::boolOptOut('PHLIX_E04_OPTOUT', false));
+        [$optedOff, $logOff] = self::readAndCaptureLog(
+            static fn (): bool => EnvConfig::boolOptOut('PHLIX_E04_OPTOUT', false)
+        );
+        self::assertFalse($optedOff);
     }
 
     /**
@@ -355,11 +369,11 @@ final class EnvConfigTest extends TestCase
         self::assertTrue(EnvConfig::boolValue(' on ', false, 'PHLIX_E04_RAW'));
         self::assertFalse(EnvConfig::boolValue(' false', false, 'PHLIX_E04_RAW'));
 
-        $log = self::capturedErrorLog(
+        [$answered, $log] = self::readAndCaptureLog(
             static fn (): bool => EnvConfig::boolValue('maybe', false, 'PHLIX_E04_RAW')
         );
 
-        self::assertFalse(EnvConfig::boolValue('maybe', false, 'PHLIX_E04_RAW'));
+        self::assertFalse($answered, 'the raw seam answers the default for junk');
         self::assertStringContainsString('PHLIX_E04_RAW', $log);
     }
 
@@ -380,6 +394,34 @@ final class EnvConfigTest extends TestCase
             $read();
 
             return (string) file_get_contents($file);
+        } finally {
+            ini_set('error_log', $previous);
+            unlink($file);
+        }
+    }
+
+    /**
+     * The value-returning sibling of {@see self::capturedErrorLog()}: run
+     * $read with `error_log` pointed at a temp file and return BOTH what it
+     * answered and what it warned. PHPUnit 12.5.50 captures error_log per
+     * test, so a deliberate junk-value warning emitted by the very read a
+     * test asserts on must never reach the output channel — it is asserted
+     * here instead.
+     *
+     * @return array{0: mixed, 1: string}
+     */
+    private static function readAndCaptureLog(callable $read): array
+    {
+        $file = tempnam(sys_get_temp_dir(), 'phlix-envlog-');
+        self::assertIsString($file);
+
+        $previous = (string) ini_get('error_log');
+        ini_set('error_log', $file);
+
+        try {
+            $value = $read();
+
+            return [$value, (string) file_get_contents($file)];
         } finally {
             ini_set('error_log', $previous);
             unlink($file);

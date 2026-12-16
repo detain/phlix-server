@@ -90,6 +90,10 @@ final class JsonJobStoreFormatTest extends TestCase
     protected function tearDown(): void
     {
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         foreach ($this->logDirs as $dir) {
             if (is_dir($dir)) {
                 foreach ((array) glob($dir . '/*') as $file) {
@@ -232,6 +236,10 @@ final class JsonJobStoreFormatTest extends TestCase
     private function armLogCapture(): string
     {
         LoggerFactory::reset();
+        // PHPUnit 12.5.50 captures error_log per test: leave the factory
+        // configured (repo handlers) instead of bare, so a later resolve in
+        // this child never fires the once-014 belt notice as test output.
+        \Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
         $dir = sys_get_temp_dir() . '/phlix_d10_log_' . uniqid('', true);
         mkdir($dir, 0700, true);
         $this->logDirs[] = $dir;

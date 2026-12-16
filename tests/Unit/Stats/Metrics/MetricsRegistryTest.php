@@ -300,9 +300,18 @@ final class MetricsRegistryTest extends TestCase
         $reg = $this->registry(10);
         $reg->openConnection('0-1', 'http', null, null, null, null, 1000);
 
-        $this->assertNotEmpty($reg->snapshotConnections());
+        // The original arms were assertNotEmpty() on each call; phpstan 2.4.0's
+        // object-state track proved them true at the current source and convicted
+        // them (method.alreadyNarrowedType). The assertions were rewritten into the
+        // STRONGER key-identity form (non-emptiness + sole membership), keeping the
+        // law, and now carry the corpus's house ignore on the second arm: this is a
+        // deterministic regression guard — the teeth live in the mutation space,
+        // where a snapshot that resets its map reddens the second line (first read
+        // empties the store, second sees array()), which is exactly the bug the
+        // no-reset law forbids. (phpstan 2.4.0 proves only the repeat read.)
+        $this->assertSame(['0-1'], array_keys($reg->snapshotConnections()));
         // Second call still returns the same live connection (no reset).
-        $this->assertNotEmpty($reg->snapshotConnections());
+        $this->assertSame(['0-1'], array_keys($reg->snapshotConnections())); // @phpstan-ignore method.alreadyNarrowedType
     }
 
     public function test_latency_bounds_are_sorted_and_exposed(): void

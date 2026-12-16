@@ -28,7 +28,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup PHP
         uses: shivammathur/setup-php@4424c9aab975b57bd706ee5a39c6b4334d6e4f60 # S304 SHA-pin v2.40.0 (published 2026-10-08 — adds ubuntu-26.04 support), was floating @v2; bump via refs/tags/v2 on shivammathur/setup-php
@@ -113,7 +113,7 @@ jobs:
         # puppeteer, no playwright), which requires node >= 22. Pinned to the same major
         # as web-ui.yml so the two jobs cannot diverge. This is a tool-cache install, not
         # a network clone of an unpinned third-party repo (cf. S309).
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -122,7 +122,7 @@ jobs:
         run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
 
       - name: Cache Composer dependencies
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
@@ -401,7 +401,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup PHP
         uses: shivammathur/setup-php@4424c9aab975b57bd706ee5a39c6b4334d6e4f60 # S304 SHA-pin v2.40.0 (published 2026-10-08 — adds ubuntu-26.04 support), was floating @v2; bump via refs/tags/v2 on shivammathur/setup-php
@@ -545,7 +545,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup PHP
         uses: shivammathur/setup-php@4424c9aab975b57bd706ee5a39c6b4334d6e4f60 # S304 SHA-pin v2.40.0 (published 2026-10-08 — adds ubuntu-26.04 support), was floating @v2; bump via refs/tags/v2 on shivammathur/setup-php

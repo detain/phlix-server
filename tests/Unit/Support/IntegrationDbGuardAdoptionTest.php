@@ -685,7 +685,15 @@ final class IntegrationDbGuardAdoptionTest extends TestCase
     // `AS new_row` upsert instead of dying with 1052; it declares
     // `use UsesScratchDatabase;`. Measured from the phpunit red (105), not
     // predicted.
-    private const EXPECTED_ADOPTERS = 105;
+    // 105→106 is S-server-auth-17 (3534cb2f): +
+    // `tests/Integration/Auth/AuthTokenSessionsMigration144RealDbTest.php` —
+    // the real-MySQL proof of migration 144's covering sort index behind
+    // `listActiveSessions()` (fresh apply, ledger replay no-op, load-bearing
+    // guard, ADD-ONLY survival of the 127-era indexes); it declares
+    // `use UsesScratchDatabase;`. The adding commit did not move this pin —
+    // the same retroactive-catch class as the 83→84 and 101→102 precedents.
+    // Measured from the phpunit red (106), not predicted.
+    private const EXPECTED_ADOPTERS = 106;
 
     /**
      * Bare function calls that are a MySQL reachability probe under any

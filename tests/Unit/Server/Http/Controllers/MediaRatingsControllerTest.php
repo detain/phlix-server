@@ -85,6 +85,11 @@ final class MediaRatingsControllerTest extends TestCase
         // Force the production path (stream handler on a temp file) for every
         // logger-creating call under test.
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 5) . '/config/logger.php');
         $this->tempDir = sys_get_temp_dir() . '/phlix_http11_' . uniqid('', true);
         @mkdir($this->tempDir, 0775, true);
         $logFile = $this->tempDir . '/app.log';
@@ -117,6 +122,11 @@ final class MediaRatingsControllerTest extends TestCase
 
         parent::tearDown();
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 5) . '/config/logger.php');
         $scratchFiles = glob($this->tempDir . '/*');
         foreach (is_array($scratchFiles) ? $scratchFiles : [] as $f) {
             @unlink($f);

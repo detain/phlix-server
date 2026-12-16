@@ -84,6 +84,11 @@ final class ReadinessEndpointTest extends TestCase
     {
         parent::setUp();
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         // Global middleware reads process-static RequestContext; a leaked id
         // would flip dispatches. Cleared both ends, mirroring the auth-guard harness.
@@ -132,6 +137,11 @@ final class ReadinessEndpointTest extends TestCase
         RequestContext::setUserId(null);
         RequestContext::setProfileId(null);
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         // Recursive sweep — some cases mint nested dirs under tempDir, and the
         // estate-wide ZeroResidueCensus complains about any /tmp/phlix_* left

@@ -84,6 +84,11 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
     {
         parent::setUp();
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         $this->tempDir = sys_get_temp_dir() . '/phlix_playback_gate_' . uniqid('', true);
         mkdir($this->tempDir, 0775, true);
@@ -122,6 +127,11 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
         RequestContext::setUserId(null);
         RequestContext::setProfileId(null);
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         $entries = glob($this->tempDir . '/*') ?: [];
         foreach ($entries as $entry) {

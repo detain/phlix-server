@@ -38,6 +38,12 @@ final class SecurityHeadersEmissionTest extends TestCase
         putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
 
         parent::tearDown();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): this file points the
+        // logging factory at temp configs; without this exit pair the next file in
+        // the one-process run resolves a deleted path and belts its zero-handler
+        // announcement into an innocent test captured output (risky).
+        LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 5) . '/config/logger.php');
     }
 
     public function test_default_construction_reproduces_the_pre_key_headers_byte_identically(): void

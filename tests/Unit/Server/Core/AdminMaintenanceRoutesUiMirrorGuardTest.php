@@ -185,6 +185,11 @@ final class AdminMaintenanceRoutesUiMirrorGuardTest extends TestCase
     {
         parent::setUp();
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         // Cleared for the same reason the S348/S239 guards clear it:
         // AccessScheduleMiddleware is registered GLOBALLY and reads
@@ -230,6 +235,11 @@ final class AdminMaintenanceRoutesUiMirrorGuardTest extends TestCase
         RequestContext::setUserId(null);
         RequestContext::setProfileId(null);
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         foreach (glob($this->tempDir . '/*') ?: [] as $file) {
             if (is_file($file)) {

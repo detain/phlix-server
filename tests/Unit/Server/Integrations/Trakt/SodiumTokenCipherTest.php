@@ -427,4 +427,15 @@ final class SodiumTokenCipherTest extends TestCase
         }
         @rmdir($dir);
     }
+
+    protected function tearDown(): void
+    {
+        parent::tearDown();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): this file points the logging
+        // factory at a temp config; restore the shipped config at every test exit so the
+        // next file in the one-process run never resolves a deleted path and belts its
+        // zero-handler announcement into an innocent test.
+        LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 5) . '/config/logger.php');
+    }
 }

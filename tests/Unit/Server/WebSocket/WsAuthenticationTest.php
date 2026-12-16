@@ -14,6 +14,7 @@ use Phlix\Server\WebSocket\WebSocketServer;
 use Phlix\Session\SyncPlay\Messages;
 use Phlix\Session\SyncPlay\SyncPlayManager;
 use Phlix\Tests\Unit\Server\WebSocket\TestConnection;
+use Phlix\Common\Logger\LoggerFactory;
 
 /**
  * Unit tests for WebSocket JWT authentication and server-derived member_id.
@@ -28,6 +29,18 @@ class WsAuthenticationTest extends TestCase
         parent::setUp();
         ConnectionPool::getInstance()->clear();
         $this->jwtHandler = new JwtHandler($this->jwtSecret, 'HS256', 3600, 604800);
+    }
+
+    protected function tearDown(): void
+    {
+        parent::tearDown();
+        // 2026-12-16 (PHPUnit 12.5.50, dep-wave): the CI 'Run Server-specific tests'
+        // step executes this directory serially in ONE process; a bare reset at a
+        // file boundary leaves the factory unconfigured, so the next channel build
+        // fires the once-014 belt announcement into whichever test runs next (risky
+        // under per-test error_log capture). Restore the shipped config at boundaries.
+        LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
     }
 
     /**

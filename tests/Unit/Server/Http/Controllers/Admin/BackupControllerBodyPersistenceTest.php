@@ -75,6 +75,11 @@ final class BackupControllerBodyPersistenceTest extends TestCase
         // once-014's zero-handler fallback emits the one-time php://stderr
         // notice that PHPUnit records as an error.
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 6) . '/config/logger.php');
         $loggerDir = sys_get_temp_dir() . '/phlix_s452_logger_' . uniqid('', true);
         mkdir($loggerDir, 0775, true);
         $this->temp[] = $loggerDir;
@@ -97,6 +102,11 @@ final class BackupControllerBodyPersistenceTest extends TestCase
     protected function tearDown(): void
     {
         LoggerFactory::reset();
+        // 2026-12-16 (PHPUnit 12, CI-serial Server corpus): a bare reset here left
+        // the factory uninitialized; the next LoggerFactory::get() in this one-process
+        // run belted its once-014 announcement into that test's captured output.
+        // Restore the shipped config at the boundary: deterministic file-start, no fallback.
+        LoggerFactory::init(dirname(__DIR__, 6) . '/config/logger.php');
 
         foreach ($this->temp as $dir) {
             self::rmrf($dir);

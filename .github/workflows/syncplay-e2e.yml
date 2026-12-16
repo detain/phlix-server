@@ -52,7 +52,7 @@ jobs:
         # --depth=1 keeps a single commit, so it can only ever track whatever the tip
         # is at fetch time — a full clone is what makes the fixed SHA durably reachable.
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libuv1-dev
+          sudo apt-get update && sudo apt-get install -y --fix-missing --no-install-recommends libuv1-dev
           git clone https://github.com/bwoebi/php-uv.git /tmp/php-uv
           cd /tmp/php-uv
           git checkout --quiet --detach e56d640371a5d99eea2e9437cf4739c82e82d99e

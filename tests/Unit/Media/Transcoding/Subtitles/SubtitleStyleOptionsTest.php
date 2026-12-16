@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Media\Transcoding\Subtitles;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Media\Transcoding\Subtitles\SubtitleStyleOptions;
 
@@ -140,9 +141,7 @@ class SubtitleStyleOptionsTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider hostileFontNameProvider
-     */
+    #[DataProvider('hostileFontNameProvider')]
     public function test_hostile_font_name_rejected_at_the_seam(string $font): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -170,9 +169,7 @@ class SubtitleStyleOptionsTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider hostileColorProvider
-     */
+    #[DataProvider('hostileColorProvider')]
     public function test_hostile_color_rejected_at_the_seam(string $slot, string $color): void
     {
         $this->expectException(\InvalidArgumentException::class);

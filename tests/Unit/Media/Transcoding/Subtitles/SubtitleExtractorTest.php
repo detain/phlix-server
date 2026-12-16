@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Media\Transcoding\Subtitles;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Media\Transcoding\Subtitles\SubtitleExtractor;
 
@@ -227,9 +228,7 @@ final class SubtitleExtractorTest extends TestCase
         return [[0], [-1]];
     }
 
-    /**
-     * @dataProvider provideNonPositiveCaps
-     */
+    #[DataProvider('provideNonPositiveCaps')]
     public function test_rejects_non_positive_cap(int $cap): void
     {
         $this->expectException(\InvalidArgumentException::class);

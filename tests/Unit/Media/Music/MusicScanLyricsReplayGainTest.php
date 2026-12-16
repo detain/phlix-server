@@ -14,6 +14,7 @@ namespace Phlix\Tests\Unit\Media\Music;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Media\Music\MusicLibraryScanner;
 use Phlix\Media\Transcoding\FfmpegRunner;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Workerman\MySQL\Connection;
 
@@ -349,9 +350,7 @@ final class MusicScanLyricsReplayGainTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider gainStringProvider
-     */
+    #[DataProvider('gainStringProvider')]
     public function testGainStringParsing(string $raw, ?float $expected): void
     {
         $method = new \ReflectionMethod(MusicLibraryScanner::class, 'parseGainDbString');

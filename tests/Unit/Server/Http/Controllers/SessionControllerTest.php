@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Http\Controllers;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Media\Markers\ChapterMarker;
 use Phlix\Media\Markers\IntroMarker;
@@ -769,9 +770,8 @@ class SessionControllerTest extends TestCase
      * refusal is indistinguishable from absence (no 403 oracle). The mock
      * never-expectations also prove neither the play/pause nor finalize path
      * runs after a refused ownership check.
-     *
-     * @dataProvider ownershipGuardedHandlerProvider
      */
+    #[DataProvider('ownershipGuardedHandlerProvider')]
     public function testOwnershipMissIsIndistinguishableFromAbsentSession(string $handler): void
     {
         $sessionId = 'session-123';

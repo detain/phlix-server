@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Plugins\Oidc;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Plugins\Oidc\DiscoveryDocument;
@@ -316,9 +317,8 @@ final class OidcProviderTest extends TestCase
      * (the save gate can be bypassed by legacy-imported or directly-seeded
      * values), and the refusal rides the S-server-auth-05 stable rail —
      * 'oidc_unavailable' on the wire, the full reason only in the AUTH log.
-     *
-     * @dataProvider transportUnsafeProviderUrlCases
      */
+    #[DataProvider('transportUnsafeProviderUrlCases')]
     public function test_insecure_provider_url_is_refused_at_fetch_before_network(string $providerUrl): void
     {
         $discovery = new DiscoveryDocument($providerUrl, $this->cacheDir);
@@ -358,9 +358,8 @@ final class OidcProviderTest extends TestCase
      * strictly true, and is blanked only on an EXPLICIT non-true assertion.
      * Full RS256 success path: seeded discovery, mocked token exchange and
      * JWKS — nothing touches real DNS.
-     *
-     * @dataProvider emailVerifiedPolicyCases
      */
+    #[DataProvider('emailVerifiedPolicyCases')]
     public function test_email_attribute_follows_email_verified_claim(
         bool|string $emailVerifiedClaim,
         ?string $expectedEmail

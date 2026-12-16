@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Security;
 
 use Phlix\Auth\WebAuthn\WebAuthnManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -142,9 +143,7 @@ final class WebAuthnLegacyDecodeParityTest extends TestCase
         return array_map(static fn (string $v): array => [$v], $vectors);
     }
 
-    /**
-     * @dataProvider malformedShapeCorpus
-     */
+    #[DataProvider('malformedShapeCorpus')]
     public function test_live_seam_matches_ratified_legacy_body_both_directions(string $encoded): void
     {
         self::assertSame(

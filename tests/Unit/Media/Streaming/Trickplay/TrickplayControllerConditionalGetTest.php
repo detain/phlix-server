@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Media\Streaming\Trickplay;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Media\Streaming\Trickplay\BifWriter;
 use Phlix\Media\Streaming\Trickplay\TrickplayController;
@@ -115,9 +116,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider artefacts
-     */
+    #[DataProvider('artefacts')]
     public function testEachArtefactIsStreamedFromDiskNotBuffered(string $handler, string $file, string $type): void
     {
         $response = $this->controller()->{$handler}($this->request(), ['jobId' => 'job-123']);
@@ -128,9 +127,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
         $this->assertSame($type, $response->headers['Content-Type'] ?? null);
     }
 
-    /**
-     * @dataProvider artefacts
-     */
+    #[DataProvider('artefacts')]
     public function testEachArtefactCarriesTheValidatorsAndTheCacheLifetime(string $handler, string $file): void
     {
         $response = $this->controller()->{$handler}($this->request(), ['jobId' => 'job-123']);
@@ -140,9 +137,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
         $this->assertSame('public, max-age=86400', $response->headers['Cache-Control'] ?? null);
     }
 
-    /**
-     * @dataProvider artefacts
-     */
+    #[DataProvider('artefacts')]
     public function testAMatchingIfNoneMatchIsAnsweredWith304AndNoFile(string $handler, string $file): void
     {
         $response = $this->controller()->{$handler}(

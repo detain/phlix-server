@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Media\Streaming\Trickplay;
 use Phlix\Media\Streaming\Trickplay\BifWriter;
 use Phlix\Media\Streaming\Trickplay\TrickplayArtefacts;
 use Phlix\Media\Transcoding\FfmpegRunner;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class TrickplayArtefactsTest extends TestCase
@@ -55,9 +56,7 @@ final class TrickplayArtefactsTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider runtimes
-     */
+    #[DataProvider('runtimes')]
     public function testBifFrameCountFollowsTheCadenceAndClamps(float $duration, int $expected): void
     {
         $this->assertSame($expected, TrickplayArtefacts::bifFrameCount($duration));

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\LiveTv;
 
 use Phlix\LiveTv\StreamUrlScrubber;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -131,9 +132,7 @@ final class StreamUrlScrubberTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider provideSecretNames
-     */
+    #[DataProvider('provideSecretNames')]
     public function testEveryClosedListNameRedacts(string $name): void
     {
         $this->assertSame(

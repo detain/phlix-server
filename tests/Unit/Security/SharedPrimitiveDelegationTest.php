@@ -28,6 +28,7 @@ use Phlix\Shared\Auth\SessionFamily;
 use Phlix\Shared\Security\CredentialDigest;
 use Phlix\Shared\Security\Ed25519Pem;
 use Phlix\Shared\Security\OriginPolicy;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
@@ -81,7 +82,7 @@ final class SharedPrimitiveDelegationTest extends TestCase
         return $raw;
     }
 
-    /** @dataProvider provideByteCorpus */
+    #[DataProvider('provideByteCorpus')]
     public function testJwtHandlerWireFormatIsLegacyIdentical(string $secret): void
     {
         $handler = new JwtHandler('pin-' . $secret, 'HS256', 3600, 604800);
@@ -122,7 +123,7 @@ final class SharedPrimitiveDelegationTest extends TestCase
         );
     }
 
-    /** @dataProvider provideByteCorpus */
+    #[DataProvider('provideByteCorpus')]
     public function testPkceEncodeIsLegacyIdentical(string $bytes): void
     {
         $this->assertSame(self::legacyEncode($bytes), Pkce::base64UrlEncode($bytes));

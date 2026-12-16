@@ -77,9 +77,8 @@ final class EnvConfigTest extends TestCase
      * Pins the integer parser to the `(int)` cast for inputs an operator might set. Changing
      * one of these changes what the knob does on upgrade (for example `auto` and `off` read as
      * 0, which a cap treats as off, and `8G` reads as 8). Values were checked against master.
-     *
-     * @dataProvider castedIntegerProvider
      */
+    #[DataProvider('castedIntegerProvider')]
     public function testIntegerReadsTheValueTheIntCastReads(string $raw, int $expected): void
     {
         putenv('PHLIX_WMIN34_INT=' . $raw);

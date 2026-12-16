@@ -6,6 +6,7 @@ namespace Phlix\Tests\Unit\Server\Http\Controllers\Admin;
 
 use Phlix\Server\Http\Controllers\Admin\LogController;
 use Phlix\Server\Http\Request;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -105,7 +106,7 @@ final class LogControllerTest extends TestCase
         $this->assertSame(['e1', 'e2'], $body['lines']);
     }
 
-    /** @dataProvider maliciousFileNames */
+    #[DataProvider('maliciousFileNames')]
     public function testTailRejectsTraversalAndNonLogNames(string $file, int $expectedStatus): void
     {
         $controller = new LogController($this->dir);

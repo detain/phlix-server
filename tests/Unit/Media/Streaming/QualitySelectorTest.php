@@ -175,7 +175,7 @@ class QualitySelectorTest extends TestCase
         $this->assertSame('direct', $selector->selectQuality($sourceAt, 'samsung-tizen')['method']);
     }
 
-    /** @dataProvider hdrTransferProvider */
+    #[DataProvider('hdrTransferProvider')]
     public function testHdrGate(string $transfer, string $expected): void
     {
         $selector = new QualitySelector();

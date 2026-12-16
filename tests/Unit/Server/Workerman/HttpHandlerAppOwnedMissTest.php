@@ -28,6 +28,7 @@ use Phlix\Server\WebPortal\WebPortalRouter;
 use Phlix\Server\Workerman\HttpHandler;
 use Phlix\Session\PlaybackController;
 use Phlix\Session\SessionManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use RuntimeException;
@@ -187,9 +188,7 @@ final class HttpHandlerAppOwnedMissTest extends TestCase
         return $cases;
     }
 
-    /**
-     * @dataProvider ownedMissProvider
-     */
+    #[DataProvider('ownedMissProvider')]
     public function testTheSurvivorRegistrationIsOwnedByTheApplicationTable(string $method, string $path): void
     {
         $this->assertTrue(
@@ -218,9 +217,7 @@ final class HttpHandlerAppOwnedMissTest extends TestCase
     // Composition: the owned miss is what reaches the wire
     // -----------------------------------------------------------------
 
-    /**
-     * @dataProvider ownedMissProvider
-     */
+    #[DataProvider('ownedMissProvider')]
     public function testTheAppOwnedMissEnvelopeIsWhatTheComposedSurfaceServes(string $method, string $path): void
     {
         $shape = self::APP_MISS_SHAPES["{$method} {$path}"];

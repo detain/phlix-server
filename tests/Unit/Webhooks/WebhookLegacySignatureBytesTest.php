@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Webhooks;
 use DateTimeImmutable;
 use Phlix\Shared\Security\Hmac;
 use Phlix\Webhooks\WebhookEvent;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -51,9 +52,7 @@ final class WebhookLegacySignatureBytesTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider legacyVectorProvider
-     */
+    #[DataProvider('legacyVectorProvider')]
     public function testVerifyAcceptsTheFrozenLegacyBytes(string $body, string $secret, string $signature): void
     {
         // S-server-plugins-15 (finding -035): legacy verification is now an

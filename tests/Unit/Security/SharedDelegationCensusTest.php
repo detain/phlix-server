@@ -1704,6 +1704,8 @@ final class SharedDelegationCensusTest extends TestCase
         'Phlix\Shared\Relay\RelayHttpResponseHead' => 'tunnel wire DTO',
         'Phlix\Shared\Relay\RelayWireCodecInterface' => 'codec contract',
         'Phlix\Shared\Schema\SchemaPaths' => 'config schema path constants',
+        'Phlix\Shared\Security\TokenCipherInterface' =>
+            'token cipher contract (injected collaborator on LastfmSessionRepository)',
         'Phlix\Shared\Subtitle\Exception\QuotaExceeded' => 'typed exception',
         'Phlix\Shared\Subtitle\SubtitleCandidate' => 'subtitle VO',
         'Phlix\Shared\Subtitle\SubtitleFile' => 'subtitle VO',

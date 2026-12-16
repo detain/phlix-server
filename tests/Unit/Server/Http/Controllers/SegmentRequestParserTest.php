@@ -111,8 +111,12 @@ final class SegmentRequestParserTest extends TestCase
      * shipped and S310 must not lose in the extraction.
      */
     #[DataProvider('mpegtsShapes')]
-    public function testTheDashExtensionSetRefusesEveryMpegTsShape(string $file): void
-    {
+    public function testTheDashExtensionSetRefusesEveryMpegTsShape(
+        string $file,
+        ?string $variant,
+        ?string $audioId,
+        int $index
+    ): void {
         $this->assertNull(SegmentRequestParser::parse($file, SegmentRequestParser::DASH_EXTENSIONS));
     }
 
@@ -124,8 +128,12 @@ final class SegmentRequestParserTest extends TestCase
      * happens to be right for the two live call sites.
      */
     #[DataProvider('fmp4Shapes')]
-    public function testAnMpegTsOnlyCallerRefusesEveryFmp4Shape(string $file): void
-    {
+    public function testAnMpegTsOnlyCallerRefusesEveryFmp4Shape(
+        string $file,
+        ?string $variant,
+        ?string $audioId,
+        int $index
+    ): void {
         $this->assertNull(SegmentRequestParser::parse($file, [SegmentRequestParser::EXT_MPEGTS]));
     }
 

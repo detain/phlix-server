@@ -373,7 +373,7 @@ final class WebhookAdminControllerAdminGateIsStructuralTest extends TestCase
      * the same 401 with no middleware at all. Arm 2 is the experiment.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAnonymousCallerIsRefused(string $method): void
+    public function testAnonymousCallerIsRefused(string $method, int $postGateStatus): void
     {
         $response = $this->makeController()->{$method}(new Request(), []);
 
@@ -390,7 +390,7 @@ final class WebhookAdminControllerAdminGateIsStructuralTest extends TestCase
      * branch.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method): void
+    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method, int $postGateStatus): void
     {
         $request = new Request();
         $request->userId = 'user-1'; // only 'admin-1' is an admin

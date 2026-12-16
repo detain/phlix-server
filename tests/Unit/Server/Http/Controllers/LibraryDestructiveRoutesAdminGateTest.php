@@ -128,7 +128,7 @@ final class LibraryDestructiveRoutesAdminGateTest extends TestCase
      * of the three-way control.
      */
     #[DataProvider('destructiveActionProvider')]
-    public function testAnonymousRequestIsRejectedWith401(string $method): void
+    public function testAnonymousRequestIsRejectedWith401(string $method, string $jobType): void
     {
         $controller = $this->makeController('admin-1');
 
@@ -152,7 +152,7 @@ final class LibraryDestructiveRoutesAdminGateTest extends TestCase
      * the gate to auth-only reds here.
      */
     #[DataProvider('destructiveActionProvider')]
-    public function testAuthenticatedNonAdminIsRejectedWith403(string $method): void
+    public function testAuthenticatedNonAdminIsRejectedWith403(string $method, string $jobType): void
     {
         // 'admin-1' is the only admin; the caller is 'user-1'.
         $controller = $this->makeController('admin-1');

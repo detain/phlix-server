@@ -2732,6 +2732,7 @@ final class MediaItemShaperTest extends TestCase
     public function testShapeDetailKeepsLegitimateTrailerAndLogoUrlsByteIdentically(
         string $stored,
         string $expected,
+        ?string $expectedSrcset,
     ): void {
         $trailer = MediaItemShaper::shapeDetail([
             'id' => 'm', 'name' => 'M', 'type' => 'movie',
@@ -2753,6 +2754,7 @@ final class MediaItemShaperTest extends TestCase
     public function testShapeDetailKeepsLegitimateNestedCompanyLogoUrlsByteIdentically(
         string $stored,
         string $expected,
+        ?string $expectedSrcset,
     ): void {
         $shaped = MediaItemShaper::shapeDetail([
             'id' => 'm', 'name' => 'M', 'type' => 'movie',

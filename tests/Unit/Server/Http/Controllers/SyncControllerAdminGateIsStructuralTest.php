@@ -396,7 +396,7 @@ final class SyncControllerAdminGateIsStructuralTest extends TestCase
      * assertion is what makes this arm more than a status check.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAnonymousCallerIsRefused(string $method): void
+    public function testAnonymousCallerIsRefused(string $method, int $postGateStatus): void
     {
         $controller = $this->makeController();
 
@@ -418,7 +418,7 @@ final class SyncControllerAdminGateIsStructuralTest extends TestCase
      * branch.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method): void
+    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method, int $postGateStatus): void
     {
         $controller = $this->makeController();
 

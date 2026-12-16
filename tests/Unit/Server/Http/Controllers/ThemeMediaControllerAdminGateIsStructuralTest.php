@@ -343,7 +343,7 @@ final class ThemeMediaControllerAdminGateIsStructuralTest extends TestCase
      * the slice was empty, or the method was renamed — would read as a pass.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testGatedHandlerHasNoNullGuardAroundTheGate(string $handler): void
+    public function testGatedHandlerHasNoNullGuardAroundTheGate(string $handler, int $postGateStatus): void
     {
         $method = new ReflectionMethod(ThemeMediaController::class, $handler);
         // Review round 2, finding 5: this slice is TOKENISED and its comments
@@ -383,7 +383,7 @@ final class ThemeMediaControllerAdminGateIsStructuralTest extends TestCase
      * with the handler's own success/404 response — an unauthenticated write.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAnonymousCallerIsRefused(string $method): void
+    public function testAnonymousCallerIsRefused(string $method, int $postGateStatus): void
     {
         $response = $this->makeController()->{$method}(new Request(), ['id' => 'lib-1']);
 
@@ -403,7 +403,7 @@ final class ThemeMediaControllerAdminGateIsStructuralTest extends TestCase
      * some incidental auth check.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method): void
+    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method, int $postGateStatus): void
     {
         $request = new Request();
         $request->userId = 'user-1'; // only 'admin-1' is an admin

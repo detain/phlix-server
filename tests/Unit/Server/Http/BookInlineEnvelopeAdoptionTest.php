@@ -116,6 +116,7 @@ final class BookInlineEnvelopeAdoptionTest extends TestCase
         int $status,
         string $message,
         array $extra,
+        string $expectedBody,
     ): void {
         $legacy = (new Response())->status($status)->json(['error' => $message] + $extra);
         $adopted = (new Response())->errorPlain($status, $message, $extra);

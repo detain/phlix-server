@@ -128,7 +128,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
     }
 
     #[DataProvider('artefacts')]
-    public function testEachArtefactCarriesTheValidatorsAndTheCacheLifetime(string $handler, string $file): void
+    public function testEachArtefactCarriesTheValidatorsAndTheCacheLifetime(string $handler, string $file, string $type): void
     {
         $response = $this->controller()->{$handler}($this->request(), ['jobId' => 'job-123']);
 
@@ -138,7 +138,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
     }
 
     #[DataProvider('artefacts')]
-    public function testAMatchingIfNoneMatchIsAnsweredWith304AndNoFile(string $handler, string $file): void
+    public function testAMatchingIfNoneMatchIsAnsweredWith304AndNoFile(string $handler, string $file, string $type): void
     {
         $response = $this->controller()->{$handler}(
             $this->request(['If-None-Match' => $this->etagFor($file)]),

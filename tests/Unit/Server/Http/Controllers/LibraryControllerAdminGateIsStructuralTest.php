@@ -397,7 +397,7 @@ final class LibraryControllerAdminGateIsStructuralTest extends TestCase
      * emits the same 401.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAnonymousCallerIsRefused(string $method): void
+    public function testAnonymousCallerIsRefused(string $method, int $postGateStatus): void
     {
         $response = $this->makeController()->{$method}(new Request(), ['id' => 'lib-1']);
 
@@ -413,7 +413,7 @@ final class LibraryControllerAdminGateIsStructuralTest extends TestCase
      * `auth.not_admin` code proves the ADMIN branch decided it, not the auth branch.
      */
     #[DataProvider('adminGatedHandlerProvider')]
-    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method): void
+    public function testAuthenticatedNonAdminIsRefusedOnTheAdminBranch(string $method, int $postGateStatus): void
     {
         $request = new Request();
         $request->userId = 'user-1'; // only 'admin-1' is an admin

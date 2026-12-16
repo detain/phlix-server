@@ -26,7 +26,7 @@ use Phlix\Hub\HubClient;
 use Phlix\Hub\RelayConfig;
 use Phlix\Hub\RelayConsumer;
 use Phlix\Hub\RelayIdentityResolver;
-use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Server\Core\Application;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Router;
@@ -358,7 +358,11 @@ final class MusicEncodedRouteParamE2eTest extends TestCase
                 localHttpAddress: '127.0.0.1:0',
             ),
             $this->createMock(HubClient::class),
-            new StructuredLogger('s435-relay', []),
+            // PHPUnit 12.5.50 captures error_log per test: a zero-config
+            // StructuredLogger would fire the once-014 belt notice inside this
+            // routing test's output window. The consumer only needs a live
+            // logger; a configured channel logger serves it unchanged.
+            LoggerFactory::get('s435-relay'),
             's435-e2e-server',
             identityResolver: new RelayIdentityResolver(
                 $this->createMock(UserIdentityRepository::class),

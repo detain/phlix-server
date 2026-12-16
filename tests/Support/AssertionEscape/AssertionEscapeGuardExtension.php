@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Support\AssertionEscape;
 
-use PHPUnit\Event\Test\AssertionFailed;
-use PHPUnit\Event\Test\AssertionFailedSubscriber;
 use PHPUnit\Event\Test\Errored;
 use PHPUnit\Event\Test\ErroredSubscriber;
 use PHPUnit\Event\Test\Failed;
@@ -53,6 +51,22 @@ use PHPUnit\TextUI\Configuration\Configuration;
  * The wiring is pinned by `tests/Unit/Support/AssertionEscapeGuardWiringTest.php`,
  * because deleting the `<bootstrap>` line that registers THIS class from `phpunit.xml`
  * used to be entirely silent: no report, no warning, check script exit 0.
+ *
+ * ⚠ 2026-12-16 (PHPUnit 12.5.50 upgrade, dep-wave). The `PHPUnit\Event\Test\AssertionFailed`
+ * event this half was built on was REMOVED upstream in PHPUnit 11; at 12.5.50 the whole
+ * event system carries no assertion-level event or subscriber at all (audited against the
+ * installed tree: the full Events/Test subscriber census contains none, and
+ * `Assert::assertThat()` is a bare `self::$count += ...; $constraint->evaluate(...)` with
+ * no emitter). The outcome subscriptions kept here (Prepared/Failed/Errored/Skipped/
+ * Finished/ExecutionFinished) still exist at identical FQCNs, so the registration, the
+ * report path and the check script stay wired — but with the one input source gone,
+ * `EscapeCollector::assertionFailed()` has no caller and this runtime half is STRUCTURALLY
+ * BLIND to new escapes. The mutation prober (`assertion-escape-probe` job, outcome-based,
+ * unaffected by the removal) is the only armed S120 limb on 12.x. The wiring is kept
+ * deliberately, pending the owner ruling on retire-vs-restore recorded in the 2026-12-16
+ * dep-wave lane report: restoring the event upstream, or a ruling to retire this half, each
+ * re-arms or removes exactly what is here — deleting it silently while blind would repeat
+ * the very failure mode the wiring test exists to punish.
  */
 final class AssertionEscapeGuardExtension implements Extension
 {
@@ -104,18 +118,6 @@ final class AssertionEscapeGuardExtension implements Extension
                 public function notify(Prepared $event): void
                 {
                     $this->collector->testPrepared($event->test()->id());
-                }
-            },
-            new class ($collector) implements AssertionFailedSubscriber {
-                public function __construct(private readonly EscapeCollector $collector)
-                {
-                }
-
-                public function notify(AssertionFailed $event): void
-                {
-                    $this->collector->assertionFailed(
-                        $event->message() !== '' ? $event->message() : $event->asString()
-                    );
                 }
             },
             new class ($collector) implements FailedSubscriber {

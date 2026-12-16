@@ -36,6 +36,15 @@ namespace Phlix\Tests\Support\AssertionEscape;
  * assertion failure decide the outcome" is exact, needs no whole-program analysis,
  * and costs one integer increment per failing assertion.
  *
+ * ⚠ 2026-12-16 (PHPUnit 12.5.50): the emitter described in this section no longer exists.
+ * PHPUnit 11 removed `Test\AssertionFailed` and 12.5.50 dispatches nothing per assertion
+ * (`Assert::assertThat()` carries no emitter — read on disk). Nothing calls
+ * `assertionFailed()` on 12.x, so the runtime family (extension → report → check script)
+ * is structurally blind while still wired; the mutation prober decides the same defect
+ * class on outcome alone and is the armed limb. See the dated note in
+ * {@see AssertionEscapeGuardExtension} and the 2026-12-16 dep-wave owner ruling, pending
+ * which this file is kept verbatim for a future restore.
+ *
  * ## Known blind spots — stated as limitations, not a claim of completeness
  *
  * The collector sees exactly what `Assert::assertThat()` emits. Three failure paths

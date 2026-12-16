@@ -37,7 +37,13 @@ final class BootstrapTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537): a bare
+        // factory at this boundary would belt-notice into whichever file logs next
+        // in this paraunit chunk — restore the configured state instead of leaving
+        // the process uninitialized, and stale cached loggers keep writing to
+        // deleted paths (migration law, dep-wave 2026-12-16).
         LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 3) . '/config/logger.php');
 
         $this->tempDir = sys_get_temp_dir() . '/phlix_bootstrap_' . uniqid('', true);
         mkdir($this->tempDir, 0775, true);
@@ -130,7 +136,13 @@ final class BootstrapTest extends TestCase
         }
         putenv(\Phlix\Config\JobQueuePaths::ROOT_ENV);
         parent::tearDown();
+        // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537): a bare
+        // factory at this boundary would belt-notice into whichever file logs next
+        // in this paraunit chunk — restore the configured state instead of leaving
+        // the process uninitialized, and stale cached loggers keep writing to
+        // deleted paths (migration law, dep-wave 2026-12-16).
         LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 3) . '/config/logger.php');
         $entries = glob($this->tempDir . '/*') ?: [];
         foreach ($entries as $entry) {
             @unlink($entry);

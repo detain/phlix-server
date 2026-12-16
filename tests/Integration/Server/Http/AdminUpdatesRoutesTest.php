@@ -62,7 +62,13 @@ final class AdminUpdatesRoutesTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537): a bare
+        // factory at this boundary would belt-notice into whichever file logs next
+        // in this paraunit chunk — restore the configured state instead of leaving
+        // the process uninitialized, and stale cached loggers keep writing to
+        // deleted paths (migration law, dep-wave 2026-12-16).
         LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         $this->fetcher = new RecordingVersionMarkerFetcher('9.9.9');
 
@@ -90,7 +96,13 @@ final class AdminUpdatesRoutesTest extends TestCase
 
     protected function tearDown(): void
     {
+        // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537): a bare
+        // factory at this boundary would belt-notice into whichever file logs next
+        // in this paraunit chunk — restore the configured state instead of leaving
+        // the process uninitialized, and stale cached loggers keep writing to
+        // deleted paths (migration law, dep-wave 2026-12-16).
         LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 4) . '/config/logger.php');
 
         foreach (glob($this->tempDir . '/*') ?: [] as $file) {
             @unlink($file);

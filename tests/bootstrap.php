@@ -131,3 +131,36 @@ if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal') &&
         // Intentionally swallow Workerman's no-event-loop Timer alarm.
     });
 }
+
+/*
+ * Logging parity seam (PHPUnit 12 migration, dep-wave 2026-12-16).
+ *
+ * Under the retired 10.5 runner, writes to php://stderr were invisible to the
+ * test harness; PHPUnit 11+ captures them, and that flipped a test-only
+ * artifact into output taint. With no config path set, the first
+ * LoggerFactory::get() in any bare unit process resolved ZERO handlers and
+ * took the once-014 fallback: a one-time stderr notice plus a php://stderr
+ * StreamHandler, after which EVERY record the code under test logs is printed
+ * during the test and refuses under beStrictAboutOutputDuringTests.
+ * Production and the container path always call LoggerFactory::init() with
+ * the shipped config; the runner had no equivalent, so the fallback was never
+ * a production state — it was the test process being configured less than the
+ * app. Point the factory at config/logger.php for the whole process: records
+ * route to the gitignored .logs/ file handlers exactly as they do live, and
+ * the notice + stderr sink never fire.
+ *
+ * Tests that deliberately exercise logging configuration still call
+ * LoggerFactory::init(temp) / reset() themselves — reset() clears this
+ * pointer back to the uninitialized state by design (see its docblock).
+ * THAT is the exit hazard on 12.5.50: TestCase re-inits error_log into its
+ * own per-test capture (vendor/phpunit/phpunit/src/Framework/TestCase.php:2537,
+ * restored :2601) and reports that file to the grader as test output
+ * (:4348-4355, :4466) — no process-wide redirect can hide a belt notice, and
+ * the bootstrap-wide ini_set('error_log', ...) seam this paragraph once
+ * pointed at was measured inert and removed in the same migration. The law
+ * that does work is per-file: a file that resets or narrows the factory
+ * restores the configured state at its boundaries (applied across
+ * tests/Integration in this migration), and files pinning the belt's TEXT
+ * (LoggerConfigPolicyTest, StructuredLoggerTest) own their temp sinks.
+ */
+\Phlix\Common\Logger\LoggerFactory::init(dirname(__DIR__) . '/config/logger.php');

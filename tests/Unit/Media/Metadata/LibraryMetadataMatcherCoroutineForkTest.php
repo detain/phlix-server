@@ -49,7 +49,7 @@ final class LibraryMetadataMatcherCoroutineForkTest extends TestCase
             public array $calls = [];
         };
 
-        $logger = $this->createMock(StructuredLogger::class);
+        $logger = $this->createStub(StructuredLogger::class);
         $logger->method('debug')->willReturnCallback(
             static function (string|Stringable $message, array $context = []) use ($record): void {
                 $record->calls[] = ['message' => (string) $message, 'context' => $context];
@@ -66,10 +66,10 @@ final class LibraryMetadataMatcherCoroutineForkTest extends TestCase
             }
         );
 
-        $resolver = $this->createMock(MovieMetadataResolver::class);
+        $resolver = $this->createStub(MovieMetadataResolver::class);
         $resolver->method('resolve')->willReturn(null);
 
-        $items = $this->createMock(ItemRepository::class);
+        $items = $this->createStub(ItemRepository::class);
 
         $matcher = new LibraryMetadataMatcher(
             items: $items,

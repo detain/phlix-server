@@ -74,7 +74,7 @@ final class MediaAssetWorkerCoroutineForkTest extends TestCase
         $processor = $this->createMock(MediaAssetGenerationJob::class);
         $processor->expects($this->exactly($jobCount))->method('process');
 
-        $logger = $this->createMock(LoggerInterface::class);
+        $logger = $this->createStub(LoggerInterface::class);
         $logger->method('debug')->willReturnCallback(
             static function (string $message) use ($record): void {
                 $record->messages[] = $message;

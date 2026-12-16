@@ -90,8 +90,8 @@ final class RelayConsumerCoroutineForkTest extends TestCase
     private function buildConsumer(callable $dispatcher, ?int $deadlineSeconds = null): RelayConsumer
     {
         $config = new RelayConfig();
-        $hubClient = $this->createMock(HubClient::class);
-        $logger = $this->createMock(StructuredLogger::class);
+        $hubClient = $this->createStub(HubClient::class);
+        $logger = $this->createStub(StructuredLogger::class);
 
         return new RelayConsumer(
             $config,

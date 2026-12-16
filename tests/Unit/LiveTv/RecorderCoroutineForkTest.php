@@ -59,8 +59,8 @@ final class RecorderCoroutineForkTest extends TestCase
 
     private function buildRecorder(): Recorder
     {
-        $db = $this->createMock(Connection::class);
-        $logger = $this->createMock(StructuredLogger::class);
+        $db = $this->createStub(Connection::class);
+        $logger = $this->createStub(StructuredLogger::class);
 
         return new Recorder(
             $db,

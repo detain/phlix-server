@@ -139,7 +139,7 @@ final class HttpClientCoroutineForkTest extends TestCase
         }
 
         $dispatches = [];
-        $fake = $this->createMock(Client::class);
+        $fake = $this->createStub(Client::class);
         $fake->method('request')->willReturnCallback(
             function (string $url, array $options) use (&$dispatches): void {
                 $dispatches[] = ['url' => $url, 'options' => $options];
@@ -236,7 +236,7 @@ final class HttpClientCoroutineForkTest extends TestCase
         }
 
         $dispatches = [];
-        $fake = $this->createMock(Client::class);
+        $fake = $this->createStub(Client::class);
         $fake->method('request')->willReturnCallback(
             function (string $url, array $options) use (&$dispatches): void {
                 $dispatches[] = ['url' => $url, 'options' => $options];

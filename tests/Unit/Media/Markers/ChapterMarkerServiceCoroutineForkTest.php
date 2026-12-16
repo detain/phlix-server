@@ -42,7 +42,7 @@ final class ChapterMarkerServiceCoroutineForkTest extends TestCase
 
     private function buildService(): ChapterMarkerService
     {
-        $ffmpeg = $this->createMock(FfmpegRunner::class);
+        $ffmpeg = $this->createStub(FfmpegRunner::class);
         $ffmpeg->method('getFfprobePath')->willReturn('/bin/echo');
 
         return new ChapterMarkerService($ffmpeg);
@@ -113,7 +113,7 @@ final class ChapterMarkerServiceCoroutineForkTest extends TestCase
      */
     public function testProbeCommandCarriesTheTimeoutWrapper(): void
     {
-        $ffmpeg = $this->createMock(FfmpegRunner::class);
+        $ffmpeg = $this->createStub(FfmpegRunner::class);
         $ffmpeg->method('getFfprobePath')->willReturn('/usr/bin/ffprobe');
         $service = new ChapterMarkerService($ffmpeg);
 
@@ -135,7 +135,7 @@ final class ChapterMarkerServiceCoroutineForkTest extends TestCase
      */
     public function testBlockingArmReturnsViaDeadlineOnWedgedProbe(): void
     {
-        $ffmpeg = $this->createMock(FfmpegRunner::class);
+        $ffmpeg = $this->createStub(FfmpegRunner::class);
         $ffmpeg->method('getFfprobePath')->willReturn('/bin/echo');
         $service = new ChapterMarkerService($ffmpeg, 1);
         $runCommand = new \ReflectionMethod(ChapterMarkerService::class, 'runCommand');

@@ -76,7 +76,7 @@ final class SimilarityWorkerCoroutineForkTest extends TestCase
             public array $messages = [];
         };
 
-        $itemRepo = $this->createMock(ItemRepository::class);
+        $itemRepo = $this->createStub(ItemRepository::class);
         $itemRepo->method('findById')->willReturn([
             'id' => 'item-x',
             'metadata' => [
@@ -88,7 +88,7 @@ final class SimilarityWorkerCoroutineForkTest extends TestCase
             ],
         ]);
 
-        $db = $this->createMock(Connection::class);
+        $db = $this->createStub(Connection::class);
         $db->method('query')->willReturnCallback(
             static function (string $sql): array {
                 if (str_contains($sql, 'FROM media_items')) {
@@ -110,7 +110,7 @@ final class SimilarityWorkerCoroutineForkTest extends TestCase
 
         $service = new SimilarityService($db, $itemRepo);
 
-        $logger = $this->createMock(LoggerInterface::class);
+        $logger = $this->createStub(LoggerInterface::class);
         $logger->method('debug')->willReturnCallback(
             static function (string $message) use ($record): void {
                 $record->messages[] = $message;
@@ -237,9 +237,9 @@ final class SimilarityWorkerCoroutineForkTest extends TestCase
         $year = new ReflectionMethod(SimilarityService::class, 'extractYear');
 
         foreach ($vectors as $row) {
-            $db = $this->createMock(Connection::class);
+            $db = $this->createStub(Connection::class);
             $db->method('query')->willReturn([$row]);
-            $service = new SimilarityService($db, $this->createMock(ItemRepository::class));
+            $service = new SimilarityService($db, $this->createStub(ItemRepository::class));
 
             $expected = [];
             $similarItemId = is_string($row['similar_item_id'] ?? null)

@@ -78,7 +78,7 @@ final class CollectionWorkerCoroutineForkTest extends TestCase
             public array $messages = [];
         };
 
-        $itemRepo = $this->createMock(ItemRepository::class);
+        $itemRepo = $this->createStub(ItemRepository::class);
         $itemRepo->method('findById')->willReturnCallback(
             static fn (string $id): array => [
                 'id' => $id,
@@ -86,7 +86,7 @@ final class CollectionWorkerCoroutineForkTest extends TestCase
             ]
         );
 
-        $tmdb = $this->createMock(TmdbProvider::class);
+        $tmdb = $this->createStub(TmdbProvider::class);
         $tmdb->method('hasApiKey')->willReturn(true);
         $tmdb->method('getCollectionIdForMovie')->willReturn(self::TMDB_COLLECTION_ID);
         $tmdb->method('getCollection')->willReturn([
@@ -97,7 +97,7 @@ final class CollectionWorkerCoroutineForkTest extends TestCase
             'parts' => [['id' => self::TMDB_MOVIE_ID]],
         ]);
 
-        $db = $this->createMock(Connection::class);
+        $db = $this->createStub(Connection::class);
         $db->method('query')->willReturnCallback(
             static function (string $sql): array {
                 if (str_contains($sql, 'FROM media_collections')) {
@@ -117,7 +117,7 @@ final class CollectionWorkerCoroutineForkTest extends TestCase
 
         $service = new CollectionService($db, $itemRepo, $tmdb);
 
-        $logger = $this->createMock(LoggerInterface::class);
+        $logger = $this->createStub(LoggerInterface::class);
         $logger->method('debug')->willReturnCallback(
             static function (string $message) use ($record): void {
                 $record->messages[] = $message;

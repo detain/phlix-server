@@ -38,14 +38,18 @@ use Symfony\Component\Yaml\Yaml;
  * mirrored PHPUnit's output. That fixture was, by construction, unable to notice that
  * the real thing differs — and it differed twice:
  *
- *   * `--testdox` can NEVER name a skipped test. PHPUnit builds the default result
- *     printer for a testdox run with `$displayDetailsOnSkippedTests` hardcoded `false`
- *     (`vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:204-221`), so the config
+ *   * `--testdox` can NEVER name a skipped test. The 10.5-era default result
+ *     printer received `$displayDetailsOnSkippedTests` hardcoded `false` on that path
+ *     (`vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:204-221`); re-measured on the
+ *     pinned PHPUnit 12.5.50, the testdox printer is constructed with NO skip-details
+ *     capability at all (`Facade.php:218-225`), so the config
  *     value is not consulted at all. `syncplay-e2e.yml` passed `--testdox`; the
  *     fixture could not see it, and the script blamed `phpunit.xml` for it.
  *   * a skipped test SUITE is counted in the same `Skipped: N` (`SummaryPrinter.php:106`)
  *     but named under a DIFFERENT header, with no `::` in its entries — and a run in
- *     which every suite skipped prints `No tests executed!` and no `Tests:` line at all.
+ *     which every suite skipped prints `No tests executed!` and no `Tests:` line at all
+ *     (both bullets describe the 10.5-era discovery as then measured; the 12.5.50 era is
+ *     re-anchored in the test bodies and in the dated notes beside them).
  *
  * So the shapes are now RE-DERIVED from `./vendor/bin/phpunit` in a subprocess. The
  * one-skip shape used to be borrowed from
@@ -269,7 +273,8 @@ final class SkippedTestNameReportingTest extends TestCase
 
     /**
      * No workflow may pass `--testdox` to PHPUnit, because such a run adds to
-     * `Skipped: N` and can never name those skips (Facade.php:204-221) — so a
+     * `Skipped: N` and can never name those skips (10.5-era Facade.php:204-221; on
+     * 12.5.50 NO skip-details capability at all: Facade.php:218-225) — so a
      * whole-workflow log stops being comparable. `syncplay-e2e.yml` used to.
      *
      * Re-derived from the workflow DIRECTORY, never from a list of file names, and
@@ -308,7 +313,7 @@ final class SkippedTestNameReportingTest extends TestCase
             $offenders,
             "A workflow passes --testdox to PHPUnit (S345). PHPUnit constructs the default result\n"
             . "printer with \$displayDetailsOnSkippedTests hardcoded FALSE for testdox runs\n"
-            . "(vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:204-221), so that step counts its\n"
+            . "(vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:218-225), so that step counts its\n"
             . "skips in `Skipped: N` and can NEVER name them — neither phpunit.xml's\n"
             . "displayDetailsOnSkippedTests=\"true\" nor --display-skipped can fix it. It also makes a\n"
             . "whole-run `gh run view --log` un-comparable, because the count and the name set no\n"
@@ -674,7 +679,7 @@ final class SkippedTestNameReportingTest extends TestCase
         );
         self::assertSame([], $result['lines'], 'a partial set must not be written');
         self::assertStringContainsString('--testdox', $result['stderr']);
-        self::assertStringContainsString('Facade.php:204-221', $result['stderr']);
+        self::assertStringContainsString('Facade.php:218-225', $result['stderr']);
         self::assertStringNotContainsString(
             'has lost displayDetailsOnSkippedTests',
             $result['stderr'],
@@ -687,21 +692,30 @@ final class SkippedTestNameReportingTest extends TestCase
     {
         $probe = $this->writeSuiteSkipProbe();
 
-        // Suite skip ALONE: PHPUnit prints `No tests executed!` and NO `Tests:` line, so the
-        // `Skipped: N` cross-check does not exist for this shape.
+        // Suite skip ALONE: on the 10.5-era binary this printed `No tests executed!` and NO
+        // `Tests:` line, so the `Skipped: N` cross-check did not exist for the shape.
+        // Measured on the pinned PHPUnit 12.5.50: the suite skip counts towards
+        // `Skipped: 1` beside a full totals line, and the
+        // `There was 1 skipped test suite:` list remains the ONLY source of the
+        // SUITE:<name> entry the script emits.
         $alone = $this->runRealPhpunit([$probe]);
 
-        // The PROBE's premise first, and separately: `No tests executed!` with no totals line
-        // is what a whole-suite skip looks like, and it does not depend on phpunit.xml. If
-        // this is what broke, the list assertion below would blame the config for it.
+        // The PROBE's premise first, and separately: a whole-suite skip really happened and
+        // it publishes totals on 12 — if this is what broke, the list assertion below would
+        // blame the config for it.
         self::assertStringContainsString(
-            'No tests executed!',
+            'Skipped: 1',
             $alone,
             'the probe class no longer skips its whole suite (markTestSkipped() in '
             . 'setUpBeforeClass()), so nothing below is measuring the suite-skip shape — '
             . 'regenerate the probe, do not touch phpunit.xml',
         );
-        self::assertStringNotContainsString('Tests: ', $alone, 'this shape is supposed to publish no totals line');
+        self::assertStringContainsString(
+            'Tests: ',
+            $alone,
+            '12.5.50 publishes totals for a suite-skip run (measured); if the '
+            . 'shape loses them, re-derive the nototals allowance, do not widen it silently',
+        );
 
         self::assertStringContainsString(
             'skipped test suite:',
@@ -743,18 +757,26 @@ final class SkippedTestNameReportingTest extends TestCase
      * was the glyph count, this shape's shortfall came out one short of the glyphs, and the
      * script accused `phpunit.xml` of a config that was correct and that testdox could not
      * have named the residual skip either. The attribution is now the run's OWN `Skipped: N`
-     * once its glyphs prove it is a testdox run: the glyph-less suite skip is accounted for,
-     * and the run takes the testdox verdict (exit 5, "Do NOT change phpunit.xml").
+     * once its glyphs prove it is a testdox run: the suite skip testdox cannot name is
+     * accounted for, and the run takes the testdox verdict (exit 5, "Do NOT change
+     * phpunit.xml").
      *
-     * Mutation-proof: reverting `testdox_covers` from the run's `Skipped: N` back to the
-     * glyph count makes this exact input exit 4 and redden.
+     * Re-measured on PHPUnit 12.5.50 for the upgrade: the suite skip now renders a
+     * cosmetic `↩ Never runs` testdox line (the subscriber feeds the testdox collector)
+     * but still never a name-set entry, so the verdict below lands identically. Dated
+     * honesty: on the 10.5-era binary, reverting `testdox_covers` from the run's
+     * `Skipped: N` back to the glyph count reddened this input; on 12.5.50 the two
+     * attributions agree for THIS shape (glyphs happen to match), so this test now pins
+     * the verdict, while the regime where the count carries the decision survives in the
+     * legacy no-totals fixtures further down.
      */
     public function test_ac2_the_mixed_testdox_suite_skip_shape_takes_the_testdox_verdict(): void
     {
         $probe = $this->writeSuiteSkipProbe();
 
-        // The shape: one suite skip (glyph-less) plus one test skip (one `↩`), a single
-        // `Skipped: 2` and NO detail list — testdox hardcodes the details printer off.
+        // The shape on 12.5.50: one suite skip (cosmetic glyph) plus one test skip (its
+        // glyph), a single `Skipped: 2` and NO detail list — testdox has no skip-details
+        // capability at all (Facade.php:218-225).
         $mixed = $this->runRealPhpunit([$probe, $this->writeOneTestSkipProbe(), '--testdox']);
 
         self::assertStringContainsString(
@@ -764,15 +786,16 @@ final class SkippedTestNameReportingTest extends TestCase
             . 'not the mixed shape',
         );
         self::assertSame(
-            1,
+            2,
             preg_match_all('/^ \x{21A9} /mu', $mixed),
-            'testdox must print exactly ONE ↩ glyph — the test skip — and none for the '
-            . 'suite skip, or the glyph-less gap this AC exists for is not being measured',
+            'measured on 12.5.50: testdox prints TWO ↩ lines here — the test skip plus the '
+            . 'suite skip\'s cosmetic Never-runs line — and neither names anything; if the '
+            . 'glyph family moves, re-derive this premise, do not delete it',
         );
         self::assertStringNotContainsString(
             'skipped test suite:',
             $mixed,
-            'testdox never prints the skipped-suite details list (Facade.php:204-221), so '
+            'testdox never prints the skipped-suite details list (Facade.php:218-225), so '
             . 'this run really does under-declare by the suite skip',
         );
 
@@ -781,14 +804,14 @@ final class SkippedTestNameReportingTest extends TestCase
         self::assertSame(
             5,
             $result['exit'],
-            "the mixed testdox+suite-skip run is a testdox run whose suite skip has no glyph,\n"
-            . "so testdox accounts for the WHOLE Skipped: N. Exit 4 here is the pre-AC2 false\n"
+            "the mixed testdox+suite-skip run is a testdox run whose suite skip testdox\n"
+            . "cannot name, so testdox accounts for the WHOLE Skipped: N. Exit 4 here is the pre-AC2 false\n"
             . "accusation -- it blames phpunit.xml, which is correct, for a skip testdox could\n"
             . "not have named either. stderr:\n" . $result['stderr'],
         );
         self::assertSame([], $result['lines'], 'no partial set may be written');
         self::assertStringContainsString('--testdox', $result['stderr']);
-        self::assertStringContainsString('Facade.php:204-221', $result['stderr']);
+        self::assertStringContainsString('Facade.php:218-225', $result['stderr']);
         self::assertStringContainsString(
             'Do NOT change phpunit.xml',
             $result['stderr'],
@@ -803,15 +826,21 @@ final class SkippedTestNameReportingTest extends TestCase
     }
 
     /**
-     * AC2 (S352): the suite-skip-ONLY `--testdox` shape. Every suite skipped → `No tests
-     * executed!`, no totals line, no detail list, and a testSuiteSkipped event produces no
-     * glyph at all — so the run publishes NOTHING about the suite it skipped. Before AC2
-     * this exited 0 with an EMPTY set, reporting "nothing skipped" about an input that DID
-     * skip — the one outcome the exit contract exists to prevent. It is now REFUSED with a
-     * message naming the invisible suite skip.
+     * AC2 (S352): the suite-skip-ONLY shape — the input that publishes NOTHING about a
+     * skip. On the 10.5-era binary a whole-suite skip under `--testdox` printed the
+     * quietly-empty log (`No tests executed!`, no totals, no glyph, no list); before AC2
+     * the script exited 0 with an EMPTY set about it — reporting "nothing skipped" about a
+     * run that skipped its whole suite.
      *
-     * The message deliberately does not over-claim a cause: a plain run that genuinely
-     * executed nothing (a typo'd `--filter`, an empty directory) prints the identical
+     * Re-measured on the pinned PHPUnit 12.5.50: a LIVE suite-skip `--testdox` run is no
+     * longer silent — it prints a cosmetic `↩ Never runs` line and full `Skipped: 1`
+     * totals — while the bare `No tests executed!` log now belongs to genuinely-empty runs
+     * (a typo'd `--filter`, an empty directory) and to LEGACY pre-12 logs this guard still
+     * reads on purpose. Both arms below drive the real binary and pin the two refusals:
+     * the testdox arm must still take the exit-5 testdox verdict (glyphs prove testdox;
+     * the run's own `Skipped: N` carries the attribution, AC2), and the loud-empty arm
+     * must be REFUSED with a message naming the invisible skip class. The message does not
+     * over-claim a cause: a plain run that genuinely executed nothing prints the identical
      * shape, so it is refused too — loudly, with no set written (recorded in KNOWN LIMIT 2).
      */
     public function test_ac2_the_suite_skip_only_testdox_shape_is_refused_not_reported_as_empty(): void
@@ -820,20 +849,25 @@ final class SkippedTestNameReportingTest extends TestCase
 
         $alone = $this->runRealPhpunit([$probe, '--testdox']);
 
-        // The shape's premises, each with its own message: a whole-suite skip under testdox
-        // publishes no list, no totals and no glyph — the exact "quietly empty" input class.
+        // Arm (a) premises, measured on 12.5.50: a whole-suite skip under --testdox is
+        // cosmetic-glyph + full-totals, and it still names NOTHING (no detail list).
         self::assertStringContainsString(
-            'No tests executed!',
+            'Skipped: 1',
             $alone,
             'the probe class no longer skips its whole suite under --testdox, so this input '
             . 'is not the suite-skip-only shape — regenerate the probe, do not touch phpunit.xml',
         );
-        self::assertStringNotContainsString('Tests: ', $alone, 'this shape publishes no totals line');
         self::assertSame(
-            0,
+            1,
             preg_match_all('/^ \x{21A9} /mu', $alone),
-            'a skipped SUITE emits no testdox glyph (symbolFor() emits one per TEST result), '
-            . 'so this shape really has zero glyphs for the script to attribute',
+            'a skipped SUITE renders exactly one cosmetic Never-runs line on 12.5.50 and no '
+            . 'name-set entry — if the render moves, re-derive this premise, do not delete it',
+        );
+        self::assertStringContainsString(
+            'Tests: ',
+            $alone,
+            'arm (a) is measured to publish totals on 12.5.50 — if it goes '
+            . 'silent again, the shape itself changed',
         );
 
         $result = $this->runScript($this->fixtureFile('ac2-testdox-suite-only.log', $alone));
@@ -843,21 +877,11 @@ final class SkippedTestNameReportingTest extends TestCase
             $result['exit'],
             "a whole-suite skip under --testdox must NOT exit 0 with an empty set — that\n"
             . "reports 'nothing skipped' about a run that skipped its suite. It is refused\n"
-            . "instead, naming the invisible suite skip. stderr:\n" . $result['stderr'],
+            . "instead, as the testdox run it is. stderr:\n" . $result['stderr'],
         );
         self::assertSame([], $result['lines'], 'no set may be written for an unnameable skip');
-        self::assertStringContainsString(
-            'No tests executed!',
-            $result['stderr'],
-            'the refusal must quote the summary it is refusing about',
-        );
-        self::assertStringContainsString(
-            'INVISIBLE',
-            $result['stderr'],
-            'the refusal must NAME the invisible suite skip — the whole point of AC2\'s '
-            . 'second shape',
-        );
         self::assertStringContainsString('--testdox', $result['stderr']);
+        self::assertStringContainsString('Facade.php:218-225', $result['stderr']);
         self::assertStringContainsString(
             'Do NOT change phpunit.xml',
             $result['stderr'],
@@ -867,6 +891,45 @@ final class SkippedTestNameReportingTest extends TestCase
             'has lost displayDetailsOnSkippedTests',
             $result['stderr'],
             'phpunit.xml must NOT be named as the cause — the config is correct on this path',
+        );
+
+        // Arm (b): the loud-empty refusal. A zero-match --filter run on the real binary
+        // publishes the identical public shape the 10.5-era silent suite skip had, and the
+        // INVISIBLE branch must refuse it naming the invisible-skip class.
+        $empty = $this->runRealPhpunit([$this->writeOneTestSkipProbe(), '--filter', 'test_does_not_exist_at_all_zzz']);
+
+        self::assertStringContainsString(
+            'No tests executed!',
+            $empty,
+            'a zero-match --filter no longer produces the bare no-totals shape on this binary, '
+            . 'so arm (b) is not measuring the invisible class — re-derive the probe',
+        );
+        self::assertStringNotContainsString('Tests: ', $empty, 'arm (b) publishes no totals line by construction');
+
+        $refused = $this->runScript($this->fixtureFile('ac2-zero-execution.log', $empty));
+
+        self::assertSame(
+            5,
+            $refused['exit'],
+            "a run that names NOTHING while a skip may hide must be refused, never reported\n"
+            . "as an empty set. stderr:\n" . $refused['stderr'],
+        );
+        self::assertSame([], $refused['lines'], 'no set may be written for an unnameable skip');
+        self::assertStringContainsString(
+            'No tests executed!',
+            $refused['stderr'],
+            'the refusal must quote the summary it is refusing about',
+        );
+        self::assertStringContainsString(
+            'INVISIBLE',
+            $refused['stderr'],
+            'the refusal must NAME the invisible suite-skip class — the whole point of AC2\'s '
+            . 'second shape',
+        );
+        self::assertStringContainsString(
+            'verify the invocation',
+            $refused['stderr'],
+            'the refusal must not over-claim a cause — an empty run prints this shape too',
         );
     }
 
@@ -1540,9 +1603,10 @@ final class SkippedTestNameReportingTest extends TestCase
     }
 
     /**
-     * AC1 (S352): the per-run proof built from TWO REAL runs. Run A over-declares — a
-     * suite-skip probe publishes 1 detail-list entry and NO `Skipped: N` term of its own
-     * (`No tests executed!`, so declared 1 > summarised 0). Run B under-declares — a real
+     * AC1 (S352): the per-run proof built from TWO runs. Run A over-declares — a
+     * suite-skip run publishes 1 detail-list entry and NO `Skipped: N` term of its own
+     * (the legacy 10.5-era `No tests executed!` shape, declared 1 > summarised 0). Run B
+     * under-declares — a real
      * `--testdox` run counts its skip in `Skipped: N` and can never name it (declared 0 <
      * summarised 1). Input-wide sums could net the pair to a code that is right for the sum
      * and wrong for both runs; per-run accounting refuses and NAMES the failing run (run B,
@@ -1551,9 +1615,11 @@ final class SkippedTestNameReportingTest extends TestCase
      */
     public function test_ac1_a_multi_run_input_where_run_a_over_declares_and_run_b_under_declares_names_run_b(): void
     {
-        // Run A over-declares: a suite-skip probe declares 1 entry and prints no totals
-        // line, so its declared count has no `Skipped: N` term to match.
-        $runA = $this->runRealPhpunit([$this->writeSuiteSkipProbe()]);
+        // Run A over-declares: 1 detail-list entry and no totals line, so its declared count
+        // has no `Skipped: N` term to match. LEGACY form on 12.5.50 — a live suite-skip run
+        // publishes totals now (re-anchored in the arms above), and the shape that still
+        // arrives this way is a pre-12 CI log, which this guard reads by design.
+        $runA = $this->legacySuiteSkipNoTotalsLog(1);
         self::assertStringContainsString(
             'No tests executed!',
             $runA,
@@ -1569,7 +1635,7 @@ final class SkippedTestNameReportingTest extends TestCase
         self::assertStringNotContainsString(
             'skipped test:',
             $runB,
-            'premise: testdox never names a skipped test (Facade.php:204-221), so run B really '
+            'premise: testdox never names a skipped test (Facade.php:218-225), so run B really '
             . 'under-declares',
         );
 
@@ -1610,12 +1676,20 @@ final class SkippedTestNameReportingTest extends TestCase
      */
     public function test_a_no_totals_run_does_not_excuse_over_counting_elsewhere_in_the_same_log(): void
     {
-        $alone = $this->runRealPhpunit([$this->writeSuiteSkipProbe()]);
-        self::assertStringContainsString('No tests executed!', $alone, 'the probe stopped skipping its suite');
+        // LEGACY form (10.5-era): a suite-skip run with a declared list and no totals line.
+        // On 12.5.50 the real binary prints totals for this shape; the no-totals logs this
+        // allowance exists for are pre-12 CI logs, so the fixture carries the legacy banner.
+        $alone = $this->legacySuiteSkipNoTotalsLog(1);
+        self::assertStringContainsString('No tests executed!', $alone, 'the legacy shape must publish no totals');
 
         // Control: on its own, the no-totals shape is legitimate and must still pass.
         $control = $this->runScript($this->fixtureFile('nototals-alone.log', $alone));
         self::assertSame(0, $control['exit'], $control['stderr']);
+        self::assertSame(
+            ['SUITE:Phlix\Tests\Scratch\S345SuiteSkipProbeTest'],
+            $control['lines'],
+            'the allowance must not swallow the declared name itself',
+        );
 
         // A second run in the same log declaring 2 while its summary says 1 is real drift,
         // and the first run's missing totals line does not explain it.
@@ -1649,23 +1723,24 @@ final class SkippedTestNameReportingTest extends TestCase
      * — for IT the exoneration is correct, because its own glyphs match its own shortfall);
      * the count-only run fails on its own (exit 4) and phpunit.xml stays named for IT.
      *
-     * All three halves are real: two suite-skipping probe classes (declared 2,
-     * summarised 0), a real `--testdox` run over a two-skip class (summarised 2, `↩`×2),
+     * All three halves stay real inputs: a LEGACY two-suite no-totals log (declared 2,
+     * summarised 0 — the 10.5-era shape; on 12.5.50 the live binary publishes totals for
+     * that, so this form arrives as a pre-12 CI log, which this guard reads by design), a
+     * real `--testdox` run over a two-skip class (summarised 2, `↩`×2),
      * and master's own pre-S345 count-only shape for the third.
      */
     public function test_per_run_accounting_judges_a_no_totals_run_alone_and_names_each_failing_run(): void
     {
-        $suites = $this->runRealPhpunit([
-            $this->writeSuiteSkipProbe(),
-            $this->writeSuiteSkipProbe('B'),
-        ]);
+        // LEGACY form (10.5-era) — see legacySuiteSkipNoTotalsLog(): on 12.5.50 a live
+        // two-suite run publishes totals, so this no-totals shape arrives as a pre-12 log.
+        $suites = $this->legacySuiteSkipNoTotalsLog(2);
 
-        // Premises, each with its own message, so a broken probe never reads as a broken script.
+        // Premises, each with its own message, so a broken fixture never reads as a broken script.
         self::assertStringContainsString(
             'There were 2 skipped test suites:',
             $suites,
-            'the two probe classes no longer skip their whole suites, so this input is not the '
-            . 'no-totals shape any more — regenerate the probes, do not touch phpunit.xml',
+            'this input is not the no-totals two-suite shape any more — regenerate the fixture, '
+            . 'do not touch phpunit.xml',
         );
         self::assertStringNotContainsString('Tests: ', $suites, 'this shape publishes no totals line');
 
@@ -1722,11 +1797,14 @@ final class SkippedTestNameReportingTest extends TestCase
      */
     public function test_a_no_totals_run_does_not_turn_a_count_only_runs_lost_names_into_exit_0(): void
     {
-        $alone = $this->runRealPhpunit([$this->writeSuiteSkipProbe()]);
+        // LEGACY form (10.5-era, see legacySuiteSkipNoTotalsLog()): on 12.5.50 a live
+        // suite-skip run publishes totals, so the no-totals logs this contract judges are
+        // pre-12 CI logs — the inputs this guard reads on purpose.
+        $alone = $this->legacySuiteSkipNoTotalsLog(1);
         self::assertStringContainsString(
             'No tests executed!',
             $alone,
-            'the probe class no longer skips its whole suite, so this is not the no-totals shape',
+            'this fixture is not the no-totals shape it must be',
         );
 
         // Control: the same run on its own is legitimate and must still emit its name at exit 0.
@@ -1935,6 +2013,33 @@ final class SkippedTestNameReportingTest extends TestCase
     {
         return "PHPUnit 10.5.64\n\nOK, but there were issues!\n"
             . 'Tests: 9, Assertions: 12, Skipped: ' . $skipped . ".\n";
+    }
+
+    /**
+     * A LEGACY (PHPUnit 10.5-era) log of the shape the real binary NO LONGER produces:
+     * skipped test suites published their detail list but NO totals line
+     * (`No tests executed!`). Re-measured on 12.5.50 a suite skip counts towards
+     * `Skipped: N` beside a full totals line (see the re-anchored real-binary arms
+     * above), so this public shape survives only in pre-12 CI logs — and this guard
+     * deliberately reads old logs on purpose (`gh run view <id> --log` over historical
+     * runs). These tests drive the nototals-allowance arithmetic with the legacy form so
+     * that arm stays under test rather than going vacuous with the era.
+     *
+     * @param int<1, max> $suites
+     */
+    private function legacySuiteSkipNoTotalsLog(int $suites): string
+    {
+        $log = "PHPUnit 10.5.64\n\n";
+        $log .= $suites === 1
+            ? "There was 1 skipped test suite:\n\n"
+            : 'There were ' . $suites . " skipped test suites:\n\n";
+
+        for ($i = 1; $i <= $suites; $i++) {
+            $log .= $i . ') Phlix\\Tests\\Scratch\\S345SuiteSkipProbe'
+                . ($i === 2 ? 'B' : '') . "Test\nlegacy suite skip\n\n";
+        }
+
+        return $log . "No tests executed!\n";
     }
 
     /**
@@ -2413,8 +2518,11 @@ final class SkippedTestNameReportingTest extends TestCase
         $output = (string) file_get_contents($out);
         @unlink($out);
 
+        // Era pin, re-anchored 2026-12-16 for the PHPUnit 12.5.50 upgrade: the recognition
+        // names the MAJOR.MINOR the guard was verified against (was 'PHPUnit 10.5'); a future
+        // 12.6+ bump must re-verify this file's real-binary measurements, not silently pass.
         self::assertStringContainsString(
-            'PHPUnit 10.5',
+            'PHPUnit 12.5',
             $output,
             "the real phpunit binary produced no recognisable output, so nothing below is measuring "
             . "anything:\n" . $output,
@@ -2545,8 +2653,10 @@ final class SkippedTestNameReportingTest extends TestCase
         $output = (string) file_get_contents($out);
         @unlink($out);
 
+        // Era pin, re-anchored 2026-12-16 for the PHPUnit 12.5.50 upgrade (was 'PHPUnit 10.5');
+        // see the recognition in runRealPhpunit() for the re-verification discipline.
         self::assertStringContainsString(
-            'PHPUnit 10.5',
+            'PHPUnit 12.5',
             $output,
             "the real phpunit binary produced no recognisable output with " . $config
             . ", so nothing measured from it means anything:\n" . $output,

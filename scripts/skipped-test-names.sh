@@ -53,12 +53,14 @@
 # REACHES the output of invocations that use PHPUnit's DEFAULT result printer. It is
 # NOT universal, and two exceptions are real:
 #
-#   * `--testdox`. PHPUnit builds the default result printer for a testdox run with
-#     the `$displayDetailsOnSkippedTests` constructor argument hardcoded `false` -- the
-#     `outputIsTestDox()` branch of `Facade::createResultPrinter()`, which is
-#     vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:204-221 in the pinned PHPUnit
-#     10.5.64 (the configuration value is not consulted on that path). Every vendor line
-#     number in this file was re-verified against that version; the SYMBOL is the durable
+#   * `--testdox`. PHPUnit builds the result printer for a testdox run WITHOUT any
+#     skip-details capability at all -- the `outputIsTestDox()` branch of
+#     `Facade::createResultPrinter()`, which is
+#     vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:218-225 in the pinned PHPUnit
+#     12.5.50 (the configuration value is not even a constructor argument on that path;
+#     the 10.5-era branch hardcoded `$displayDetailsOnSkippedTests` false at
+#     Facade.php:204-221 -- same observable). Every vendor line
+#     number in this file was re-verified against 12.5.50; the SYMBOL is the durable
 #     citation, the line number is the convenience. A `--testdox` run therefore
 #     counts its skips in `Skipped: N` and can NEVER name them, whatever phpunit.xml
 #     or `--display-skipped` say. Measured: `--testdox` on a file with one
@@ -77,16 +79,21 @@
 #
 # Neither the attribute nor the flag changes the process exit status, and neither
 # suppresses any other reporting: PHPUnit's
-# `TextUI/Output/Default/ResultPrinter::print()` (lines 125-128) uses
-# `displayDetailsOnSkippedTests` to gate two `printList*` calls and nothing else.
+# `TextUI/Output/Default/ResultPrinter::print()` (lines 139-141, re-measured on PHPUnit
+# 12.5.50; the 10.5-era coordinates were 125-128) uses
+# `displayDetailsOnSkippedTests` to gate `printSkippedTestSuites()` and
+# `printSkippedTests()` and nothing else.
 # `failOnSkipped` is a SEPARATE setting and is not set in this repo.
 #
 # =============================================================================
 # TWO LISTS, NOT ONE
 # =============================================================================
 # `displayDetailsOnSkippedTests` gates BOTH `printSkippedTestSuites()` and
-# `printSkippedTests()` (ResultPrinter.php:125-128), and `Skipped: N` is the SUM of
-# both event kinds (SummaryPrinter.php:106). So this script parses both headers:
+# `printSkippedTests()` (Default/ResultPrinter.php:139-141, re-measured on 12.5.50),
+# and `Skipped: N` is the SUM of both event kinds (on 12.5.50 the suite-alone run
+# prints `Skipped: 1` beside ONLY the suite list; the both-headers form with
+# 1 skipped suite + 1 skipped test prints `Skipped: 2`, unchanged from 10.5).
+# So this script parses both headers:
 #
 #   `There were N skipped tests:`       -> entries are `Class::method[ with data set ...]`
 #   `There were N skipped test suites:` -> entries are bare suite names, NO `::`
@@ -97,10 +104,15 @@
 # Reproduced with the real binary: 1 skipped suite + 1 skipped test prints both
 # headers and `Skipped: 2`.
 #
-# ⚠ A run in which EVERY suite was skipped prints `No tests executed!` and NO
-# `Tests: ...` line at all (SummaryPrinter.php:35-41), so the `Skipped: N`
-# cross-check is simply absent for it; the detail list is then the only source. This
-# script accounts for that instead of reporting drift -- but only up to what THOSE runs
+# ⚠ On the 10.5-era binary a run in which EVERY suite was skipped printed
+# `No tests executed!` and NO `Tests: ...` line at all (SummaryPrinter.php:35-41 then),
+# so the `Skipped: N` cross-check was simply absent for it; the detail list was then the
+# only source. Re-measured on 12.5.50: suite skips COUNT towards `Skipped: N` (the
+# suite-alone run prints a full totals line), and the no-totals `No tests executed!`
+# shape at SummaryPrinter.php:39 now arises only from genuinely-empty runs (e.g. a
+# zero-match `--filter`). Legacy pre-12 CI logs still carry the old every-suite-skipped
+# shape, and this guard reads old logs on purpose, so it keeps accounting for that
+# instead of reporting drift -- but only up to what THOSE runs
 # declared (`nototals_declared`, computed per run). One `No tests executed!` anywhere in
 # a whole-workflow log does not buy an unbounded excuse for every other run in it, and it
 # does not offset another run's MISSING names either: those entries are subtracted out
@@ -124,7 +136,7 @@
 #        account for all of them -- `displayDetailsOnSkippedTests` is off (or this
 #        invocation did not load phpunit.xml), so the set is unobtainable
 #     5  the run is a `--testdox` run -- its OWN skip glyphs prove it -- and a testdox
-#        skip can never be named (see above), the glyph-less suite skip included, so the
+#        skip can never be named (see above), suite skips included, so the
 #        run's `Skipped: N` counts for the attribution, not the glyphs (AC2). Also taken
 #        for a run that ended `No tests executed!` with nothing named: the suite skip is
 #        invisible there, and an empty set about it would be a lie. NOT a config fault;
@@ -136,8 +148,9 @@
 # run is a testdox run (one or more of its OWN glyphs) and its glyphs do not SURPLUS its
 # shortfall (a real testdox run cannot print more glyphs than it has skips). Since AC2
 # the attribution is the run's own `Skipped: N`, not the glyph count: a testdox run can
-# never name ANY of its skips, the glyph-less suite skip(s) included (ResultPrinter
-# emits one glyph per TEST result), so the glyphs merely PROVE the run is testdox and
+# never name ANY of its skips, suite skip(s) included (ResultPrinter
+# names one glyph per TEST result; on 12.5.50 a suite skip renders a cosmetic testdox
+# line but never a name-set entry), so the glyphs merely PROVE the run is testdox and
 # the count that decides the verdict is the summary's. Stray glyphs before any PHPUnit
 # banner -- or after a run's terminating summary line, since the segment is flushed and
 # closed AT the totals line or `No tests executed!` -- are attributed to NO run (S352
@@ -176,7 +189,7 @@
 #      construction; every terminating run prints one of those lines.
 #   5  a run whose OWN testdox skip glyphs prove it is a testdox run, either because
 #      summarised > summarisable_declared and the glyphs do not surplus the shortfall
-#      (since AC2 the attribution is the run's own `Skipped: N`, glyph-less suite skips
+#      (since AC2 the attribution is the run's own `Skipped: N`, suite skips
 #      included), or because the run ended `No tests executed!` with nothing named (the
 #      invisible suite skip). Claim: every unnamed skip in THAT RUN belongs to a testdox
 #      run, so the config cannot name them. A surplus attributes NOTHING -- see above.
@@ -227,14 +240,19 @@
 #      arithmetic), and the first failing run's exit code wins. The input-wide tallies
 #      still printed to stderr are AUDIT ONLY: they no longer decide any exit.
 #   2. CLOSED (S352, AC2): `--testdox` together with a skipped SUITE. A testdox run emits
-#      a glyph per TEST result (TextUI/Output/TestDox/ResultPrinter::symbolFor), so a
-#      testSuiteSkipped event under `--testdox` lands in `Skipped: N` with no glyph to
-#      attribute it to. The attribution now uses the run's own `Skipped: N` once its
-#      glyphs prove it is testdox, so the glyph-less suite skip is accounted for: the
+#      a glyph per TEST result (TextUI/Output/TestDox/ResultPrinter::symbolFor). On the
+#      10.5-era binary a testSuiteSkipped event under `--testdox` landed in `Skipped: N`
+#      with no glyph to attribute it to; re-measured on 12.5.50 it renders a cosmetic
+#      `↩ Never runs` line (TestSuiteSkippedSubscriber feeds the testdox collector) but
+#      still never a name-set entry, so the shortfall arithmetic lands in the same place.
+#      The attribution now uses the run's own `Skipped: N` once its
+#      glyphs prove it is testdox, so the unnamed suite skip is accounted for: the
 #      mixed shape (`--testdox <suite-skip probe> <a 1-skip file>`) exits 5 with "Do NOT
 #      change phpunit.xml" instead of accusing the config, and the suite-skip-only shape
 #      (`No tests executed!` with nothing named) is REFUSED with a message naming the
-#      invisible suite skip instead of exiting 0 with an empty set. What remains: a plain
+#      invisible suite skip instead of exiting 0 with an empty set -- on 12.5.50 that
+#      public shape comes from genuinely-empty runs and from legacy pre-12 logs rather
+#      than from a live testdox suite-skip, and the refusal serves every cause alike. What remains: a plain
 #      run that genuinely executed nothing (a typo'd `--filter`, an empty directory)
 #      prints a BYTE-IDENTICAL `No tests executed!` shape, so it is refused too -- loudly,
 #      with no set written -- and the message says to verify the invocation. `tests/`
@@ -251,8 +269,8 @@
 #      count-only run's shortfall can never be matched by a foreign glyph -- that input now
 #      exits 4 naming phpunit.xml, with the stray glyphs reported as evidence only. A
 #      genuine testdox run (its own glyphs inside its own segment) still exits 5, now with
-#      the run's own `Skipped: N` carrying the attribution (AC2 -- the glyph-less suite
-#      skip included), and a run with glyphs attributed to NO run can never reach the
+#      the run's own `Skipped: N` carrying the attribution (AC2 -- the suite skip
+#      testdox cannot name), and a run with glyphs attributed to NO run can never reach the
 #      exit-5 branch. Do not read exit 5 as more than "this run's totals are consistent
 #      with testdox and with nothing else".
 #   4. a data-set label containing a literal NEWLINE is emitted truncated at that newline
@@ -315,7 +333,7 @@
 set -uo pipefail
 
 usage() {
-    cat >&2 <<'USAGE'
+	cat >&2 <<'USAGE'
 usage: skipped-test-names.sh [FILE]
 
 Reads PHPUnit console output (FILE, or stdin when FILE is omitted or `-`) and
@@ -326,7 +344,10 @@ USAGE
 }
 
 case "${1:-}" in
-    -h|--help) usage; exit 0 ;;
+-h | --help)
+	usage
+	exit 0
+	;;
 esac
 
 # =============================================================================
@@ -368,7 +389,7 @@ esac
 # The names are buffered exactly as the main pass extracts them (`SUITE:` prefix
 # for a skipped test suite) and printed with the run that produced them.
 segment_runs() {
-    awk '
+	awk '
         function flush_run() {
             printf "RUN\t%d\tbanner\t%s\n", idx, banner
             printf "RUN\t%d\tdeclared\t%d\n", idx, declared
@@ -523,7 +544,7 @@ segment_runs() {
 #     of the input-wide "not a PHPUnit run" guard)
 #   * summarised > summarisable_declared -> exit 5 when the run's OWN testdox
 #     glyphs prove it is a testdox run and do not surplus its shortfall. Since
-#     AC2 the attribution is the run's own `Skipped: N`, glyph-less suite skips
+#     AC2 the attribution is the run's own `Skipped: N`, suite skips
 #     included -- glyphs merely PROVE the run is testdox, they are no longer the
 #     count (a surplus attributes NOTHING; glyphs attributed to no run can never
 #     reach this branch -- AC2a), else exit 4 when no detail list was printed at
@@ -542,134 +563,136 @@ segment_runs() {
 # by `No tests executed!` runs) and the extracted check must still run in that
 # case.
 evaluate_segment() {
-    local idx="$1"
-    local banner="$2"
-    local declared="$3"
-    local summarised="$4"
-    local nototals_declared="$5"
-    local testdox_skips="$6"
-    local extracted="$7"
-    local has_summary="$8"
-    local no_totals="$9"
-    local input_testdox_lines="${10}"
-    local input_testdox_skips="${11}"
+	local idx="$1"
+	local banner="$2"
+	local declared="$3"
+	local summarised="$4"
+	local nototals_declared="$5"
+	local testdox_skips="$6"
+	local extracted="$7"
+	local has_summary="$8"
+	local no_totals="$9"
+	local input_testdox_lines="${10}"
+	local input_testdox_skips="${11}"
 
-    local summarisable_declared=$((declared - nototals_declared))
+	local summarisable_declared=$((declared - nototals_declared))
 
-    # A run that never completed has no trustworthy arithmetic: its set proves
-    # nothing, exactly as the main flow's exit 2 says of an input with no
-    # terminating summary line anywhere.
-    if [ "$has_summary" -eq 0 ]; then
-        printf 'RUN\t%s\t%s\t%s\n' "$idx" 2 "run $idx: no PHPUnit terminating summary line was seen, so this run's set proves nothing (it was opened but never completed). Feed this script a complete run: ./vendor/bin/phpunit 2>&1 or gh run view <id> --log."
-        return 2
-    fi
+	# A run that never completed has no trustworthy arithmetic: its set proves
+	# nothing, exactly as the main flow's exit 2 says of an input with no
+	# terminating summary line anywhere.
+	if [ "$has_summary" -eq 0 ]; then
+		printf 'RUN\t%s\t%s\t%s\n' "$idx" 2 "run $idx: no PHPUnit terminating summary line was seen, so this run's set proves nothing (it was opened but never completed). Feed this script a complete run: ./vendor/bin/phpunit 2>&1 or gh run view <id> --log."
+		return 2
+	fi
 
-    # The run under-reports names: skips were counted that no list named.
-    if [ "$summarised" -gt "$summarisable_declared" ]; then
-        missing=$((summarised - summarisable_declared))
+	# The run under-reports names: skips were counted that no list named.
+	if [ "$summarised" -gt "$summarisable_declared" ]; then
+		missing=$((summarised - summarisable_declared))
 
-        # Testdox gate (AC2): a SURPLUS of ` ↩ ` glyphs attributes NOTHING (a
-        # real testdox run cannot produce one, because every glyph it prints is
-        # also counted in its own `Skipped: N`); short of a surplus, the run's
-        # OWN glyphs PROVE it is a testdox run, and a testdox run can never name
-        # ANY of its skips -- the glyph-less suite skip included (ResultPrinter
-        # emits a glyph per TEST result). The attribution is therefore the run's
-        # own `Skipped: N`, not the glyph count: glyphs > 0 marks the run,
-        # `summarised` carries the verdict. (Before AC2 the attribution was the
-        # glyph count itself, so the mixed testdox+suite-skip shape fell short
-        # by the glyph-less suite and accused phpunit.xml -- KNOWN LIMIT 2.)
-        if [ "$testdox_skips" -gt "$missing" ]; then
-            testdox_covers=0
-            testdox_note=" $testdox_skips testdox skip glyph(s) are present but MORE than the $missing missing name(s), so they attribute NOTHING (a real testdox run cannot produce a surplus);"
-        elif [ "$testdox_skips" -gt 0 ]; then
-            testdox_covers="$missing"
-            testdox_note=" testdox accounts for all $missing missing name(s): the run's own $testdox_skips skip glyph(s) make it a --testdox run, which can never name ANY of its skips, the glyph-less suite skip(s) included;"
-        else
-            testdox_covers=0
-            testdox_note=""
-        fi
-        residual=$((missing - testdox_covers))
+		# Testdox gate (AC2): a SURPLUS of ` ↩ ` glyphs attributes NOTHING (a
+		# real testdox run cannot produce one, because every glyph it prints is
+		# also counted in its own `Skipped: N`); short of a surplus, the run's
+		# OWN glyphs PROVE it is a testdox run, and a testdox run can never name
+		# ANY of its skips -- suite skip included (ResultPrinter
+		# names a glyph per TEST result; on 12.5.50 a suite skip under --testdox
+		# renders a cosmetic line, never a name-set entry). The attribution is therefore the run's
+		# own `Skipped: N`, not the glyph count: glyphs > 0 marks the run,
+		# `summarised` carries the verdict. (Before AC2 the attribution was the
+		# glyph count itself, so the mixed testdox+suite-skip shape fell short
+		# by the 10.5-era suite skip's missing glyph and accused phpunit.xml -- KNOWN LIMIT 2.)
+		if [ "$testdox_skips" -gt "$missing" ]; then
+			testdox_covers=0
+			testdox_note=" $testdox_skips testdox skip glyph(s) are present but MORE than the $missing missing name(s), so they attribute NOTHING (a real testdox run cannot produce a surplus);"
+		elif [ "$testdox_skips" -gt 0 ]; then
+			testdox_covers="$missing"
+			testdox_note=" testdox accounts for all $missing missing name(s): the run's own $testdox_skips skip glyph(s) make it a --testdox run, which can never name ANY of its skips, suite skip(s) included;"
+		else
+			testdox_covers=0
+			testdox_note=""
+		fi
+		residual=$((missing - testdox_covers))
 
-        # residual == 0 now means the whole shortfall belongs to a testdox run:
-        # either its glyphs matched it one-for-one (genuine testdox, glyphs ==
-        # missing) or the glyphs proved testdox and the run's own `Skipped: N`
-        # carried the rest (AC2 -- the glyph-less suite skip). Under either
-        # arithmetic the config cannot name those skips.
-        if [ "$residual" -eq 0 ]; then
-            printf 'RUN\t%s\t%s\t%s\n' "$idx" 5 "run $idx: all $missing skipped test(s) counted but not named belong to a --testdox run, proven by its own $testdox_skips skip glyph(s). PHPUnit hardcodes displayDetailsOnSkippedTests FALSE when --testdox is in effect (vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:204-221), and a testSuiteSkipped event produces no glyph either (TextUI/Output/TestDox/ResultPrinter::symbolFor emits one per TEST result), so neither phpunit.xml nor --display-skipped can name those skips. Do NOT change phpunit.xml; re-run WITHOUT --testdox."
-            return 5
-        fi
+		# residual == 0 now means the whole shortfall belongs to a testdox run:
+		# either its glyphs matched it one-for-one (genuine testdox, glyphs ==
+		# missing) or the glyphs proved testdox and the run's own `Skipped: N`
+		# carried the rest (AC2 -- the suite skip the testdox printer cannot
+		# name). Under either arithmetic the config cannot name those skips.
+		if [ "$residual" -eq 0 ]; then
+			printf 'RUN\t%s\t%s\t%s\n' "$idx" 5 "run $idx: all $missing skipped test(s) counted but not named belong to a --testdox run, proven by its own $testdox_skips skip glyph(s). PHPUnit 12.5.50 constructs the testdox printer WITHOUT any skip-details capability (vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:218-225; the 10.5-era branch hardcoded the flag false at :204-221), and a testSuiteSkipped event renders at most a cosmetic testdox line (TextUI/Output/TestDox/ResultPrinter::symbolFor names only TEST results), never a name-set entry, so neither phpunit.xml nor --display-skipped can name those skips. Do NOT change phpunit.xml; re-run WITHOUT --testdox."
+			return 5
+		fi
 
-        # The run's OWN glyphs cannot carry the shortfall (we are past exit 5), so any
-        # testdox-looking output in the WIDER input is reported as EVIDENCE only. Stray
-        # glyphs from another tool sharing the log are attributed to NO run by
-        # segment_runs(), so they never reach the exit-5 branch above (AC2a) and they
-        # never exonerate phpunit.xml -- but they are still NAMED, because suppressing
-        # them would trade a false diagnosis for a missing one. The phrasing mirrors the
-        # input-wide `also` notes of S345 (a surplus attributes NOTHING; an under-count
-        # leaves both causes in play; a glyph-less run reports the testdox-looking lines).
-        evidence_note=""
-        if [ "$input_testdox_lines" -gt 0 ]; then
-            if [ "$input_testdox_skips" -gt "$missing" ]; then
-                evidence_note=" (Evidence, not a cause: this input carries $input_testdox_lines line(s) in --testdox result format, of which $input_testdox_skips are skips, and none of them are attributed to this run -- MORE skip glyphs than the $missing unnamed skip(s) this run reports. A real testdox run cannot produce a surplus, because every glyph it prints is also counted in its own \`Skipped: N\`, so these glyphs belong to output that is not a testdox skip of this run: they are NOT attributable and they explain none of the shortfall. BOTH causes remain in play -- testdox somewhere in this input, AND phpunit.xml -- and neither is ruled out.)"
-            elif [ "$input_testdox_skips" -gt 0 ]; then
-                evidence_note=" (Evidence, not a cause: this input carries $input_testdox_lines line(s) in --testdox result format, of which $input_testdox_skips are skips, but none of them are attributed to this run, so testdox explains none of this run's shortfall. BOTH causes are in play -- testdox somewhere in this input, AND phpunit.xml -- and neither is ruled out.)"
-            else
-                evidence_note=" (Evidence, not a cause: this input carries $input_testdox_lines line(s) in --testdox result format, of which $input_testdox_skips are skips, but none of them are attributed to this run, so testdox explains none of this run's shortfall.)"
-            fi
-        fi
+		# The run's OWN glyphs cannot carry the shortfall (we are past exit 5), so any
+		# testdox-looking output in the WIDER input is reported as EVIDENCE only. Stray
+		# glyphs from another tool sharing the log are attributed to NO run by
+		# segment_runs(), so they never reach the exit-5 branch above (AC2a) and they
+		# never exonerate phpunit.xml -- but they are still NAMED, because suppressing
+		# them would trade a false diagnosis for a missing one. The phrasing mirrors the
+		# input-wide `also` notes of S345 (a surplus attributes NOTHING; an under-count
+		# leaves both causes in play; a glyph-less run reports the testdox-looking lines).
+		evidence_note=""
+		if [ "$input_testdox_lines" -gt 0 ]; then
+			if [ "$input_testdox_skips" -gt "$missing" ]; then
+				evidence_note=" (Evidence, not a cause: this input carries $input_testdox_lines line(s) in --testdox result format, of which $input_testdox_skips are skips, and none of them are attributed to this run -- MORE skip glyphs than the $missing unnamed skip(s) this run reports. A real testdox run cannot produce a surplus, because every glyph it prints is also counted in its own \`Skipped: N\`, so these glyphs belong to output that is not a testdox skip of this run: they are NOT attributable and they explain none of the shortfall. BOTH causes remain in play -- testdox somewhere in this input, AND phpunit.xml -- and neither is ruled out.)"
+			elif [ "$input_testdox_skips" -gt 0 ]; then
+				evidence_note=" (Evidence, not a cause: this input carries $input_testdox_lines line(s) in --testdox result format, of which $input_testdox_skips are skips, but none of them are attributed to this run, so testdox explains none of this run's shortfall. BOTH causes are in play -- testdox somewhere in this input, AND phpunit.xml -- and neither is ruled out.)"
+			else
+				evidence_note=" (Evidence, not a cause: this input carries $input_testdox_lines line(s) in --testdox result format, of which $input_testdox_skips are skips, but none of them are attributed to this run, so testdox explains none of this run's shortfall.)"
+			fi
+		fi
 
-        # The shortfall survives testdox's share, and this run printed NO
-        # detail list at all: the only causes that can carry it are the config
-        # attribute being off or the invocation not loading phpunit.xml.
-        if [ "$summarisable_declared" -eq 0 ]; then
-            printf 'RUN\t%s\t%s\t%s\n' "$idx" 4 "run $idx: $residual skipped test(s) counted, NOT named, not explained by testdox, and this run printed NO skipped-details list at all ($testdox_skips testdox skip glyph(s) present).$evidence_note phpunit.xml has lost displayDetailsOnSkippedTests=true (S345), or the invocation did not load phpunit.xml (a -c/--configuration pointing elsewhere, or --no-configuration). The name set cannot be recovered from this run; fix the config and re-run."
-            return 4
-        fi
+		# The shortfall survives testdox's share, and this run printed NO
+		# detail list at all: the only causes that can carry it are the config
+		# attribute being off or the invocation not loading phpunit.xml.
+		if [ "$summarisable_declared" -eq 0 ]; then
+			printf 'RUN\t%s\t%s\t%s\n' "$idx" 4 "run $idx: $residual skipped test(s) counted, NOT named, not explained by testdox, and this run printed NO skipped-details list at all ($testdox_skips testdox skip glyph(s) present).$evidence_note phpunit.xml has lost displayDetailsOnSkippedTests=true (S345), or the invocation did not load phpunit.xml (a -c/--configuration pointing elsewhere, or --no-configuration). The name set cannot be recovered from this run; fix the config and re-run."
+			return 4
+		fi
 
-        # A NON-empty list exists but still does not cover the count: some run
-        # printed no skipped list, so the set would be PARTIAL.
-        printf 'RUN\t%s\t%s\t%s\n' "$idx" 3 "run $idx: the run summary reports $summarised skipped test(s) but the detail lists declared only $summarisable_declared, so $missing name(s) are missing.$testdox_note some run printed no skipped list: check that every invocation loads phpunit.xml (displayDetailsOnSkippedTests=true) and that none of them uses --testdox. The set would be PARTIAL, so it is not written.$evidence_note"
-        return 3
-    fi
+		# A NON-empty list exists but still does not cover the count: some run
+		# printed no skipped list, so the set would be PARTIAL.
+		printf 'RUN\t%s\t%s\t%s\n' "$idx" 3 "run $idx: the run summary reports $summarised skipped test(s) but the detail lists declared only $summarisable_declared, so $missing name(s) are missing.$testdox_note some run printed no skipped list: check that every invocation loads phpunit.xml (displayDetailsOnSkippedTests=true) and that none of them uses --testdox. The set would be PARTIAL, so it is not written.$evidence_note"
+		return 3
+	fi
 
-    # More declared than summarised is legitimate only up to what the
-    # `No tests executed!` runs declared (the one shape that publishes a list
-    # with no totals line). This must NOT be an elif of the branch above: it is
-    # reached with `over <= nototals_declared` too, and the extracted check
-    # below must still run then (mirror of the main flow's sequential ifs).
-    if [ "$declared" -gt "$summarised" ]; then
-        over=$((declared - summarised))
-        if [ "$over" -gt "$nototals_declared" ]; then
-            printf 'RUN\t%s\t%s\t%s\n' "$idx" 3 "run $idx: the detail lists declared $declared skipped test(s)/suite(s) but the run summary reports only $summarised. At most $nototals_declared of that difference is explained by the No tests executed! shape, leaving $((over - nototals_declared)) unexplained. The output format has drifted; fix this parser rather than trusting the set."
-            return 3
-        fi
-    fi
+	# More declared than summarised is legitimate only up to what the
+	# `No tests executed!` runs declared (the one shape that publishes a list
+	# with no totals line). This must NOT be an elif of the branch above: it is
+	# reached with `over <= nototals_declared` too, and the extracted check
+	# below must still run then (mirror of the main flow's sequential ifs).
+	if [ "$declared" -gt "$summarised" ]; then
+		over=$((declared - summarised))
+		if [ "$over" -gt "$nototals_declared" ]; then
+			printf 'RUN\t%s\t%s\t%s\n' "$idx" 3 "run $idx: the detail lists declared $declared skipped test(s)/suite(s) but the run summary reports only $summarised. At most $nototals_declared of that difference is explained by the No tests executed! shape, leaving $((over - nototals_declared)) unexplained. The output format has drifted; fix this parser rather than trusting the set."
+			return 3
+		fi
+	fi
 
-    # The extracted entries no longer match the declared headers.
-    if [ "$extracted" -ne "$declared" ]; then
-        printf 'RUN\t%s\t%s\t%s\n' "$idx" 3 "run $idx: PHPUnit declared $declared skipped test(s)/suite(s) but $extracted name(s) were extracted. The entry format has drifted; fix this parser rather than trusting the set."
-        return 3
-    fi
+	# The extracted entries no longer match the declared headers.
+	if [ "$extracted" -ne "$declared" ]; then
+		printf 'RUN\t%s\t%s\t%s\n' "$idx" 3 "run $idx: PHPUnit declared $declared skipped test(s)/suite(s) but $extracted name(s) were extracted. The entry format has drifted; fix this parser rather than trusting the set."
+		return 3
+	fi
 
-    # The INVISIBLE suite skip (AC2 -- KNOWN LIMIT 2's second shape): a run that
-    # ended `No tests executed!` with NOTHING named. The genuine no-totals runs
-    # (declared names, handled above) published their suite-skip list; this one
-    # published no list, no totals and no testdox glyph -- a whole-suite skip
-    # under `--testdox` prints exactly this, because a testSuiteSkipped event
-    # produces no glyph (ResultPrinter::symbolFor emits one per TEST result) and
-    # the testdox path hardcodes the details printer off. An empty set here
-    # would be a silent lie about a suite that skipped, so it is refused instead
-    # -- and a plain run that genuinely executed nothing (a typo'd `--filter`,
-    # an empty directory) prints the identical shape, so the message says to
-    # verify the invocation rather than over-claiming a cause.
-    if [ "$no_totals" -gt 0 ] && [ "$declared" -eq 0 ] && [ "$summarised" -eq 0 ]; then
-        printf 'RUN\t%s\t%s\t%s\n' "$idx" 5 "run $idx: this run ended 'No tests executed!' with NOTHING named -- every suite it collected was skipped, and a testSuiteSkipped event produces NO glyph under --testdox (TextUI/Output/TestDox/ResultPrinter::symbolFor emits one per TEST result), so the suite skip is INVISIBLE here and PHPUnit cannot name it either (displayDetailsOnSkippedTests is hardcoded FALSE on the testdox path, vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:204-221). Do NOT change phpunit.xml; re-run WITHOUT --testdox to get the SUITE:<name> entry, and verify the invocation collected the suites you meant (a genuinely empty run prints the identical shape)."
-        return 5
-    fi
+	# The INVISIBLE suite skip (AC2 -- KNOWN LIMIT 2's second shape): a run that
+	# ended `No tests executed!` with NOTHING named. The genuine no-totals runs
+	# (declared names, handled above) published their suite-skip list; this one
+	# published no list and no totals. On the 10.5-era binary a whole-suite skip
+	# under `--testdox` printed exactly this (no glyph, no totals); re-measured on
+	# 12.5.50 the live testdox suite-skip run instead renders a cosmetic `Never
+	# runs` line and full totals, and this public shape now arrives from legacy
+	# pre-12 logs or from a run that collected nothing at all. An empty set here
+	# would be a silent lie about a suite that skipped, so it is refused instead
+	# -- and a plain run that genuinely executed nothing (a typo'd `--filter`,
+	# an empty directory) prints the identical shape, so the message says to
+	# verify the invocation rather than over-claiming a cause.
+	if [ "$no_totals" -gt 0 ] && [ "$declared" -eq 0 ] && [ "$summarised" -eq 0 ]; then
+		printf 'RUN\t%s\t%s\t%s\n' "$idx" 5 "run $idx: this run ended 'No tests executed!' with NOTHING named -- a suite skip may hide here and it is INVISIBLE in this shape: on the pinned PHPUnit 12.5.50 a live testdox suite skip renders a cosmetic line with full totals (vendor/phpunit/phpunit/src/TextUI/Output/Facade.php:218-225), so this exact public shape arrives from a LEGACY pre-12 log whose testSuiteSkipped event produced no glyph and no totals, or from a run that collected nothing at all -- PHPUnit names nothing here either way. Do NOT change phpunit.xml; re-run WITHOUT --testdox (and on 12 re-read the totals), and verify the invocation collected the suites you meant (a genuinely empty run prints the identical shape)."
+		return 5
+	fi
 
-    printf 'RUN\t%s\t%s\t%s\n' "$idx" 0 "run $idx: ok -- summarised $summarised, declared $declared (of which $nototals_declared by No tests executed! runs), extracted $extracted, $testdox_skips testdox skip glyph(s)."
-    return 0
+	printf 'RUN\t%s\t%s\t%s\n' "$idx" 0 "run $idx: ok -- summarised $summarised, declared $declared (of which $nototals_declared by No tests executed! runs), extracted $extracted, $testdox_skips testdox skip glyph(s)."
+	return 0
 }
 
 # evaluate_all_runs() consumes segment_runs()'s stdout on stdin: it parses each
@@ -686,92 +709,99 @@ evaluate_segment() {
 # EVIDENCE in a failing run's message even though segment_runs() attributed
 # them to no run (AC2a).
 evaluate_all_runs() {
-    local input_testdox_lines="${1:-0}"
-    local input_testdox_skips="${2:-0}"
-    local current_idx=""
-    local banner="" declared="" summarised="" nototals_declared="" testdox_skips="" extracted="" has_summary="" no_totals=""
-    local all_names=""
-    local ordinal=0
-    local fail_count=0
-    local first_fail_code=0
-    local -a fail_detail=()
+	local input_testdox_lines="${1:-0}"
+	local input_testdox_skips="${2:-0}"
+	local current_idx=""
+	local banner="" declared="" summarised="" nototals_declared="" testdox_skips="" extracted="" has_summary="" no_totals=""
+	local all_names=""
+	local ordinal=0
+	local fail_count=0
+	local first_fail_code=0
+	local -a fail_detail=()
 
-    # Evaluate the run whose fields currently sit in the accumulators. Bash's
-    # dynamic scoping lets this helper read and write the caller's locals, so
-    # it stays inside evaluate_all_runs and is never called from anywhere else.
-    evaluate_accumulated_run() {
-        local verdict_line
-        verdict_line="$(evaluate_segment "$current_idx" "$banner" "$declared" "$summarised" "$nototals_declared" "$testdox_skips" "$extracted" "$has_summary" "$no_totals" "$input_testdox_lines" "$input_testdox_skips")"
-        local code=$?
-        if [ "$code" -ne 0 ]; then
-            fail_count=$((fail_count + 1))
-            if [ "$first_fail_code" -eq 0 ]; then
-                first_fail_code="$code"
-            fi
-            local banner_label="$banner"
-            if [ -z "$banner_label" ]; then
-                banner_label="<no banner>"
-            fi
-            fail_detail+=("skipped-test-names:   failing run #$current_idx (ordinal $ordinal): banner \"$banner_label\"")
-            fail_detail+=("skipped-test-names:   $verdict_line")
-        fi
-    }
+	# Evaluate the run whose fields currently sit in the accumulators. Bash's
+	# dynamic scoping lets this helper read and write the caller's locals, so
+	# it stays inside evaluate_all_runs and is never called from anywhere else.
+	evaluate_accumulated_run() {
+		local verdict_line
+		verdict_line="$(evaluate_segment "$current_idx" "$banner" "$declared" "$summarised" "$nototals_declared" "$testdox_skips" "$extracted" "$has_summary" "$no_totals" "$input_testdox_lines" "$input_testdox_skips")"
+		local code=$?
+		if [ "$code" -ne 0 ]; then
+			fail_count=$((fail_count + 1))
+			if [ "$first_fail_code" -eq 0 ]; then
+				first_fail_code="$code"
+			fi
+			local banner_label="$banner"
+			if [ -z "$banner_label" ]; then
+				banner_label="<no banner>"
+			fi
+			fail_detail+=("skipped-test-names:   failing run #$current_idx (ordinal $ordinal): banner \"$banner_label\"")
+			fail_detail+=("skipped-test-names:   $verdict_line")
+		fi
+	}
 
-    while IFS= read -r line; do
-        if [[ "$line" =~ ^RUN$'\t'([0-9]+)$'\t'([a-z_]+)$'\t'(.*)$ ]]; then
-            local ridx="${BASH_REMATCH[1]}"
-            local field="${BASH_REMATCH[2]}"
-            local value="${BASH_REMATCH[3]}"
+	while IFS= read -r line; do
+		if [[ "$line" =~ ^RUN$'\t'([0-9]+)$'\t'([a-z_]+)$'\t'(.*)$ ]]; then
+			local ridx="${BASH_REMATCH[1]}"
+			local field="${BASH_REMATCH[2]}"
+			local value="${BASH_REMATCH[3]}"
 
-            if [ "$ridx" != "$current_idx" ]; then
-                if [ -n "$current_idx" ]; then
-                    evaluate_accumulated_run
-                fi
-                current_idx="$ridx"
-                ordinal=$((ordinal + 1))
-                banner=""; declared=""; summarised=""; nototals_declared=""; testdox_skips=""; extracted=""; has_summary=""; no_totals=""
-            fi
+			if [ "$ridx" != "$current_idx" ]; then
+				if [ -n "$current_idx" ]; then
+					evaluate_accumulated_run
+				fi
+				current_idx="$ridx"
+				ordinal=$((ordinal + 1))
+				banner=""
+				declared=""
+				summarised=""
+				nototals_declared=""
+				testdox_skips=""
+				extracted=""
+				has_summary=""
+				no_totals=""
+			fi
 
-            case "$field" in
-                banner)            banner="$value" ;;
-                declared)          declared="$value" ;;
-                summarised)        summarised="$value" ;;
-                nototals_declared) nototals_declared="$value" ;;
-                testdox_skips)     testdox_skips="$value" ;;
-                extracted)         extracted="$value" ;;
-                has_summary)       has_summary="$value" ;;
-                no_totals)         no_totals="$value" ;;
-            esac
-        else
-            # A bare line is one of the current run's buffered names.
-            if [ -n "$current_idx" ]; then
-                all_names="${all_names:+$all_names$'\n'}$line"
-            fi
-        fi
-    done
+			case "$field" in
+			banner) banner="$value" ;;
+			declared) declared="$value" ;;
+			summarised) summarised="$value" ;;
+			nototals_declared) nototals_declared="$value" ;;
+			testdox_skips) testdox_skips="$value" ;;
+			extracted) extracted="$value" ;;
+			has_summary) has_summary="$value" ;;
+			no_totals) no_totals="$value" ;;
+			esac
+		else
+			# A bare line is one of the current run's buffered names.
+			if [ -n "$current_idx" ]; then
+				all_names="${all_names:+$all_names$'\n'}$line"
+			fi
+		fi
+	done
 
-    if [ -n "$current_idx" ]; then
-        evaluate_accumulated_run
-    fi
+	if [ -n "$current_idx" ]; then
+		evaluate_accumulated_run
+	fi
 
-    if [ "$fail_count" -gt 0 ]; then
-        printf 'skipped-test-names: FATAL -- per-run accounting: %s of %s run(s) failed the skipped-test contract; first failing exit %s. The name set would be PARTIAL, so it is NOT written. Failing run(s):\n' \
-            "$fail_count" "$ordinal" "$first_fail_code" >&2
-        printf '%s\n' "${fail_detail[@]}" >&2
-        return "$first_fail_code"
-    fi
+	if [ "$fail_count" -gt 0 ]; then
+		printf 'skipped-test-names: FATAL -- per-run accounting: %s of %s run(s) failed the skipped-test contract; first failing exit %s. The name set would be PARTIAL, so it is NOT written. Failing run(s):\n' \
+			"$fail_count" "$ordinal" "$first_fail_code" >&2
+		printf '%s\n' "${fail_detail[@]}" >&2
+		return "$first_fail_code"
+	fi
 
-    # ALL OK: emit the buffered names for the existing sort -u guard.
-    if [ -n "$all_names" ]; then
-        printf '%s\n' "$all_names"
-    fi
-    return 0
+	# ALL OK: emit the buffered names for the existing sort -u guard.
+	if [ -n "$all_names" ]; then
+		printf '%s\n' "$all_names"
+	fi
+	return 0
 }
 
 src="${1:--}"
 if [ "$src" != "-" ] && [ ! -r "$src" ]; then
-    printf 'skipped-test-names: cannot read %s\n' "$src" >&2
-    exit 2
+	printf 'skipped-test-names: cannot read %s\n' "$src" >&2
+	exit 2
 fi
 
 raw="$(if [ "$src" = "-" ]; then cat; else cat -- "$src"; fi)"
@@ -780,19 +810,20 @@ raw="$(if [ "$src" = "-" ]; then cat; else cat -- "$src"; fi)"
 # Strip that, any CRLF, and any ANSI escape (a `--colors=always` run wraps the
 # summary lines, which would otherwise defeat the positive control below) so that the
 # section anchors can use `^`.
-normalised="$(printf '%s\n' "$raw" \
-    | sed -E 's/\r$//; s/\x1B\[[0-9;]*[A-Za-z]//g; s/^[^\t]*\t[^\t]*\t[^0-9]*[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //')"
+normalised="$(printf '%s\n' "$raw" |
+	sed -E 's/\r$//; s/\x1B\[[0-9;]*[A-Za-z]//g; s/^[^\t]*\t[^\t]*\t[^0-9]*[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //')"
 
 lines_read="$(printf '%s\n' "$normalised" | wc -l | tr -d ' ')"
 
 # Positive control: did we get PHPUnit output at all? Every terminating PHPUnit run
 # prints exactly one of these. If none is present the input is something else, and an
 # empty name set from it means nothing.
-summary="$(printf '%s\n' "$normalised" \
-    | grep -c -E '^(OK \(|OK, but |FAILURES!|ERRORS!|WARNINGS!|No tests executed!|Tests: )' || true)"
+summary="$(printf '%s\n' "$normalised" |
+	grep -c -E '^(OK \(|OK, but |FAILURES!|ERRORS!|WARNINGS!|No tests executed!|Tests: )' || true)"
 
 # Runs that published NO `Tests: ...` line, so no `Skipped: N` cross-check exists for
-# them (every suite was skipped -- SummaryPrinter.php:35-41).
+# them (on 12.5.50: genuinely-empty runs -- SummaryPrinter.php:39 -- and legacy pre-12
+# logs, where an every-suite-skipped run printed this shape with no totals).
 no_totals="$(printf '%s\n' "$normalised" | grep -c -E '^No tests executed!$' || true)"
 
 # `--testdox` output: ` <symbol> <prettified name>` per test
@@ -808,13 +839,13 @@ testdox_skips="$(printf '%s\n' "$normalised" | grep -c -E '^ ↩ ' || true)"
 #   `summarised`-- the `Skipped: N` term of each run's `Tests: ...` summary line. This
 #                  is printed unconditionally (when non-zero), so it is the number
 #                  that betrays a missing `displayDetailsOnSkippedTests`.
-declared="$(printf '%s\n' "$normalised" \
-    | sed -nE 's/^There (was|were) ([0-9]+) skipped (tests?|test suites?):$/\2/p' \
-    | awk '{ t += $1 } END { print t + 0 }')"
+declared="$(printf '%s\n' "$normalised" |
+	sed -nE 's/^There (was|were) ([0-9]+) skipped (tests?|test suites?):$/\2/p' |
+	awk '{ t += $1 } END { print t + 0 }')"
 
-summarised="$(printf '%s\n' "$normalised" \
-    | sed -nE 's/^Tests: [0-9]+,.*[^A-Za-z]Skipped: ([0-9]+).*/\1/p' \
-    | awk '{ t += $1 } END { print t + 0 }')"
+summarised="$(printf '%s\n' "$normalised" |
+	sed -nE 's/^Tests: [0-9]+,.*[^A-Za-z]Skipped: ([0-9]+).*/\1/p' |
+	awk '{ t += $1 } END { print t + 0 }')"
 
 # How much of `declared` belongs to runs that published NO totals line. PHPUnit prints
 # each run's lists BEFORE its summary, so anything declared since the last summary and
@@ -838,17 +869,17 @@ names="$(printf '%s\n' "$normalised" | awk '
 ')"
 
 if [ -n "$names" ]; then
-    extracted="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
+	extracted="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
 else
-    extracted=0
+	extracted=0
 fi
 
 printf 'skipped-test-names: %s lines read, %s PHPUnit result summary line(s) seen, %s skipped test(s) in the run summaries (%s run(s) printed no totals line, declaring %s between them), %s declared by the detail lists, %s testdox result line(s) (%s skipped), %s name(s) extracted.\n' \
-    "$lines_read" "$summary" "$summarised" "$no_totals" "$nototals_declared" "$declared" "$testdox_lines" "$testdox_skips" "$extracted" >&2
+	"$lines_read" "$summary" "$summarised" "$no_totals" "$nototals_declared" "$declared" "$testdox_lines" "$testdox_skips" "$extracted" >&2
 
 if [ "$summary" -eq 0 ]; then
-    printf 'skipped-test-names: FATAL -- no PHPUnit result summary in the input, so this is not a PHPUnit run and an empty name set proves nothing. Feed it `./vendor/bin/phpunit 2>&1` or `gh run view <id> --log`.\n' >&2
-    exit 2
+	printf 'skipped-test-names: FATAL -- no PHPUnit result summary in the input, so this is not a PHPUnit run and an empty name set proves nothing. Feed it `./vendor/bin/phpunit 2>&1` or `gh run view <id> --log`.\n' >&2
+	exit 2
 fi
 
 # S352 — AC2a: EVERY input (one run or many, the documented `gh run view --log` recipe
@@ -874,19 +905,19 @@ per_run_status=$?
 # round, at which point `comm` refuses the file as "not in sorted order". `-u` matters
 # for a whole-workflow log, where tests/Unit/Server/ skips appear in two jobs.
 if [ -n "$per_run_output" ]; then
-    printf '%s\n' "$per_run_output" | LC_ALL=C sort -u
-    write_status=$?
+	printf '%s\n' "$per_run_output" | LC_ALL=C sort -u
+	write_status=$?
 else
-    write_status=0
+	write_status=0
 fi
 
 if [ "$write_status" -ne 0 ]; then
-    # `pipefail` is on, so this catches sort itself AND a failing write to the
-    # caller's redirect (ENOSPC, SIGPIPE) -- the exact "quietly truncated set
-    # handed to comm" outcome the whole exit contract exists to prevent.
-    printf 'skipped-test-names: FATAL -- the sorted name set could not be written (exit %s from `sort`/the output stream). stdout is TRUNCATED and must not be compared.\n' \
-        "$write_status" >&2
-    exit 6
+	# `pipefail` is on, so this catches sort itself AND a failing write to the
+	# caller's redirect (ENOSPC, SIGPIPE) -- the exact "quietly truncated set
+	# handed to comm" outcome the whole exit contract exists to prevent.
+	printf 'skipped-test-names: FATAL -- the sorted name set could not be written (exit %s from `sort`/the output stream). stdout is TRUNCATED and must not be compared.\n' \
+		"$write_status" >&2
+	exit 6
 fi
 
 exit "$per_run_status"

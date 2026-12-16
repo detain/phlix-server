@@ -142,8 +142,8 @@ final class StreamLanguageUtf8RoundTripTest extends TestCase
      * ⚠ The try/catch here wraps only the deliberately-bad INSERT, never the
      * guard acquisition (which happens in setUp()) — see RequiresRealDatabase.
      */
-    #[DataProvider('multiByteLanguageCases')]
-    public function testByteWiseTruncationIsRejectedByMysql(string $tag): void
+    #[DataProvider('byteTruncationCases')]
+    public function testByteWiseTruncationIsRejectedByMysql(string $tag, string $expectedTruncation): void
     {
         $this->assertNotNull($this->db);
 
@@ -192,6 +192,24 @@ final class StreamLanguageUtf8RoundTripTest extends TestCase
      *
      * @return array<string, array{0: string, 1: string}>
      */
+    /**
+     * The same rows under truncation-scoped keys. PHPUnit 12.5.50 requires
+     * data set names to be unique across everything a test class collects;
+     * two methods sharing one provider collide ('The key ... has already
+     * been defined by provider ...'). Deriving the keys keeps ONE literal
+     * table (the round-trip rows above) while giving each method its own
+     * name space. Measured on 12.5.50 in the 2026-12-16 PHPUnit migration.
+     */
+    public static function byteTruncationCases(): array
+    {
+        $cases = [];
+        foreach (self::multiByteLanguageCases() as $label => $row) {
+            $cases['truncated ' . $label] = $row;
+        }
+
+        return $cases;
+    }
+
     public static function multiByteLanguageCases(): array
     {
         return [

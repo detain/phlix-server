@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Admin;
 
+use InvalidArgumentException;
+use JsonException;
 use Phlix\Admin\SettingsRepository;
 use Phlix\Shared\Settings\SettingsCodec;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -437,6 +439,13 @@ final class SettingsRepositoryTest extends TestCase
      * the permanent teeth — a re-inlined server door with a flipped arm or
      * a kernel arm edit both redden here. The encode door is deliberately
      * NOT adopted (silent-store R1 posture, owner row in its docblock).
+     *
+     * Shared v0.60.0 (S-shared-19) ended the silent fall-throughs: malformed
+     * or over-depth `json` raw now RAISES JsonException and any $valueType
+     * outside the five arms RAISES InvalidArgumentException, in both
+     * directions. The accept-set below carries only the inputs the strict
+     * kernel still accepts; the ratified refusal-set carries what it must
+     * reject, in both doors, with the same throwable class.
      */
     public function testDecodeDoorAndSharedKernelEqualTheRatifiedTable(): void
     {
@@ -474,14 +483,10 @@ final class SettingsRepositoryTest extends TestCase
             ['[1,2]', 'json', [1, 2]],
             ['null', 'json', null],
             ['"str"', 'json', 'str'],
-            ['junk', 'json', null],
-            ['', 'json', null],
             ['anything', 'string', 'anything'],
             ['', 'string', ''],
             ["1\n", 'string', "1\n"],
             ['550e8400-e29b-41d4-a716-446655440000', 'string', '550e8400-e29b-41d4-a716-446655440000'],
-            ['42', 'weird', '42'],
-            ['x', 'BOOL', 'x'],
         ];
         $this->assertGreaterThan(30, count($vectors), 'the differential table must not walk empty');
 
@@ -496,6 +501,51 @@ final class SettingsRepositoryTest extends TestCase
                 $expected,
                 SettingsCodec::decode($raw, $type),
                 'shared kernel diverged from the ratified table, ' . $label
+            );
+        }
+
+        /**
+         * Ratified refusal-set (shared v0.60.0 strict arms, S-shared-19): both
+         * doors must reject these inputs with the same throwable class. The
+         * silent fall-throughs the pre-0.60 table ratified are ended by design
+         * — a corrupt stored value surfaces instead of masquerading as absent.
+         *
+         * @var list<array{0:string,1:string,2:class-string<\Throwable>}> $refusals
+         */
+        $refusals = [
+            ['junk', 'json', JsonException::class],
+            ['', 'json', JsonException::class],
+            [str_repeat('[', 600) . str_repeat(']', 600), 'json', JsonException::class],
+            ['42', 'weird', InvalidArgumentException::class],
+            ['x', 'BOOL', InvalidArgumentException::class],
+        ];
+        $this->assertGreaterThan(3, count($refusals), 'the refusal table must not walk empty');
+
+        foreach ($refusals as [$raw, $type, $throwable]) {
+            $label = 'refusal ' . json_encode([$raw, $type]);
+
+            $doorClass = null;
+            try {
+                $door->invoke(null, $raw, $type);
+            } catch (\Throwable $thrown) {
+                $doorClass = $thrown::class;
+            }
+            $this->assertSame(
+                $throwable,
+                $doorClass,
+                'server decode door must raise the ratified class, ' . $label
+            );
+
+            $kernelClass = null;
+            try {
+                SettingsCodec::decode($raw, $type);
+            } catch (\Throwable $thrown) {
+                $kernelClass = $thrown::class;
+            }
+            $this->assertSame(
+                $throwable,
+                $kernelClass,
+                'shared kernel must raise the ratified class, ' . $label
             );
         }
     }

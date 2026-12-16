@@ -508,7 +508,11 @@ class SettingsRepository
      * The rule lives in Phlix\Shared\Settings\SettingsCodec::decode() (v0.57
      * srv-W4 adoption; the bodies were verbatim before the forward). The
      * repo keeps its own private door so every caller stays in-class; the
-     * differential table in SettingsRepositoryTest pins the whole accept-set.
+     * differential table in SettingsRepositoryTest pins the whole accept-
+     * and refusal-set. Since shared v0.60.0 (S-shared-19) the strict arms
+     * throw: malformed or over-depth json raw raises JsonException and any
+     * $valueType outside string|int|bool|float|json raises
+     * InvalidArgumentException — corruption surfaces, it is never silent.
      *
      * @param string $raw       Stored text value.
      * @param string $valueType One of string|int|bool|float|json.

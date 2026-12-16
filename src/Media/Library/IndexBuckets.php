@@ -281,9 +281,10 @@ final class IndexBuckets
                 continue;
             }
 
-            foreach ($ranges as $range) {
+            foreach ($ranges as $key => $range) {
                 if ($runtime >= $range['min'] && $runtime <= $range['max']) {
-                    $ranges[$range['key']]['count'] += $count;
+                    $range['count'] += $count;
+                    $ranges[$key] = $range;
                     break;
                 }
             }

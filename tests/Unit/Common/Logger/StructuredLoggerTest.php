@@ -317,7 +317,31 @@ class StructuredLoggerTest extends TestCase
         $this->assertTrue($swapped, 'expected to locate the app.log inner handler to sabotage');
 
         // Logging an error must NOT throw even though the app.log inner throws.
-        $logger->error('resilience-marker');
+        //
+        // PHPUnit 12 captures php://stderr writes as test output, so the
+        // observe-only belt beside the swallow (invisible under the 10.5
+        // runner) would taint this test. Re-arm the notice latch, redirect
+        // error_log() to a scratch sink for the tick, and assert the belt
+        // line lands there — the swallow stays observable instead of merely
+        // tolerated.
+        StructuredLogger::resetLoggingDeathNotices();
+        $rawSink = tempnam(sys_get_temp_dir(), 'phlix-logger-belt-');
+        $previousErrorLog = ini_get('error_log');
+        ini_set('error_log', $rawSink);
+
+        try {
+            $logger->error('resilience-marker');
+        } finally {
+            ini_set('error_log', $previousErrorLog);
+        }
+
+        $rawBelt = (string) file_get_contents($rawSink);
+        unlink($rawSink);
+        $this->assertStringContainsString(
+            'Writing to the log file failed: PDO::MYSQL_ATTR_INIT_COMMAND is deprecated',
+            $rawBelt,
+            'the swallowed failure must still be noticed on the raw error_log belt',
+        );
 
         // And the sibling error.log handler (a DIFFERENT wrapper) must still
         // have written the record — proving one handler's failure does not

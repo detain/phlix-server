@@ -452,7 +452,29 @@ class WebhookServiceTest extends TestCase
         // Reaching the next line at all IS the assertion (an escaping
         // RuntimeException would fail the test), and the $logger expectation
         // above proves the failure was REPORTED, not merely silenced.
-        $callback();
+        //
+        // PHPUnit 12 captures php://stderr writes as test output, so the raw
+        // error_log() belt beside the logger call (invisible under the 10.5
+        // runner) would taint this test. Redirect error_log() to a scratch
+        // sink for the tick and assert the belt line lands there: both
+        // containment belts are now observable, neither is silenced.
+        $rawSink = tempnam(sys_get_temp_dir(), 'phlix-webhook-errlog-');
+        $previousErrorLog = ini_get('error_log');
+        ini_set('error_log', $rawSink);
+
+        try {
+            $callback();
+        } finally {
+            ini_set('error_log', $previousErrorLog);
+        }
+
+        $rawBelt = (string) file_get_contents($rawSink);
+        unlink($rawSink);
+        $this->assertStringContainsString(
+            'WebhookService: contained timer failure in retry delivery 42: database exploded mid-tick',
+            $rawBelt,
+            'the raw error_log belt must fire beside the structured-logger call',
+        );
         // The timer entry still holds its callable after the contained throw —
         // the worker did not die and Workerman's bookkeeping is intact.
         $this->assertSame($callback, $this->timerCallbackFor($timerId));

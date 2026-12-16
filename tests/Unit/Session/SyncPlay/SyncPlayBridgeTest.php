@@ -239,12 +239,14 @@ final class SyncPlayBridgeTest extends TestCase
     private function waitForFrames(SyncPlayBridgeListener $listener, array $sink, int $expected, int $maxMs = 2000): void
     {
         $waited = 0;
+        // The copy's count is invariant inside this loop (by-value param; the
+        // applier writes the CALLER's list), so the entry condition IS the
+        // per-iteration gate — phpstan 2.4.0 convicted the duplicated inner
+        // arm as always-true. Poll/sleep cadence and the time bound unchanged.
         while (count($sink) < $expected && $waited < $maxMs) {
             $listener->poll();
-            if (count($sink) < $expected) {
-                usleep(10_000);
-                $waited += 10;
-            }
+            usleep(10_000);
+            $waited += 10;
         }
     }
 

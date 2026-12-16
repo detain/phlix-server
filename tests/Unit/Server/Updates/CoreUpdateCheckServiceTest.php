@@ -440,8 +440,8 @@ final class CoreUpdateCheckServiceTest extends TestCase
         // callback), and with an un-cleared slot it would fail loudly.
         $service->check();
         // The assert AFTER the second check() is the toothed part: still 1 is
-        // the contract, invisible under the constant fold.
-        self::assertSame(1, $calls); // @phpstan-ignore staticMethod.alreadyNarrowedType
+        // the contract the slot-semantics regression breaks.
+        self::assertSame(1, $calls);
     }
 
     public function testAThrowingCompletionCallbackDoesNotEscape(): void

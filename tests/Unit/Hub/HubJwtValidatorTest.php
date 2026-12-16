@@ -566,7 +566,6 @@ class HubJwtValidatorTest extends TestCase
         $logger = new class ($records) extends \Psr\Log\AbstractLogger {
             /** @param array<int, string> $records */
             public function __construct(
-                /** @phpstan-ignore property.onlyWritten */
                 private array &$records,
             ) {
             }

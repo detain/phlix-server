@@ -19,7 +19,7 @@ use Phlix\Collections\CollectionRepository;
 use Phlix\Common\Container\DegradedBuild;
 use Phlix\Common\Container\ServiceProviderInterface;
 use Phlix\Common\Logger\LogChannels;
-use Phlix\Common\Logger\StructuredLogger;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Library\BookProgressStore;
 use Phlix\Media\Library\FolderWatchScheduler;
 use Phlix\Media\Library\FolderWatcher;
@@ -908,7 +908,14 @@ final class MediaServicesProvider implements ServiceProviderInterface
                         $radarr,
                         new TrashGuidesProvider(),
                         $db,
-                        new StructuredLogger('arr-sync', [])
+                        // 2026-12-16: was `new StructuredLogger('arr-sync', [])` — a
+                        // zero-config double that resolved NO handlers, leaving every
+                        // arr-sync record on the once-014 php://stderr fallback (and
+                        // firing its one-time belt notice, which PHPUnit 12 captures
+                        // as test output). Routing through LoggerFactory gives the
+                        // syncer the configured channel handlers like every other
+                        // container-built logger.
+                        LoggerFactory::get('arr-sync')
                     );
 
                     // Dormant until an operator configures a real Radarr URL;

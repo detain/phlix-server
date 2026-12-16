@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Server\Http\Controllers\Admin;
 
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Hub\HubClient;
 use Phlix\Hub\RelayStateStore;
 use Phlix\Server\Http\Controllers\ControllerCopy;
@@ -271,7 +272,7 @@ final class HealthController
         return new HubClient(
             new \Phlix\Hub\Ed25519KeyManager(\Phlix\Hub\Ed25519KeyManager::resolveKeyPath(null, $this->configDir)),
             new \Phlix\Hub\HttpClient('https://hub.example.com'),
-            new \Phlix\Common\Logger\StructuredLogger('hub', []),
+            LoggerFactory::get('hub'),
             $this->configDir,
         );
     }

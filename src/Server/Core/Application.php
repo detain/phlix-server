@@ -1985,7 +1985,7 @@ class Application
                     new \Phlix\Auth\UserRepository($db),
                     new \Phlix\Auth\JwtHandler('fallback-secret-for-tests'),
                     new \Phlix\Common\Logger\AuditLogger(
-                        new \Phlix\Common\Logger\StructuredLogger('audit', [])
+                        LoggerFactory::get('audit')
                     ),
                 ),
                 new \Phlix\Media\Storage\AvatarStorage(),
@@ -3961,7 +3961,7 @@ class Application
                 new HubClient(
                     new \Phlix\Hub\Ed25519KeyManager(\Phlix\Hub\Ed25519KeyManager::resolveKeyPath(null, 'config')),
                     new \Phlix\Hub\HttpClient('https://hub.example.com'),
-                    new \Phlix\Common\Logger\StructuredLogger('hub', []),
+                    LoggerFactory::get('hub'),
                     'config',
                 ),
             );
@@ -3992,7 +3992,7 @@ class Application
             );
             $userRepo = new \Phlix\Auth\UserRepository($db);
             $auditLogger = new \Phlix\Common\Logger\AuditLogger(
-                new \Phlix\Common\Logger\StructuredLogger('audit', [])
+                LoggerFactory::get('audit')
             );
             $authManager = new \Phlix\Auth\AuthManager(
                 $userRepo,
@@ -4031,7 +4031,7 @@ class Application
             );
             $userRepo = new \Phlix\Auth\UserRepository($db);
             $auditLogger = new \Phlix\Common\Logger\AuditLogger(
-                new \Phlix\Common\Logger\StructuredLogger('audit', [])
+                LoggerFactory::get('audit')
             );
             $authManager = new \Phlix\Auth\AuthManager(
                 $userRepo,
@@ -4075,7 +4075,7 @@ class Application
             );
             $userRepo = new \Phlix\Auth\UserRepository($db);
             $auditLogger = new \Phlix\Common\Logger\AuditLogger(
-                new \Phlix\Common\Logger\StructuredLogger('audit', [])
+                LoggerFactory::get('audit')
             );
             $authManager = new \Phlix\Auth\AuthManager(
                 $userRepo,
@@ -4556,7 +4556,7 @@ class Application
                 $settings
             );
             $auditLogger = new \Phlix\Common\Logger\AuditLogger(
-                new \Phlix\Common\Logger\StructuredLogger('audit', [])
+                LoggerFactory::get('audit')
             );
             $authManager = new \Phlix\Auth\AuthManager(
                 $userRepo,

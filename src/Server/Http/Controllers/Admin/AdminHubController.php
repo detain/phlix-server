@@ -1135,7 +1135,7 @@ final class AdminHubController
         return new HubClient(
             new \Phlix\Hub\Ed25519KeyManager(\Phlix\Hub\Ed25519KeyManager::resolveKeyPath(null, $this->configDir)),
             new \Phlix\Hub\HttpClient('https://hub.example.com'),
-            new \Phlix\Common\Logger\StructuredLogger('hub', []),
+            LoggerFactory::get('hub'),
             $this->configDir,
         );
     }
@@ -1164,7 +1164,7 @@ final class AdminHubController
         return new SubdomainClient(
             $hubClient,
             $serverId,
-            new \Phlix\Common\Logger\StructuredLogger('hub', []),
+            LoggerFactory::get('hub'),
             $this->configDir,
         );
     }

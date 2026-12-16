@@ -69,13 +69,25 @@ final class PersonCacheSharedDirectoryTest extends TestCase
         $jpeg = $this->makeJpegBytes(600, 900);
         $fetches = [];
 
+        // 2026-12-16 (PHPUnit 12.5.50): an assertion failing inside the transport
+        // callback (which runs within the coroutine boundary) killed the child
+        // process before the per-test output buffer flushed (S120 probe DEGRADED
+        // class). The callback RECORDS what it saw; the assert runs OUTSIDE the
+        // boundary, where the failure reads normally.
+        $callbackErrors = [];
+
         $first = new TestableArtworkStorage($this->tmpDir);
         $first->forceBlocking = false;
         $first->fakeClient = $this->makeFakeClient(
-            function (string $url, array $options) use ($jpeg, &$fetches): void {
+            function (string $url, array $options) use ($jpeg, &$fetches, &$callbackErrors): void {
                 $fetches[] = $url;
-                self::assertIsCallable($options['success'] ?? null);
-                ($options['success'])(new HttpResponse(200, [], $jpeg));
+                $success = $options['success'] ?? null;
+                if (!\is_callable($success)) {
+                    $callbackErrors[] = 'success handler missing for ' . $url;
+
+                    return;
+                }
+                ($success)(new HttpResponse(200, [], $jpeg));
             }
         );
 
@@ -85,6 +97,7 @@ final class PersonCacheSharedDirectoryTest extends TestCase
             $firstResult = $first->downloadAndStore('people-287', '/keanu.jpg');
         });
 
+        self::assertSame([], $callbackErrors, 'the fake transport always saw a callable success handler');
         self::assertSame(['https://image.tmdb.org/t/p/original/keanu.jpg'], $fetches);
         self::assertSame(['w185', 'w342', 'w500', 'w780', 'original'], $firstResult);
         self::assertDirectoryExists($this->tmpDir . '/people-287');
@@ -95,11 +108,17 @@ final class PersonCacheSharedDirectoryTest extends TestCase
         // so any refetch is visible.
         $second = new TestableArtworkStorage($this->tmpDir);
         $second->forceBlocking = false;
+        $callbackErrors = [];
         $second->fakeClient = $this->makeFakeClient(
-            function (string $url, array $options) use ($jpeg, &$fetches): void {
+            function (string $url, array $options) use ($jpeg, &$fetches, &$callbackErrors): void {
                 $fetches[] = $url;
-                self::assertIsCallable($options['success'] ?? null);
-                ($options['success'])(new HttpResponse(200, [], $jpeg));
+                $success = $options['success'] ?? null;
+                if (!\is_callable($success)) {
+                    $callbackErrors[] = 'success handler missing for ' . $url;
+
+                    return;
+                }
+                ($success)(new HttpResponse(200, [], $jpeg));
             }
         );
 
@@ -111,6 +130,8 @@ final class PersonCacheSharedDirectoryTest extends TestCase
             $reuseResult = $second->downloadAndStore('people-287', '/keanu.jpg');
             $otherPerson = $second->downloadAndStore('people-288', '/carrie.jpg');
         });
+
+        self::assertSame([], $callbackErrors, 'the fake transport always saw a callable success handler (second run)');
 
         // Person 287: ZERO additional fetches, the same variant set. (The
         // early-return list comes from getStoredVariants()/scandir, so compare

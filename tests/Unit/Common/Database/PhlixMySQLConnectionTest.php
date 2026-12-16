@@ -1711,35 +1711,46 @@ final class PhlixMySQLConnectionTest extends TestCase
         $go = new \Swoole\Coroutine\Channel(1);
         $joined = new \Swoole\Coroutine\Channel(2);
 
-        \Swoole\Coroutine\run(function () use ($conn, $parked, $go, $joined): void {
-            // A: the holder — main coroutine, transaction open the whole time.
-            self::assertTrue($conn->beginTrans(), 'holder beginTrans must succeed');
-            // The events array carries the observation; vendor's scalar INSERT
-            // return is unreliable on the sqlite venue (rowCount 0 -> null).
-            $conn->query("INSERT INTO t VALUES ('a')");
+        // 2026-12-16 (PHPUnit 12.5.50): a self::assert failure inside this coroutine
+        // boundary killed the child process before the per-test output buffer flushed
+        // (S120 probe DEGRADED class). Record any throw by reference and assert
+        // OUTSIDE the boundary, where the failure reads normally.
+        $escaped = null;
+        \Swoole\Coroutine\run(function () use ($conn, $parked, $go, $joined, &$escaped): void {
+            try {
+                // A: the holder — main coroutine, transaction open the whole time.
+                self::assertTrue($conn->beginTrans(), 'holder beginTrans must succeed');
+                // The events array carries the observation; vendor's scalar INSERT
+                // return is unreliable on the sqlite venue (rowCount 0 -> null).
+                $conn->query("INSERT INTO t VALUES ('a')");
 
-            \Swoole\Coroutine::create(function () use ($conn, $parked, $go, $joined): void {
-                $parked->push('b');
-                $go->pop(1.0);
-                $conn->query("INSERT INTO t VALUES ('b')");
-                $joined->push('b');
-            });
-            \Swoole\Coroutine::create(function () use ($conn, $parked, $go, $joined): void {
-                $parked->push('c');
-                $go->pop(1.0);
-                $conn->query("INSERT INTO t VALUES ('c')");
-                $joined->push('c');
-            });
+                \Swoole\Coroutine::create(function () use ($conn, $parked, $go, $joined): void {
+                    $parked->push('b');
+                    $go->pop(1.0);
+                    $conn->query("INSERT INTO t VALUES ('b')");
+                    $joined->push('b');
+                });
+                \Swoole\Coroutine::create(function () use ($conn, $parked, $go, $joined): void {
+                    $parked->push('c');
+                    $go->pop(1.0);
+                    $conn->query("INSERT INTO t VALUES ('c')");
+                    $joined->push('c');
+                });
 
-            self::assertSame('b', $parked->pop(1.0));
-            self::assertSame('c', $parked->pop(1.0));
-            $go->push(true);
-            $go->push(true);
+                self::assertSame('b', $parked->pop(1.0));
+                self::assertSame('c', $parked->pop(1.0));
+                $go->push(true);
+                $go->push(true);
 
-            self::assertSame('b', $joined->pop(1.0), 'statement B must finish');
-            self::assertSame('c', $joined->pop(1.0), 'statement C must finish');
-            self::assertTrue($conn->commitTrans(), 'holder commit must succeed with both foreign statements complete');
+                self::assertSame('b', $joined->pop(1.0), 'statement B must finish');
+                self::assertSame('c', $joined->pop(1.0), 'statement C must finish');
+                self::assertTrue($conn->commitTrans(), 'holder commit must succeed with both foreign statements complete');
+            } catch (\Throwable $e) {
+                $escaped = $e;
+            }
         });
+
+        self::assertNull($escaped, 'no assertion may escape the coroutine boundary');
 
         $intoB = array_search("into:INSERT INTO t VALUES ('b')", $handle->events, true);
         $outB = array_search("out:INSERT INTO t VALUES ('b')", $handle->events, true);
@@ -1804,61 +1815,69 @@ final class PhlixMySQLConnectionTest extends TestCase
 
         $joined = new \Swoole\Coroutine\Channel(1);
 
-        \Swoole\Coroutine\run(function () use ($conn, $handle, $joined): void {
-            self::assertTrue($conn->beginTrans(), 'holder beginTrans must succeed');
+        // Same record-and-assert-outside shape as the holder test above.
+        $escaped = null;
+        \Swoole\Coroutine\run(function () use ($conn, $handle, $joined, &$escaped): void {
+            try {
+                self::assertTrue($conn->beginTrans(), 'holder beginTrans must succeed');
 
-            // A foreign statement is mid-flight on the per-query lock while the
-            // holder's transaction is open (post-A4 it parks there; pre-A4 it
-            // skipped — both interleaves, so this segment is a green-both pin).
-            \Swoole\Coroutine::create(function () use ($conn, $joined): void {
-                $conn->query("INSERT INTO t VALUES ('f')");
-                $joined->push('f');
-            });
-            \Swoole\Coroutine::sleep(0.02);
+                // A foreign statement is mid-flight on the per-query lock while the
+                // holder's transaction is open (post-A4 it parks there; pre-A4 it
+                // skipped — both interleaves, so this segment is a green-both pin).
+                \Swoole\Coroutine::create(function () use ($conn, $joined): void {
+                    $conn->query("INSERT INTO t VALUES ('f')");
+                    $joined->push('f');
+                });
+                \Swoole\Coroutine::sleep(0.02);
 
-            $conn->query("INSERT INTO t VALUES ('h')");
-            self::assertSame('f', $joined->pop(1.0), 'the foreign statement must finish');
+                $conn->query("INSERT INTO t VALUES ('h')");
+                self::assertSame('f', $joined->pop(1.0), 'the foreign statement must finish');
 
-            $intoF = array_search("into:INSERT INTO t VALUES ('f')", $handle->events, true);
-            $outF = array_search("out:INSERT INTO t VALUES ('f')", $handle->events, true);
-            $intoH = array_search("into:INSERT INTO t VALUES ('h')", $handle->events, true);
-            self::assertIsInt($intoF);
-            self::assertIsInt($outF);
-            self::assertIsInt($intoH);
-            self::assertGreaterThan(
-                $intoF,
-                $intoH,
-                'the holder statement must have started while the foreign one was mid-flight'
-            );
-            self::assertLessThan(
-                $outF,
-                $intoH,
-                'the holder must not park behind a lock it never took — it sails past mid-flight'
-            );
+                $intoF = array_search("into:INSERT INTO t VALUES ('f')", $handle->events, true);
+                $outF = array_search("out:INSERT INTO t VALUES ('f')", $handle->events, true);
+                $intoH = array_search("into:INSERT INTO t VALUES ('h')", $handle->events, true);
+                self::assertIsInt($intoF);
+                self::assertIsInt($outF);
+                self::assertIsInt($intoH);
+                self::assertGreaterThan(
+                    $intoF,
+                    $intoH,
+                    'the holder statement must have started while the foreign one was mid-flight'
+                );
+                self::assertLessThan(
+                    $outF,
+                    $intoH,
+                    'the holder must not park behind a lock it never took — it sails past mid-flight'
+                );
 
-            self::assertTrue($conn->commitTrans(), 'holder commit must succeed');
+                self::assertTrue($conn->commitTrans(), 'holder commit must succeed');
 
-            // Post-commit: the ex-holder is an ordinary caller again — it must
-            // serialize behind a foreign statement that is mid-flight.
-            \Swoole\Coroutine::create(function () use ($conn, $joined): void {
-                $conn->query("INSERT INTO t VALUES ('g')");
-                $joined->push('g');
-            });
-            \Swoole\Coroutine::sleep(0.02);
+                // Post-commit: the ex-holder is an ordinary caller again — it must
+                // serialize behind a foreign statement that is mid-flight.
+                \Swoole\Coroutine::create(function () use ($conn, $joined): void {
+                    $conn->query("INSERT INTO t VALUES ('g')");
+                    $joined->push('g');
+                });
+                \Swoole\Coroutine::sleep(0.02);
 
-            $conn->query("INSERT INTO t VALUES ('e')");
-            self::assertSame('g', $joined->pop(1.0), 'the foreign statement must finish first');
+                $conn->query("INSERT INTO t VALUES ('e')");
+                self::assertSame('g', $joined->pop(1.0), 'the foreign statement must finish first');
 
-            $outG = array_search("out:INSERT INTO t VALUES ('g')", $handle->events, true);
-            $intoE = array_search("into:INSERT INTO t VALUES ('e')", $handle->events, true);
-            self::assertIsInt($outG);
-            self::assertIsInt($intoE);
-            self::assertGreaterThan(
-                $outG,
-                $intoE,
-                'the ex-holder statement must begin only after the foreign statement fully left the lock'
-            );
+                $outG = array_search("out:INSERT INTO t VALUES ('g')", $handle->events, true);
+                $intoE = array_search("into:INSERT INTO t VALUES ('e')", $handle->events, true);
+                self::assertIsInt($outG);
+                self::assertIsInt($intoE);
+                self::assertGreaterThan(
+                    $outG,
+                    $intoE,
+                    'the ex-holder statement must begin only after the foreign statement fully left the lock'
+                );
+            } catch (\Throwable $e) {
+                $escaped = $e;
+            }
         });
+
+        self::assertNull($escaped, 'no assertion may escape the coroutine boundary');
     }
 
     /**
@@ -1888,27 +1907,35 @@ final class PhlixMySQLConnectionTest extends TestCase
 
         $joined = new \Swoole\Coroutine\Channel(1);
 
-        \Swoole\Coroutine\run(function () use ($conn, $joined): void {
-            self::assertTrue($conn->beginTrans(), 'holder beginTrans must succeed');
+        // Same record-and-assert-outside shape as the holder test above.
+        $escaped = null;
+        \Swoole\Coroutine\run(function () use ($conn, $joined, &$escaped): void {
+            try {
+                self::assertTrue($conn->beginTrans(), 'holder beginTrans must succeed');
 
-            \Swoole\Coroutine::create(function () use ($conn, $joined): void {
-                $conn->query("INSERT INTO t VALUES ('b')");
-                $joined->push('b');
-            });
-            self::assertSame('b', $joined->pop(1.0), 'the foreign statement must finish inside the transaction window');
+                \Swoole\Coroutine::create(function () use ($conn, $joined): void {
+                    $conn->query("INSERT INTO t VALUES ('b')");
+                    $joined->push('b');
+                });
+                self::assertSame('b', $joined->pop(1.0), 'the foreign statement must finish inside the transaction window');
 
-            // The holder's own read INSIDE its open transaction sees the
-            // foreign row: same handle = same transaction. This is the
-            // participation the A4 term cannot and does not prevent.
-            self::assertSame(
-                1,
-                count((array) $conn->query('SELECT v FROM t')),
-                'the foreign row must be visible to the holder inside the open transaction '
-                . '— participation, not locking, is the hazard'
-            );
+                // The holder's own read INSIDE its open transaction sees the
+                // foreign row: same handle = same transaction. This is the
+                // participation the A4 term cannot and does not prevent.
+                self::assertSame(
+                    1,
+                    count((array) $conn->query('SELECT v FROM t')),
+                    'the foreign row must be visible to the holder inside the open transaction '
+                    . '— participation, not locking, is the hazard'
+                );
 
-            self::assertTrue($conn->rollBackTrans(), 'holder rollBackTrans must succeed');
+                self::assertTrue($conn->rollBackTrans(), 'holder rollBackTrans must succeed');
+            } catch (\Throwable $e) {
+                $escaped = $e;
+            }
         });
+
+        self::assertNull($escaped, 'no assertion may escape the coroutine boundary');
 
         // The foreign write was erased together with the holder's rollback —
         // silent data loss for a coroutine that believed it wrote autocommit.

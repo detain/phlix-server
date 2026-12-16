@@ -225,9 +225,21 @@ final class ProviderUrlAllowlistTest extends TestCase
         $this->requireSwoole();
         $this->watchResolver();
 
-        \Swoole\Coroutine\run(function (): void {
-            ProviderUrlAllowlist::assertFetchable('https://image.tmdb.org/t/p/w500/abc.jpg');
+        // 2026-12-16 (PHPUnit 12.5.50): an assertion failing inside the coroutine
+        // boundary killed the child before the per-test output buffer flushed
+        // (S120 probe DEGRADED class). Record any throw by reference and assert
+        // OUTSIDE the boundary, where the failure reads normally.
+        $escaped = null;
+
+        \Swoole\Coroutine\run(function () use (&$escaped): void {
+            try {
+                ProviderUrlAllowlist::assertFetchable('https://image.tmdb.org/t/p/w500/abc.jpg');
+            } catch (\Throwable $e) {
+                $escaped = $e;
+            }
         });
+
+        self::assertNull($escaped, 'the allowlisted fetch must not throw inside a coroutine');
 
         self::assertSame(
             1,
@@ -241,16 +253,26 @@ final class ProviderUrlAllowlistTest extends TestCase
         $this->requireSwoole();
         $this->watchResolver();
 
+        // 2026-12-16 (PHPUnit 12.5.50): catch \Throwable (was InvalidArgumentException)
+        // so an assertion escaping the coroutine is recorded; the outside check below
+        // asserts the refusal's MESSAGE (not merely its class) — an assertInstanceOf
+        // failure prints only the class name, which would swallow the escaped
+        // assertion's text, while a getMessage() comparison prints the actual
+        // message and fails loudly for anything but the real refusal.
         $refused = null;
         \Swoole\Coroutine\run(function () use (&$refused): void {
             try {
                 ProviderUrlAllowlist::assertFetchable('https://evil.example.org/t/p/w500/x.jpg');
-            } catch (\InvalidArgumentException $e) {
+            } catch (\Throwable $e) {
                 $refused = $e;
             }
         });
 
-        self::assertInstanceOf(\InvalidArgumentException::class, $refused);
+        self::assertSame(
+            'Artwork fetch refused: URL is not an allowlisted provider image URL.',
+            $refused instanceof \Throwable ? $refused->getMessage() : null,
+            'layer one must still refuse the non-allowlisted host inside a coroutine',
+        );
         self::assertSame(0, $this->resolverCalls, 'the coroutine arm must not weaken layer one');
     }
 
@@ -263,9 +285,20 @@ final class ProviderUrlAllowlistTest extends TestCase
 
         // Default resolver in effect: inside a coroutine the gate swaps to
         // swoole's native resolver (no dns_get_record, no spawned servers).
-        \Swoole\Coroutine\run(function (): void {
-            ProviderUrlAllowlist::assertFetchable('https://image.tmdb.org/t/p/w185/z.jpg');
+        // 2026-12-16 (PHPUnit 12.5.50): record-and-assert-outside, same shape as
+        // the coroutine tests above — an escaped assertion used to kill the child
+        // before the per-test output buffer flushed (S120 probe DEGRADED class).
+        $escaped = null;
+
+        \Swoole\Coroutine\run(function () use (&$escaped): void {
+            try {
+                ProviderUrlAllowlist::assertFetchable('https://image.tmdb.org/t/p/w185/z.jpg');
+            } catch (\Throwable $e) {
+                $escaped = $e;
+            }
         });
+
+        self::assertNull($escaped, 'the native coroutine arm must fetch the allowlisted host without throwing');
 
         self::assertTrue(
             SsrfGuard::usesDefaultResolver(),

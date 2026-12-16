@@ -36,6 +36,7 @@ final class ArtworkReadWritePathTest extends TestCase
     /** @var string The historic artwork-cache default, from config/artwork.php. */
     private string $defaultArtworkPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->repoRoot = dirname(__DIR__, 3);

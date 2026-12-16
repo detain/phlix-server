@@ -61,6 +61,7 @@ final class ApplicationHeadOnlyBoundaryTest extends TestCase
      * `AccessScheduleMiddleware` publishes into the coroutine context; clear both
      * keys so nothing leaks into another test in this (resident-memory) process.
      */
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

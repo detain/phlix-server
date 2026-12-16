@@ -34,6 +34,7 @@ final class NvencProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'nvenc';
@@ -42,6 +43,7 @@ final class NvencProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getInputDeviceArgs(HwaccelCapability $capability): string
     {
         $device = isset($capability->extra_args['device_index']) && is_int($capability->extra_args['device_index'])
@@ -54,6 +56,7 @@ final class NvencProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getCodecArg(HwaccelCapability $capability, string $codec): string
     {
         $encoder = $this->getEncoderName($codec);
@@ -64,6 +67,7 @@ final class NvencProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getQualityArgs(string $quality_level, int $target_bitrate): string
     {
         $mapping = $this->qualityMappings[$quality_level] ?? $this->qualityMappings['medium'];
@@ -86,6 +90,7 @@ final class NvencProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterArgs(array $filters): string
     {
         if ($filters === []) {
@@ -110,6 +115,7 @@ final class NvencProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getMaxConcurrent(): int
     {
         return 3;

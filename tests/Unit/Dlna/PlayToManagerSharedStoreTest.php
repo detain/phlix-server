@@ -38,6 +38,7 @@ final class PlayToManagerSharedStoreTest extends TestCase
 
     private FakeCastingSessionStore $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->store = new FakeCastingSessionStore();

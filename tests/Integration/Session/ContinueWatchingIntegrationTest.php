@@ -73,6 +73,7 @@ final class ContinueWatchingIntegrationTest extends TestCase
     private string $movieId = '';
     private string $olderEpisodePlaybackId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -94,6 +95,7 @@ final class ContinueWatchingIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

@@ -42,6 +42,7 @@ final class CollectionMembersRealDbTest extends TestCase
     private string $itemId = '';
     private int $collectionId = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -60,6 +61,7 @@ final class CollectionMembersRealDbTest extends TestCase
         $this->seedSchema();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanSeed();

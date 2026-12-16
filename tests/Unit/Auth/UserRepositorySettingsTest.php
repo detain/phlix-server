@@ -199,6 +199,7 @@ final class UserRepositorySettingsTest extends TestCase
             {
             }
 
+            #[\Override]
             public function themeSourceName(): string
             {
                 return $this->name;
@@ -207,6 +208,7 @@ final class UserRepositorySettingsTest extends TestCase
             /**
              * @return list<array<array-key, mixed>>
              */
+            #[\Override]
             public function providedThemes(): array
             {
                 return $this->themes;
@@ -425,12 +427,14 @@ final class UserRepositorySettingsTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function themeSourceName(): string
             {
                 return $this->source;
             }
 
             /** @return list<array<array-key, mixed>> */
+            #[\Override]
             public function providedThemes(): array
             {
                 return [[

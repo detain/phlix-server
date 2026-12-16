@@ -22,6 +22,7 @@ use Workerman\MySQL\Connection;
  */
 final class EffectiveConfigTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ final class EffectiveConfigTest extends TestCase
         HwAccelConfig::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();

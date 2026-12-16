@@ -27,6 +27,7 @@ class CustomFormatSyncerTest extends TestCase
     private Connection&MockObject $db;
     private CustomFormatSyncer $syncer;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->radarr = new CustomFormatSyncerTestRadarrClient('http://localhost:7878', 'test-api-key');
@@ -597,6 +598,7 @@ class MockableTrashGuidesProvider extends TrashGuidesProvider
     /**
      * @return array<string, mixed>
      */
+    #[\Override]
     public function getCustomFormats(): array
     {
         return $this->customFormats;
@@ -605,11 +607,13 @@ class MockableTrashGuidesProvider extends TrashGuidesProvider
     /**
      * @return array<string, mixed>
      */
+    #[\Override]
     public function getQualityProfiles(): array
     {
         return $this->qualityProfiles;
     }
 
+    #[\Override]
     public function getVersion(): string
     {
         return $this->version;
@@ -694,6 +698,7 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
     /**
      * @return array<int, array<string, mixed>>
      */
+    #[\Override]
     public function getCustomFormats(): array
     {
         return $this->customFormats;
@@ -702,11 +707,13 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
     /**
      * @return array<int, array<string, mixed>>
      */
+    #[\Override]
     public function getQualityProfiles(): array
     {
         return $this->qualityProfiles;
     }
 
+    #[\Override]
     public function createCustomFormat(array $payload): int
     {
         $this->createCustomFormatCallCount++;
@@ -714,6 +721,7 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
         return $this->createCustomFormatId ?? 0;
     }
 
+    #[\Override]
     public function updateCustomFormat(int $id, array $payload): bool
     {
         $this->updateCustomFormatCallCount++;
@@ -722,6 +730,7 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
         return true;
     }
 
+    #[\Override]
     public function createQualityProfile(array $payload): int
     {
         $this->createQualityProfileCallCount++;
@@ -729,6 +738,7 @@ class CustomFormatSyncerTestRadarrClient extends RadarrClient
         return $this->createQualityProfileId ?? 0;
     }
 
+    #[\Override]
     public function updateQualityProfile(int $id, array $payload): bool
     {
         $this->updateQualityProfileCallCount++;

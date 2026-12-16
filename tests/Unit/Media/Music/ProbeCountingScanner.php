@@ -72,6 +72,7 @@ final class ProbeCountingScanner extends MusicLibraryScanner
         $this->probedPaths = [];
     }
 
+    #[\Override]
     protected function probeViaGetId3(string $path): array
     {
         $this->probeCount++;
@@ -106,6 +107,7 @@ final class ProbeCountingScanner extends MusicLibraryScanner
         return $tags;
     }
 
+    #[\Override]
     protected function probeViaFfprobe(string $path): ?array
     {
         throw new \LogicException(
@@ -132,6 +134,7 @@ final class ProbeCountingScanner extends MusicLibraryScanner
      */
     public int $concurrency = 1;
 
+    #[\Override]
     protected function readConcurrency(): int
     {
         return $this->concurrency;

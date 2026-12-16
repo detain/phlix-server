@@ -36,6 +36,7 @@ final class WebPortalRouterPersonPhotoTest extends TestCase
     private string $tmpDir;
     private string $jpegPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -49,6 +50,7 @@ final class WebPortalRouterPersonPhotoTest extends TestCase
         touch($this->jpegPath, 1_700_000_000);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SignedUrl::resetSharedForTesting();

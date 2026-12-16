@@ -80,6 +80,7 @@ class FakeRelayConnection extends AsyncTcpConnection
      */
     public ?\Closure $afterSend = null;
 
+    #[\Override]
     public function connect(): void
     {
         $this->connected = true;
@@ -92,6 +93,7 @@ class FakeRelayConnection extends AsyncTcpConnection
         $this->status = self::STATUS_ESTABLISHED;
     }
 
+    #[\Override]
     public function send(mixed $sendBuffer, bool $raw = false): bool|null
     {
         if (!$this->sendShouldSucceed || count($this->sent) >= $this->failSendAfter) {
@@ -110,16 +112,19 @@ class FakeRelayConnection extends AsyncTcpConnection
         return true;
     }
 
+    #[\Override]
     public function pauseRecv(): void
     {
         $this->pauseRecvCalls++;
     }
 
+    #[\Override]
     public function resumeRecv(): void
     {
         $this->resumeRecvCalls++;
     }
 
+    #[\Override]
     public function close(mixed $data = null, bool $raw = false): void
     {
         $this->closed = true;
@@ -183,6 +188,7 @@ class StateFileProbingConnection extends FakeRelayConnection
         $this->seen = $seen;
     }
 
+    #[\Override]
     public function close(mixed $data = null, bool $raw = false): void
     {
         $this->seen->append(file_exists($this->watchPath));
@@ -199,6 +205,7 @@ class RelayConsumerTest extends TestCase
     /** @var \ArrayObject<string, FakeRelayConnection> */
     private \ArrayObject $locals;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->codec = new RelayMessageFramer();
@@ -359,6 +366,7 @@ class RelayConsumerTest extends TestCase
             hubConnectionFactory: static function (string $url) use (&$opened): AsyncTcpConnection {
                 $opened[] = $url;
                 return new class ($url) extends FakeRelayConnection {
+                    #[\Override]
                     public function connect(): void
                     {
                         throw new \RuntimeException('simulated connection failure');
@@ -409,6 +417,7 @@ class RelayConsumerTest extends TestCase
                     $connection = new FakeRelayConnection($url);
                 } else {
                     $connection = new class ($url) extends FakeRelayConnection {
+                        #[\Override]
                         public function connect(): void
                         {
                             throw new \RuntimeException('simulated reconnect failure');
@@ -452,6 +461,7 @@ class RelayConsumerTest extends TestCase
         // A connection whose connect() immediately fires onClose (as Workerman's
         // AsyncTcpConnection does on a synchronous connect failure).
         $syncClosing = new class ('ws://hub.example.com:8802') extends FakeRelayConnection {
+            #[\Override]
             public function connect(): void
             {
                 $this->connected = true;
@@ -2729,6 +2739,7 @@ class RelayConsumerTest extends TestCase
             // scheduleReconnect() → writeRelayState()). openHubConnection() itself
             // succeeds (returns this double); the failure happens on connect().
             $throwingHub = new class ('ws://hub.example.com:8802') extends FakeRelayConnection {
+                #[\Override]
                 public function connect(): void
                 {
                     throw new \RuntimeException('boom-socket');

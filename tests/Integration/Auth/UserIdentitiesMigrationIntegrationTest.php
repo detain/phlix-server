@@ -79,6 +79,7 @@ final class UserIdentitiesMigrationIntegrationTest extends TestCase
     /** @var list<string> external_id values this run created, for defensive cleanup. */
     private array $externalIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -103,6 +104,7 @@ final class UserIdentitiesMigrationIntegrationTest extends TestCase
         $this->token = substr(Uuid::v4(), 0, 12);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

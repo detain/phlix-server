@@ -255,6 +255,7 @@ final class WorkermanStaticStateLeakGuardTest extends TestCase
         return $path;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempPaths as $tempPath) {

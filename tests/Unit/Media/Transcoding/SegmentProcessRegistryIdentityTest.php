@@ -406,6 +406,7 @@ final class SegmentProcessRegistryIdentityTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 if ($level === \Psr\Log\LogLevel::WARNING) {

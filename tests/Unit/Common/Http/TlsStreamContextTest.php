@@ -38,6 +38,7 @@ final class TlsStreamContextTest extends TestCase
 
     private ?string $tempBundle = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -45,6 +46,7 @@ final class TlsStreamContextTest extends TestCase
         putenv(self::CA_ENV);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tempBundle !== null && file_exists($this->tempBundle)) {

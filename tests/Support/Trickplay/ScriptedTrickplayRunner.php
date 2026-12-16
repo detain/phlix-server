@@ -74,6 +74,7 @@ final class ScriptedTrickplayRunner extends FfmpegRunner
      */
     public array $links = [];
 
+    #[\Override]
     protected function renameTrickplayPath(string $from, string $to): bool
     {
         $this->renames[] = ['from' => $from, 'to' => $to, 'toExisted' => file_exists($to)];
@@ -93,6 +94,7 @@ final class ScriptedTrickplayRunner extends FfmpegRunner
         return parent::renameTrickplayPath($from, $to);
     }
 
+    #[\Override]
     protected function linkTrickplayPath(string $target, string $link): bool
     {
         $this->links[] = ['target' => $target, 'link' => $link];
@@ -120,6 +122,7 @@ final class ScriptedTrickplayRunner extends FfmpegRunner
     /**
      * @return array{streams: array<int, array<string, mixed>>, format: array<string, mixed>}|null
      */
+    #[\Override]
     public function probe(string $inputPath): ?array
     {
         if ($this->probeFails) {
@@ -132,6 +135,7 @@ final class ScriptedTrickplayRunner extends FfmpegRunner
         ];
     }
 
+    #[\Override]
     protected function runTrickplayCommand(string $cmd, array &$output, int &$exitCode): void
     {
         $this->commands[] = $cmd;

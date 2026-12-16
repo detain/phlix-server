@@ -143,6 +143,7 @@ final class HubJwksRecordingRateLimiter implements RateLimiterInterface
     {
     }
 
+    #[\Override]
     public function hit(string $key): RateLimitState
     {
         $this->hits[] = $key;
@@ -156,10 +157,12 @@ final class HubJwksRecordingRateLimiter implements RateLimiterInterface
         );
     }
 
+    #[\Override]
     public function reset(string $key): void
     {
     }
 
+    #[\Override]
     public function peek(string $key): RateLimitState
     {
         return new RateLimitState(0, 120, 0, false, 120);

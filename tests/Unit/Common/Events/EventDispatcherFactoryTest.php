@@ -22,6 +22,7 @@ use Stringable;
  */
 final class EventDispatcherFactoryTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -46,6 +47,7 @@ final class EventDispatcherFactoryTest extends TestCase
             /** @var array<int, array{level: mixed, message: string, context: array<string, mixed>}> */
             public array $records = [];
 
+            #[\Override]
             public function log($level, string|Stringable $message, array $context = []): void
             {
                 $this->records[] = [
@@ -150,6 +152,7 @@ final class EventDispatcherFactoryTest extends TestCase
         $psrLogger = new class () extends AbstractLogger {
             /** @var array<int, string> */
             public array $messages = [];
+            #[\Override]
             public function log($level, string|Stringable $message, array $context = []): void
             {
                 $this->messages[] = (string)$message;

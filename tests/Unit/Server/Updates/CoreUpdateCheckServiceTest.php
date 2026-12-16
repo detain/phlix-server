@@ -40,6 +40,7 @@ final class CoreUpdateCheckServiceTest extends TestCase
 
     private InMemoryServerSettingsConnection $db;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -513,6 +514,7 @@ final class DeferredVersionMarkerFetcher implements VersionMarkerFetcherInterfac
      */
     public bool $throwNext = false;
 
+    #[\Override]
     public function fetch(string $url, callable $onDone): void
     {
         $this->urls[] = $url;

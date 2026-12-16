@@ -166,6 +166,7 @@ final class LibraryScanCommand extends Command
     /**
      * Declare the `libraryId` argument and the `--rescan` flag.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addArgument('libraryId', InputArgument::REQUIRED, 'The library identifier to scan');
@@ -230,6 +231,7 @@ final class LibraryScanCommand extends Command
      *         (unknown library id, or the manager threw). 2 is NOT used — it is Symfony's
      *         {@see Command::INVALID} (see {@see self::EXIT_FILES_LOST}).
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $libraryIdRaw = $input->getArgument('libraryId');

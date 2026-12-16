@@ -63,6 +63,7 @@ final class LiveTvStreamControllerWiringGuardTest extends TestCase
     private string $loggerConfigPath = '';
     private ?Application $sharedApplication = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -91,6 +92,7 @@ final class LiveTvStreamControllerWiringGuardTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Same residue the Dash wiring test sweeps: resolving the production
@@ -238,6 +240,7 @@ final class LiveTvStreamControllerWiringGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

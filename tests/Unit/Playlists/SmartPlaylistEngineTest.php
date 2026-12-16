@@ -23,6 +23,7 @@ class SmartPlaylistEngineTest extends TestCase
     private ItemRepository&MockObject $itemRepository;
     private SmartPlaylistEngine $engine;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->itemRepository = $this->createMock(ItemRepository::class);

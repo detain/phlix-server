@@ -23,6 +23,7 @@ final class ExternalCommandRunnerTest extends TestCase
 {
     private ExecExternalCommandRunner $runner;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->runner = new ExecExternalCommandRunner();
@@ -249,6 +250,7 @@ final class CaptureTimeoutRunner implements ExternalCommandRunnerInterface
     /** @var list<float|null> */
     public array $timeouts = [];
 
+    #[\Override]
     public function run(string $commandLine, ?float $timeoutSeconds = null): array
     {
         $this->calls[] = $commandLine;

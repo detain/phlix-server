@@ -20,6 +20,7 @@ final class TrustedSignaturesConfigTest extends TestCase
 
     private string $tmpFile = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -31,6 +32,7 @@ final class TrustedSignaturesConfigTest extends TestCase
         ];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->savedEnv as $name => $value) {

@@ -103,6 +103,7 @@ final class JsonJobStoreConcurrencyTest extends TestCase
     /** @var resource|null */
     private $childProc = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix_jsc_' . bin2hex(random_bytes(6));
@@ -116,6 +117,7 @@ final class JsonJobStoreConcurrencyTest extends TestCase
         file_put_contents($this->childScript, (string) preg_replace('/^    /m', '', self::CHILD_SOURCE));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_resource($this->childProc)) {

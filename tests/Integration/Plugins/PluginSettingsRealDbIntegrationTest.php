@@ -56,6 +56,7 @@ final class PluginSettingsRealDbIntegrationTest extends TestCase
 
     private string $pluginDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -75,6 +76,7 @@ final class PluginSettingsRealDbIntegrationTest extends TestCase
         OidcPlugin::setPluginDirectory($this->pluginDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

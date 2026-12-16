@@ -45,6 +45,7 @@ final class WebAuthnControllerFailureCopyTest extends TestCase
     private ?string $logFile = null;
     private ?string $logDir = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->webauthnManager = $this->createMock(WebAuthnManager::class);
@@ -52,6 +53,7 @@ final class WebAuthnControllerFailureCopyTest extends TestCase
         $this->controller = new WebAuthnController($this->webauthnManager, $this->authManager);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

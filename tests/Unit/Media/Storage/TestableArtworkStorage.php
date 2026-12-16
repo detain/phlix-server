@@ -47,6 +47,7 @@ final class TestableArtworkStorage extends ArtworkStorage
      * S73: recording/scripted blocking-fetch seam REPLACING cURL entirely —
      * the SSRF hop tests need deterministic redirect chains with no network.
      */
+    #[\Override]
     protected function fetchOnceBlocking(string $url, string $tmpFile): array
     {
         $this->blockingFetchUrls[] = $url;
@@ -63,6 +64,7 @@ final class TestableArtworkStorage extends ArtworkStorage
         return ['code' => $next['code'], 'location' => $next['location'] ?? ''];
     }
 
+    #[\Override]
     protected function shouldUseBlockingDownload(string $url): bool
     {
         if ($this->forceBlocking !== null) {
@@ -77,6 +79,7 @@ final class TestableArtworkStorage extends ArtworkStorage
         return parent::shouldUseBlockingDownload($url);
     }
 
+    #[\Override]
     protected function getAsyncClient(): Client
     {
         if ($this->fakeClient !== null) {

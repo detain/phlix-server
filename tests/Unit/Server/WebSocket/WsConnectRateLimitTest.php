@@ -37,6 +37,7 @@ final class WsConnectRateLimitTest extends TestCase
     private JwtHandler $jwtHandler;
     private string $jwtSecret = 'test-secret-key-for-ws-connect-rate-limit';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -311,6 +312,7 @@ final class WsConnectRecordingRateLimiter implements RateLimiterInterface
     {
     }
 
+    #[\Override]
     public function hit(string $key): RateLimitState
     {
         $this->hits[] = $key;
@@ -324,10 +326,12 @@ final class WsConnectRecordingRateLimiter implements RateLimiterInterface
         );
     }
 
+    #[\Override]
     public function reset(string $key): void
     {
     }
 
+    #[\Override]
     public function peek(string $key): RateLimitState
     {
         return new RateLimitState(0, 30, 0, false, 30);

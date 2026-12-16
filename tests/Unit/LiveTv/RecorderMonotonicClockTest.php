@@ -45,6 +45,7 @@ final class RecorderMonotonicClockTest extends TestCase
             }
 
             /** @return array<string, mixed>|false */
+            #[\Override]
             public function fetch(): array|false
             {
                 if (empty($this->rows)) {
@@ -205,6 +206,7 @@ final class RecorderMonotonicClockTest extends TestCase
             /** @var list<array{pid:int, signal:int}> */
             public array $signals = [];
 
+            #[\Override]
             protected function monotonicNanos(): int
             {
                 if ($this->scriptClock === []) {
@@ -215,11 +217,13 @@ final class RecorderMonotonicClockTest extends TestCase
                 return $value;
             }
 
+            #[\Override]
             protected function isPidAlive(int $pid): bool
             {
                 return true; // stuck process — force the grace window to run out
             }
 
+            #[\Override]
             protected function signalRecording(int $pid, int $signal, string $shellKill): void
             {
                 $this->signals[] = ['pid' => $pid, 'signal' => $signal];

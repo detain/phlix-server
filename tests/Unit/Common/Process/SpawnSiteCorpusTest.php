@@ -85,6 +85,7 @@ namespace Phlix\Tests\Unit\Common\Process {
         }
         JSON;
 
+        #[\Override]
         protected function tearDown(): void
         {
             unset($GLOBALS['SRVPROC_RECORDER_SPAWNS']);

@@ -17,6 +17,7 @@ class DashStreamerTest extends TestCase
     private DashStreamer $dashStreamer;
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_test_dash_' . uniqid();
@@ -28,6 +29,7 @@ class DashStreamerTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupDirectory($this->segmentDir);

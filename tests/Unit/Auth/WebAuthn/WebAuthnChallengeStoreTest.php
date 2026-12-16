@@ -36,6 +36,7 @@ final class WebAuthnChallengeStoreTest extends TestCase
     /** @var list<string> Ordered begin/commit/rollback operations observed. */
     private array $ops = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

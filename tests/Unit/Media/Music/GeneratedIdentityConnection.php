@@ -47,6 +47,7 @@ final class GeneratedIdentityConnection extends Connection
      * @param int $fetchmode
      * @return list<array<string, string>>
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         unset($query, $params, $fetchmode);

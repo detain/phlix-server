@@ -16,6 +16,7 @@ class ContentDirectoryTest extends TestCase
     private ContentDirectory $contentDirectory;
     private MockObject $itemRepositoryMock;
 
+    #[\Override]
     protected function setUp(): void
     {
         // Create mock item repository

@@ -28,6 +28,7 @@ class RequestCorrelationTest extends TestCase
     private string $tempDir;
     private string $logFile;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/phlix_corr_' . bin2hex(random_bytes(4));
@@ -37,6 +38,7 @@ class RequestCorrelationTest extends TestCase
         $this->clearContext();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->clearContext();

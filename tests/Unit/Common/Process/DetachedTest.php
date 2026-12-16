@@ -30,6 +30,7 @@ final class DetachedTest extends TestCase
      */
     private array $procBases = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->procBases as $base) {

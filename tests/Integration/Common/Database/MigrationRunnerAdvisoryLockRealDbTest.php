@@ -35,6 +35,7 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
 
     private string $fixDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -48,6 +49,7 @@ final class MigrationRunnerAdvisoryLockRealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

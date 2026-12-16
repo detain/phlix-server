@@ -129,6 +129,7 @@ final class TempDirMintGuardTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

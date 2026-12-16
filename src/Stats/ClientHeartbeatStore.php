@@ -76,6 +76,7 @@ final class ClientHeartbeatStore implements ClientHeartbeatStoreInterface
      * @return bool True only when the row provably landed. False means
      *              "not recorded" — never throws, never 5xxes the caller.
      */
+    #[\Override]
     public function record(
         string $instanceId,
         string $version,
@@ -128,6 +129,7 @@ final class ClientHeartbeatStore implements ClientHeartbeatStoreInterface
      *
      * @return list<array<string, mixed>> Rows keyed by the table's columns.
      */
+    #[\Override]
     public function recent(int $limit = 200): array
     {
         $clamped = max(1, min(1000, $limit));
@@ -154,6 +156,7 @@ final class ClientHeartbeatStore implements ClientHeartbeatStoreInterface
     /**
      * Total distinct consenting instances (the census denominator beside the page).
      */
+    #[\Override]
     public function countInstances(): int
     {
         try {

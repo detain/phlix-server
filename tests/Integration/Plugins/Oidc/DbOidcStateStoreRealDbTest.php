@@ -62,6 +62,7 @@ final class DbOidcStateStoreRealDbTest extends TestCase
 
     private ?Connection $db = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -73,6 +74,7 @@ final class DbOidcStateStoreRealDbTest extends TestCase
         $this->assertNotNull($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

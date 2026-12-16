@@ -31,6 +31,7 @@ class ImdbDatasetImporterTest extends TestCase
 
     private ?string $previousLogLevel = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../../config/logger.php');
@@ -81,6 +82,7 @@ class ImdbDatasetImporterTest extends TestCase
         file_put_contents($this->akasPath, (string) gzencode($akas));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // The log-capture tests swap the factory onto a temp stream config;

@@ -56,6 +56,7 @@ final class UserDisableCommand extends Command
         parent::__construct();
     }
 
+    #[\Override]
     protected function configure(): void
     {
         $this
@@ -67,6 +68,7 @@ final class UserDisableCommand extends Command
      * @return int {@see Command::FAILURE} (1) when the user is missing, is the
      *         last admin, or the write throws; else {@see Command::SUCCESS} (0).
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $identifier = self::stringArgument($input, 'user');

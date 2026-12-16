@@ -65,6 +65,7 @@ final class BackupControllerBodyPersistenceTest extends TestCase
     /** @var list<string> Directories to remove in tearDown. */
     private array $temp = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -99,6 +100,7 @@ final class BackupControllerBodyPersistenceTest extends TestCase
         LoggerFactory::init($loggerDir . '/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

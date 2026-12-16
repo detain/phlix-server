@@ -44,6 +44,7 @@ final class DlnaStreamControllerTest extends TestCase
     private string $tmp = '';
     private string $mediaPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -57,6 +58,7 @@ final class DlnaStreamControllerTest extends TestCase
         file_put_contents($this->tmp . '/outside/Secret.mkv', 'secret');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->tmp);

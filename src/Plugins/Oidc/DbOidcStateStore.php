@@ -78,6 +78,7 @@ final class DbOidcStateStore implements OidcStateStore
      *
      * @throws \RuntimeException If database insert fails
      */
+    #[\Override]
     public function put(string $state, string $codeVerifier, string $nonce, ?array $context = null): void
     {
         $id = Uuid::v4();
@@ -123,6 +124,7 @@ final class DbOidcStateStore implements OidcStateStore
      *         missing from this shape, so the declared type contradicted what the
      *         method returns.
      */
+    #[\Override]
     public function consume(string $state): ?array
     {
         $entry = $this->fetchAndDelete($state);

@@ -27,6 +27,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
     use MockeryPHPUnitIntegration;
     use MockeryExpectationTrait;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class PluginAutoUpdateWorkerTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['93.184.216.34']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

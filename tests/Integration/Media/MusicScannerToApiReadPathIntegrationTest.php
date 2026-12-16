@@ -73,6 +73,7 @@ final class MusicScannerToApiReadPathIntegrationTest extends TestCase
     /** @var list<string> Paths to remove in tearDown, in creation order. */
     private array $cleanup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -94,6 +95,7 @@ final class MusicScannerToApiReadPathIntegrationTest extends TestCase
         $this->runRealScan();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

@@ -82,6 +82,7 @@ final class TranscodeManagerPrewarmTest extends TestCase
     private string $segmentDir;
     private string $inputPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_pw_' . uniqid('', true);
@@ -90,6 +91,7 @@ final class TranscodeManagerPrewarmTest extends TestCase
         file_put_contents($this->inputPath, 'x');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->segmentDir);

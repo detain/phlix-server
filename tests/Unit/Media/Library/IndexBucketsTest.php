@@ -11,6 +11,7 @@ class IndexBucketsTest extends TestCase
 {
     private IndexBuckets $buckets;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->buckets = new IndexBuckets();

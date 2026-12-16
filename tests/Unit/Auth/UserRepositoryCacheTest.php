@@ -27,6 +27,7 @@ final class UserRepositoryCacheTest extends TestCase
     private Connection $db;
     private UserRepository $repo;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class UserRepositoryCacheTest extends TestCase
         $this->repo->clearCache();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->repo->clearCache();

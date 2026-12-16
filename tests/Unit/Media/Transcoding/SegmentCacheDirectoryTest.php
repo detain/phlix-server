@@ -27,12 +27,14 @@ final class SegmentCacheDirectoryTest extends TestCase
 {
     private string $scratch;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->scratch = sys_get_temp_dir() . '/phlix_scd_' . uniqid('', true);
         mkdir($this->scratch, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->scratch);

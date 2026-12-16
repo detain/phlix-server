@@ -22,6 +22,7 @@ final class MediaAssetArtifactPrunerTest extends TestCase
     /** @var list<string> Outside-target dirs planted as symlink destinations. */
     private array $outsideDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/asset_pruner_' . uniqid('', true);
@@ -30,6 +31,7 @@ final class MediaAssetArtifactPrunerTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->root);

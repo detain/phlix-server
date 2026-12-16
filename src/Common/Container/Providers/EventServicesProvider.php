@@ -75,6 +75,7 @@ final class EventServicesProvider implements ServiceProviderInterface
      *
      * @since 0.10.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $loggerConfigPath = $appConfig['logger_config_path'] ?? null;

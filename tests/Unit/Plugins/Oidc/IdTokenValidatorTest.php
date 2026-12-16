@@ -20,6 +20,7 @@ final class IdTokenValidatorTest extends TestCase
     /** S439: per-test discovery cache dir instead of the shared /tmp/phlix_oidc_cache. */
     private string $cacheDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ final class IdTokenValidatorTest extends TestCase
         mkdir($this->cacheDir, 0775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

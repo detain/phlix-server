@@ -19,6 +19,7 @@ class OpdsFeedBuilderTest extends TestCase
     private OpdsFeedBuilder $builder;
     private ItemRepository $itemRepo;
 
+    #[\Override]
     protected function setUp(): void
     {
         $db = $this->createMock(\Workerman\MySQL\Connection::class);

@@ -105,6 +105,7 @@ final class AdminRoutesTest extends TestCase
     /** @var list<string> HTTP-log capture dirs armed by individual tests. */
     private array $httpLogDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -161,6 +162,7 @@ final class AdminRoutesTest extends TestCase
         return $path;
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -287,6 +289,7 @@ final class AdminRoutesTest extends TestCase
             new CoreUpdateCheckService(
                 new SettingsRepository($this->createMock(Connection::class)),
                 new class implements VersionMarkerFetcherInterface {
+                    #[\Override]
                     public function fetch(string $url, callable $onDone): void
                     {
                         throw new \RuntimeException('No update-marker fetch expected in this test: ' . $url);
@@ -396,6 +399,7 @@ final class AdminRoutesTest extends TestCase
                 $this->githubPlugin = new GithubPlugin();
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 return match ($id) {
@@ -463,6 +467,7 @@ final class AdminRoutesTest extends TestCase
                 };
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return in_array($id, [
@@ -1271,6 +1276,7 @@ final class FakePluginLoader extends PluginLoader
         // Skip parent constructor — collaborators not needed in tests.
     }
 
+    #[\Override]
     public function install(string $sourceUrl, ?string $expectedSha256 = null, ?string $pinnedRef = null, bool $catalogSourced = false): Manifest
     {
         $this->installCalls++;
@@ -1283,6 +1289,7 @@ final class FakePluginLoader extends PluginLoader
         return $this->installResult;
     }
 
+    #[\Override]
     public function enable(string $name): void
     {
         if ($this->throwOnEnable !== null) {
@@ -1303,6 +1310,7 @@ final class FakePluginLoader extends PluginLoader
         }
     }
 
+    #[\Override]
     public function disable(string $name): void
     {
         $this->disableCalls[] = $name;
@@ -1316,6 +1324,7 @@ final class FakePluginLoader extends PluginLoader
      */
     public object|false|null $entryInstance = false;
 
+    #[\Override]
     public function getInstalled(string $name): InstalledPlugin
     {
         foreach ($this->installed as $plugin) {
@@ -1326,6 +1335,7 @@ final class FakePluginLoader extends PluginLoader
         throw new PluginNotFoundException(sprintf('No installed plugin named "%s".', $name));
     }
 
+    #[\Override]
     public function getEntryInstance(string $name): ?object
     {
         if ($this->entryInstance === false) {
@@ -1334,6 +1344,7 @@ final class FakePluginLoader extends PluginLoader
         return $this->entryInstance;
     }
 
+    #[\Override]
     public function uninstall(string $name): void
     {
         $this->uninstallCalls[] = $name;
@@ -1344,6 +1355,7 @@ final class FakePluginLoader extends PluginLoader
     }
 
     /** @return list<InstalledPlugin> */
+    #[\Override]
     public function listInstalled(): array
     {
         return $this->installed;
@@ -1368,6 +1380,7 @@ final class FakeUserProfileManager extends UserProfileManager
     /**
      * @return array<string, mixed>|null
      */
+    #[\Override]
     public function findById(string $profileId): ?array
     {
         return $this->profiles[$profileId] ?? null;
@@ -1376,6 +1389,7 @@ final class FakeUserProfileManager extends UserProfileManager
     /**
      * @return list<array<string, mixed>>
      */
+    #[\Override]
     public function findByUserId(string $userId): array
     {
         return array_values(array_filter(
@@ -1384,23 +1398,28 @@ final class FakeUserProfileManager extends UserProfileManager
         ));
     }
 
+    #[\Override]
     public function create(string $userId, array $data): string
     {
         return 'fake-profile-id';
     }
 
+    #[\Override]
     public function update(string $profileId, array $data, ?string $ownerUserId = null): void
     {
     }
 
+    #[\Override]
     public function delete(string $profileId, ?string $ownerUserId = null): void
     {
     }
 
+    #[\Override]
     public function setPin(string $profileId, string $pin): void
     {
     }
 
+    #[\Override]
     public function removePin(string $profileId): void
     {
     }
@@ -1429,6 +1448,7 @@ final class FakeUserRepository extends UserRepository
     /**
      * @return array<string, mixed>|null
      */
+    #[\Override]
     public function findAdminById(string $id): ?array
     {
         if (!isset($this->users[$id]) || $this->users[$id] !== true) {
@@ -1512,6 +1532,7 @@ final class FakeAuditLogger extends AuditLogger
         // Skip parent constructor; no Monolog wiring needed.
     }
 
+    #[\Override]
     public function logPluginAction(
         ?string $actorUserId,
         string $action,
@@ -1523,6 +1544,7 @@ final class FakeAuditLogger extends AuditLogger
         $this->pluginActions[$key] = ($this->pluginActions[$key] ?? 0) + 1;
     }
 
+    #[\Override]
     public function logPermissionDenied(string $userId, string $resource, string $action): void
     {
         $this->permissionDenied++;

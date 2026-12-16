@@ -35,6 +35,7 @@ final class AuthProviderControllerDisableGuardTest extends TestCase
     /** @var AuthProviderBootstrapper&MockObject */
     private AuthProviderBootstrapper $bootstrapper;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->registry = $this->createMock(AuthProviderRegistry::class);

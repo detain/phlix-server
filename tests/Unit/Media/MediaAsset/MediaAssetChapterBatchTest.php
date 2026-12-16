@@ -32,6 +32,7 @@ final class MediaAssetChapterBatchTest extends TestCase
     /** @var list<string|null> Thumbnail path recorded by each marker INSERT. */
     private array $thumbnailsInserted = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/chapter_batch_' . uniqid('', true);
@@ -39,6 +40,7 @@ final class MediaAssetChapterBatchTest extends TestCase
         mkdir($this->chapterDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->root);
@@ -245,6 +247,7 @@ final class ScriptedChaptersJob extends MediaAssetGenerationJob
     }
 
     /** @return list<ChapterMarker> */
+    #[\Override]
     protected function extractChapters(string $path): array
     {
         return $this->chapters;

@@ -67,6 +67,7 @@ final class MusicLibraryScannerTest extends TestCase
     /** @var list<string> Temp files/dirs to remove in tearDown. */
     private array $cleanup = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (array_reverse($this->cleanup) as $path) {
@@ -4031,6 +4032,7 @@ final class RecordingEventDispatcher implements EventDispatcherInterface
     /** @var list<object> */
     public array $events = [];
 
+    #[\Override]
     public function dispatch(object $event): object
     {
         $this->events[] = $event;
@@ -4078,6 +4080,7 @@ final class TaggedScanner extends MusicLibraryScanner
      * @param string $path Absolute filesystem path.
      * @return array<string, mixed>
      */
+    #[\Override]
     protected function probeViaGetId3(string $path): array
     {
         return ($this->tagger)($path);
@@ -4119,6 +4122,7 @@ final class CountingConnection extends Connection
      * @param int $fetchmode PDO fetch mode (unused).
       * @return array<int, mixed>|int Rows for SELECT, else an affected-row stand-in.
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         unset($params, $fetchmode);
@@ -4146,6 +4150,7 @@ final class CountingConnection extends Connection
     }
 
     /** @return string */
+    #[\Override]
     public function lastInsertId()
     {
         return (string) $this->autoInc;
@@ -4560,6 +4565,7 @@ final class MusicSchemaConnection extends Connection
      * itself pinned by
      * `MusicLibraryScannerTest::testEveryQueryReturnFunnelsThroughTheKeywordFidelityCheck()`.
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         unset($fetchmode);
@@ -4726,6 +4732,7 @@ final class MusicSchemaConnection extends Connection
     }
 
     /** @return string */
+    #[\Override]
     public function lastInsertId()
     {
         return (string) $this->autoInc;
@@ -5146,6 +5153,7 @@ final class LogWriteFailureLogger extends StructuredLogger
      * @param mixed $level
      * @param array<array-key, mixed> $context
      */
+    #[\Override]
     public function log($level, string|\Stringable $message, array $context = []): void
     {
         $text = (string) $message;
@@ -5224,6 +5232,7 @@ final class FakeGetId3Scanner extends MusicLibraryScanner
     /** @var array<string, mixed> */
     public array $fakeComments = [];
 
+    #[\Override]
     protected function getId3Reader(): \getID3
     {
         $comments = $this->fakeComments;
@@ -5237,6 +5246,7 @@ final class FakeGetId3Scanner extends MusicLibraryScanner
              * @param string $filename
              * @return array<string, mixed>
              */
+            #[\Override]
             public function analyze($filename, $filesize = null, $original_filename = '', $fp = null): array
             {
                 unset($filename, $filesize, $original_filename, $fp);

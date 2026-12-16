@@ -22,6 +22,7 @@ class TrailerResolverTest extends TestCase
     private ExtrasRepository&MockObject $extras;
     private TrailerFinder&MockObject $trailerFinder;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

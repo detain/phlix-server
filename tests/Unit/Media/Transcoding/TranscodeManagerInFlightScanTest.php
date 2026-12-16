@@ -24,6 +24,7 @@ final class TranscodeManagerInFlightScanTest extends TestCase
 {
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -31,6 +32,7 @@ final class TranscodeManagerInFlightScanTest extends TestCase
         mkdir($this->segmentDir, 0o755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->segmentDir);

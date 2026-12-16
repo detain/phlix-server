@@ -66,6 +66,7 @@ final class AdminUserControllerTest extends TestCase
                 parent::__construct($configured ? ['from_email' => 'phlix@example.test'] : [], $templateDir);
             }
 
+            #[\Override]
             protected function transportMail(array $wire): bool
             {
                 $this->capture[] = $wire;

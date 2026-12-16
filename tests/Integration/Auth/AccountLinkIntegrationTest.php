@@ -101,6 +101,7 @@ final class AccountLinkIntegrationTest extends TestCase
     /** @var list<string> external_id values this run created, for defensive cleanup. */
     private array $externalIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -120,6 +121,7 @@ final class AccountLinkIntegrationTest extends TestCase
         $this->token = substr(Uuid::v4(), 0, 12);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;
@@ -751,6 +753,7 @@ final class PrecheckRacingUserIdentityRepository extends UserIdentityRepository
 
     private int $createCalls = 0;
 
+    #[\Override]
     public function findByProviderExternalId(
         string $provider,
         ?string $providerInstance,
@@ -765,6 +768,7 @@ final class PrecheckRacingUserIdentityRepository extends UserIdentityRepository
         return parent::findByProviderExternalId($provider, $providerInstance, $externalId);
     }
 
+    #[\Override]
     public function create(
         string $userId,
         string $provider,

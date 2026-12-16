@@ -25,6 +25,7 @@ final class FfmpegRunnerProbeCacheTest extends TestCase
 
     private string $ffprobe = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix-probe-runner-test-' . bin2hex(random_bytes(6));
@@ -47,6 +48,7 @@ final class FfmpegRunnerProbeCacheTest extends TestCase
         chmod($this->ffprobe, 0755);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->dir);

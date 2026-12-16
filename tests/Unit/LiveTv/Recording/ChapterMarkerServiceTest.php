@@ -18,6 +18,7 @@ class ChapterMarkerServiceTest extends TestCase
     /** @var ItemRepository&\PHPUnit\Framework\MockObject\MockObject */
     private $mockItemRepo;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

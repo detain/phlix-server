@@ -16,12 +16,14 @@ final class ProbeCacheTest extends TestCase
 {
     private string $dir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $dir = sys_get_temp_dir() . '/phlix-probecache-test-' . bin2hex(random_bytes(6));
         $this->dir = $dir;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->dir);

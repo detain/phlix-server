@@ -51,6 +51,7 @@ class PlayToManagerTest extends TestCase
     private PlaybackController&MockObject $playbackControllerMock;
     private StructuredLogger&MockObject $logger;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->rendererDiscoveryMock = $this->createMock(RendererDiscovery::class);
@@ -262,6 +263,7 @@ final class SessionRecordingControlClient extends RendererControlClient
     /** @var list<string|null>|null */
     public ?array $replies = null;
 
+    #[\Override]
     protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
     {
         $this->actions[] = $action;
@@ -295,6 +297,7 @@ final class RecordingPlayToManager extends PlayToManager
 
     public ?StructuredLogger $controlLogger = null;
 
+    #[\Override]
     protected function createControlClient(string $avTransportUrl): RendererControlClient
     {
         $client = new SessionRecordingControlClient($avTransportUrl, $this->controlLogger);

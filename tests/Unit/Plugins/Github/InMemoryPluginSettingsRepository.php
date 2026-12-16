@@ -20,16 +20,19 @@ final class InMemoryPluginSettingsRepository implements PluginSettingsStore
     /** @var array<string, array<string, mixed>> */
     public array $rows = [];
 
+    #[\Override]
     public function get(string $pluginName): ?array
     {
         return $this->rows[$pluginName] ?? null;
     }
 
+    #[\Override]
     public function save(string $pluginName, array $settings): void
     {
         $this->rows[$pluginName] = $settings;
     }
 
+    #[\Override]
     public function exists(string $pluginName): bool
     {
         return isset($this->rows[$pluginName]);

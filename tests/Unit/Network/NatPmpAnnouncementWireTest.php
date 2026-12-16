@@ -78,6 +78,7 @@ final class NatPmpAnnouncementWireTest extends TestCase
 
     private ?EventInterface $savedTimerEvent = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-natpmp-wire-' . uniqid('', true);
@@ -92,6 +93,7 @@ final class NatPmpAnnouncementWireTest extends TestCase
         $this->savedTimerEvent = $this->timerEvent();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

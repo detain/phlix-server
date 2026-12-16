@@ -75,6 +75,7 @@ final class DlnaBrowsePagingIntegrationTest extends TestCase
     /** @var list<string> Every media_items id this test created. */
     private array $seededIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -114,6 +115,7 @@ final class DlnaBrowsePagingIntegrationTest extends TestCase
         $db->query('ANALYZE TABLE media_items');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

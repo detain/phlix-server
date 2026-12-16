@@ -61,6 +61,7 @@ class BackupManagerRestoreTest extends TestCase
     /** @var list<string> Product-minted /tmp/phlix_restore_* paths owned by teardown (S439). */
     private array $restoreTempPaths = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -92,6 +93,7 @@ class BackupManagerRestoreTest extends TestCase
         $this->db = $this->createMock(Connection::class);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

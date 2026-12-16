@@ -40,6 +40,7 @@ final class InstallEnableDisableTest extends TestCase
     private string $loggerConfigPath = '';
     private InMemoryPluginsTable $fakeDb;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -69,6 +70,7 @@ final class InstallEnableDisableTest extends TestCase
         $this->fakeDb = new InMemoryPluginsTable();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -103,6 +105,7 @@ final class InstallEnableDisableTest extends TestCase
                 private readonly string $pluginsBaseDir,
             ) {
             }
+            #[\Override]
             public function register(\DI\ContainerBuilder $builder, array $appConfig): void
             {
                 $conn = $this->connection;

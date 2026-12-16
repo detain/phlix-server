@@ -69,6 +69,7 @@ final class PluginCatalogEgressRedirectTest extends TestCase
 
     private int $serverPort = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -83,6 +84,7 @@ final class PluginCatalogEgressRedirectTest extends TestCase
         $this->startServer();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->stopServer();

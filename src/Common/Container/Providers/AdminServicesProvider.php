@@ -104,6 +104,7 @@ final class AdminServicesProvider implements ServiceProviderInterface
      *
      * @since Wave 2 (post-O.7)
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $builder->addDefinitions([

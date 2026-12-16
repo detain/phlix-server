@@ -71,6 +71,7 @@ final class UuidOrderSeedFuzzTest extends TestCase
     /** Ids minted per batch. 300 mirrors the S111 probe's window. */
     private const BATCH_SIZE = 300;
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Do not leak a pinned stream into the rest of the suite: restore the

@@ -47,6 +47,7 @@ final class AuthManagerClientIpThreadingTest extends TestCase
 
     private ?string $savedRemoteAddr = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -54,6 +55,7 @@ final class AuthManagerClientIpThreadingTest extends TestCase
         $this->savedRemoteAddr = $_SERVER['REMOTE_ADDR'] ?? null;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

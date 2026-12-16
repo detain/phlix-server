@@ -72,6 +72,7 @@ final class CollectionsGhostingOnUserDeleteRealDbTest extends TestCase
      */
     private int $migrationRuns = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -92,6 +93,7 @@ final class CollectionsGhostingOnUserDeleteRealDbTest extends TestCase
         $this->assertSame([], $this->runMigrationFile(self::MIGRATION_112)['errors']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

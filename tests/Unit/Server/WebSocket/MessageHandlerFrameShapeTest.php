@@ -61,6 +61,7 @@ class MessageHandlerFrameShapeTest extends TestCase
         return new MessageHandler($pool);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->sentMessages = [];

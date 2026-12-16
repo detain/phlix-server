@@ -29,6 +29,7 @@ final class RecorderSpawnLogTest extends TestCase
     /** @var StructuredLogger&MockObject */
     private $mockLogger;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -38,6 +39,7 @@ final class RecorderSpawnLogTest extends TestCase
         $this->mockLogger = $this->createMock(StructuredLogger::class);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->tmpDir . '/**/*') ?: [] as $f) {
@@ -67,6 +69,7 @@ final class RecorderSpawnLogTest extends TestCase
             /** @var array{cmd: string, log: string}|array<never, never> */
             public array $launchCapture = [];
 
+            #[\Override]
             protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->launchCapture = ['cmd' => $ffmpegCmd, 'log' => $logFile];
@@ -150,6 +153,7 @@ final class RecorderSpawnLogTest extends TestCase
         ) extends Recorder {
             public string $capturedCmd = '';
 
+            #[\Override]
             protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->capturedCmd = $ffmpegCmd;
@@ -213,6 +217,7 @@ final class RecorderSpawnLogTest extends TestCase
         ) extends Recorder {
             public string $capturedCmd = '';
 
+            #[\Override]
             protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->capturedCmd = $ffmpegCmd;

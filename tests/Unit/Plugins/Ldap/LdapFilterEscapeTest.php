@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class LdapFilterEscapeTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

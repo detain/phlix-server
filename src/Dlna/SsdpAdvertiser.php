@@ -361,6 +361,7 @@ class SsdpAdvertiser extends Worker
      *
      * @since 1.7.0
      */
+    #[\Override]
     public function listen(bool $autoAccept = true): void
     {
         try {

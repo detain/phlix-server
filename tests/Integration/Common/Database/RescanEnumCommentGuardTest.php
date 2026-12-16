@@ -87,6 +87,7 @@ final class RescanEnumCommentGuardTest extends TestCase
         return $this->db;
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         $rows = $this->db()->query(
@@ -99,6 +100,7 @@ final class RescanEnumCommentGuardTest extends TestCase
         $this->ambientComment = (string) $rows[0]['COLUMN_COMMENT'];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Restore the ambient comment so the shared table is exactly as found.

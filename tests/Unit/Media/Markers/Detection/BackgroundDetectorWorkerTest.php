@@ -30,12 +30,14 @@ final class BackgroundDetectorWorkerTest extends TestCase
     private string $testQueueDir;
     private MarkerCandidateStore $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->testQueueDir = sys_get_temp_dir() . '/phlix_test_bgworker_' . uniqid();
         $this->store = new MarkerCandidateStore($this->testQueueDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->store->clear();
@@ -192,6 +194,7 @@ final class BackgroundDetectorWorkerTest extends TestCase
                 );
 
             $worker = new class ($job, $this->store, $repo, $logger) extends BackgroundDetectorWorker {
+                #[\Override]
                 public function runOnce(): bool
                 {
                     throw new \RuntimeException('claim hiccup');

@@ -63,6 +63,7 @@ final class HubServicesProvider implements ServiceProviderInterface
      *
      * @since 0.11.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $hubConfig = is_array($appConfig['hub'] ?? null) ? $appConfig['hub'] : [];

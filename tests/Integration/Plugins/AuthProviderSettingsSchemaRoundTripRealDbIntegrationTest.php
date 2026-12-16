@@ -45,6 +45,7 @@ final class AuthProviderSettingsSchemaRoundTripRealDbIntegrationTest extends Tes
 
     private string $pluginDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -64,6 +65,7 @@ final class AuthProviderSettingsSchemaRoundTripRealDbIntegrationTest extends Tes
         OidcPlugin::setPluginDirectory($this->pluginDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

@@ -92,12 +92,14 @@ final class TranscodeManagerRollbackKeyTest extends TestCase
 
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_s60_rollback_' . uniqid();
         mkdir($this->segmentDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->segmentDir);

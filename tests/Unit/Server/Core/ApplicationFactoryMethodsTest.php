@@ -36,6 +36,7 @@ class ApplicationFactoryMethodsTest extends TestCase
     /** @var ConnectionPool&MockObject */
     private ConnectionPool $connectionPool;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->container = $this->createMock(ContainerInterface::class);

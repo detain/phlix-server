@@ -43,6 +43,7 @@ final class HttpHandlerStaticGzipTest extends TestCase
 
     private string $bigJsBody;
 
+    #[\Override]
     protected function setUp(): void
     {
         $root = sys_get_temp_dir() . '/phlix-staticgzip-' . bin2hex(random_bytes(6));
@@ -59,6 +60,7 @@ final class HttpHandlerStaticGzipTest extends TestCase
         $this->publicRoot = (string) realpath($root);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->publicRoot === '' || !is_dir($this->publicRoot)) {

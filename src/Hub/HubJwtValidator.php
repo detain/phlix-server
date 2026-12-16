@@ -109,6 +109,7 @@ final class HubJwtValidator implements HubJwtValidatorInterface
      *
      * @return HubUserClaims|null The validated claims, or null if the token is invalid.
      */
+    #[\Override]
     public function validate(string $jwt): ?HubUserClaims
     {
         try {
@@ -259,6 +260,7 @@ final class HubJwtValidator implements HubJwtValidatorInterface
      *
      * @return void
      */
+    #[\Override]
     public function refreshJwks(): void
     {
         $this->jwksCache->invalidate();

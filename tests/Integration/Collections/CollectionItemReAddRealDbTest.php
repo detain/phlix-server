@@ -78,6 +78,7 @@ final class CollectionItemReAddRealDbTest extends TestCase
 
     private const FRESH_ITEM = 's7-item-0000-0000-0000-000000000003';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -92,6 +93,7 @@ final class CollectionItemReAddRealDbTest extends TestCase
         $this->applyMigration005();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

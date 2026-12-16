@@ -73,6 +73,7 @@ final class LdapConnectionTimeoutTest extends TestCase
 
     private int $silentPort = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -97,6 +98,7 @@ final class LdapConnectionTimeoutTest extends TestCase
         $this->assertGreaterThan(0, $this->silentPort);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_resource($this->silentServer)) {

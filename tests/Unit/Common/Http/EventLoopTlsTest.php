@@ -27,12 +27,14 @@ final class EventLoopTlsTest extends TestCase
     /** @var class-string|null */
     private ?string $originalEventLoop = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         $this->originalEventLoop = Worker::$eventLoopClass;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Worker::$eventLoopClass = $this->originalEventLoop;

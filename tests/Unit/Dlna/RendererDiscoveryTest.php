@@ -18,6 +18,7 @@ class RendererDiscoveryTest extends TestCase
     private RendererDiscovery $rendererDiscovery;
     private StructuredLogger $logger;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->ssdpDiscoveryMock = $this->createMock(SsdpDiscovery::class);

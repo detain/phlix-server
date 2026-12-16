@@ -26,6 +26,7 @@ final class PriorityFieldResolverTest extends TestCase
 {
     private PriorityFieldResolver $resolver;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->resolver = new PriorityFieldResolver();

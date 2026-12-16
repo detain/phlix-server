@@ -66,6 +66,7 @@ final class PeopleIndexMigration141RealDbTest extends TestCase
             . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -79,6 +80,7 @@ final class PeopleIndexMigration141RealDbTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

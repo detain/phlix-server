@@ -70,6 +70,7 @@ final class MusicRetagReparentIntegrationTest extends TestCase
     /** @var list<string> Paths to remove, in creation order. */
     private array $cleanup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -87,6 +88,7 @@ final class MusicRetagReparentIntegrationTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

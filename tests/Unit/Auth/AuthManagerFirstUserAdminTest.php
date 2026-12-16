@@ -516,6 +516,7 @@ final class AuthManagerFirstUserAdminTest extends TestCase
     /** @var list<string> log dirs minted by silentLogger(), removed in tearDown(). */
     private array $mintedLogDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

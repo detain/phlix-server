@@ -49,6 +49,7 @@ final class CoreUpdateCheckWorkerTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -62,6 +63,7 @@ final class CoreUpdateCheckWorkerTest extends TestCase
         Timer::delAll();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

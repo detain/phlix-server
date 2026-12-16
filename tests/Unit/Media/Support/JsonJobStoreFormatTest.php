@@ -87,6 +87,7 @@ final class JsonJobStoreFormatTest extends TestCase
     private const STORE_COLLECTION = CollectionJobStore::class;
     private const STORE_METADATA_WRITE = MetadataWriteJobStore::class;
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

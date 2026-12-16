@@ -55,6 +55,7 @@ final class PluginLoaderThemeSourceRegistryTest extends TestCase
     private ThemeSourceRegistry $themeRegistry;
     private string $stagedDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -89,6 +90,7 @@ final class PluginLoaderThemeSourceRegistryTest extends TestCase
         $this->themeRegistry = new ThemeSourceRegistry();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -327,16 +329,19 @@ final class SampleThemePlugin implements LifecycleInterface, ThemeSourceInterfac
 
     public int $eventsSeen = 0;
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
         $this->onDisableNotCalled = false;
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [SampleThemeEvent::class => 'onSampleEvent'];
@@ -347,11 +352,13 @@ final class SampleThemePlugin implements LifecycleInterface, ThemeSourceInterfac
         $this->eventsSeen++;
     }
 
+    #[\Override]
     public function themeSourceName(): string
     {
         return 'acme-themes';
     }
 
+    #[\Override]
     public function providedThemes(): array
     {
         return [
@@ -379,16 +386,19 @@ final class HostileThemePlugin implements LifecycleInterface, ThemeSourceInterfa
 
     public int $eventsSeen = 0;
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
         $this->onDisableNotCalled = false;
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [SampleThemeEvent::class => 'onSampleEvent'];
@@ -399,11 +409,13 @@ final class HostileThemePlugin implements LifecycleInterface, ThemeSourceInterfa
         $this->eventsSeen++;
     }
 
+    #[\Override]
     public function themeSourceName(): string
     {
         return 'evil-themes';
     }
 
+    #[\Override]
     public function providedThemes(): array
     {
         return [
@@ -426,25 +438,30 @@ final class ToggleableThemePlugin implements LifecycleInterface, ThemeSourceInte
 {
     public bool $hostile = false;
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
     }
 
+    #[\Override]
     public function themeSourceName(): string
     {
         return 'acme-themes';
     }
 
+    #[\Override]
     public function providedThemes(): array
     {
         return [

@@ -38,6 +38,7 @@ final class FakeOAuth2HttpClient extends OAuth2HttpClient
     /**
      * @param array<string, string> $headers
      */
+    #[\Override]
     public function get(string $url, array $headers = []): ?ResponseInterface
     {
         $this->requests[] = ['method' => 'GET', 'url' => $url, 'body' => null, 'headers' => $headers];
@@ -48,6 +49,7 @@ final class FakeOAuth2HttpClient extends OAuth2HttpClient
     /**
      * @param array<string, string> $headers
      */
+    #[\Override]
     public function post(string $url, string $body, array $headers = []): ?ResponseInterface
     {
         $this->requests[] = ['method' => 'POST', 'url' => $url, 'body' => $body, 'headers' => $headers];

@@ -39,6 +39,7 @@ final class WebhookAdminControllerTest extends TestCase
     private WebhookAdminController $controller;
     private FakeWebhookDispatcher $dispatcher;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dispatcher = new FakeWebhookDispatcher();
@@ -63,6 +64,7 @@ final class WebhookAdminControllerTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['93.184.216.34']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();
@@ -286,11 +288,13 @@ final class FakeWebhookDispatcher extends WebhookDispatcher
     /**
      * @return list<array<string, mixed>>
      */
+    #[\Override]
     public function listWebhooks(): array
     {
         return $this->webhooks;
     }
 
+    #[\Override]
     public function register(string $name, string $url, string $secret, array $events): string
     {
         $id = 'generated-webhook-id-' . count($this->webhooks);
@@ -303,6 +307,7 @@ final class FakeWebhookDispatcher extends WebhookDispatcher
         return $id;
     }
 
+    #[\Override]
     public function unregister(string $webhookId): bool
     {
         $this->webhooks = array_values(array_filter(
@@ -312,6 +317,7 @@ final class FakeWebhookDispatcher extends WebhookDispatcher
         return true;
     }
 
+    #[\Override]
     public function dispatch(WebhookEvent $event): DispatchResult
     {
         return $this->dispatchResult ?? new DispatchResult(0, 0, []);
@@ -320,6 +326,7 @@ final class FakeWebhookDispatcher extends WebhookDispatcher
     /** @var string|null Id passed to the last dispatchToWebhook() call. */
     public ?string $lastDispatchedWebhookId = null;
 
+    #[\Override]
     public function dispatchToWebhook(string $webhookId, WebhookEvent $event): DispatchResult
     {
         $this->lastDispatchedWebhookId = $webhookId;

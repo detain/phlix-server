@@ -44,6 +44,7 @@ final class SkipIndexConnection extends Connection
      * @param int $fetchmode
      * @return list<array<string, mixed>>
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         unset($params, $fetchmode);

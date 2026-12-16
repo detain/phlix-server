@@ -28,6 +28,7 @@ class ComskipIntegrationTest extends TestCase
     private $mockDb;
     private string $tempDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +48,7 @@ class ComskipIntegrationTest extends TestCase
         mkdir($this->tempDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Clean up temp files

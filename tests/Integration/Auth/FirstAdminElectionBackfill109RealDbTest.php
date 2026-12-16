@@ -82,6 +82,7 @@ final class FirstAdminElectionBackfill109RealDbTest extends TestCase
     /** @var list<string> log dirs minted by silentLogger(), removed in tearDown(). */
     private array $mintedLogDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -104,6 +105,7 @@ final class FirstAdminElectionBackfill109RealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanScratchFixDirs();

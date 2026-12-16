@@ -135,6 +135,7 @@ final class MediaServicesProvider implements ServiceProviderInterface
      *
      * @since 0.10.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $hlsConfig = is_array($appConfig['hls'] ?? null) ? $appConfig['hls'] : [];

@@ -50,6 +50,7 @@ final class MysqlOnlyIndexDialectGateTest extends TestCase
     /** REAL source chain (not a temp dir) — the runner below replays it whole. */
     private string $migrationsDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -61,6 +62,7 @@ final class MysqlOnlyIndexDialectGateTest extends TestCase
         $this->migrationsDir = self::scratchMigrationsSource();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

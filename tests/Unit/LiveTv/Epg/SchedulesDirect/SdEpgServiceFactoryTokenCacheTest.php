@@ -23,6 +23,7 @@ final class SdEpgServiceFactoryTokenCacheTest extends TestCase
     private string $dir;
     private string $cachePath;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -32,6 +33,7 @@ final class SdEpgServiceFactoryTokenCacheTest extends TestCase
         $this->cachePath = $this->dir . '/token.json';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->dir)) {

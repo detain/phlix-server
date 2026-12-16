@@ -28,6 +28,7 @@ class RowQueryTest extends TestCase
                 $this->num_rows = count($rows);
             }
 
+            #[\Override]
             public function fetch(): array|false
             {
                 if ($this->rows === []) {

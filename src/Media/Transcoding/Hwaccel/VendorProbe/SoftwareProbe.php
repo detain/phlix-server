@@ -28,16 +28,19 @@ class SoftwareProbe implements VendorProbeInterface
 {
     private const VENDOR_NAME = 'software';
 
+    #[\Override]
     public function getVendorName(): string
     {
         return self::VENDOR_NAME;
     }
 
+    #[\Override]
     public function isAvailable(): bool
     {
         return true;
     }
 
+    #[\Override]
     public function probe(string $ffmpeg_path, ?LoggerInterface $logger = null): ?HwaccelCapability
     {
         $encoders = $this->getEncoders($ffmpeg_path);
@@ -61,6 +64,7 @@ class SoftwareProbe implements VendorProbeInterface
         );
     }
 
+    #[\Override]
     public function runAcceptanceTest(
         string $ffmpeg_path,
         string $test_clip_path,

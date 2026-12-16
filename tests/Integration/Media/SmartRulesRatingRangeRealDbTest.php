@@ -53,6 +53,7 @@ final class SmartRulesRatingRangeRealDbTest extends TestCase
     /** @var list<int> */
     private array $ratingIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -67,6 +68,7 @@ final class SmartRulesRatingRangeRealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null) {

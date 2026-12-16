@@ -48,6 +48,7 @@ final class PluginCatalogControllerTest extends TestCase
     /** @var array<string, mixed> */
     private array $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class PluginCatalogControllerTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['93.184.216.34']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

@@ -58,6 +58,7 @@ final class UuidSeedReplayPkCollisionIntegrationTest extends TestCase
 
     private string $libraryId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -73,6 +74,7 @@ final class UuidSeedReplayPkCollisionIntegrationTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

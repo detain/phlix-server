@@ -117,6 +117,7 @@ final class DlnaAdminRoutesTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 if ($id === AdminMiddleware::class) {
@@ -128,6 +129,7 @@ final class DlnaAdminRoutesTest extends TestCase
                 throw new \RuntimeException("Unexpected container get: {$id}");
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 if ($id === AdminMiddleware::class) {

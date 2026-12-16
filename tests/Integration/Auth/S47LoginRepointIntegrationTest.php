@@ -49,6 +49,7 @@ final class S47LoginRepointIntegrationTest extends TestCase
     /** @var list<string> user ids this run created, deleted (CASCADE) in tearDown. */
     private array $userIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -61,6 +62,7 @@ final class S47LoginRepointIntegrationTest extends TestCase
         $this->token = substr(Uuid::v4(), 0, 12);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

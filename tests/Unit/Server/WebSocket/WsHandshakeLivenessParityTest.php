@@ -57,6 +57,7 @@ final class WsHandshakeLivenessParityTest extends TestCase
     /** @var list<string> wrapper ids to un-pool in tearDown (mirrors server lifecycle) */
     private array $pooledIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -64,6 +65,7 @@ final class WsHandshakeLivenessParityTest extends TestCase
         ConnectionPool::getInstance()->clear();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $workers = new \ReflectionProperty(\Workerman\Worker::class, 'workers');

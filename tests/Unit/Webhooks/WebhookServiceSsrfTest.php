@@ -38,6 +38,7 @@ class WebhookServiceSsrfTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,6 +51,7 @@ class WebhookServiceSsrfTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

@@ -40,6 +40,7 @@ final class RefreshBoundProfileTest extends TestCase
     /** @var list<string> Profile ids the account still owns. A removed profile leaves this list. */
     private array $owned = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->owned = [self::BOUND, self::DEFAULT];

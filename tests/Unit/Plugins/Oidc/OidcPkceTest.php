@@ -38,6 +38,7 @@ final class OidcPkceTest extends TestCase
     /** The ambient PHLIX_DOMAIN, restored after every test. */
     private string|false $originalDomain = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -53,6 +54,7 @@ final class OidcPkceTest extends TestCase
         putenv('PHLIX_DOMAIN=' . self::HOST);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_string($this->originalDomain) && $this->originalDomain !== '') {
@@ -272,6 +274,7 @@ final class RecordingOidcStateStore implements OidcStateStore
     /** @var array<string, array{code_verifier: string, nonce: string, context?: array<string, mixed>}> */
     public array $entries = [];
 
+    #[\Override]
     public function put(string $state, string $codeVerifier, string $nonce, ?array $context = null): void
     {
         $entry = [
@@ -284,6 +287,7 @@ final class RecordingOidcStateStore implements OidcStateStore
         $this->entries[$state] = $entry;
     }
 
+    #[\Override]
     public function consume(string $state): ?array
     {
         if (!isset($this->entries[$state])) {

@@ -31,6 +31,7 @@ final class TraktOperatorConfigTest extends TestCase
     /** @var list<string> Temp files to unlink in tearDown. */
     private array $tempFiles = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempFiles as $file) {

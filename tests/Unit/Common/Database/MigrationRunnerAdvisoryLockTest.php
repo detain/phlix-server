@@ -32,6 +32,7 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
 {
     private string $tmpDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -40,6 +41,7 @@ final class MigrationRunnerAdvisoryLockTest extends TestCase
         $this->tmpDir = $dir;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {

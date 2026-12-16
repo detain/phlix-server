@@ -12,6 +12,7 @@ class CastApiClientTest extends TestCase
 {
     private StructuredLogger $loggerMock;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->loggerMock = $this->createMock(StructuredLogger::class);
@@ -133,6 +134,7 @@ class CastApiClientTest extends TestCase
                 parent::__construct($host, $port);
             }
 
+            #[\Override]
             protected function exchange(string $url, string $jsonBody): array
             {
                 $this->sent[] = ['url' => $url, 'body' => $jsonBody];

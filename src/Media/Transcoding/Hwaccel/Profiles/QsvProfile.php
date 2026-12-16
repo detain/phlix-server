@@ -41,6 +41,7 @@ final class QsvProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'qsv';
@@ -49,6 +50,7 @@ final class QsvProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getInputDeviceArgs(HwaccelCapability $capability): string
     {
         $device = isset($capability->extra_args['device']) && is_string($capability->extra_args['device'])
@@ -61,6 +63,7 @@ final class QsvProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getCodecArg(HwaccelCapability $capability, string $codec): string
     {
         $encoder = $this->getEncoderName($codec);
@@ -71,6 +74,7 @@ final class QsvProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getQualityArgs(string $quality_level, int $target_bitrate): string
     {
         $mapping = $this->qualityMappings[$quality_level] ?? $this->qualityMappings['medium'];
@@ -91,6 +95,7 @@ final class QsvProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterArgs(array $filters): string
     {
         if ($filters === []) {
@@ -115,6 +120,7 @@ final class QsvProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getMaxConcurrent(): int
     {
         return 6;

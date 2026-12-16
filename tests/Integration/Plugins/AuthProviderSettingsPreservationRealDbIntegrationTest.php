@@ -84,6 +84,7 @@ final class AuthProviderSettingsPreservationRealDbIntegrationTest extends TestCa
 
     private string $pluginDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -110,6 +111,7 @@ final class AuthProviderSettingsPreservationRealDbIntegrationTest extends TestCa
         LdapPlugin::setPluginDirectory($this->pluginDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

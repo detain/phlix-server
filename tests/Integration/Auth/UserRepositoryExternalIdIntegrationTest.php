@@ -51,6 +51,7 @@ final class UserRepositoryExternalIdIntegrationTest extends TestCase
     /** @var list<string> external_id values this run created/seeded, for cleanup. */
     private array $externalIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class UserRepositoryExternalIdIntegrationTest extends TestCase
         $this->token = substr(Uuid::v4(), 0, 12);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

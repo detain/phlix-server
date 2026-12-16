@@ -73,6 +73,7 @@ final class AdminSettingsProviderLockParityB2Test extends TestCase
     /** @var list<string> */
     private const TOGGLE_KEYS = [self::PW, self::WA, self::OIDC, self::LDAP, self::GITHUB];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -116,6 +117,7 @@ final class AdminSettingsProviderLockParityB2Test extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

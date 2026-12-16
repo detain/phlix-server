@@ -62,6 +62,7 @@ final class CoreServicesProvider implements ServiceProviderInterface
      *
      * @since 0.10.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $dbConfigPath = $appConfig['db_config_path'] ?? null;

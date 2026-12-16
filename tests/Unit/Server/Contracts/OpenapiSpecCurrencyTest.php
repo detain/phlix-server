@@ -142,6 +142,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
     // Fixtures — the production container, MySQL doubled, routing untouched
     // -----------------------------------------------------------------
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -179,6 +180,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // The container graph this test resolves constructs MediaAssetJobStore and
@@ -230,6 +232,7 @@ final class OpenapiSpecCurrencyTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

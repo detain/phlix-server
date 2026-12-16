@@ -74,6 +74,7 @@ final class UniqueIndexShapeGuardTest extends TestCase
 
     private bool $pathHashMutated = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -81,6 +82,7 @@ final class UniqueIndexShapeGuardTest extends TestCase
         $this->db = $this->requireRealDatabase('skipping the S161 index-shape proofs. Runs in CI.');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

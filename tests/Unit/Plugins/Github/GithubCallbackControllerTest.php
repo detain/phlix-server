@@ -43,6 +43,7 @@ final class GithubCallbackControllerTest extends TestCase
     /** The ambient PHLIX_DOMAIN, restored after every test. */
     private string|false $originalDomain = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -56,6 +57,7 @@ final class GithubCallbackControllerTest extends TestCase
         putenv('PHLIX_DOMAIN=' . self::HOST);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_string($this->originalDomain) && $this->originalDomain !== '') {

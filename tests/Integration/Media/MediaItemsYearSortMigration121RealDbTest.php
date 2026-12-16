@@ -59,6 +59,7 @@ final class MediaItemsYearSortMigration121RealDbTest extends TestCase
      */
     private int $migrationRuns = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -72,6 +73,7 @@ final class MediaItemsYearSortMigration121RealDbTest extends TestCase
         $this->db->query(self::FIXTURE_DDL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

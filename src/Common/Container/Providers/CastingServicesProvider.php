@@ -56,6 +56,7 @@ final class CastingServicesProvider implements ServiceProviderInterface
      *
      * @param array<string, mixed> $appConfig Assembled boot config (unused).
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $builder->addDefinitions([

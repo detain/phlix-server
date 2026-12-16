@@ -38,11 +38,13 @@ class RecordingWriter implements MetadataWriterInterface
         $this->types = $types;
     }
 
+    #[\Override]
     public function supports(string $type): bool
     {
         return in_array($type, $this->types, true);
     }
 
+    #[\Override]
     public function write(MediaItem $item, array $canonicalMetadata, string $mediaDir): void
     {
         if ($this->throwOnWrite) {

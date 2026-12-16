@@ -313,6 +313,7 @@ final class RokuEcpClientDeferredPlayDouble extends RokuEcpClient
         parent::__construct('192.0.2.10', 8060, $logger, 2);
     }
 
+    #[\Override]
     protected function fetchBlocking(string $method, string $url, ?string $body): ?string
     {
         $this->attempts[] = ['method' => $method, 'url' => $url, 'body' => $body];
@@ -320,11 +321,13 @@ final class RokuEcpClientDeferredPlayDouble extends RokuEcpClient
         return $this->blockingResponse;
     }
 
+    #[\Override]
     protected function hasDeferredPlayTimer(): bool
     {
         return $this->timerAvailable;
     }
 
+    #[\Override]
     protected function scheduleDeferredPlay(string $formData, ?callable $onPlayResult): void
     {
         if ($this->delegateToRealTimer) {

@@ -46,6 +46,7 @@ final class MediaAssetBackfillWiringTest extends TestCase
     private string $loggerConfigPath = '';
     private string $tempDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -70,6 +71,7 @@ final class MediaAssetBackfillWiringTest extends TestCase
         putenv('PHLIX_CONTAINER_COMPILE');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -112,6 +114,7 @@ final class MediaAssetBackfillWiringTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

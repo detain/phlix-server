@@ -54,6 +54,7 @@ final class TranscodeServicesProvider implements ServiceProviderInterface
      *
      * @since 0.23.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $ffmpegConfig = is_array($appConfig['ffmpeg'] ?? null) ? $appConfig['ffmpeg'] : [];

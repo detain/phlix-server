@@ -53,6 +53,7 @@ final class CliScanJobVisibilityTest extends TestCase
 
     private string $libraryId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class CliScanJobVisibilityTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

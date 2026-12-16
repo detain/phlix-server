@@ -38,6 +38,7 @@ final class PathHashUniqueIndexPresentTest extends TestCase
 
     private string $libraryId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,6 +52,7 @@ final class PathHashUniqueIndexPresentTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

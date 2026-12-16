@@ -52,6 +52,7 @@ final class TraktSyncBootRealDbTest extends TestCase
 
     private ?EventInterface $savedTimerEvent = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -76,6 +77,7 @@ final class TraktSyncBootRealDbTest extends TestCase
         $this->savedTimerEvent = $this->timerEvent();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

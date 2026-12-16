@@ -45,6 +45,7 @@ final class RecordingTlsEventLoop implements EventInterface
      */
     private int $nextTimerId = 0;
 
+    #[\Override]
     public function delay(float $delay, callable $func, array $args = []): int
     {
         $this->delayCalls++;
@@ -52,6 +53,7 @@ final class RecordingTlsEventLoop implements EventInterface
         return $this->nextTimerId++;
     }
 
+    #[\Override]
     public function offDelay(int $timerId): bool
     {
         $this->offDelayCalls++;
@@ -59,22 +61,26 @@ final class RecordingTlsEventLoop implements EventInterface
         return true;
     }
 
+    #[\Override]
     public function repeat(float $interval, callable $func, array $args = []): int
     {
         return 0;
     }
 
+    #[\Override]
     public function offRepeat(int $timerId): bool
     {
         return true;
     }
 
+    #[\Override]
     public function onReadable($stream, callable $func): void
     {
         $this->readableArmed = true;
         $this->readableCb = $func;
     }
 
+    #[\Override]
     public function offReadable($stream): bool
     {
         $this->readableArmed = false;
@@ -82,12 +88,14 @@ final class RecordingTlsEventLoop implements EventInterface
         return true;
     }
 
+    #[\Override]
     public function onWritable($stream, callable $func): void
     {
         $this->writableArmed = true;
         $this->writableCb = $func;
     }
 
+    #[\Override]
     public function offWritable($stream): bool
     {
         $this->writableArmed = false;
@@ -95,32 +103,39 @@ final class RecordingTlsEventLoop implements EventInterface
         return true;
     }
 
+    #[\Override]
     public function onSignal(int $signal, callable $func): void
     {
     }
 
+    #[\Override]
     public function offSignal(int $signal): bool
     {
         return true;
     }
 
+    #[\Override]
     public function deleteAllTimer(): void
     {
     }
 
+    #[\Override]
     public function run(): void
     {
     }
 
+    #[\Override]
     public function stop(): void
     {
     }
 
+    #[\Override]
     public function getTimerCount(): int
     {
         return $this->timeoutCb === null ? 0 : 1;
     }
 
+    #[\Override]
     public function setErrorHandler(callable $errorHandler): void
     {
     }
@@ -183,6 +198,7 @@ final class ScriptedTlsRelayConnection extends TlsRelayConnection
         $this->productionCorroboration = true;
     }
 
+    #[\Override]
     protected function performTlsHandshake(): bool|int
     {
         $this->performCalls++;
@@ -202,6 +218,7 @@ final class ScriptedTlsRelayConnection extends TlsRelayConnection
      * false-positive test opts back into production corroboration (see
      * {@see self::useProductionCorroboration()}).
      */
+    #[\Override]
     protected function corroborateTlsCompletion(): bool
     {
         if ($this->productionCorroboration) {

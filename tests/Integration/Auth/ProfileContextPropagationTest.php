@@ -86,6 +86,7 @@ final class ProfileContextPropagationTest extends TestCase
 
     private ?UserItemDataRepository $itemData = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -124,6 +125,7 @@ final class ProfileContextPropagationTest extends TestCase
         $this->itemData = new UserItemDataRepository($this->conn(), $profiles);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

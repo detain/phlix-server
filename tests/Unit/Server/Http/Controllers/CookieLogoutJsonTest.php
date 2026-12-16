@@ -37,12 +37,14 @@ use PHPUnit\Framework\TestCase;
  */
 final class CookieLogoutJsonTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         putenv('PHLIX_COOKIE_INSECURE');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv('PHLIX_COOKIE_INSECURE');

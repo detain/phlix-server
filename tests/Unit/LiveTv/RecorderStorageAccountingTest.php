@@ -39,6 +39,7 @@ final class RecorderStorageAccountingTest extends TestCase
     /** @var list<string> Temp dirs created during a test, cleaned up in tearDown(). */
     private array $tempDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempDirs as $dir) {

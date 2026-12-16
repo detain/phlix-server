@@ -260,6 +260,7 @@ class HttpClient implements HttpClientInterface
      *
      * @return HttpResponse The parsed response.
      */
+    #[\Override]
     public function get(string $path, array $headers = []): HttpResponse
     {
         return $this->request('GET', $path, null, $headers);
@@ -274,6 +275,7 @@ class HttpClient implements HttpClientInterface
      *
      * @return HttpResponse The parsed response.
      */
+    #[\Override]
     public function post(string $path, array $body, array $headers = []): HttpResponse
     {
         return $this->request('POST', $path, $body, $headers);
@@ -287,6 +289,7 @@ class HttpClient implements HttpClientInterface
      *
      * @return HttpResponse The parsed response.
      */
+    #[\Override]
     public function delete(string $path, array $headers = []): HttpResponse
     {
         return $this->request('DELETE', $path, null, $headers);

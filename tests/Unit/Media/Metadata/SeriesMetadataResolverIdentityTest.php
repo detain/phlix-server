@@ -20,6 +20,7 @@ final class SeriesMetadataResolverIdentityTest extends TestCase
     /** @var TmdbCallLog Per-test record of the provider requests the resolver issued. */
     private TmdbCallLog $calls;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->calls = new TmdbCallLog();

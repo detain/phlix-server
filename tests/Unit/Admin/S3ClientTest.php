@@ -1094,6 +1094,7 @@ final class S3ClientQuietRetry extends S3Client
     /** @var list<int> backoff delays (ms) the ladder asked for, in order. */
     public array $sleeps = [];
 
+    #[\Override]
     protected function sleepMilliseconds(int $milliseconds): void
     {
         $this->sleeps[] = $milliseconds;

@@ -47,6 +47,7 @@ final class HubEnrollmentRefusalEnvelopeTest extends TestCase
 
     private JwtHandler $jwtHandler;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->jwtHandler = new JwtHandler('test-secret-key-for-jwt-at-least-32-bytes', 'HS256', 3600, 604800);

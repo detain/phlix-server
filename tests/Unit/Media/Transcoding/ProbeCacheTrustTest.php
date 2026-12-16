@@ -18,6 +18,7 @@ final class ProbeCacheTrustTest extends TestCase
 {
     private string $root = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!function_exists('posix_getuid')) {
@@ -27,6 +28,7 @@ final class ProbeCacheTrustTest extends TestCase
         mkdir($this->root, 0700, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->root);
@@ -220,6 +222,7 @@ final class ProbeCacheTrustTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning') {
@@ -257,6 +260,7 @@ final class ProbeCacheTrustTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning') {
@@ -298,6 +302,7 @@ final class ProbeCacheTrustTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning') {
@@ -331,6 +336,7 @@ final class ProbeCacheTrustTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning') {
@@ -387,6 +393,7 @@ final class ProbeCacheTrustTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning') {
@@ -428,6 +435,7 @@ final class ProbeCacheTrustTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning') {

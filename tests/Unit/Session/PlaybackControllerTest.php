@@ -431,6 +431,7 @@ final class PlaybackControllerTest extends TestCase
              * @param int                          $fetchmode
              * @return list<array<string, mixed>>
              */
+            #[\Override]
             public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
             {
                 $this->test->record((string) $query, is_array($params) ? $params : []);

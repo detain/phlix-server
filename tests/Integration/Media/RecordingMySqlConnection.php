@@ -121,6 +121,7 @@ final class RecordingMySqlConnection extends PhlixMySQLConnection
      * @param int $fetchmode
      * @return mixed
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         if ($this->recording) {

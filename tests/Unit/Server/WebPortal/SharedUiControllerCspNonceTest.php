@@ -26,6 +26,7 @@ final class SharedUiControllerCspNonceTest extends TestCase
 {
     private string $publicRoot = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +48,7 @@ final class SharedUiControllerCspNonceTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rmrf($this->publicRoot);

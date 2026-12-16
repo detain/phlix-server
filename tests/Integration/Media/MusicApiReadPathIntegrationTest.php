@@ -110,6 +110,7 @@ final class MusicApiReadPathIntegrationTest extends TestCase
     /** media_items UUID of the track seeded PAST the legacy 1,000-row scan page. */
     private string $beyondPageTrackId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -131,6 +132,7 @@ final class MusicApiReadPathIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

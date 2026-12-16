@@ -20,6 +20,7 @@ final class WebAuthnControllerTest extends TestCase
     /** @var AuthManager&MockObject */
     private AuthManager $authManager;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->webauthnManager = $this->createMock(WebAuthnManager::class);

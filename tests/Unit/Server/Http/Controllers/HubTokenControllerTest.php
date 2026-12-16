@@ -36,6 +36,7 @@ class HubTokenControllerTest extends TestCase
     private JwtHandler $jwtHandler;
     private string $jwtSecret = 'test-secret-key-for-jwt-at-least-32-bytes';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->jwtHandler = new JwtHandler($this->jwtSecret, 'HS256', 3600, 604800);

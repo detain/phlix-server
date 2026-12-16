@@ -62,6 +62,7 @@ final class TokenSessionFamilyTest extends TestCase
     /** @var list<string> log files this test created (S439 zero-residue law). */
     private array $tempLogs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempLogs as $path) {

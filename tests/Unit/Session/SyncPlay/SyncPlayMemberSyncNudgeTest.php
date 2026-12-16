@@ -48,6 +48,7 @@ final class SyncPlayMemberSyncNudgeTest extends TestCase
 
     private TestableSyncPlayManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -56,6 +57,7 @@ final class SyncPlayMemberSyncNudgeTest extends TestCase
         $this->manager = new TestableSyncPlayManager(new MessageHandler($pool));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

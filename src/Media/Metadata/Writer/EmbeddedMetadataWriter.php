@@ -138,6 +138,7 @@ final class EmbeddedMetadataWriter implements MetadataWriterInterface
         $this->logger = $logger ?? new NullLogger();
     }
 
+    #[\Override]
     public function supports(string $type): bool
     {
         return in_array($type, self::SUPPORTED_TYPES, true);
@@ -155,6 +156,7 @@ final class EmbeddedMetadataWriter implements MetadataWriterInterface
      * @throws EmbeddedWriteFailedException Pre-flight or write failure; the
      *         original file is intact at every throw site.
      */
+    #[\Override]
     public function write(MediaItem $item, array $canonicalMetadata, string $mediaDir): void
     {
         // 1. Explicit opt-in (default off). This is the AC's "no write happens

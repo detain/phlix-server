@@ -58,6 +58,7 @@ final class HwaccelProbeCommand extends Command
      * @return int {@see Command::SUCCESS} (0) once the results are rendered, or
      *         {@see Command::FAILURE} (1) when the probe throws.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         try {

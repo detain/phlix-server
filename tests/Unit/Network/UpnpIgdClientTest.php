@@ -15,6 +15,7 @@ class UpnpIgdClientTest extends TestCase
 {
     private UpnpIgdClient $client;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->client = new UpnpIgdClient(new NullLogger(), 500);
@@ -327,6 +328,7 @@ class UpnpIgdClientTest extends TestCase
                 parent::__construct(new NullLogger(), 500);
             }
 
+            #[\Override]
             protected function fetchDeviceDescription(string $locationUrl): string
             {
                 $this->descriptionRequests[] = $locationUrl;
@@ -334,6 +336,7 @@ class UpnpIgdClientTest extends TestCase
                 return $this->options['descUrl'] ?? 'http://192.168.1.1:1900/desc.xml';
             }
 
+            #[\Override]
             protected function findWanIpConnectionService(string $descUrl): ?string
             {
                 $this->serviceLookups[] = $descUrl;
@@ -343,11 +346,13 @@ class UpnpIgdClientTest extends TestCase
                     : 'http://192.168.1.1:1900/wanipctrl';
             }
 
+            #[\Override]
             protected function findWanConnectionDevice(string $descUrl): ?string
             {
                 return $this->options['wanConnControlUrl'] ?? null;
             }
 
+            #[\Override]
             protected function soapRequest(string $url, string $action, string $body): ?string
             {
                 $this->soaps[] = ['url' => $url, 'action' => $action, 'body' => $body];

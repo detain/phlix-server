@@ -82,6 +82,7 @@ final class ServersAndJobsAuthGateTest extends TestCase
     private ?ContainerInterface $sharedContainer = null;
     private ?Application $sharedApplication = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -118,6 +119,7 @@ final class ServersAndJobsAuthGateTest extends TestCase
         // handler must take the UNENROLLED fallback-id branch the memo fixes.
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Container graph resolution constructs MediaAssetJobStore /
@@ -171,6 +173,7 @@ final class ServersAndJobsAuthGateTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

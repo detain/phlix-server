@@ -464,6 +464,7 @@ class InMemoryDuplicateRepo extends ItemRepository
         $this->descendants = $descendants;
     }
 
+    #[\Override]
     public function getTopLevelByLibrary(string $libraryId, int $limit = 500, int $offset = 0): array
     {
         $this->pageCalls++;
@@ -475,6 +476,7 @@ class InMemoryDuplicateRepo extends ItemRepository
         return array_slice($matching, $offset, $limit);
     }
 
+    #[\Override]
     public function countDescendants(string $itemId): int
     {
         $this->countCalls++;

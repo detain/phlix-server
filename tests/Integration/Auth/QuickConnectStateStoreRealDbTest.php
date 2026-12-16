@@ -76,6 +76,7 @@ final class QuickConnectStateStoreRealDbTest extends TestCase
     /** @var list<string> codes this test minted — the exact tearDown scope. */
     private array $codes = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -85,6 +86,7 @@ final class QuickConnectStateStoreRealDbTest extends TestCase
         $this->db->query(self::SCHEMA_SQL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

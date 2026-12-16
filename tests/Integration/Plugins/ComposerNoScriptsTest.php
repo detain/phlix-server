@@ -22,6 +22,7 @@ final class ComposerNoScriptsTest extends TestCase
 {
     private string $pluginDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ final class ComposerNoScriptsTest extends TestCase
         mkdir($this->pluginDir, 0775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

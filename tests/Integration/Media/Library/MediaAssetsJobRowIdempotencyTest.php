@@ -49,6 +49,7 @@ final class MediaAssetsJobRowIdempotencyTest extends TestCase
     /** @var list<string> Library ids to clean up. */
     private array $libraryIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->requireRealDatabase('skipping the media-asset job-row tests. Runs in CI.');
@@ -60,6 +61,7 @@ final class MediaAssetsJobRowIdempotencyTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->libraryIds as $libraryId) {

@@ -48,6 +48,7 @@ final class RecorderRecoveryTest extends TestCase
             }
 
             /** @return array<string, mixed>|false */
+            #[\Override]
             public function fetch(): array|false
             {
                 if (empty($this->rows)) {
@@ -176,6 +177,7 @@ final class RecorderRecoveryTest extends TestCase
         $recorder = new class ($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger) extends Recorder {
             public ?string $fakeCmdline = null;
 
+            #[\Override]
             protected function readProcessCmdline(int $pid): ?string
             {
                 return $this->fakeCmdline;
@@ -299,6 +301,7 @@ final class RecorderRecoveryTest extends TestCase
         $db     = $this->createMock(Connection::class);
         $logger = $this->createMock(StructuredLogger::class);
         $recorder = new class ($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger) extends Recorder {
+            #[\Override]
             protected function readProcessCmdline(int $pid): string
             {
                 // A recycled number held by a foreign daemon.
@@ -352,6 +355,7 @@ final class RecorderRecoveryTest extends TestCase
         $db     = $this->createMock(Connection::class);
         $logger = $this->createMock(StructuredLogger::class);
         $recorder = new class ($db, new DbTimeShiftSessionStore($db), '/tmp/recordings', 0, $logger) extends Recorder {
+            #[\Override]
             protected function readProcessCmdline(int $pid): ?string
             {
                 return null; // unreadable /proc

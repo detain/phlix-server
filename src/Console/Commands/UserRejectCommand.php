@@ -56,6 +56,7 @@ final class UserRejectCommand extends Command
         parent::__construct();
     }
 
+    #[\Override]
     protected function configure(): void
     {
         $this
@@ -68,6 +69,7 @@ final class UserRejectCommand extends Command
      *         pending, is the last admin, or the delete throws; else
      *         {@see Command::SUCCESS} (0).
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $identifier = self::stringArgument($input, 'user');

@@ -27,6 +27,7 @@ final class ProbeCountingIntegrationScanner extends MusicLibraryScanner
     /**
      * @return array<string, mixed>|null
      */
+    #[\Override]
     protected function probeViaGetId3(string $path): ?array
     {
         $this->probeCount++;
@@ -57,6 +58,7 @@ final class ProbeCountingIntegrationScanner extends MusicLibraryScanner
     }
 
     /** No reader pool: these tests are about the skip predicate, not about concurrency. */
+    #[\Override]
     protected function readConcurrency(): int
     {
         return 1;

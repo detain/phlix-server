@@ -81,6 +81,7 @@ final class PlaybackFinishIntegrationTest extends TestCase
     /** Item with NO playback history — the "finalize is a no-op without rows" leg. */
     private string $otherMovieId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -99,6 +100,7 @@ final class PlaybackFinishIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

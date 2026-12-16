@@ -65,6 +65,7 @@ final class AssertionEscapeGuardWiringTest extends TestCase
     /** @var list<string> */
     private array $tempDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempDirs as $dir) {

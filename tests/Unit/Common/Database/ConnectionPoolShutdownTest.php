@@ -35,12 +35,14 @@ final class ConnectionPoolShutdownTest extends TestCase
     /** @var list<string> */
     private array $events = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->events = [];
         $this->resetPoolMap();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->resetPoolMap();
@@ -180,6 +182,7 @@ final class ConnectionPoolShutdownTest extends TestCase
                 // Parent constructor intentionally not called — see docblock.
             }
 
+            #[\Override]
             public function closeConnection(): void
             {
                 ($this->record)($this->label);

@@ -38,6 +38,7 @@ final class RequestAuthenticatorProfileContextTest extends TestCase
     private const USER = 'user-1';
     private const PROFILE = 'profile-session';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -45,6 +46,7 @@ final class RequestAuthenticatorProfileContextTest extends TestCase
         RequestContext::setProfileId(null);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

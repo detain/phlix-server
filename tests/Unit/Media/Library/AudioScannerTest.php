@@ -19,6 +19,7 @@ class AudioScannerTest extends TestCase
     private ItemRepository $itemRepo;
     private AudioScanner $scanner;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);

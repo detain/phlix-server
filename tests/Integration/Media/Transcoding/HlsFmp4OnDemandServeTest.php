@@ -68,6 +68,7 @@ final class HlsFmp4OnDemandServeTest extends TestCase
     private TranscodeManager $manager;
     private HlsController $controller;
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_executable(self::FFMPEG) || !is_executable(self::FFPROBE)) {
@@ -89,6 +90,7 @@ final class HlsFmp4OnDemandServeTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->root === '' || !is_dir($this->root)) {

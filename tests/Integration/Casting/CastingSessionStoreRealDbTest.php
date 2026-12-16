@@ -75,6 +75,7 @@ final class CastingSessionStoreRealDbTest extends TestCase
     /** @var list<string> session ids this test minted — the exact tearDown scope. */
     private array $sessionIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -84,6 +85,7 @@ final class CastingSessionStoreRealDbTest extends TestCase
         $this->db->query(self::SCHEMA_SQL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

@@ -65,6 +65,7 @@ final class QsvToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'qsv';
@@ -73,6 +74,7 @@ final class QsvToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function supportsHardwareToneMapping(): bool
     {
         return true;
@@ -81,6 +83,7 @@ final class QsvToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterChain(HdrMetadata $hdr): ToneMapFilterChain
     {
         $desat = $hdr->getDesaturation();

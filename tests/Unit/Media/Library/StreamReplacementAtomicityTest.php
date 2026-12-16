@@ -44,6 +44,7 @@ class StreamReplacementAtomicityTest extends TestCase
     /** @var list<string> Temp files unlinked in tearDown. */
     private array $tmpFiles = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tmpFiles as $file) {

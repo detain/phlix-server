@@ -216,6 +216,7 @@ class DockerEntrypointTest extends TestCase
     /** Absolute path to the entrypoint under test. */
     private string $entrypoint = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -237,6 +238,7 @@ class DockerEntrypointTest extends TestCase
         file_put_contents($dir . '/approot/scripts/run-migrations.php', "<?php\n");
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {

@@ -81,6 +81,7 @@ final class TokenSessionFamilyMigration127RealDbTest extends TestCase
      * pins ENGINE/CHARSET at table level on both tables (128 only ALTERs
      * them), so the database default never reached a declared object.
      */
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -104,6 +105,7 @@ final class TokenSessionFamilyMigration127RealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

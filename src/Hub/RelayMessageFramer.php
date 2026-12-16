@@ -47,6 +47,7 @@ final class RelayMessageFramer implements RelayWireCodecInterface
      *
      * @since 0.5.0
      */
+    #[\Override]
     public function encode(RelayFrameType $type, int $seq, string $payload): string
     {
         return self::encodeFrame($type, $seq, $payload);
@@ -92,6 +93,7 @@ final class RelayMessageFramer implements RelayWireCodecInterface
      *
      * @since 0.5.0
      */
+    #[\Override]
     public function encodeHello(string $enrollmentJwt, string $serverId): string
     {
         return FrameCodec::encodeHello($enrollmentJwt, $serverId);
@@ -110,6 +112,7 @@ final class RelayMessageFramer implements RelayWireCodecInterface
      *
      * @since 0.5.0
      */
+    #[\Override]
     public function encodeHelloAck(string $relaySessionId, string $tunnelId): string
     {
         return FrameCodec::encodeHelloAck($relaySessionId, $tunnelId);
@@ -187,6 +190,7 @@ final class RelayMessageFramer implements RelayWireCodecInterface
      *
      * @since 0.5.0
      */
+    #[\Override]
     public function decode(string $bytes): ?SharedRelayFrame
     {
         if (strlen($bytes) < 7) {

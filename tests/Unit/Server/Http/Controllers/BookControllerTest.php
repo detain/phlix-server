@@ -26,6 +26,7 @@ class BookControllerTest extends TestCase
     private LibraryManager&MockObject $libraryManager;
     private OpdsFeedBuilder $opdsBuilder;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->itemRepo = $this->createMock(ItemRepository::class);

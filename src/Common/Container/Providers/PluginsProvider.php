@@ -88,6 +88,7 @@ final class PluginsProvider implements ServiceProviderInterface
      *
      * @since 0.10.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $pluginsBaseDir = is_string($appConfig['plugins_base_dir'] ?? null)

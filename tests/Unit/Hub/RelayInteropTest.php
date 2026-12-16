@@ -49,6 +49,7 @@ final class RelayInteropTest extends TestCase
 {
     private RelayMessageFramer $serverCodec;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->serverCodec = new RelayMessageFramer();
@@ -396,17 +397,20 @@ final class InteropFakeConnection extends AsyncTcpConnection
 
     public bool $closed = false;
 
+    #[\Override]
     public function connect(): void
     {
         $this->connected = true;
     }
 
+    #[\Override]
     public function send(mixed $sendBuffer, bool $raw = false): bool|null
     {
         $this->sent[] = is_string($sendBuffer) ? $sendBuffer : '';
         return true;
     }
 
+    #[\Override]
     public function close(mixed $data = null, bool $raw = false): void
     {
         $this->closed = true;

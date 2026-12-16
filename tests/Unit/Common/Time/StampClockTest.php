@@ -38,12 +38,14 @@ final class StampClockTest extends TestCase
 {
     private string $originalTimeZone;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         $this->originalTimeZone = date_default_timezone_get();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         date_default_timezone_set($this->originalTimeZone);

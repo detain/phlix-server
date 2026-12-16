@@ -48,6 +48,7 @@ final class DbOAuth2StateStoreRealDbIntegrationTest extends TestCase
     /** Per-run `oauth_state_store.provider` tag, so rows can never collide. */
     private string $provider = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -59,6 +60,7 @@ final class DbOAuth2StateStoreRealDbIntegrationTest extends TestCase
         $this->provider = 'itest-gh-' . substr(Uuid::v4(), 0, 8);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

@@ -97,6 +97,7 @@ class Connection implements ConnectionInterface
      *
      * @return string Unique ID in format "{objectId}-{uniqueId}"
      */
+    #[\Override]
     public function getId(): string
     {
         return $this->id;
@@ -112,6 +113,7 @@ class Connection implements ConnectionInterface
      *
      * @throws \JsonException If array data cannot be encoded
      */
+    #[\Override]
     public function send(string|array $data): bool
     {
         if (is_array($data)) {
@@ -139,6 +141,7 @@ class Connection implements ConnectionInterface
      * @param array<string, mixed> $data The event payload data
      * @return void
      */
+    #[\Override]
     public function sendMessage(string $type, array $data = []): void
     {
         $this->send([
@@ -153,6 +156,7 @@ class Connection implements ConnectionInterface
      *
      * @return void
      */
+    #[\Override]
     public function close(): void
     {
         $this->connection->close();
@@ -163,6 +167,7 @@ class Connection implements ConnectionInterface
      *
      * @return void
      */
+    #[\Override]
     public function updateActivity(): void
     {
         $this->lastActivity = time();
@@ -173,6 +178,7 @@ class Connection implements ConnectionInterface
      *
      * @return int Unix timestamp of last activity
      */
+    #[\Override]
     public function getLastActivity(): int
     {
         return $this->lastActivity;
@@ -244,6 +250,7 @@ class Connection implements ConnectionInterface
      *
      * @return bool True if authenticated
      */
+    #[\Override]
     public function isAuthenticated(): bool
     {
         return $this->authenticated;
@@ -256,6 +263,7 @@ class Connection implements ConnectionInterface
      * @param string|null $userId The user ID if authenticated
      * @return void
      */
+    #[\Override]
     public function setAuthenticated(bool $authenticated, ?string $userId = null): void
     {
         $oldUserId = $this->userId;
@@ -273,6 +281,7 @@ class Connection implements ConnectionInterface
      *
      * @return string|null User ID or null if not authenticated
      */
+    #[\Override]
     public function getUserId(): ?string
     {
         return $this->userId;
@@ -284,6 +293,7 @@ class Connection implements ConnectionInterface
      * @param string|null $sessionId The session ID
      * @return void
      */
+    #[\Override]
     public function setSessionId(?string $sessionId): void
     {
         $oldSessionId = $this->sessionId;
@@ -300,6 +310,7 @@ class Connection implements ConnectionInterface
      *
      * @return string|null Session ID or null if not in a session
      */
+    #[\Override]
     public function getSessionId(): ?string
     {
         return $this->sessionId;
@@ -312,6 +323,7 @@ class Connection implements ConnectionInterface
      * @param mixed $value The value to store
      * @return void
      */
+    #[\Override]
     public function set(string $key, mixed $value): void
     {
         $this->sessionData[$key] = $value;
@@ -324,6 +336,7 @@ class Connection implements ConnectionInterface
      * @param mixed $default Default value if key not found
      * @return mixed The stored value or default
      */
+    #[\Override]
     public function get(string $key, mixed $default = null): mixed
     {
         return $this->sessionData[$key] ?? $default;
@@ -335,6 +348,7 @@ class Connection implements ConnectionInterface
      * @param string $key The data key
      * @return bool True if key exists
      */
+    #[\Override]
     public function has(string $key): bool
     {
         return isset($this->sessionData[$key]);
@@ -346,6 +360,7 @@ class Connection implements ConnectionInterface
      * @param string $key The data key
      * @return void
      */
+    #[\Override]
     public function remove(string $key): void
     {
         unset($this->sessionData[$key]);
@@ -356,6 +371,7 @@ class Connection implements ConnectionInterface
      *
      * @return array<string, mixed> All session data
      */
+    #[\Override]
     public function getAll(): array
     {
         return $this->sessionData;

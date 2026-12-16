@@ -43,6 +43,7 @@ final class EncodeSlotLedgerTest extends TestCase
 
     private int $now = self::NOW;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix_slots_' . uniqid('', true);
@@ -50,6 +51,7 @@ final class EncodeSlotLedgerTest extends TestCase
         $this->path = $this->dir . '/' . EncodeSlotLedger::FILE_NAME;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->dir);

@@ -108,6 +108,7 @@ final class QuickConnectStateStore implements QuickConnectStateStoreInterface
      * @throws RuntimeException When no row could be persisted (never returns a
      *                          pairing the store does not hold — fail closed).
      */
+    #[\Override]
     public function issue(): QuickConnectPair
     {
         $this->purgeExpired();
@@ -152,6 +153,7 @@ final class QuickConnectStateStore implements QuickConnectStateStoreInterface
      * return null — that half of the indistinguishability (paired with the
      * limiter budget and the shape gate) is the anti-oracle posture.
      */
+    #[\Override]
     public function find(string $code): ?QuickConnectPair
     {
         $result = $this->db->query(
@@ -180,6 +182,7 @@ final class QuickConnectStateStore implements QuickConnectStateStoreInterface
      *
      * @return string One of RESULT_APPROVED / RESULT_UNKNOWN / RESULT_BAD_SECRET / RESULT_NOT_READY.
      */
+    #[\Override]
     public function approve(string $code, string $secret, string $userId, ?string $profileId = null): string
     {
         $this->db->beginTrans();
@@ -248,6 +251,7 @@ final class QuickConnectStateStore implements QuickConnectStateStoreInterface
      *         endpoint must not tell a wrong-secret caller whether a phone ever
      *         said no.
      */
+    #[\Override]
     public function consumeApproved(string $code, string $secret): array
     {
         $this->db->beginTrans();
@@ -305,6 +309,7 @@ final class QuickConnectStateStore implements QuickConnectStateStoreInterface
      * RetentionPrune class docblock}); the swallow now lives in D-14's
      * shared retention-prune engine.
      */
+    #[\Override]
     public function purgeExpired(): void
     {
         RetentionPrune::sweep(

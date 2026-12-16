@@ -65,6 +65,7 @@ final class AdminSettingsRealSchemaPutTest extends TestCase
     private const LDAP   = 'auth.ldap.enabled';
     private const GITHUB = 'auth.github.enabled';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -114,6 +115,7 @@ final class AdminSettingsRealSchemaPutTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

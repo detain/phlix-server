@@ -65,6 +65,7 @@ final class MarkerServiceSqlTest extends TestCase
         ];
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -78,6 +79,7 @@ final class MarkerServiceSqlTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         UpsertSyntax::reset();

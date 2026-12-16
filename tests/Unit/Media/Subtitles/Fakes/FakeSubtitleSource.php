@@ -35,16 +35,19 @@ final class FakeSubtitleSource implements SubtitleSourceInterface
     ) {
     }
 
+    #[\Override]
     public function getName(): string
     {
         return $this->name;
     }
 
+    #[\Override]
     public function getPriority(): int
     {
         return $this->priority;
     }
 
+    #[\Override]
     public function searchByPath(string $path, array $languages): array
     {
         $this->searchByPathCalls++;
@@ -52,11 +55,13 @@ final class FakeSubtitleSource implements SubtitleSourceInterface
         return $this->candidates;
     }
 
+    #[\Override]
     public function searchByHash(string $movieHash, int $byteSize, array $languages): array
     {
         return $this->candidates;
     }
 
+    #[\Override]
     public function searchByImdbId(string $imdbId, array $languages): array
     {
         $this->searchByImdbIdCalls++;
@@ -64,6 +69,7 @@ final class FakeSubtitleSource implements SubtitleSourceInterface
         return $this->candidates;
     }
 
+    #[\Override]
     public function download(SubtitleCandidate $candidate): SubtitleFile
     {
         $this->downloadCalls++;

@@ -92,6 +92,7 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
     /** Set by {@see capturingLogger()}; read back by {@see logLines()}. */
     private string $logFile = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -116,6 +117,7 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null) {
@@ -904,12 +906,14 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
             $logger = $this->capturingLogger();
             $repository = $mode === 'throws'
                 ? new class ($this->db()) extends ItemRepository {
+                    #[\Override]
                     public function findById(string $id): ?array
                     {
                         throw new \RuntimeException('re-read failed');
                     }
                 }
                 : new class ($this->db()) extends ItemRepository {
+                    #[\Override]
                     public function findById(string $id): ?array
                     {
                         return null;
@@ -962,6 +966,7 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
             public bool $failStreams = false;
 
             /** @param list<array<string, mixed>> $streams */
+            #[\Override]
             public function replaceStreams(string $itemId, array $streams): void
             {
                 if ($this->failStreams) {

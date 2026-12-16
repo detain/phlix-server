@@ -63,6 +63,7 @@ class WebhookServiceTest extends TestCase
     /** @var array<int, int> Timer ids armed during the current test */
     private array $armedTimers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -82,6 +83,7 @@ class WebhookServiceTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->armedTimers as $timerId) {

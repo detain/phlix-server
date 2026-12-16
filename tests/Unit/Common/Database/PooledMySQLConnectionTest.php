@@ -176,6 +176,7 @@ final class PooledMySQLConnectionTest extends TestCase
                  * @param int                            $fetchmode
                  * @return mixed
                  */
+                #[\Override]
                 public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
                 {
                     if ($query === 'SELECT 1') {
@@ -187,6 +188,7 @@ final class PooledMySQLConnectionTest extends TestCase
                     return [];
                 }
 
+                #[\Override]
                 public function closeConnection(): void
                 {
                     $this->closes++;
@@ -281,6 +283,7 @@ final class PooledMySQLConnectionTest extends TestCase
                  * @param int                            $fetchmode
                  * @return mixed
                  */
+                #[\Override]
                 public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
                 {
                     $this->ownLog[] = 'query:' . $query;
@@ -293,12 +296,14 @@ final class PooledMySQLConnectionTest extends TestCase
                     return [];
                 }
 
+                #[\Override]
                 public function beginTrans(): bool
                 {
                     $this->ownLog[] = 'begin';
                     return true;
                 }
 
+                #[\Override]
                 public function rollBackTrans(): bool
                 {
                     $this->ownLog[] = 'rollback';
@@ -308,6 +313,7 @@ final class PooledMySQLConnectionTest extends TestCase
                     return true;
                 }
 
+                #[\Override]
                 public function closeConnection(): void
                 {
                     $this->closes++;
@@ -433,6 +439,7 @@ final class PooledMySQLConnectionTest extends TestCase
                  * @param int                            $fetchmode
                  * @return mixed
                  */
+                #[\Override]
                 public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
                 {
                     $this->ownLog[] = 'query:' . $query;
@@ -445,6 +452,7 @@ final class PooledMySQLConnectionTest extends TestCase
                     return [];
                 }
 
+                #[\Override]
                 public function closeConnection(): void
                 {
                     $this->closes++;
@@ -552,6 +560,7 @@ final class PooledMySQLConnectionTest extends TestCase
                  * @param int                            $fetchmode
                  * @return mixed
                  */
+                #[\Override]
                 public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
                 {
                     $this->queries++;
@@ -562,25 +571,30 @@ final class PooledMySQLConnectionTest extends TestCase
                     return [];
                 }
 
+                #[\Override]
                 public function closeConnection(): void
                 {
                 }
 
+                #[\Override]
                 public function beginTrans(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function commitTrans(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function rollBackTrans(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function lastInsertId()
                 {
                     return '1';
@@ -687,6 +701,7 @@ final class PooledMySQLConnectionTest extends TestCase
                  * @param int                            $fetchmode
                  * @return mixed
                  */
+                #[\Override]
                 public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
                 {
                     if ($query === 'SELECT 1') {
@@ -698,25 +713,30 @@ final class PooledMySQLConnectionTest extends TestCase
                     return [];
                 }
 
+                #[\Override]
                 public function lastInsertId()
                 {
                     return $this->lastId;
                 }
 
+                #[\Override]
                 public function closeConnection(): void
                 {
                 }
 
+                #[\Override]
                 public function beginTrans(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function commitTrans(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function rollBackTrans(): bool
                 {
                     return true;

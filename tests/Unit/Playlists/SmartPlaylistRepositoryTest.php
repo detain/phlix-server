@@ -16,6 +16,7 @@ class SmartPlaylistRepositoryTest extends TestCase
     /** @var Connection&MockObject */
     private Connection $db;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);

@@ -246,6 +246,7 @@ final class SyncPlayBridgeApplyTest extends TestCase
     // holds a LIVE socket for; MED-1(3) — a blob cannot install a ghost host.
     // =================================================================
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

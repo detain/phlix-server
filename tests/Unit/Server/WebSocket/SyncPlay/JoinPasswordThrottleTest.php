@@ -31,6 +31,7 @@ use Phlix\Tests\Unit\Server\WebSocket\TestConnection;
  */
 final class JoinPasswordThrottleTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         ConnectionPool::getInstance()->clear();

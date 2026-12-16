@@ -46,6 +46,7 @@ final class PluginEnableCommand extends Command
     /**
      * Declare the required `name` argument.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addArgument('name', InputArgument::REQUIRED, 'The plugin manifest name to enable');
@@ -58,6 +59,7 @@ final class PluginEnableCommand extends Command
      *         {@see Command::FAILURE} (1) when it is not found or fails to
      *         enable.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $nameRaw = $input->getArgument('name');

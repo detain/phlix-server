@@ -24,12 +24,14 @@ class PortForwardPendingActionTest extends TestCase
 {
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-pf-test-' . uniqid();
         mkdir($this->tmpDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S457 sweep idiom (same as PortForwardServiceTest): the service mints a
@@ -251,6 +253,7 @@ class PortForwardPendingActionTest extends TestCase
             $this->tmpDir
         ) extends PortForwardService {
             /** Covariant narrowing: this seam always pins a concrete gateway. */
+            #[\Override]
             protected function discoverDefaultGateway(): string
             {
                 return '192.168.1.1';

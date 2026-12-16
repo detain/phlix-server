@@ -24,12 +24,14 @@ final class SegmentProcessRegistryFmp4TempsTest extends TestCase
 {
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix_s56_reg_' . uniqid();
         mkdir($this->dir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob("{$this->dir}/*") ?: [] as $file) {

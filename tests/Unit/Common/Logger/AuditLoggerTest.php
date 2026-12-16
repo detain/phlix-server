@@ -12,6 +12,7 @@ class AuditLoggerTest extends TestCase
     private StructuredLogger $logger;
     private AuditLogger $auditLogger;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/phlix_test_audit_' . uniqid();
@@ -32,6 +33,7 @@ class AuditLoggerTest extends TestCase
         $this->auditLogger = new AuditLogger($this->logger);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         array_map('unlink', glob($this->tempDir . '/*') ?: []);

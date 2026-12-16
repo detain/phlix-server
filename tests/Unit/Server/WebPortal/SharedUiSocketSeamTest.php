@@ -47,6 +47,7 @@ final class SharedUiSocketSeamTest extends TestCase
     /** @var array<string, string|false> pre-test env snapshot */
     private array $envBackup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -74,6 +75,7 @@ final class SharedUiSocketSeamTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (self::MUTATED_ENV as $name) {

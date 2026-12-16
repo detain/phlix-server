@@ -77,6 +77,7 @@ final class ComposedRouteInventoryTest extends TestCase
     private string $tempDir = '';
     private string $loggerConfigPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -106,6 +107,7 @@ final class ComposedRouteInventoryTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // The container graph resolves MediaAssetJobStore/SimilarityJobStore through
@@ -279,11 +281,13 @@ final class ComposedRouteInventoryTest extends TestCase
         // the FIRST thing loadRoutes() reaches is the AuthController, so that is the id that
         // surfaces. The route table is never built, so an unbound stub can never echo a full pin.
         $unbound = new class () implements ContainerInterface {
+            #[\Override]
             public function get(string $id): mixed
             {
                 throw new RuntimeException('unbound: ' . $id);
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return false;
@@ -328,6 +332,7 @@ final class ComposedRouteInventoryTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

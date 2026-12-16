@@ -95,6 +95,7 @@ final class BrowseIndexUsageTest extends TestCase
 
     private string $libraryId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -157,6 +158,7 @@ final class BrowseIndexUsageTest extends TestCase
         $db->query('ANALYZE TABLE media_item_genres');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

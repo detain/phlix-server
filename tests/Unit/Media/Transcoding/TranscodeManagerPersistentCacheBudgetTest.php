@@ -28,6 +28,7 @@ final class TranscodeManagerPersistentCacheBudgetTest extends TestCase
 {
     private string $cacheDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $base = '/var/tmp';
@@ -38,6 +39,7 @@ final class TranscodeManagerPersistentCacheBudgetTest extends TestCase
         mkdir($this->cacheDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->cacheDir);

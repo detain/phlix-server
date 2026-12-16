@@ -80,6 +80,7 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
     private string $tempDir = '';
     private string $loggerConfigPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -109,6 +110,7 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -370,6 +372,7 @@ final class ApplicationPlaybackAuthGateTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

@@ -100,6 +100,7 @@ final class AssertionEscapeGuardExtension implements Extension
         return dirname(__DIR__, 3) . '/' . $fileName;
     }
 
+    #[\Override]
     public function bootstrap(Configuration $configuration, Facade $facade, ParameterCollection $parameters): void
     {
         $collector = new EscapeCollector();
@@ -115,6 +116,7 @@ final class AssertionEscapeGuardExtension implements Extension
                 {
                 }
 
+                #[\Override]
                 public function notify(Prepared $event): void
                 {
                     $this->collector->testPrepared($event->test()->id());
@@ -125,6 +127,7 @@ final class AssertionEscapeGuardExtension implements Extension
                 {
                 }
 
+                #[\Override]
                 public function notify(Failed $event): void
                 {
                     $this->collector->outcome('failed');
@@ -135,6 +138,7 @@ final class AssertionEscapeGuardExtension implements Extension
                 {
                 }
 
+                #[\Override]
                 public function notify(Errored $event): void
                 {
                     $this->collector->outcome('errored');
@@ -145,6 +149,7 @@ final class AssertionEscapeGuardExtension implements Extension
                 {
                 }
 
+                #[\Override]
                 public function notify(Skipped $event): void
                 {
                     $this->collector->outcome('skipped');
@@ -155,6 +160,7 @@ final class AssertionEscapeGuardExtension implements Extension
                 {
                 }
 
+                #[\Override]
                 public function notify(Finished $event): void
                 {
                     $this->collector->testFinished();
@@ -167,6 +173,7 @@ final class AssertionEscapeGuardExtension implements Extension
                 ) {
                 }
 
+                #[\Override]
                 public function notify(ExecutionFinished $event): void
                 {
                     $violations = $this->collector->violations();

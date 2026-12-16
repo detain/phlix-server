@@ -26,6 +26,7 @@ final class OidcAsyncHttpPathTest extends TestCase
 {
     private string $cacheDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class OidcAsyncHttpPathTest extends TestCase
         IdTokenValidator::clearJwksCache();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -285,6 +287,7 @@ final class OidcAsyncHttpPathTest extends TestCase
     private function pretendWorkerClient(): OAuth2HttpClient
     {
         return new class extends OAuth2HttpClient {
+            #[\Override]
             protected function asyncWaitAvailable(): bool
             {
                 return true;

@@ -58,6 +58,7 @@ final class MediaAssetReenqueueProducesBifTest extends TestCase
     private string $queueDir = '';
     private string $clip = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_file('/usr/bin/ffmpeg') || !is_executable('/usr/bin/ffmpeg')) {
@@ -81,6 +82,7 @@ final class MediaAssetReenqueueProducesBifTest extends TestCase
         $this->assertSame(0, $code, 'failed to generate the test clip');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->root !== '' && is_dir($this->root)) {

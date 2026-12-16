@@ -17,6 +17,7 @@ class Ed25519KeyManagerTest extends TestCase
     private string $tmpDir;
     private string $keyPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-hub-test-' . uniqid();
@@ -24,6 +25,7 @@ class Ed25519KeyManagerTest extends TestCase
         $this->keyPath = $this->tmpDir . '/ed25519-test-key.pem';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->tmpDir)) {

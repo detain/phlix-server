@@ -39,6 +39,7 @@ class MigrationFailureVisibilityTest extends TestCase
     /** @var list<string> Tables to drop in tearDown. */
     private array $tables = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,6 +52,7 @@ class MigrationFailureVisibilityTest extends TestCase
         $this->tmpDir = $dir;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tables as $table) {

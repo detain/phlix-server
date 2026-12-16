@@ -32,6 +32,7 @@ class StreamProbeBackfillTest extends TestCase
     /** @var list<string> Temp files to unlink in tearDown. */
     private array $tmpFiles = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tmpFiles as $file) {

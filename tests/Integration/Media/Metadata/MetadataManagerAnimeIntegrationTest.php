@@ -20,6 +20,7 @@ final class MetadataManagerAnimeIntegrationTest extends TestCase
 {
     private MetadataManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');

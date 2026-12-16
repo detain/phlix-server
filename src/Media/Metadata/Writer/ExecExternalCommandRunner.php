@@ -74,6 +74,7 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
     /**
      * @return array{exitCode: int, stdout: string, stderr: string, exitClass: string}
      */
+    #[\Override]
     public function run(string $commandLine, ?float $timeoutSeconds = null): array
     {
         $deadlineSeconds = $timeoutSeconds !== null && $timeoutSeconds > 0.0 ? (int) ceil($timeoutSeconds) : 0;

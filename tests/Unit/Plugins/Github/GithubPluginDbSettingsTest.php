@@ -20,6 +20,7 @@ final class GithubPluginDbSettingsTest extends TestCase
 {
     private string $pluginDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -28,6 +29,7 @@ final class GithubPluginDbSettingsTest extends TestCase
         Plugin::setPluginDirectory($this->pluginDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -241,11 +243,13 @@ final class GithubPluginDbSettingsTest extends TestCase
             {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 return $this->registry;
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return $id === AuthProviderRegistry::class;

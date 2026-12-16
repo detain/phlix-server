@@ -179,6 +179,7 @@ class PhlixMySQLConnection extends Connection
      *
      * @return void
      */
+    #[\Override]
     protected function connect()
     {
         // PHP 8.5 emits E_DEPRECATED from the PDO MySQL init-command attribute
@@ -468,6 +469,7 @@ class PhlixMySQLConnection extends Connection
      * @param mixed  $parameters
      * @return void
      */
+    #[\Override]
     protected function execute($query, $parameters = '')
     {
         try {
@@ -658,6 +660,7 @@ class PhlixMySQLConnection extends Connection
      * @param int                              $fetchmode
      * @return mixed
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         $cid = $this->currentCoroutineId();
@@ -746,6 +749,7 @@ class PhlixMySQLConnection extends Connection
      *         acquired because this coroutine was cancelled while waiting for
      *         it (a worker stop cancels every live coroutine).
      */
+    #[\Override]
     public function beginTrans(): bool
     {
         $cid = $this->currentCoroutineId();
@@ -931,6 +935,7 @@ class PhlixMySQLConnection extends Connection
      *
      * @return bool
      */
+    #[\Override]
     public function commitTrans(): bool
     {
         $cid = $this->currentCoroutineId();
@@ -1039,6 +1044,7 @@ class PhlixMySQLConnection extends Connection
      *
      * @return bool
      */
+    #[\Override]
     public function rollBackTrans(): bool
     {
         $cid = $this->currentCoroutineId();
@@ -1198,6 +1204,7 @@ class PhlixMySQLConnection extends Connection
      *
      * @param array<int|string, mixed> $parray
      */
+    #[\Override]
     public function bindMore($parray): void
     {
         if (!is_array($parray)) {

@@ -35,6 +35,7 @@ class SsdpDiscoverySsrfTest extends TestCase
     /** @var list<string> */
     private array $fetched = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->fetched = [];

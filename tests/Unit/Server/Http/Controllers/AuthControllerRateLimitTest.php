@@ -310,6 +310,7 @@ final class AuthControllerRecordingRateLimiter implements RateLimiterInterface
     {
     }
 
+    #[\Override]
     public function hit(string $key): RateLimitState
     {
         $this->hits[] = $key;
@@ -323,10 +324,12 @@ final class AuthControllerRecordingRateLimiter implements RateLimiterInterface
         );
     }
 
+    #[\Override]
     public function reset(string $key): void
     {
     }
 
+    #[\Override]
     public function peek(string $key): RateLimitState
     {
         return new RateLimitState(0, 5, 0, false, 5);

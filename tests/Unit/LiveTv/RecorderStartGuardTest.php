@@ -38,6 +38,7 @@ final class RecorderStartGuardTest extends TestCase
     private $logger;
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);
@@ -46,6 +47,7 @@ final class RecorderStartGuardTest extends TestCase
         mkdir($this->tmpDir, 0o755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         @rmdir($this->tmpDir);
@@ -94,6 +96,7 @@ final class RecorderStartGuardTest extends TestCase
             }
 
             /** @return array<string, mixed>|false */
+            #[\Override]
             public function fetch(): array|false
             {
                 return array_shift($this->rowList) ?? false;
@@ -153,6 +156,7 @@ final class RecorderStartGuardTest extends TestCase
                 $this->sink = $sink;
             }
 
+            #[\Override]
             protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->sink->append(['cmd' => $ffmpegCmd, 'log' => $logFile]);

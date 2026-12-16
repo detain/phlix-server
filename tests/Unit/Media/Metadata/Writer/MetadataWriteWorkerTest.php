@@ -31,6 +31,7 @@ final class MetadataWriteWorkerTest extends TestCase
 {
     private string $queueDir = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->queueDir !== '' && is_dir($this->queueDir)) {
@@ -360,6 +361,7 @@ final class RowLookupRepo extends ItemRepository
     /** metadata-014: job-level failure arm — when true, findById() throws. */
     public bool $throwOnFind = false;
 
+    #[\Override]
     public function findById(string $id): ?array
     {
         if ($this->throwOnFind) {
@@ -378,11 +380,13 @@ final class ReliableMovieWriter implements \Phlix\Media\Metadata\Writer\Metadata
     /** @var list<MediaItem> */
     public array $calls = [];
 
+    #[\Override]
     public function supports(string $type): bool
     {
         return $type === 'movie';
     }
 
+    #[\Override]
     public function write(MediaItem $item, array $canonicalMetadata, string $mediaDir): void
     {
         $this->calls[] = $item;
@@ -398,6 +402,7 @@ final class CollectingLogger extends AbstractLogger
     /** @var list<array{level:string,message:string,context:array<string,mixed>}> */
     public array $records = [];
 
+    #[\Override]
     public function log($level, string|\Stringable $message, array $context = []): void
     {
         $this->records[] = ['level' => (string) $level, 'message' => (string) $message, 'context' => $context];
@@ -430,6 +435,7 @@ final class FailingQueueStore extends MetadataWriteJobStore
 {
     public bool $throwOnDequeue = false;
 
+    #[\Override]
     public function dequeue(): ?MetadataWriteJob
     {
         if ($this->throwOnDequeue) {

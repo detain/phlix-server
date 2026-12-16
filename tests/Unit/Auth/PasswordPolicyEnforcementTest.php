@@ -46,6 +46,7 @@ class PasswordPolicyEnforcementTest extends TestCase
     /** @var list<string> log files minted by silentLogger(), removed in tearDown(). */
     private array $mintedLogPaths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

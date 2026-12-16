@@ -12,6 +12,7 @@ class NvencToneMapperTest extends TestCase
 {
     private NvencToneMapper $toneMapper;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->toneMapper = new NvencToneMapper();

@@ -30,6 +30,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class MovieMetadataResolverConfidenceTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');

@@ -52,16 +52,19 @@ final class LdapProvider implements ProviderInterface
         $this->userMapper = $userMapper ?? new UserMapper();
     }
 
+    #[\Override]
     public function name(): string
     {
         return 'ldap';
     }
 
+    #[\Override]
     public function supportsAuthentication(array $credentials): bool
     {
         return isset($credentials['username']) && isset($credentials['password']);
     }
 
+    #[\Override]
     public function authenticate(array $credentials): AuthResult
     {
         $username = $credentials['username'] ?? null;
@@ -140,6 +143,7 @@ final class LdapProvider implements ProviderInterface
         }
     }
 
+    #[\Override]
     public function getUserInfo(string $externalId): ?UserInfo
     {
         if (!str_starts_with($externalId, 'ldap.')) {
@@ -149,6 +153,7 @@ final class LdapProvider implements ProviderInterface
         return null;
     }
 
+    #[\Override]
     public function linkAccount(string $localUserId, array $externalIds): void
     {
     }

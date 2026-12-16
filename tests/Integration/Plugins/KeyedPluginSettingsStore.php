@@ -31,6 +31,7 @@ final class KeyedPluginSettingsStore implements PluginSettingsStore
     /**
      * @return array<string, mixed>|null
      */
+    #[\Override]
     public function get(string $pluginName): ?array
     {
         return $this->inner->get($this->key);
@@ -39,11 +40,13 @@ final class KeyedPluginSettingsStore implements PluginSettingsStore
     /**
      * @param array<string, mixed> $settings
      */
+    #[\Override]
     public function save(string $pluginName, array $settings): void
     {
         $this->inner->save($this->key, $settings);
     }
 
+    #[\Override]
     public function exists(string $pluginName): bool
     {
         return $this->inner->exists($this->key);

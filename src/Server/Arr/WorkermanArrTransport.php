@@ -133,6 +133,7 @@ final class WorkermanArrTransport implements ArrTransportInterface
      * @throws RuntimeException On a transport-level failure (bad URL, refused
      *     scheme, connect error).
      */
+    #[\Override]
     public function request(string $method, string $url, array $headers, ?string $body): array
     {
         if ($url === '') {

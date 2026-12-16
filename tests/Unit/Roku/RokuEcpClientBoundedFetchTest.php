@@ -33,6 +33,7 @@ final class RokuEcpClientBoundedFetchTest extends TestCase
 
     private string $serverDir = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->stopServer();

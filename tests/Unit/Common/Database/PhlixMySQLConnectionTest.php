@@ -640,11 +640,13 @@ final class PhlixMySQLConnectionTest extends TestCase
                 parent::__construct('sqlite::memory:');
             }
 
+            #[\Override]
             public function beginTransaction(): bool
             {
                 return false;   // the driver reports failure without throwing
             }
 
+            #[\Override]
             public function inTransaction(): bool
             {
                 return false;
@@ -769,6 +771,7 @@ final class PhlixMySQLConnectionTest extends TestCase
                 parent::setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
             }
 
+            #[\Override]
             public function beginTransaction(): bool
             {
                 if ($this->calls++ === 0) {
@@ -1077,21 +1080,25 @@ final class PhlixMySQLConnectionTest extends TestCase
                     parent::__construct('sqlite::memory:');
                 }
 
+                #[\Override]
                 public function beginTransaction(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function commit(): bool
                 {
                     throw new \PDOException('SQLSTATE[HY000]: 2013 Lost connection during query');
                 }
 
+                #[\Override]
                 public function inTransaction(): bool
                 {
                     return true;
                 }
 
+                #[\Override]
                 public function rollBack(): bool
                 {
                     throw new \PDOException('SQLSTATE[HY000]: 2013 Lost connection during query');
@@ -1482,6 +1489,7 @@ final class PhlixMySQLConnectionTest extends TestCase
                 parent::setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
             }
 
+            #[\Override]
             public function beginTransaction(): bool
             {
                 $started = parent::beginTransaction();
@@ -1508,6 +1516,7 @@ final class PhlixMySQLConnectionTest extends TestCase
             {
             }
 
+            #[\Override]
             protected function connect()
             {
                 $this->pdo = $this->fakeHandle;
@@ -1539,6 +1548,7 @@ final class PhlixMySQLConnectionTest extends TestCase
                 $this->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
             }
 
+            #[\Override]
             public function prepare(string $query, ?array $options = null): \PDOStatement|false
             {
                 $this->prepareAttempts++;
@@ -2118,14 +2128,17 @@ final class PhlixMySQLConnectionTest extends TestCase
             {
                 parent::__construct('sqlite::memory:');
             }
+            #[\Override]
             public function beginTransaction(): bool
             {
                 return true;
             }
+            #[\Override]
             public function commit(): bool
             {
                 return true;
             }
+            #[\Override]
             public function rollBack(): bool
             {
                 return true;
@@ -2142,6 +2155,7 @@ final class PhlixMySQLConnectionTest extends TestCase
                 $pdoProp = new \ReflectionProperty(parent::class, 'pdo');
                 $pdoProp->setValue($this, $pdo);
             }
+            #[\Override]
             public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
             {
                 return $this->mock->query($query, $params, $fetchmode);

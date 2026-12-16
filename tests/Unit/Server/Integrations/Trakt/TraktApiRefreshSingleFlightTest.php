@@ -120,16 +120,19 @@ final class TraktApiRefreshSingleFlightTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->resetRegistryIfSeamExists();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->resetRegistryIfSeamExists();
     }
 
+    #[\Override]
     public static function tearDownAfterClass(): void
     {
         // The flock phase of the method under test mints the production
@@ -561,6 +564,7 @@ final class RetryAfterRateLimitHttpClient implements HttpClientInterface
      * @return array<mixed>
      * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
+    #[\Override]
     public function get(string $url, array $params = [], array $headers = []): array
     {
         if (++$this->calls === 1) {
@@ -576,6 +580,7 @@ final class RetryAfterRateLimitHttpClient implements HttpClientInterface
      * @return array<mixed>
      * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
+    #[\Override]
     public function getWithHeaders(string $url, array $params = [], array $headers = []): array
     {
         if (++$this->calls === 1) {
@@ -585,6 +590,7 @@ final class RetryAfterRateLimitHttpClient implements HttpClientInterface
         return ['body' => [], 'headers' => []];
     }
 
+    #[\Override]
     public function post(string $url, array $data = [], array $headers = []): array
     {
         return [];
@@ -601,6 +607,7 @@ class RecordingRetrySleepTraktApi extends TraktApi
     /** @var list<float> */
     public array $sleptSeconds = [];
 
+    #[\Override]
     protected function coroutineAwareSleep(float $seconds): void
     {
         $this->sleptSeconds[] = $seconds;
@@ -624,16 +631,19 @@ final class RefreshCountingHttpClient implements HttpClientInterface
     ) {
     }
 
+    #[\Override]
     public function get(string $url, array $params = [], array $headers = []): array
     {
         return [];
     }
 
+    #[\Override]
     public function getWithHeaders(string $url, array $params = [], array $headers = []): array
     {
         return ['body' => [], 'headers' => []];
     }
 
+    #[\Override]
     public function post(string $url, array $data = [], array $headers = []): array
     {
         ++$this->postCount;

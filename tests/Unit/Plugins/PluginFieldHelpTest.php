@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 
 final class PluginFieldHelpTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         // Restore normal config-file loading for other tests.

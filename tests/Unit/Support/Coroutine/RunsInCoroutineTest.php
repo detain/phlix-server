@@ -35,6 +35,7 @@ final class RunsInCoroutineTest extends TestCase
 {
     use RunsInCoroutine;
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!extension_loaded('swoole')) {

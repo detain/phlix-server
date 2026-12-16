@@ -38,6 +38,7 @@ use Workerman\Protocols\Http\Request as WorkermanRequest;
 
 final class HttpHandlerRequestContextTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         Context::set(StructuredLogger::CONTEXT_REQUEST_ID, null);

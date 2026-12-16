@@ -82,6 +82,7 @@ final class CrossWorkerThemeRegistryFleetFlushTest extends TestCase
     /** One table, two mock connections — the shared durable truth. */
     private InMemoryPluginsTable $fakeDb;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -110,6 +111,7 @@ final class CrossWorkerThemeRegistryFleetFlushTest extends TestCase
         $this->fakeDb = new InMemoryPluginsTable();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -354,6 +356,7 @@ final class CrossWorkerThemeRegistryFleetFlushTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function register(\DI\ContainerBuilder $builder, array $appConfig): void
             {
                 $conn = $this->connection;

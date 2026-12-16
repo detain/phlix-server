@@ -29,6 +29,7 @@ final class FfmpegRunnerSubtitleBurnInTest extends TestCase
 {
     private string $vttPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -40,6 +41,7 @@ final class FfmpegRunnerSubtitleBurnInTest extends TestCase
         file_put_contents($this->vttPath, "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello\n");
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         HwaccelRegistry::reset();

@@ -54,6 +54,7 @@ final class DlnaEnabledGateTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -61,6 +62,7 @@ final class DlnaEnabledGateTest extends TestCase
         $this->savedWorkers = Worker::getAllWorkers();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->restoreWorkermanRuntime();

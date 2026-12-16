@@ -21,6 +21,7 @@ class ComskipLifecycleManagerTest extends TestCase
     /** @var Connection&\PHPUnit\Framework\MockObject\MockObject */
     private $mockDb;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -285,11 +286,13 @@ class ComskipLifecycleManagerTest extends TestCase
             /** @var int Number of times the drain timer was armed. */
             public int $armCount = 0;
 
+            #[\Override]
             protected function shouldDeferDrain(): bool
             {
                 return true;
             }
 
+            #[\Override]
             protected function armDrainTimer(): void
             {
                 $this->armCount++;
@@ -349,11 +352,13 @@ class ComskipLifecycleManagerTest extends TestCase
             true,
             2
         ) extends ComskipLifecycleManager {
+            #[\Override]
             protected function shouldDeferDrain(): bool
             {
                 return true;
             }
 
+            #[\Override]
             protected function armDrainTimer(): void
             {
                 $this->onDrainTimer();

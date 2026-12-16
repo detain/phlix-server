@@ -39,6 +39,7 @@ final class CollectionWorkerTest extends TestCase
     /** @var list<string> Queue directories to sweep in tearDown (S439). */
     private array $tmpQueues = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tmpQueues as $dir) {

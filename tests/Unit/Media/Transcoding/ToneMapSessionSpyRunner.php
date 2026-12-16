@@ -51,6 +51,7 @@ final class ToneMapSessionSpyRunner extends FfmpegRunner
      *
      * @return array{streams: array<int, array<string, mixed>>, format: array<string, mixed>}
      */
+    #[\Override]
     public function probe(string $inputPath): array
     {
         $this->probeCalls++;
@@ -63,12 +64,14 @@ final class ToneMapSessionSpyRunner extends FfmpegRunner
         ];
     }
 
+    #[\Override]
     public function needsToneMapping(string $inputPath): bool
     {
         $this->needsToneMappingCalls++;
         return true; // an HDR re-derive would proceed to getToneMappingProfile()
     }
 
+    #[\Override]
     public function getToneMappingProfile(string $inputPath, string $outputPath, string $codec): ?string
     {
         $this->getToneMappingProfileCalls++;
@@ -83,6 +86,7 @@ final class ToneMapSessionSpyRunner extends FfmpegRunner
      *
      * @param array<string, mixed> $params
      */
+    #[\Override]
     public function startSegmentEncode(
         string $inputPath,
         string $outFile,

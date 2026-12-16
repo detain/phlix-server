@@ -54,6 +54,7 @@ use ReflectionMethod;
  */
 class LocalAddressProbeTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         // SRV-3.2: the operator-knob pins mutate SsrfGuard global state and

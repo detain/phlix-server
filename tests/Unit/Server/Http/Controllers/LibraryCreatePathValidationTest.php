@@ -57,6 +57,7 @@ class LibraryCreatePathValidationTest extends TestCase
     /** @var list<string> temp dirs/files created by a single test */
     private array $scratch = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (array_reverse($this->scratch) as $path) {

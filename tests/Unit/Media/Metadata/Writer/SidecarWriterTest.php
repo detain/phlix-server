@@ -44,6 +44,7 @@ final class SidecarWriterTest extends TestCase
     /** @var list<string> temp dirs to remove in tearDown */
     private array $dirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->dirs as $dir) {
@@ -589,6 +590,7 @@ final class SidecarTestRowRepo extends ItemRepository
         parent::__construct($db);
     }
 
+    #[\Override]
     public function findById(string $id): ?array
     {
         return $this->rows[$id] ?? null;

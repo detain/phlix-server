@@ -27,6 +27,7 @@ final class ArtworkStorageTest extends TestCase
 {
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class ArtworkStorageTest extends TestCase
         mkdir($this->tmpDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -499,6 +501,7 @@ final class ArtworkStorageTest extends TestCase
             /**
              * @param array<array-key, mixed> $options
              */
+            #[\Override]
             public function request(string $url, array $options = []): mixed
             {
                 ($this->handler)($url, $options);

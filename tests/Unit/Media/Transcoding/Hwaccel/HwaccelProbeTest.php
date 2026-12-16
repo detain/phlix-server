@@ -128,6 +128,7 @@ class HwaccelProbeTest extends TestCase
     /** @var list<string> Temp clips created by acceptance tests, removed in tearDown. */
     private array $clips = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->clips as $clip) {
@@ -243,16 +244,19 @@ final class HwaccelFakeVendorProbe implements VendorProbeInterface
     {
     }
 
+    #[\Override]
     public function getVendorName(): string
     {
         return 'fake';
     }
 
+    #[\Override]
     public function isAvailable(): bool
     {
         return true;
     }
 
+    #[\Override]
     public function probe(string $ffmpeg_path, ?LoggerInterface $logger = null): HwaccelCapability
     {
         return new HwaccelCapability(
@@ -268,6 +272,7 @@ final class HwaccelFakeVendorProbe implements VendorProbeInterface
         );
     }
 
+    #[\Override]
     public function runAcceptanceTest(
         string $ffmpeg_path,
         string $test_clip_path,

@@ -66,6 +66,7 @@ final class ParaunitVerdictExactnessTest extends TestCase
     /** @var list<string> */
     private static array $scratchDirs = [];
 
+    #[\Override]
     public static function tearDownAfterClass(): void
     {
         foreach (self::$scratchDirs as $dir) {

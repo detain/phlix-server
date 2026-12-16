@@ -50,6 +50,7 @@ final class ReleaseScriptTest extends TestCase
 
     private string $sandbox = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -73,6 +74,7 @@ final class ReleaseScriptTest extends TestCase
         $this->git('commit', '-q', '-m', 'sandbox base');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->sandbox !== '' && is_dir($this->sandbox)) {

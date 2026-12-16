@@ -35,6 +35,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'nvenc';
@@ -43,6 +44,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getEncoderName(string $codec): string
     {
         $codec = strtolower($codec);
@@ -53,6 +55,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getInputDeviceArgs(HwaccelCapability $capability): string
     {
         $device = isset($capability->extra_args['device']) && is_string($capability->extra_args['device'])
@@ -65,6 +68,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getCodecArg(HwaccelCapability $capability, string $codec): string
     {
         return sprintf(' -c:v %s', $this->getEncoderName($codec));
@@ -73,6 +77,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getQualityArgs(string $quality_level, int $target_bitrate): string
     {
         $mapping = $this->qualityMappings[$quality_level] ?? $this->qualityMappings['medium'];
@@ -91,6 +96,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterArgs(array $filters): string
     {
         if ($filters === []) {
@@ -115,6 +121,7 @@ abstract class AbstractHwaccelProfile implements HwaccelEncoderProfileInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getMaxConcurrent(): int
     {
         return 3;

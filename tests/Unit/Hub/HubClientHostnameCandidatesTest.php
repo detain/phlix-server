@@ -24,6 +24,7 @@ final class HubClientHostnameCandidatesTest extends TestCase
     private string $tmpDir;
     private string $keyPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-hub-candidates-test-' . uniqid();
@@ -31,6 +32,7 @@ final class HubClientHostnameCandidatesTest extends TestCase
         $this->keyPath = $this->tmpDir . '/key.pem';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->tmpDir)) {

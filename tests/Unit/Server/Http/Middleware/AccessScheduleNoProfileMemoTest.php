@@ -27,6 +27,7 @@ use Workerman\MySQL\Connection;
  */
 final class AccessScheduleNoProfileMemoTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -34,6 +35,7 @@ final class AccessScheduleNoProfileMemoTest extends TestCase
         RequestContext::setProfileId(null);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

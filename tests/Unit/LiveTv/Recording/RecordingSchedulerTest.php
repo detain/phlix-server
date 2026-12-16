@@ -31,6 +31,7 @@ class RecordingSchedulerTest extends TestCase
     /** @var StructuredLogger&MockObject */
     private $mockLogger;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -62,6 +63,7 @@ class RecordingSchedulerTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $workers = new ReflectionProperty(Worker::class, 'workers');
@@ -89,6 +91,7 @@ class RecordingSchedulerTest extends TestCase
             }
 
             /** @return array<string, mixed>|false */
+            #[\Override]
             public function fetch(): array|false
             {
                 if (empty($this->rows)) {
@@ -108,6 +111,7 @@ class RecordingSchedulerTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;
@@ -129,6 +133,7 @@ class RecordingSchedulerTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;
@@ -148,6 +153,7 @@ class RecordingSchedulerTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;

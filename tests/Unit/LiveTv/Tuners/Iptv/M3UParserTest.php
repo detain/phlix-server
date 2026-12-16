@@ -13,6 +13,7 @@ class M3UParserTest extends TestCase
 {
     private M3UParser $parser;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->parser = new M3UParser();
@@ -474,6 +475,7 @@ class M3UDropCountingLogger extends \Psr\Log\AbstractLogger
     /** @var array<int, int> the 'dropped' value of each summary log */
     public array $droppedTotals = [];
 
+    #[\Override]
     public function log($level, $message, array $context = []): void
     {
         if ($message === 'M3UParser: dropped entries failing the stream URL policy') {

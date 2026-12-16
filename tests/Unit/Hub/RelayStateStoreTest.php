@@ -17,12 +17,14 @@ final class RelayStateStoreTest extends TestCase
 {
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix-relay-state-' . bin2hex(random_bytes(6));
         mkdir($this->dir, 0700, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->dir . '/*') ?: [] as $f) {

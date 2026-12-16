@@ -49,6 +49,7 @@ final class OidcCallbackControllerTest extends TestCase
     /** The ambient PHLIX_DOMAIN, restored after every test. */
     private string|false $originalDomain = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class OidcCallbackControllerTest extends TestCase
         putenv('PHLIX_DOMAIN=' . self::HOST);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_string($this->originalDomain) && $this->originalDomain !== '') {
@@ -2445,6 +2447,7 @@ final class InMemoryOidcStateStore implements \Phlix\Plugins\Oidc\OidcStateStore
     /** @var array<string, array{code_verifier: string, nonce: string, context?: array<string, mixed>}> */
     private array $entries = [];
 
+    #[\Override]
     public function put(string $state, string $codeVerifier, string $nonce, ?array $context = null): void
     {
         $this->puts++;
@@ -2458,6 +2461,7 @@ final class InMemoryOidcStateStore implements \Phlix\Plugins\Oidc\OidcStateStore
         $this->entries[$state] = $entry;
     }
 
+    #[\Override]
     public function consume(string $state): ?array
     {
         if (!isset($this->entries[$state])) {

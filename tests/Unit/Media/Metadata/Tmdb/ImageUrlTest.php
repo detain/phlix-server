@@ -28,6 +28,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class ImageUrlTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

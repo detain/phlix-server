@@ -52,6 +52,7 @@ final class HttpInstallerRedirectE2eTest extends TestCase
 
     private string $hitLog = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -67,6 +68,7 @@ final class HttpInstallerRedirectE2eTest extends TestCase
         $this->startServer();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->stopServer();

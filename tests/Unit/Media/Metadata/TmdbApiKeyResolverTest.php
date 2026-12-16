@@ -26,12 +26,14 @@ final class TmdbApiKeyResolverTest extends TestCase
     /** @var string|false Original TMDB_API_KEY, restored after each test. */
     private string|false $originalEnv = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->originalEnv = getenv('TMDB_API_KEY');
         putenv('TMDB_API_KEY');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->originalEnv === false) {

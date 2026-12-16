@@ -71,6 +71,7 @@ final class SyncPlayWriteThroughBridgeTest extends TestCase
     /** @var array<string, list<array<string, mixed>>> frames captured per mock connection id */
     private array $sentByConnection = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -86,6 +87,7 @@ final class SyncPlayWriteThroughBridgeTest extends TestCase
         $this->createdGroupIds = [];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->listener?->close();

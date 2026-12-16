@@ -18,6 +18,7 @@ final class AvatarStorageTest extends TestCase
     private string $tmpDir;
     private AvatarStorage $storage;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -28,6 +29,7 @@ final class AvatarStorageTest extends TestCase
         $this->storage = new AvatarStorage($this->tmpDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

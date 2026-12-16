@@ -39,6 +39,7 @@ final class HttpClientStatusTest extends TestCase
 
     private string $serverDir = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->stopServer();
@@ -66,6 +67,7 @@ final class HttpClientStatusTest extends TestCase
                 parent::__construct(10);
             }
 
+            #[\Override]
             protected function requestCurl(
                 string $method,
                 string $url,
@@ -386,6 +388,7 @@ PHP;
                 parent::__construct(10);
             }
 
+            #[\Override]
             protected function requestCurl(
                 string $method,
                 string $url,
@@ -397,6 +400,7 @@ PHP;
                 return new Response(429, ['Retry-After' => '1'], str_repeat('x', 65));
             }
 
+            #[\Override]
             protected function maxResponseBytes(): int
             {
                 return 64;

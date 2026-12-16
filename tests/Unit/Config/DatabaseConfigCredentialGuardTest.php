@@ -48,6 +48,7 @@ final class DatabaseConfigCredentialGuardTest extends TestCase
     /** @var array<string, string|false> env values captured before each test */
     private array $envBackup = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->envBackup as $name => $value) {

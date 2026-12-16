@@ -53,6 +53,7 @@ final class SyncPlaySnapshotRevCasRealDbTest extends TestCase
     /** @var list<string> created group ids to purge from the shared snapshot table */
     private array $createdGroupIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -71,6 +72,7 @@ final class SyncPlaySnapshotRevCasRealDbTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

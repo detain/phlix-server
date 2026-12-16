@@ -35,6 +35,7 @@ use Phlix\Server\Core\Application;
  */
 class InertSettingRepairsTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();

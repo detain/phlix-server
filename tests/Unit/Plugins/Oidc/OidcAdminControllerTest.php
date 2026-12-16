@@ -15,6 +15,7 @@ final class OidcAdminControllerTest extends TestCase
     private Plugin $plugin;
     private OidcAdminController $controller;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -26,6 +27,7 @@ final class OidcAdminControllerTest extends TestCase
         $this->controller = new OidcAdminController($this->plugin);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

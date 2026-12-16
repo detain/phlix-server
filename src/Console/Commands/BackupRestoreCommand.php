@@ -58,6 +58,7 @@ final class BackupRestoreCommand extends Command
     /**
      * Declare the required backup-ID argument and the confirm-token option.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addArgument('backup', InputArgument::REQUIRED, 'ID of the stored backup to restore')
@@ -76,6 +77,7 @@ final class BackupRestoreCommand extends Command
      *         {@see Command::FAILURE} (1) for a refusal (missing or wrong
      *         confirm token), any failed RestoreResult arm, or a throw.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $backupIdRaw = $input->getArgument('backup');

@@ -46,6 +46,7 @@ final class ClientHeartbeatsMigration106RealDbTest extends TestCase
     /** Scratch fix-dir returned by the trait in setUp; runner input below. */
     private string $fixDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class ClientHeartbeatsMigration106RealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

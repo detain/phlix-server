@@ -60,6 +60,7 @@ final class MusicScanLyricsReplayGainTest extends TestCase
     /** @var list<string> */
     private array $dirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->files as $file) {

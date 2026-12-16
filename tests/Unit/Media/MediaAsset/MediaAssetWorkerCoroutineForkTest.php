@@ -35,6 +35,7 @@ final class MediaAssetWorkerCoroutineForkTest extends TestCase
 
     private string $queueDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -42,6 +43,7 @@ final class MediaAssetWorkerCoroutineForkTest extends TestCase
         mkdir($this->queueDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->queueDir . '/*') ?: [] as $f) {

@@ -492,6 +492,7 @@ final class TraktOAuthControllerTest extends TestCase
     /** @var list<string> */
     private array $tempFiles = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -547,16 +548,19 @@ final class FakeTraktOAuthStateStore implements TraktOAuthStateStore
     /** @var array<string, array{verifier: string, user_id: string|null}> */
     private array $entries = [];
 
+    #[\Override]
     public function put(string $state, string $codeVerifier, ?string $userId = null): void
     {
         $this->entries[$state] = ['verifier' => $codeVerifier, 'user_id' => $userId];
     }
 
+    #[\Override]
     public function consume(string $state): ?string
     {
         return $this->consumeWithIdentity($state)['code_verifier'] ?? null;
     }
 
+    #[\Override]
     public function consumeWithIdentity(string $state): ?array
     {
         if (!isset($this->entries[$state])) {

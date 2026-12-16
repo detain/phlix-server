@@ -73,6 +73,7 @@ final class Fmp4HlsPlaybackE2ETest extends TestCase
     private string $chrome;
     private string $hlsjs;
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_executable(self::FFMPEG) || !is_executable(self::FFPROBE)) {
@@ -102,6 +103,7 @@ final class Fmp4HlsPlaybackE2ETest extends TestCase
         mkdir($this->root, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (isset($this->root) && is_dir($this->root)) {

@@ -61,6 +61,7 @@ class CliEnvBootstrapParityTest extends TestCase
 
     private string $envFile = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -82,6 +83,7 @@ class CliEnvBootstrapParityTest extends TestCase
         file_put_contents($this->envFile, "# M27 parity probe env file\nDB_PASSWORD=" . self::PROBE_PASSWORD . "\n");
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->envFile !== '') {

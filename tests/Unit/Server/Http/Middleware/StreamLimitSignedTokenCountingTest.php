@@ -58,6 +58,7 @@ final class StreamLimitSignedTokenCountingTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -78,6 +79,7 @@ final class StreamLimitSignedTokenCountingTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

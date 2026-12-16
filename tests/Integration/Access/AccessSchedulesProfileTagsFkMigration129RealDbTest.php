@@ -89,6 +89,7 @@ final class AccessSchedulesProfileTagsFkMigration129RealDbTest extends TestCase
             . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -102,6 +103,7 @@ final class AccessSchedulesProfileTagsFkMigration129RealDbTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

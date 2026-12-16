@@ -304,6 +304,7 @@ final class LibraryMetadataMatcherPluginRatingsTest extends TestCase
                     $this->laneRecorder = $recorder;
                 }
 
+                #[\Override]
                 public function upsert(
                     string $mediaItemId,
                     RatingSource $source,

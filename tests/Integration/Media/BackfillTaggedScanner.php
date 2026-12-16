@@ -26,6 +26,7 @@ final class BackfillTaggedScanner extends MusicLibraryScanner
      * @param string $path Absolute filesystem path.
      * @return array<string, mixed>
      */
+    #[\Override]
     protected function probeViaGetId3(string $path): array
     {
         return ($this->tagger)($path);

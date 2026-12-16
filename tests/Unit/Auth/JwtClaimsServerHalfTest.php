@@ -45,6 +45,7 @@ final class JwtClaimsServerHalfTest extends TestCase
 
     private JwtHandler $jwtHandler;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

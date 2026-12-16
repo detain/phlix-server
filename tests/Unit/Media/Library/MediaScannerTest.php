@@ -20,11 +20,13 @@ class MediaScannerTest extends TestCase
     /** @var string Temporary directory created per test for filesystem scans. */
     private string $tmpDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {
@@ -3796,6 +3798,7 @@ class InMemoryScannerRepo extends ItemRepository
              */
     public array $findByPathCalls = [];
 
+    #[\Override]
     public function findByPath(string $path, ?string $libraryId = null): ?array
     {
         $this->findByPathCalls[] = $path;
@@ -3824,6 +3827,7 @@ class InMemoryScannerRepo extends ItemRepository
              * @param array<int, string> $paths
              * @return array<string, array<string, mixed>>
              */
+    #[\Override]
     public function findPathsMap(array $paths, ?string $libraryId = null): array
     {
         $this->findPathsMapCallSizes[] = count($paths);
@@ -3849,6 +3853,7 @@ class InMemoryScannerRepo extends ItemRepository
         return $map;
     }
 
+    #[\Override]
     public function findTopLevelByCanonical(string $libraryId, string $type, string $canonicalKey): ?array
     {
         $this->canonicalLookupCount++;
@@ -3872,6 +3877,7 @@ class InMemoryScannerRepo extends ItemRepository
         return null;
     }
 
+    #[\Override]
     public function create(array $data): string
     {
         $id = 'id-' . (++$this->seq);
@@ -3887,6 +3893,7 @@ class InMemoryScannerRepo extends ItemRepository
         return $id;
     }
 
+    #[\Override]
     public function update(string $id, array $data): void
     {
         if ($this->throwOnUpdate) {
@@ -3914,11 +3921,13 @@ class InMemoryScannerRepo extends ItemRepository
              */
     public array $streamsProbedMarks = [];
 
+    #[\Override]
     public function markStreamsProbed(string $itemId): void
     {
         $this->streamsProbedMarks[] = $itemId;
     }
 
+    #[\Override]
     public function deleteStreamsByItem(string $itemId): void
     {
         $this->deletedStreamItems[] = $itemId;
@@ -3929,6 +3938,7 @@ class InMemoryScannerRepo extends ItemRepository
             /**
              * @param array<string, mixed> $streamData
              */
+    #[\Override]
     public function addStream(string $itemId, array $streamData): string
     {
         $this->addStreamCalls++;
@@ -3971,6 +3981,7 @@ final class LibraryRecordingEventDispatcher implements EventDispatcherInterface
     /** @var list<object> */
     public array $events = [];
 
+    #[\Override]
     public function dispatch(object $event): object
     {
         $this->events[] = $event;
@@ -3993,6 +4004,7 @@ class CountingScanFileMediaScanner extends MediaScanner
 {
     public int $countWalks = 0;
 
+    #[\Override]
     protected function walkFileCount(string $path, string $type): int
     {
         $this->countWalks++;

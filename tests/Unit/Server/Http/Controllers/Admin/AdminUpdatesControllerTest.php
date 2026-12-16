@@ -34,6 +34,7 @@ final class AdminUpdatesControllerTest extends TestCase
 
     private InMemoryServerSettingsConnection $db;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

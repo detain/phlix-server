@@ -540,6 +540,7 @@ final class RecordingArrTransport implements ArrTransportInterface
      * @param array<string> $headers
      * @return array{status:int, body:string}
      */
+    #[\Override]
     public function request(string $method, string $url, array $headers, ?string $body): array
     {
         $this->calls[] = [
@@ -595,6 +596,7 @@ class FakeSwooleHttpClient extends \Swoole\Coroutine\Http\Client
         $this->recCtorArgs = ['host' => $host, 'port' => $port, 'ssl' => $ssl];
     }
 
+    #[\Override]
     public function set(array $settings): bool
     {
         $this->recSettings = $settings;
@@ -605,6 +607,7 @@ class FakeSwooleHttpClient extends \Swoole\Coroutine\Http\Client
     /**
      * @param mixed $method
      */
+    #[\Override]
     public function setMethod($method): bool
     {
         $this->recMethod = $method;
@@ -612,6 +615,7 @@ class FakeSwooleHttpClient extends \Swoole\Coroutine\Http\Client
         return true;
     }
 
+    #[\Override]
     public function setHeaders(array $headers): bool
     {
         $this->recHeaders = $headers;
@@ -622,6 +626,7 @@ class FakeSwooleHttpClient extends \Swoole\Coroutine\Http\Client
     /**
      * @param mixed $data
      */
+    #[\Override]
     public function setData($data, ?int $length = null): bool
     {
         $this->recData = is_string($data) ? $data : null;
@@ -632,6 +637,7 @@ class FakeSwooleHttpClient extends \Swoole\Coroutine\Http\Client
     /**
      * @param mixed $path
      */
+    #[\Override]
     public function execute($path = '/'): bool
     {
         $this->recPath = $path;
@@ -639,6 +645,7 @@ class FakeSwooleHttpClient extends \Swoole\Coroutine\Http\Client
         return true;
     }
 
+    #[\Override]
     public function close(): bool
     {
         $this->recClosed = true;

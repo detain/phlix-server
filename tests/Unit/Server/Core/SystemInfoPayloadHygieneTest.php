@@ -55,6 +55,7 @@ final class SystemInfoPayloadHygieneTest extends TestCase
     private ?Application $sharedApplication = null;
     private ?\Phlix\Admin\SettingsRepository $settingsOverride = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -90,6 +91,7 @@ final class SystemInfoPayloadHygieneTest extends TestCase
         $this->loggerConfigPath = $loggerConfigPath;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Container graph resolution constructs MediaAssetJobStore /
@@ -141,6 +143,7 @@ final class SystemInfoPayloadHygieneTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

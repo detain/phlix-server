@@ -24,6 +24,7 @@ class WsAuthenticationTest extends TestCase
     private JwtHandler $jwtHandler;
     private string $jwtSecret = 'test-secret-key-for-ws-auth-256bit';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -31,6 +32,7 @@ class WsAuthenticationTest extends TestCase
         $this->jwtHandler = new JwtHandler($this->jwtSecret, 'HS256', 3600, 604800);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

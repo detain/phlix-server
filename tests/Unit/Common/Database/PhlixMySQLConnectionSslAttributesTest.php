@@ -43,6 +43,7 @@ final class PhlixMySQLConnectionSslAttributesTest extends TestCase
     /** @var array<string, string|false> env values captured before each test */
     private array $envBackup = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->envBackup as $name => $value) {
@@ -259,6 +260,7 @@ final class PhlixMySQLConnectionSslAttributesTest extends TestCase
                 parent::__construct($host, $port, $user, $password, $db_name, $charset);
             }
 
+            #[\Override]
             protected function newPdo(string $dsn, string $user, string $password, array $options): \PDO
             {
                 $this->capturedOptions = $options;
@@ -322,6 +324,7 @@ final class PhlixMySQLConnectionSslAttributesTest extends TestCase
                 parent::__construct($host, $port, $user, $password, $db_name, $charset);
             }
 
+            #[\Override]
             protected function newPdo(string $dsn, string $user, string $password, array $options): \PDO
             {
                 $this->capturedOptions = $options;

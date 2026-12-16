@@ -24,6 +24,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class WsMetricsRemoteIpTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

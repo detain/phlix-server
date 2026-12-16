@@ -22,6 +22,7 @@ class RouterTest extends TestCase
     /**
      * Set up router for each test.
      */
+    #[\Override]
     protected function setUp(): void
     {
         $this->router = new Router();

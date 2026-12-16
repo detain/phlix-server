@@ -31,6 +31,7 @@ final class JsonJobStoreLadderTest extends TestCase
     /** @var list<string> */
     private array $logDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tmpQueues as $dir) {

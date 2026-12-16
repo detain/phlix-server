@@ -208,12 +208,14 @@ final class TranscodeManagerAudioGroupPlaylistTest extends TestCase
 
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_mini_' . uniqid();
         mkdir($this->segmentDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->segmentDir);

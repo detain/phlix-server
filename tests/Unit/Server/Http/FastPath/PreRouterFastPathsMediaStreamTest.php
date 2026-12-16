@@ -35,6 +35,7 @@ final class PreRouterFastPathsMediaStreamTest extends TestCase
 
     private string $mediaPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         SignedUrl::resetSharedForTesting();
@@ -43,6 +44,7 @@ final class PreRouterFastPathsMediaStreamTest extends TestCase
         file_put_contents($this->mediaPath, self::BODY);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->mediaPath !== '' && is_file($this->mediaPath)) {

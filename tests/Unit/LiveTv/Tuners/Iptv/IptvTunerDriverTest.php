@@ -21,6 +21,7 @@ class IptvTunerDriverTest extends TestCase
     /** @var XmlTvParser&MockObject */
     private XmlTvParser $xmlTvParser;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->device = new IptvDevice(

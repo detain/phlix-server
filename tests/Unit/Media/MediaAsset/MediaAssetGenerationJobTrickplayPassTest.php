@@ -24,12 +24,14 @@ final class MediaAssetGenerationJobTrickplayPassTest extends TestCase
 
     private string $root;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/trickplay_job_' . uniqid('', true);
         mkdir($this->root, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->root);

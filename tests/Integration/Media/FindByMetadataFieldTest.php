@@ -35,6 +35,7 @@ final class FindByMetadataFieldTest extends TestCase
     /** @var string UUID of the disposable parent library. */
     private string $libraryId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -48,6 +49,7 @@ final class FindByMetadataFieldTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

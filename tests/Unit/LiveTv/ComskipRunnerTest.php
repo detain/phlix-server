@@ -25,6 +25,7 @@ class ComskipRunnerTest extends TestCase
     /** @var bool Whether the exec probe has run yet in this process */
     private static bool $execProbed = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -44,6 +45,7 @@ class ComskipRunnerTest extends TestCase
         $this->fakeComskipPath = $this->tempDir . DIRECTORY_SEPARATOR . 'fake_comskip';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTempDir();
@@ -590,6 +592,7 @@ class RecordingComskipLogger extends \Psr\Log\AbstractLogger
      * @param string|\Stringable $message Log message
      * @param array<array-key, mixed> $context Log context
      */
+    #[\Override]
     public function log($level, string|\Stringable $message, array $context = []): void
     {
         $this->records[] = [
@@ -659,6 +662,7 @@ class StatusSeamComskipRunner extends ComskipRunner
      *
      * @return array{running: bool, exitcode: int} Status array, possibly forced to "running"
      */
+    #[\Override]
     protected function processStatus($process): array
     {
         $status = parent::processStatus($process);
@@ -701,11 +705,13 @@ class FakeClockComskipRunner extends ComskipRunner
         return $this->graceTicks;
     }
 
+    #[\Override]
     protected function monotonicNanos(): int
     {
         return $this->fakeNanos;
     }
 
+    #[\Override]
     protected function nonBlockingSleep(float $seconds): void
     {
         if (abs($seconds - 0.1) < 0.000_001) {

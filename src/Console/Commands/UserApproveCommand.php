@@ -54,6 +54,7 @@ final class UserApproveCommand extends Command
         parent::__construct();
     }
 
+    #[\Override]
     protected function configure(): void
     {
         $this
@@ -65,6 +66,7 @@ final class UserApproveCommand extends Command
      * @return int {@see Command::FAILURE} (1) when the user is missing or the
      *         write throws; else {@see Command::SUCCESS} (0).
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $identifier = self::stringArgument($input, 'user');

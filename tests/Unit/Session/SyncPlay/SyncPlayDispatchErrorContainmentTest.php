@@ -53,6 +53,7 @@ class SyncPlayDispatchErrorContainmentTest extends TestCase
     /** The fixed generic sentence the guarded layer standardizes on. */
     private const GENERIC = 'An internal error occurred while processing this message.';
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

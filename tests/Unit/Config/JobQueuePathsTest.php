@@ -41,6 +41,7 @@ final class JobQueuePathsTest extends TestCase
     /** @var array<string, string|false> */
     private array $envBackup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         foreach (self::TOUCHED_ENV as $key) {
@@ -49,6 +50,7 @@ final class JobQueuePathsTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->envBackup as $key => $value) {

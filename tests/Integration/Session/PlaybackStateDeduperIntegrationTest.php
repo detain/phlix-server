@@ -134,6 +134,7 @@ final class PlaybackStateDeduperIntegrationTest extends TestCase
     private string $tieKeeperId = '';
     private int $tieKeeperPosition = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -159,6 +160,7 @@ final class PlaybackStateDeduperIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

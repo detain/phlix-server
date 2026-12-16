@@ -21,12 +21,14 @@ final class ProviderUrlAllowlistTest extends TestCase
     /** @var int Number of DNS lookups the injected resolver has performed. */
     private int $resolverCalls = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         $this->resolverCalls = 0;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

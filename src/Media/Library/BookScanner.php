@@ -195,6 +195,7 @@ class BookScanner extends MediaScanner
      *
      * @since 0.17.0
      */
+    #[\Override]
     public function isBookExtension(string $extension): bool
     {
         $extension = strtolower($extension);
@@ -708,6 +709,7 @@ class BookScanner extends MediaScanner
      * @param string $filename The filename to check
      * @return bool True if the file should be skipped
      */
+    #[\Override]
     protected function shouldSkipFile(string $filename): bool
     {
         // Skip hidden files

@@ -41,6 +41,7 @@ final class PlaybackStateUniqueKeyPresentTest extends TestCase
     private string $sessionId = '';
     private string $mediaItemId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -48,6 +49,7 @@ final class PlaybackStateUniqueKeyPresentTest extends TestCase
         $this->db = $this->requireRealDatabase('skipping the playback_state unique-key schema check. Runs in CI.');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

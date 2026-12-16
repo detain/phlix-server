@@ -82,6 +82,7 @@ final class CollectionsOwnerGateTest extends TestCase
 
     private string $loggerConfigPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -118,6 +119,7 @@ final class CollectionsOwnerGateTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Container graph resolution constructs MediaAssetJobStore /
@@ -890,6 +892,7 @@ final class CollectionsOwnerGateTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;
@@ -935,6 +938,7 @@ final class CollectionsOwnerGateTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 if ($id === CollectionManager::class) {
@@ -957,6 +961,7 @@ final class CollectionsOwnerGateTest extends TestCase
                 throw new \RuntimeException("Unexpected container get: {$id}");
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return $id === CollectionManager::class

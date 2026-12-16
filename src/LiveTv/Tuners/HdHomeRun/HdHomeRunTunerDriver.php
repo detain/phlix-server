@@ -57,6 +57,7 @@ class HdHomeRunTunerDriver implements TunerDriverInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function getName(): string
     {
         return 'hdhomerun';
@@ -69,6 +70,7 @@ class HdHomeRunTunerDriver implements TunerDriverInterface
      *
      * @return HdHomeRunDevice[] Array of discovered devices
      */
+    #[\Override]
     public function discoverDevices(): array
     {
         $this->logger?->info('HDHomeRunTunerDriver: discovering devices');
@@ -89,6 +91,7 @@ class HdHomeRunTunerDriver implements TunerDriverInterface
      * @return array<int, array{channel_number:int, name:string, type:string, transport_stream_id:int,
      * program_id:int|null}> Channel list
      */
+    #[\Override]
     public function getChannelLineup(HdHomeRunDevice|IptvDevice|DvbtDevice $device): array
     {
         if (!$device instanceof HdHomeRunDevice) {
@@ -114,6 +117,7 @@ class HdHomeRunTunerDriver implements TunerDriverInterface
      * @return array<int, array{channel_number:int, name:string, type:string, transport_stream_id:int,
      * program_id:int|null}> Discovered channels
      */
+    #[\Override]
     public function scanChannels(HdHomeRunDevice|IptvDevice|DvbtDevice $device): array
     {
         if (!$device instanceof HdHomeRunDevice) {
@@ -164,6 +168,7 @@ class HdHomeRunTunerDriver implements TunerDriverInterface
      * @param int $channelNumber The channel number to tune
      * @return string The HLS stream URL
      */
+    #[\Override]
     public function getStreamUrl(HdHomeRunDevice|IptvDevice|DvbtDevice $device, int $channelNumber): string
     {
         if (!$device instanceof HdHomeRunDevice) {

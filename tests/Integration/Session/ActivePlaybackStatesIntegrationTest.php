@@ -52,6 +52,7 @@ final class ActivePlaybackStatesIntegrationTest extends TestCase
     private string $rowStopped = '';
     private string $rowNoDuration = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -77,6 +78,7 @@ final class ActivePlaybackStatesIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

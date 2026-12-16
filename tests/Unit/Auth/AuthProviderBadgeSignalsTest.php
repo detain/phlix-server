@@ -49,6 +49,7 @@ final class AuthProviderBadgeSignalsTest extends TestCase
 
     private AuthProviderController $controller;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

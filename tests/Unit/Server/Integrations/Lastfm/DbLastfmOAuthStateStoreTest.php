@@ -63,6 +63,7 @@ final class DbLastfmOAuthStateStoreTest extends TestCase
         return $mock;
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

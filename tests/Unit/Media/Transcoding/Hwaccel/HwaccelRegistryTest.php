@@ -8,12 +8,14 @@ use Phlix\Media\Transcoding\Hwaccel\HwaccelRegistry;
 
 class HwaccelRegistryTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         HwaccelRegistry::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         HwaccelRegistry::reset();

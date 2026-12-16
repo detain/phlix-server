@@ -56,6 +56,7 @@ final class NextUpIntegrationTest extends TestCase
     /** @var array<string, string> Human label → media_items id, for assertions. */
     private array $ids = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -73,6 +74,7 @@ final class NextUpIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

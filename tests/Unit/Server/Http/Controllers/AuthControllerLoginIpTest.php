@@ -64,6 +64,7 @@ final class AuthControllerLoginIpTest extends TestCase
 
     private ?string $savedRemoteAddr = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -75,6 +76,7 @@ final class AuthControllerLoginIpTest extends TestCase
         $_SERVER['REMOTE_ADDR'] = self::FROZEN_LOOPBACK;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

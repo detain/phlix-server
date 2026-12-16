@@ -17,12 +17,14 @@ class PortForwardServiceTest extends TestCase
 {
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-pf-test-' . uniqid();
         mkdir($this->tmpDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S457: the service may leave the config/ subdirectory (or other

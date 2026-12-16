@@ -76,6 +76,7 @@ final class StubJobRowConnection extends Connection
      *
      * @return list<array<string, mixed>>
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = PDO::FETCH_ASSOC): array
     {
         if (str_contains($query, 'COUNT(*)')) {

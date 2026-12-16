@@ -73,6 +73,7 @@ class HlsServingIntegrationTest extends TestCase
     /** @var array<string, mixed> The job row echoed back for `SELECT * ... WHERE id`. */
     private array $insertedJob = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->ffmpeg = new FfmpegRunner('/usr/bin/ffmpeg', '/usr/bin/ffprobe', sys_get_temp_dir());
@@ -110,6 +111,7 @@ class HlsServingIntegrationTest extends TestCase
      * retries; (3) verification — a directory that survives fails loudly
      * naming the lane sentinel. No global warning suppression added anywhere.
      */
+    #[\Override]
     protected function tearDown(): void
     {
         $survivors = [];

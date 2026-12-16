@@ -48,6 +48,7 @@ final class BackupCreateCommand extends Command
     /**
      * Declare the optional `--label` value option.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addOption(
@@ -64,6 +65,7 @@ final class BackupCreateCommand extends Command
      * @return int {@see Command::SUCCESS} (0) once the backup is created, or
      *         {@see Command::FAILURE} (1) when creation throws.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $labelRaw = $input->getOption('label');

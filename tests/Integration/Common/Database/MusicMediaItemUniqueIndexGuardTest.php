@@ -96,6 +96,7 @@ final class MusicMediaItemUniqueIndexGuardTest extends TestCase
     /** Whether any scenario mutated this test's tables' indexes. */
     private bool $mutated = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -103,6 +104,7 @@ final class MusicMediaItemUniqueIndexGuardTest extends TestCase
         $this->db = $this->requireRealDatabase('skipping the S155 index-collapse proofs. Runs in CI.');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

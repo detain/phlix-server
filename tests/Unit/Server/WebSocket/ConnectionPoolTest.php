@@ -168,6 +168,7 @@ class ConnectionPoolTest extends TestCase
         $replacement = new class ($tcpNew) extends Connection {
             public string $forcedId = '';
 
+            #[\Override]
             public function getId(): string
             {
                 return $this->forcedId;
@@ -226,10 +227,12 @@ class ConnectionPoolTestConnection implements ConnectionInterface
         $this->lastActivity = time();
     }
 
+    #[\Override]
     public function getId(): string
     {
         return $this->id;
     }
+    #[\Override]
     public function getUserId(): ?string
     {
         return $this->userId;
@@ -238,53 +241,66 @@ class ConnectionPoolTestConnection implements ConnectionInterface
     {
         $this->userId = $userId;
     }
+    #[\Override]
     public function getSessionId(): ?string
     {
         return $this->sessionId;
     }
+    #[\Override]
     public function setSessionId(?string $sessionId): void
     {
         $this->sessionId = $sessionId;
     }
+    #[\Override]
     public function isAuthenticated(): bool
     {
         return $this->authenticated;
     }
+    #[\Override]
     public function setAuthenticated(bool $authenticated, ?string $userId = null): void
     {
         $this->authenticated = $authenticated;
         $this->userId = $userId;
     }
+    #[\Override]
     public function getLastActivity(): int
     {
         return $this->lastActivity;
     }
+    #[\Override]
     public function send(string|array $data): bool
     {
         return true;
     }
+    #[\Override]
     public function close(): void
     {
     }
+    #[\Override]
     public function sendMessage(string $type, array $data = []): void
     {
     }
+    #[\Override]
     public function updateActivity(): void
     {
         $this->lastActivity = time();
     }
+    #[\Override]
     public function set(string $key, mixed $value): void
     {
         $this->sessionData[$key] = $value;
     }
+    #[\Override]
     public function get(string $key, mixed $default = null): mixed
     {
         return $this->sessionData[$key] ?? $default;
     }
+    #[\Override]
     public function has(string $key): bool
     {
         return isset($this->sessionData[$key]);
     }
+    #[\Override]
     public function remove(string $key): void
     {
         unset($this->sessionData[$key]);
@@ -293,6 +309,7 @@ class ConnectionPoolTestConnection implements ConnectionInterface
     /**
      * @return array<string, mixed>
      */
+    #[\Override]
     public function getAll(): array
     {
         return $this->sessionData;

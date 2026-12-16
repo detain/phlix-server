@@ -24,6 +24,7 @@ class FfmpegHlsTranscodeTest extends TestCase
     private string $dir;
     private FfmpegRunner $runner;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->runner = new FfmpegRunner('/usr/bin/ffmpeg', '/usr/bin/ffprobe', sys_get_temp_dir());
@@ -34,6 +35,7 @@ class FfmpegHlsTranscodeTest extends TestCase
         mkdir($this->dir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (isset($this->dir) && is_dir($this->dir)) {

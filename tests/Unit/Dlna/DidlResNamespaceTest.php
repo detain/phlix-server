@@ -68,6 +68,7 @@ final class DidlResNamespaceTest extends TestCase
 
     private ContentDirectory $contentDirectory;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

@@ -72,6 +72,7 @@ final class AuthManagerHotPathBatchReadTest extends TestCase
     /** Path of the most recently built silent logger (log-content pins). */
     private string $lastLogPath = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempLogs as $path) {

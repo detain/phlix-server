@@ -66,6 +66,7 @@ final class ApplicationIndexBucketsFailClosedTest extends TestCase
     /** @var array<string, mixed>|null params captured from the last valueBuckets() call */
     private ?array $capturedParams = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -97,6 +98,7 @@ final class ApplicationIndexBucketsFailClosedTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Container graph resolution constructs MediaAssetJobStore /
@@ -269,6 +271,7 @@ final class ApplicationIndexBucketsFailClosedTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

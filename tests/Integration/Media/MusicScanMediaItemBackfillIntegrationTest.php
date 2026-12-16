@@ -61,6 +61,7 @@ final class MusicScanMediaItemBackfillIntegrationTest extends TestCase
     /** @var list<string> Files and directories to remove in tearDown, in creation order. */
     private array $cleanup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -78,6 +79,7 @@ final class MusicScanMediaItemBackfillIntegrationTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

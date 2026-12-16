@@ -10,6 +10,7 @@ use ReflectionClass;
 
 final class LdapConnectionTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

@@ -61,6 +61,7 @@ final class OidcProvider implements ProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function name(): string
     {
         return 'oidc';
@@ -69,6 +70,7 @@ final class OidcProvider implements ProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function supportsAuthentication(array $credentials): bool
     {
         return isset($credentials['code']) || isset($credentials['access_token']);
@@ -77,6 +79,7 @@ final class OidcProvider implements ProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function authenticate(array $credentials): AuthResult
     {
         if (isset($credentials['code'])) {
@@ -327,6 +330,7 @@ final class OidcProvider implements ProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getUserInfo(string $externalId): ?UserInfo
     {
         if (!str_starts_with($externalId, 'oidc.')) {
@@ -339,6 +343,7 @@ final class OidcProvider implements ProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function linkAccount(string $localUserId, array $externalIds): void
     {
     }

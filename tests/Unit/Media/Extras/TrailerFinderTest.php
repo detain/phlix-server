@@ -11,6 +11,7 @@ class TrailerFinderTest extends TestCase
 {
     private string $fixturesDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -18,6 +19,7 @@ class TrailerFinderTest extends TestCase
         mkdir($this->fixturesDir . '/Trailers', 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Clean up fixtures

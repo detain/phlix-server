@@ -76,6 +76,7 @@ final class PasswordResetRedemptionE2ERealDbTest extends TestCase
     /** @var list<string> log dirs minted by logDir(), removed in tearDown(). */
     private array $mintedLogDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -96,6 +97,7 @@ final class PasswordResetRedemptionE2ERealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanScratchFixDirs();
@@ -438,6 +440,7 @@ final class PasswordResetRedemptionE2ERealDbTest extends TestCase
         $templateDir = dirname(__DIR__, 3) . '/public/templates';
 
         return new class (['from_email' => 'phlix@example.test'], $templateDir) extends PasswordResetMailer {
+            #[\Override]
             protected function transportMail(array $wire): bool
             {
                 return false;
@@ -507,6 +510,7 @@ final class CapturingPasswordResetMailer extends PasswordResetMailer
         parent::__construct(['from_email' => 'phlix@example.test'], $templateDir);
     }
 
+    #[\Override]
     protected function transportMail(array $wire): bool
     {
         $this->wires[] = $wire;

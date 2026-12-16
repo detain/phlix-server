@@ -51,6 +51,7 @@ final class MediaMarkerOwnershipTest extends TestCase
     /** @var list<mixed> bind values recorded from the create path's INSERT */
     private array $insertedParams = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

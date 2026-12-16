@@ -102,6 +102,7 @@ final class SsdpMSearchListenerTest extends TestCase
      */
     private array $lastPendingAfterLoop = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -111,6 +112,7 @@ final class SsdpMSearchListenerTest extends TestCase
         $this->savedTimerEvent = $this->timerEvent();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Worker::$globalEvent = $this->savedGlobalEvent;

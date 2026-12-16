@@ -35,6 +35,7 @@ final class HealthControllerTest extends TestCase
 
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -42,6 +43,7 @@ final class HealthControllerTest extends TestCase
         mkdir($this->dir, 0700, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->dir . '/*') ?: [] as $f) {

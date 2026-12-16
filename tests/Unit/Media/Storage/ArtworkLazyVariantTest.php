@@ -22,6 +22,7 @@ final class ArtworkLazyVariantTest extends TestCase
     private string $tmpDir;
     private TestableArtworkStorage $storage;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -31,6 +32,7 @@ final class ArtworkLazyVariantTest extends TestCase
         $this->storage = new TestableArtworkStorage($this->tmpDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->tmpDir);

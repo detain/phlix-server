@@ -52,6 +52,7 @@ final class ApplicationCoreUpdateTimerTest extends TestCase
 
     private string $tempDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class ApplicationCoreUpdateTimerTest extends TestCase
         Timer::delAll();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

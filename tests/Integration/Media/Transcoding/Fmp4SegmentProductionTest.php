@@ -44,6 +44,7 @@ final class Fmp4SegmentProductionTest extends TestCase
 
     private string $root;
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_executable(self::FFMPEG) || !is_executable(self::FFPROBE)) {
@@ -53,6 +54,7 @@ final class Fmp4SegmentProductionTest extends TestCase
         mkdir($this->root, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (isset($this->root) && is_dir($this->root)) {

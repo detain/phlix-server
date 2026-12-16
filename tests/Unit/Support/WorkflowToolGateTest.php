@@ -78,6 +78,7 @@ final class WorkflowToolGateTest extends TestCase
     /** @var list<string> */
     private array $scratchDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->scratchDirs as $dir) {

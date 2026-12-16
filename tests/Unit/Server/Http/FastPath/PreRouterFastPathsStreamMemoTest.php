@@ -32,6 +32,7 @@ final class PreRouterFastPathsStreamMemoTest extends TestCase
     /** The account's active profile as the profile manager reports it (tests switch it). */
     private string $activeProfileId = 'p1';
 
+    #[\Override]
     protected function setUp(): void
     {
         SignedUrl::resetSharedForTesting();
@@ -41,6 +42,7 @@ final class PreRouterFastPathsStreamMemoTest extends TestCase
         file_put_contents($this->mediaPath, 'ABCDEFGHIJKLMNOP');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->mediaPath !== '' && is_file($this->mediaPath)) {

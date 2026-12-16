@@ -59,6 +59,7 @@ final class AdminLiveTvControllerErrorEnvelopeTest extends TestCase
     private string $tempDir = '';
     private string $logPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -89,6 +90,7 @@ final class AdminLiveTvControllerErrorEnvelopeTest extends TestCase
         LoggerFactory::init($this->tempDir . '/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

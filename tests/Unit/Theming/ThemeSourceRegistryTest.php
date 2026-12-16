@@ -31,11 +31,13 @@ final class ThemeSourceRegistryTest extends TestCase
             {
             }
 
+            #[\Override]
             public function themeSourceName(): string
             {
                 return $this->name;
             }
 
+            #[\Override]
             public function providedThemes(): array
             {
                 return $this->themes;

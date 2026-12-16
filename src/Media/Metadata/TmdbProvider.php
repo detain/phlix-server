@@ -320,6 +320,7 @@ class TmdbProvider implements MetadataProviderInterface
      *     vote_count: int
      * }> Search results
      */
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         $language = MetadataValue::asString($options['language'] ?? null, 'en-US');
@@ -448,6 +449,7 @@ class TmdbProvider implements MetadataProviderInterface
      * @param array<string, mixed> $options Options (language, preferred_locale)
      * @return array<string, mixed> Movie details including name, overview, year, genres, actors, director
      */
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         $language = MetadataValue::asString($options['language'] ?? null, 'en-US');
@@ -1285,6 +1287,7 @@ class TmdbProvider implements MetadataProviderInterface
      *     language: string|null
      * }>> Images by type
      */
+    #[\Override]
     public function getImages(string $externalId): array
     {
         $response = $this->request("/movie/{$externalId}/images");
@@ -1305,6 +1308,7 @@ class TmdbProvider implements MetadataProviderInterface
      *
      * @return array<int, string> Provider names ['tmdb']
      */
+    #[\Override]
     public function getProviders(): array
     {
         return ['tmdb'];
@@ -1313,6 +1317,7 @@ class TmdbProvider implements MetadataProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getSourceName(): string
     {
         return 'tmdb';

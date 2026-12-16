@@ -499,6 +499,7 @@ class NatPmpMaintenanceWorker extends Worker
      *
      * @since 1.8.0
      */
+    #[\Override]
     public function listen(bool $autoAccept = true): void
     {
         try {

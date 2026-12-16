@@ -70,6 +70,7 @@ final class DbOAuth2StateStore implements OAuth2StateStore
      *
      * @throws \RuntimeException If the database insert fails.
      */
+    #[\Override]
     public function put(string $state, string $codeVerifier, ?array $context = null): void
     {
         $id = Uuid::v4();
@@ -104,6 +105,7 @@ final class DbOAuth2StateStore implements OAuth2StateStore
      *
      * @return array{code_verifier: string, context?: array<string, mixed>}|null
      */
+    #[\Override]
     public function consume(string $state): ?array
     {
         $entry = $this->fetchAndDelete($state);

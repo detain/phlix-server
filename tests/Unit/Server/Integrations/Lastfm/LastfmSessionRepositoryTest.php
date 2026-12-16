@@ -24,6 +24,7 @@ final class LastfmSessionRepositoryTest extends TestCase
 
     private LastfmSessionRepository $repo;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -212,6 +213,7 @@ final class LastfmSessionRepositoryTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

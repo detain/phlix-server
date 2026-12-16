@@ -109,6 +109,7 @@ final class HttpHandlerAppOwnedMissTest extends TestCase
     private string $publicRoot = '';
     private Router $appRouter;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -149,6 +150,7 @@ final class HttpHandlerAppOwnedMissTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (['media_asset', 'similarity'] as $sharedQueueName) {
@@ -325,6 +327,7 @@ final class HttpHandlerAppOwnedMissTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

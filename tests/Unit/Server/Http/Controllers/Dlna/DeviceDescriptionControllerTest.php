@@ -56,12 +56,14 @@ final class DeviceDescriptionControllerTest extends TestCase
     /** @var list<string> minted config roots removed in tearDown (S439 zero-residue). */
     private array $mintedConfigRoots = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         EffectiveConfig::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();
@@ -95,6 +97,7 @@ final class DeviceDescriptionControllerTest extends TestCase
             {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 if (!isset($this->map[$id])) {
@@ -107,6 +110,7 @@ final class DeviceDescriptionControllerTest extends TestCase
                 return $this->map[$id];
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return isset($this->map[$id]);

@@ -69,6 +69,7 @@ final class MetricsFlushServiceTest extends TestCase
         ));
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

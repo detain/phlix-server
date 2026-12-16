@@ -22,6 +22,7 @@ final class RelayConfigTest extends TestCase
     /** @var array<string, string|false> Saved env values to restore in tearDown. */
     private array $savedEnv = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         foreach (
@@ -48,6 +49,7 @@ final class RelayConfigTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->savedEnv as $key => $value) {

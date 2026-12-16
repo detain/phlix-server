@@ -68,6 +68,7 @@ final class MusicQueryParamRouteTest extends TestCase
     /** @var list<int> seeded music_artists ids */
     private array $artistIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -80,6 +81,7 @@ final class MusicQueryParamRouteTest extends TestCase
         $this->router = $this->composedMusicRouter($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

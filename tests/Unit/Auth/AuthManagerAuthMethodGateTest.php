@@ -37,6 +37,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
     /** @var list<string> */
     private array $mintedLogPaths = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -46,6 +47,7 @@ final class AuthManagerAuthMethodGateTest extends TestCase
         $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         unset($_SERVER['REMOTE_ADDR']);

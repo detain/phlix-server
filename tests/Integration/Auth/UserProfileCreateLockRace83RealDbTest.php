@@ -51,6 +51,7 @@ final class UserProfileCreateLockRace83RealDbTest extends TestCase
 
     private const USER_ID = '11111111-1111-4111-8111-111111111111';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -103,6 +104,7 @@ final class UserProfileCreateLockRace83RealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

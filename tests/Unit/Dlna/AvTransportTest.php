@@ -10,6 +10,7 @@ class AvTransportTest extends TestCase
 {
     private AvTransport $avTransport;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->avTransport = new AvTransport();

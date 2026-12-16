@@ -93,6 +93,7 @@ final class MusicTracksQueryIntegrationTest extends TestCase
     /** @var list<string> Seeded media_items ids. */
     private array $mediaIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -111,6 +112,7 @@ final class MusicTracksQueryIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

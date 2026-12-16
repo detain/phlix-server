@@ -50,6 +50,7 @@ final class ProfilesControllerTest extends TestCase
     private AvatarStorage&MockObject $avatars;
     private RateLimiterInterface&MockObject $limiter;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->profiles = $this->createMock(UserProfileManager::class);

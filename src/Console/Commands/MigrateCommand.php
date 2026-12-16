@@ -55,6 +55,7 @@ final class MigrateCommand extends Command
      * stdout in BOTH paths (`scripts/run-migrations.php` `echo`es them), so a
      * deploy log grepping for `Warning:` keeps working.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $result = $this->runner->run();

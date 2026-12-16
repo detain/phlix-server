@@ -38,6 +38,7 @@ class TestableSyncPlayManager extends SyncPlayManager
         $this->handleMessage($connection, $payload);
     }
 
+    #[\Override]
     protected function syncNowMs(): int
     {
         return $this->syncNowMsOverride ?? Messages::nowMs();

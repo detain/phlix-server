@@ -58,6 +58,7 @@ final class LiveTvRecordingParentalGateTest extends TestCase
     /** @var list<string> Temp paths to clean up after each test. */
     private array $tempPaths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (array_reverse($this->tempPaths) as $path) {

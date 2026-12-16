@@ -56,6 +56,7 @@ final class SsdpNotifyHeadersTest extends TestCase
 
     private ?EventInterface $savedTimerEvent = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class SsdpNotifyHeadersTest extends TestCase
         $this->savedTimerEvent = $value;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $prop = new ReflectionProperty(Timer::class, 'event');

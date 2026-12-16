@@ -35,6 +35,7 @@ final class MediaAssetStreamProbeWorkerTest extends TestCase
 
     private string $mediaFile = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->queueDir = sys_get_temp_dir() . '/phlix_stream_probe_worker_' . uniqid();
@@ -43,6 +44,7 @@ final class MediaAssetStreamProbeWorkerTest extends TestCase
         file_put_contents($this->mediaFile, 'not a real media file');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->queueDir)) {

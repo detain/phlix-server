@@ -21,6 +21,7 @@ class CdsControlHandlerTest extends TestCase
     private MockObject $contentDirectoryMock;
     private MockObject $dlnaServerMock;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->contentDirectoryMock = $this->createMock(ContentDirectory::class);

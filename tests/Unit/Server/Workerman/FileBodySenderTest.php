@@ -29,6 +29,7 @@ final class FileBodySenderTest extends TestCase
     /** @var list<string> Temp files to remove after each test. */
     private array $paths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->paths as $path) {
@@ -459,6 +460,7 @@ final class RecordingConnection extends TcpConnection
     /** Runs on every write, before the failure checks, with the connection and the 1-based write number. */
     public ?Closure $onWrite = null;
 
+    #[\Override]
     public function send(mixed $sendBuffer, bool $raw = false): bool|null
     {
         $this->writes[] = $sendBuffer;
@@ -479,6 +481,7 @@ final class RecordingConnection extends TcpConnection
         return null;
     }
 
+    #[\Override]
     public function close(mixed $data = null, bool $raw = false): void
     {
         $this->closes[] = $data;

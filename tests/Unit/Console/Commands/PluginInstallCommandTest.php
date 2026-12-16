@@ -23,6 +23,7 @@ class PluginInstallCommandTest extends TestCase
     private const CATALOG_RAW = 'https://raw.githubusercontent.com/detain/phlix-plugins/'
         . CatalogSourceResolver::OFFICIAL_PINNED_REF . '/plugins.json';
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

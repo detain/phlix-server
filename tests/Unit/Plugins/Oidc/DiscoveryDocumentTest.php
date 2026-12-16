@@ -12,6 +12,7 @@ final class DiscoveryDocumentTest extends TestCase
 {
     private string $cacheDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -20,6 +21,7 @@ final class DiscoveryDocumentTest extends TestCase
         DiscoveryDocument::clearMemoryCache();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

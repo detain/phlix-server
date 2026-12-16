@@ -82,6 +82,7 @@ final class DlnaServicesProvider implements ServiceProviderInterface
      *
      * @param array<string, mixed> $appConfig Assembled boot config.
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $serverConfig = is_array($appConfig['server'] ?? null) ? $appConfig['server'] : [];

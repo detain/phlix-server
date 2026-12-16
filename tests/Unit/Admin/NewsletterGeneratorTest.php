@@ -29,6 +29,7 @@ class NewsletterGeneratorTest extends TestCase
     private LibraryManager $library;
     private string $templateDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);
@@ -168,6 +169,7 @@ class NewsletterGeneratorTest extends TestCase
         $this->assertEquals('user-3', $result[2]);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->templateDir)) {

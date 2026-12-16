@@ -75,6 +75,7 @@ final class WebhookDeliveryBatchIdSequenceRealDbTest extends TestCase
      */
     private int $migrationRuns = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -88,6 +89,7 @@ final class WebhookDeliveryBatchIdSequenceRealDbTest extends TestCase
         $this->assertSame([], $this->runMigrationFile(self::MIGRATION_133)['errors']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

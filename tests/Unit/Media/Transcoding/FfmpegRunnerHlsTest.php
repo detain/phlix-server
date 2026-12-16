@@ -65,6 +65,7 @@ class FfmpegRunnerHlsTest extends TestCase
      * that survives the bounded retries fails loudly here, naming the lane, and
      * the suite-level census remains the outer backstop.
      */
+    #[\Override]
     protected function tearDown(): void
     {
         $registered = $this->scratchDirs;

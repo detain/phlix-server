@@ -21,12 +21,14 @@ final class AdminHubControllerPortForwardTest extends TestCase
 {
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix-adminhub-pf-' . bin2hex(random_bytes(6));
         mkdir($this->dir, 0700, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->dir . '/config/*') ?: [] as $f) {
@@ -213,11 +215,13 @@ final class AdminHubControllerPortForwardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function get(string $id)
             {
                 return $this->bound;
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return $id === PortForwardService::class;
@@ -282,18 +286,21 @@ final class ChainRefusingPortForwardService extends PortForwardService
         parent::__construct(null, null, null, null, 32400, $autoEnabled, $configDir);
     }
 
+    #[\Override]
     public function autoConfigure(): array
     {
         $this->inlineChainCalls[] = 'autoConfigure';
         throw new LogicException('HTTP path executed the blocking port-forward chain inline');
     }
 
+    #[\Override]
     public function disable(): bool
     {
         $this->inlineChainCalls[] = 'disable';
         throw new LogicException('HTTP path executed the blocking port-forward teardown inline');
     }
 
+    #[\Override]
     public function discoverHostnameCandidates(): array
     {
         $this->inlineChainCalls[] = 'discoverHostnameCandidates';

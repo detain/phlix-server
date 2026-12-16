@@ -45,6 +45,7 @@ final class PluginLoaderTest extends TestCase
 
     private string $stagedDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -81,6 +82,7 @@ final class PluginLoaderTest extends TestCase
         $this->logger = $logger;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -1800,17 +1802,20 @@ final class FakeLifecyclePlugin implements LifecycleInterface
     public int $onEnableCount = 0;
     public int $fired = 0;
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $this->onEnableCalled = true;
         $this->onEnableCount++;
     }
 
+    #[\Override]
     public function onDisable(): void
     {
         $this->onDisableCalled = true;
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [
@@ -1836,22 +1841,26 @@ final class ConfigurableFakePlugin implements LifecycleInterface, ConfigurableIn
     public bool $configuredBeforeOnEnable = false;
     public bool $onEnableCalled = false;
 
+    #[\Override]
     public function configure(array $settings): void
     {
         $this->configured = true;
         $this->configuredWith = $settings;
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $this->onEnableCalled = true;
         $this->configuredBeforeOnEnable = $this->configured;
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -1873,15 +1882,18 @@ final class DuckConfigureFakePlugin implements LifecycleInterface
         $this->configuredWith = $settings;
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $this->onEnableCalled = true;
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -1902,15 +1914,18 @@ final class NoArgConfigureFakePlugin implements LifecycleInterface
         $this->configureCalled = true;
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $this->onEnableCalled = true;
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -1923,19 +1938,23 @@ final class NoArgConfigureFakePlugin implements LifecycleInterface
  */
 final class ThrowingConfigureFakePlugin implements LifecycleInterface, ConfigurableInterface
 {
+    #[\Override]
     public function configure(array $settings): void
     {
         throw new \RuntimeException('bad config');
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -1958,15 +1977,18 @@ final class SettingsCtorFakePlugin implements LifecycleInterface
         $this->ctorSettings = $settings;
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $this->onEnableCalled = true;
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -1986,14 +2008,17 @@ final class ScalarCtorFakePlugin implements LifecycleInterface
     {
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -2005,14 +2030,17 @@ final class ScalarCtorFakePlugin implements LifecycleInterface
  */
 final class FakeLifecyclePluginMissingEvent implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         /** @var array<class-string, string|callable> $events */
@@ -2043,13 +2071,16 @@ final class FakeLifecyclePluginMissingEvent implements LifecycleInterface
  */
 final class ThrowingOnEnablePlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         throw new \RuntimeException('boom');
     }
+    #[\Override]
     public function onDisable(): void
     {
     }
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -2061,13 +2092,16 @@ final class ThrowingOnEnablePlugin implements LifecycleInterface
  */
 final class ThrowingOnDisablePlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
+    #[\Override]
     public function onDisable(): void
     {
         throw new \RuntimeException('disable kaboom');
     }
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [PlaybackStarted::class => 'handle'];
@@ -2082,12 +2116,15 @@ final class ThrowingOnDisablePlugin implements LifecycleInterface
  */
 final class MissingMethodPlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
+    #[\Override]
     public function onDisable(): void
     {
     }
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [PlaybackStarted::class => 'doesNotExistOnMe'];
@@ -2099,12 +2136,15 @@ final class MissingMethodPlugin implements LifecycleInterface
  */
 final class ClosureHandlerPlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
+    #[\Override]
     public function onDisable(): void
     {
     }
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [PlaybackStarted::class => static fn (PlaybackStarted $event): null => null];
@@ -2116,12 +2156,15 @@ final class ClosureHandlerPlugin implements LifecycleInterface
  */
 final class GarbageHandlerPlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
+    #[\Override]
     public function onDisable(): void
     {
     }
+    #[\Override]
     public function subscribedEvents(): array
     {
         /** @var array<class-string, string|callable> $events */

@@ -82,6 +82,7 @@ final class MediaMarkersUniqueMigration137RealDbTest extends \PHPUnit\Framework\
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         SQL;
 
+    #[\Override]
     protected function setUp(): void
     {
         $db = $this->openScratchDatabase(
@@ -92,6 +93,7 @@ final class MediaMarkersUniqueMigration137RealDbTest extends \PHPUnit\Framework\
         $db->query(self::FIXTURE_DDL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

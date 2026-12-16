@@ -29,6 +29,7 @@ class StructuredLoggerRoutingTest extends TestCase
     /** @var string|false */
     private string|false $originalDebugEvents;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/phlix_routing_logs_' . uniqid();
@@ -40,6 +41,7 @@ class StructuredLoggerRoutingTest extends TestCase
         putenv(LogChannels::DEBUG_EVENTS_ENV);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->originalDebugEvents === false) {

@@ -229,6 +229,7 @@ final class MdnsGuardFakeSocket extends MdnsSocket
     /**
      * @return list<string>
      */
+    #[\Override]
     public function query(string $name, int $qtype = self::QTYPE_PTR, ?int $timeoutSecs = null): array
     {
         if ($qtype === self::QTYPE_PTR) {
@@ -255,6 +256,7 @@ final class MdnsGuardFakeSocket extends MdnsSocket
     /**
      * @return array<string, mixed>|null
      */
+    #[\Override]
     public function parseResponse(string $data): ?array
     {
         if (str_starts_with($data, 'PTR:')) {
@@ -306,6 +308,7 @@ final class MdnsGuardFakeSocket extends MdnsSocket
         return null;
     }
 
+    #[\Override]
     public function close(): void
     {
         // No socket was ever opened by this fake.

@@ -71,6 +71,7 @@ final class ThemeEndpointsReachabilityTest extends TestCase
     /** @var string Temp directory backing $loggerConfigPath. */
     private string $tempDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -99,6 +100,7 @@ final class ThemeEndpointsReachabilityTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -138,6 +140,7 @@ final class ThemeEndpointsReachabilityTest extends TestCase
     {
         $registry = new ThemeSourceRegistry();
         $registry->register(new class implements ThemeSourceInterface {
+            #[\Override]
             public function themeSourceName(): string
             {
                 return 'acme-themes';
@@ -146,6 +149,7 @@ final class ThemeEndpointsReachabilityTest extends TestCase
             /**
              * @return list<array<array-key, mixed>>
              */
+            #[\Override]
             public function providedThemes(): array
             {
                 return [[
@@ -529,6 +533,7 @@ final class ThemeEndpointsReachabilityTest extends TestCase
              * @param ContainerBuilder<\DI\Container> $builder
              * @param array<string, mixed>            $appConfig
              */
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

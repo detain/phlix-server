@@ -45,6 +45,7 @@ final class MetricsReadQueriesTest extends TestCase
      */
     private const WORKER_IDS = [30001, 30002];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -70,6 +71,7 @@ final class MetricsReadQueriesTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtureRows();

@@ -24,12 +24,14 @@ final class LibraryMetadataMatcherThemeMusicTest extends TestCase
 {
     private string $cacheDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         $this->cacheDir = sys_get_temp_dir() . '/matcher_theme_' . uniqid();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->cacheDir)) {

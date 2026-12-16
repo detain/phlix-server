@@ -47,6 +47,7 @@ final class MaintenanceJobClaimRaceRealDbTest extends TestCase
 {
     use UsesScratchDatabase;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -63,6 +64,7 @@ final class MaintenanceJobClaimRaceRealDbTest extends TestCase
         $this->db->query($ddl);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

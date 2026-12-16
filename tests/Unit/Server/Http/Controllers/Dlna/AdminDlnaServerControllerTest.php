@@ -39,6 +39,7 @@ final class AdminDlnaServerControllerTest extends TestCase
     /** @var list<string> E2W captured-logger dirs (INFO-SERVER-51 pins). */
     private array $e2wLoggerDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();

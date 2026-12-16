@@ -21,6 +21,7 @@ final class RemoteSubtitleControllerTest extends TestCase
 {
     private string $baseDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -28,6 +29,7 @@ final class RemoteSubtitleControllerTest extends TestCase
         mkdir($this->baseDir, 0o775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->baseDir)) {

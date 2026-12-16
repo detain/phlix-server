@@ -64,6 +64,7 @@ class ImdbProvider implements MetadataProviderInterface
      *
      * @since 0.21.0
      */
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         $year = MetadataValue::asNullableInt($options['year'] ?? null);
@@ -93,6 +94,7 @@ class ImdbProvider implements MetadataProviderInterface
      *
      * @since 0.21.0
      */
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         $row = $this->lookup->getByImdbId($externalId);
@@ -121,6 +123,7 @@ class ImdbProvider implements MetadataProviderInterface
      *
      * @since 0.21.0
      */
+    #[\Override]
     public function getImages(string $externalId): array
     {
         return [];
@@ -133,6 +136,7 @@ class ImdbProvider implements MetadataProviderInterface
      *
      * @since 0.21.0
      */
+    #[\Override]
     public function getProviders(): array
     {
         return ['imdb'];
@@ -141,6 +145,7 @@ class ImdbProvider implements MetadataProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getSourceName(): string
     {
         return 'imdb';

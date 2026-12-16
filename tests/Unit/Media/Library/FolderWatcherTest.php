@@ -15,11 +15,13 @@ class FolderWatcherTest extends TestCase
     /** @var list<string> Temp directories to remove in tearDown. */
     private array $tempDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempDirs as $dir) {

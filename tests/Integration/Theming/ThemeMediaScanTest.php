@@ -19,6 +19,7 @@ class ThemeMediaScanTest extends TestCase
     private ThemeMediaFinder $finder;
     private ThemeMediaRepository $repository;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ class ThemeMediaScanTest extends TestCase
         $this->repository = new ThemeMediaRepository($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->fixturesDir);

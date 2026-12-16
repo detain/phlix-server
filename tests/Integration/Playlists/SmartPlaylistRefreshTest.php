@@ -17,6 +17,7 @@ class SmartPlaylistRefreshTest extends TestCase
 {
     private ListenerRegistry $listeners;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->listeners = new ListenerRegistry();

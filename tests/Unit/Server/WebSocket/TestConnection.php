@@ -38,11 +38,13 @@ class TestConnection implements ConnectionInterface
         $this->lastActivity = time();
     }
 
+    #[\Override]
     public function getId(): string
     {
         return $this->id;
     }
 
+    #[\Override]
     public function send(string|array $data): bool
     {
         $this->sentMessages[] = is_array($data) ? $data : ['raw' => $data];
@@ -50,72 +52,86 @@ class TestConnection implements ConnectionInterface
         return true;
     }
 
+    #[\Override]
     public function sendMessage(string $type, array $data = []): void
     {
         $this->sentMessages[] = ['type' => $type, 'data' => $data];
     }
 
+    #[\Override]
     public function close(): void
     {
         $this->closed = true;
     }
 
+    #[\Override]
     public function updateActivity(): void
     {
         $this->lastActivity = time();
     }
 
+    #[\Override]
     public function getLastActivity(): int
     {
         return $this->lastActivity;
     }
 
+    #[\Override]
     public function isAuthenticated(): bool
     {
         return $this->authenticated;
     }
 
+    #[\Override]
     public function setAuthenticated(bool $authenticated, ?string $userId = null): void
     {
         $this->authenticated = $authenticated;
         $this->userId = $userId;
     }
 
+    #[\Override]
     public function getUserId(): ?string
     {
         return $this->userId;
     }
 
+    #[\Override]
     public function setSessionId(?string $sessionId): void
     {
         $this->sessionId = $sessionId;
     }
 
+    #[\Override]
     public function getSessionId(): ?string
     {
         return $this->sessionId;
     }
 
+    #[\Override]
     public function set(string $key, mixed $value): void
     {
         $this->sessionData[$key] = $value;
     }
 
+    #[\Override]
     public function get(string $key, mixed $default = null): mixed
     {
         return $this->sessionData[$key] ?? $default;
     }
 
+    #[\Override]
     public function has(string $key): bool
     {
         return isset($this->sessionData[$key]);
     }
 
+    #[\Override]
     public function remove(string $key): void
     {
         unset($this->sessionData[$key]);
     }
 
+    #[\Override]
     public function getAll(): array
     {
         return $this->sessionData;

@@ -22,6 +22,7 @@ class TrailerScannerTest extends TestCase
     private TrailerFinder $trailerFinder;
     private TrailerResolver $resolver;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -52,6 +53,7 @@ class TrailerScannerTest extends TestCase
         new ExtrasController($this->resolver);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Clean up fixtures

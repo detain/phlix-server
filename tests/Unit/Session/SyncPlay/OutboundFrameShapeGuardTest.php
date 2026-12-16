@@ -44,6 +44,7 @@ final class OutboundFrameShapeGuardTest extends TestCase
 
     private TestableSyncPlayManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -52,6 +53,7 @@ final class OutboundFrameShapeGuardTest extends TestCase
         $this->manager = new TestableSyncPlayManager(new MessageHandler($pool));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

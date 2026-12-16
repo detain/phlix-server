@@ -25,6 +25,7 @@ final class SignedUrlTest extends TestCase
     /** @var array<string, string|false> Saved env to restore in tearDown. */
     private array $savedEnv = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $guardKeys = [
@@ -41,6 +42,7 @@ final class SignedUrlTest extends TestCase
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->savedEnv as $key => $value) {

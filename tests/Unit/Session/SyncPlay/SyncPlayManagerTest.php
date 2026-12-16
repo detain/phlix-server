@@ -19,11 +19,13 @@ class SyncPlayManagerTest extends TestCase
 {
     private SyncPlayManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->manager = new SyncPlayManager();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Reset the ConnectionPool singleton between tests to prevent state leakage

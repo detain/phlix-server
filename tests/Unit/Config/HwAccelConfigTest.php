@@ -15,12 +15,14 @@ use PHPUnit\Framework\TestCase;
  */
 final class HwAccelConfigTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         HwAccelConfig::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         HwAccelConfig::reset();

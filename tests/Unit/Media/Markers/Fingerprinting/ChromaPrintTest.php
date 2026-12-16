@@ -83,6 +83,7 @@ class ChromaPrintTestable extends ChromaPrint
         $this->testImpl = $impl;
     }
 
+    #[\Override]
     public function fingerprint(string $path): string
     {
         if (!$this->isAvailable()) {
@@ -94,6 +95,7 @@ class ChromaPrintTestable extends ChromaPrint
         return $this->testImpl->fingerprint($path);
     }
 
+    #[\Override]
     public function isAvailable(): bool
     {
         return $this->testImpl->isAvailable();

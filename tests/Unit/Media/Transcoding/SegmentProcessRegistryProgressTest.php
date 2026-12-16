@@ -31,6 +31,7 @@ final class SegmentProcessRegistryProgressTest extends TestCase
     /** @var array<int, bool> pid => alive */
     private array $alive = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -38,6 +39,7 @@ final class SegmentProcessRegistryProgressTest extends TestCase
         mkdir($this->dir, 0o755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->dir);

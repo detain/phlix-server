@@ -38,6 +38,7 @@ final class RecorderStoredPidTerminateTest extends TestCase
 {
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = \sys_get_temp_dir() . '/srvstream03-' . \bin2hex(\random_bytes(6));
@@ -45,6 +46,7 @@ final class RecorderStoredPidTerminateTest extends TestCase
         $GLOBALS['SRVSTREAM03_OPS'] = [];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         unset($GLOBALS['SRVSTREAM03_OPS']);
@@ -68,6 +70,7 @@ final class RecorderStoredPidTerminateTest extends TestCase
     private function makeObservedRecorder(Connection $db): Recorder
     {
         return new class ($db, new DbTimeShiftSessionStore($db), $this->tmpDir, 0) extends Recorder {
+            #[\Override]
             protected function signalRecording(int $pid, int $signal, string $shellKill): void
             {
                 $GLOBALS['SRVSTREAM03_OPS'][] = ['type' => 'kill', 'pid' => $pid, 'signal' => $signal];
@@ -115,6 +118,7 @@ final class RecorderStoredPidTerminateTest extends TestCase
             }
 
             /** @return array<string, mixed>|false */
+            #[\Override]
             public function fetch(): array|false
             {
                 if (empty($this->rows)) {

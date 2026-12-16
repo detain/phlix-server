@@ -84,6 +84,7 @@ final class SampleThemeLifecycleTest extends TestCase
     private string $loggerConfigPath = '';
     private InMemoryPluginsTable $fakeDb;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -112,6 +113,7 @@ final class SampleThemeLifecycleTest extends TestCase
         $this->fakeDb = new InMemoryPluginsTable();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -434,6 +436,7 @@ final class SampleThemeLifecycleTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function register(\DI\ContainerBuilder $builder, array $appConfig): void
             {
                 $conn = $this->connection;

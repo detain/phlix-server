@@ -20,6 +20,7 @@ class WebSocketServerTest extends TestCase
     /** @var array<int, \Workerman\Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -33,6 +34,7 @@ class WebSocketServerTest extends TestCase
         ConnectionPool::getInstance()->clear();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $workers = new \ReflectionProperty(\Workerman\Worker::class, 'workers');

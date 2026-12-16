@@ -17,6 +17,7 @@ final class SeriesCandidateSelectorTest extends TestCase
 {
     private SeriesCandidateSelector $selector;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->selector = new SeriesCandidateSelector();

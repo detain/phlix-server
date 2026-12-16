@@ -98,6 +98,7 @@ final class SyncPlayEnvelopePinTest extends TestCase
     private Connection $connection;
     private Application $application;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -150,6 +151,7 @@ final class SyncPlayEnvelopePinTest extends TestCase
         $this->application = SyncPlayEnvelopePinHarness::buildApplication($poolStub, $container);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore

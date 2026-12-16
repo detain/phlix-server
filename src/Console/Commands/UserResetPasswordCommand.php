@@ -76,6 +76,7 @@ final class UserResetPasswordCommand extends Command
      * Declare the required `user` argument and the optional `--password` /
      * `--password-file` options.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addArgument('user', InputArgument::REQUIRED, 'The username or email of the user to reset');
@@ -104,6 +105,7 @@ final class UserResetPasswordCommand extends Command
      *         successful reset; or {@see Command::FAILURE} (1) when the user
      *         cannot be found, the row lacks a usable id, or the update throws.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $userArg = $input->getArgument('user');

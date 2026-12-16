@@ -47,6 +47,7 @@ final class RecorderInterruptedCaptureTest extends TestCase
             }
 
             /** @return array<string, mixed>|false */
+            #[\Override]
             public function fetch(): array|false
             {
                 if (empty($this->rows)) {
@@ -117,21 +118,25 @@ final class RecorderInterruptedCaptureTest extends TestCase
                 parent::__construct($db, $store, $storagePath, $maxBytes, $logger);
             }
 
+            #[\Override]
             protected function isPidAlive(int $pid): bool
             {
                 return array_shift($this->livenessSequence) ?? false;
             }
 
+            #[\Override]
             protected function signalRecording(int $pid, int $signal, string $shellKill): void
             {
                 // Sink: unit tests must never signal anything real.
             }
 
+            #[\Override]
             protected function readProcessCmdline(int $pid): ?string
             {
                 return $this->cmdline;
             }
 
+            #[\Override]
             protected function launchDetached(string $ffmpegCmd, string $logFile, ?int $wrapperTimeoutSeconds = null): int
             {
                 $this->launchCalls = [...$this->launchCalls, [$ffmpegCmd, $logFile, $wrapperTimeoutSeconds]];

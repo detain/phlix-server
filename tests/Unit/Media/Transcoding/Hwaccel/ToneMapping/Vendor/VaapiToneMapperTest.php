@@ -12,12 +12,14 @@ class VaapiToneMapperTest extends TestCase
 {
     private VaapiToneMapper $toneMapper;
 
+    #[\Override]
     protected function setUp(): void
     {
         putenv(VaapiToneMapper::RENDER_DEVICE_ENV);
         $this->toneMapper = new VaapiToneMapper();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(VaapiToneMapper::RENDER_DEVICE_ENV);

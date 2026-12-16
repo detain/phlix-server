@@ -43,6 +43,7 @@ class MusicControllerLyricsReplayGainTest extends TestCase
     /** @var SessionManager&MockObject */
     private SessionManager $sessionManager;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->musicLibrary = $this->createMock(MusicLibraryService::class);

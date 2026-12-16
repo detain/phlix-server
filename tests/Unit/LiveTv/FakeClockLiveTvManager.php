@@ -25,6 +25,7 @@ final class FakeClockLiveTvManager extends LiveTvManager
 {
     public int $now = 0;
 
+    #[\Override]
     protected function unixTime(): int
     {
         return $this->now;

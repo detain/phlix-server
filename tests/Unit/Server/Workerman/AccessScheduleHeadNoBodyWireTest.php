@@ -82,12 +82,14 @@ final class AccessScheduleHeadNoBodyWireTest extends TestCase
 
     private string $artifactDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->artifactDir = sys_get_temp_dir() . '/s295-' . getmypid() . '-' . uniqid();
         mkdir($this->artifactDir, 0777, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->servers as $id => $server) {

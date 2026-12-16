@@ -35,12 +35,14 @@ class DashControllerTest extends TestCase
     private ?string $logFile = null;
     private ?string $logDir = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_dashctl_' . uniqid();
         mkdir($this->segmentDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

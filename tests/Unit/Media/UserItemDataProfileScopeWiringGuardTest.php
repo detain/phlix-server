@@ -153,6 +153,7 @@ final class UserItemDataProfileScopeWiringGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

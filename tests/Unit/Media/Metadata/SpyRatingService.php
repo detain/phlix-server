@@ -28,6 +28,7 @@ final class SpyRatingService extends RatingService
         // Deliberately skip the parent ctor — no DB connection in this spy.
     }
 
+    #[\Override]
     public function upsert(
         string $mediaItemId,
         RatingSource $source,
@@ -54,6 +55,7 @@ final class SpyRatingService extends RatingService
         );
     }
 
+    #[\Override]
     public function aggregate(string $mediaItemId): void
     {
         $this->aggregateCalls++;

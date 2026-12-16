@@ -20,6 +20,7 @@ class HubJwtValidatorTest extends TestCase
     private string $publicKey;
     private string $kid;
 
+    #[\Override]
     protected function setUp(): void
     {
         $keyPair = sodium_crypto_sign_keypair();
@@ -570,6 +571,7 @@ class HubJwtValidatorTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function log($level, \Stringable|string $message, array $context = []): void
             {
                 if ($level === 'warning' && str_contains((string) $message, 'cleartext')) {

@@ -39,6 +39,7 @@ final class RecommendationServiceTest extends TestCase
     /** @var list<string> Every seed id the batched similarity read was asked for, in order. */
     private array $similarLookups = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

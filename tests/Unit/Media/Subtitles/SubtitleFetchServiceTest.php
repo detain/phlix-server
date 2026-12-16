@@ -26,6 +26,7 @@ final class SubtitleFetchServiceTest extends TestCase
     /** @var array<string, array<string, mixed>> provider => stored quota row */
     private array $quotaRows = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class SubtitleFetchServiceTest extends TestCase
         $this->quotaRows = [];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->baseDir)) {

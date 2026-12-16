@@ -94,6 +94,7 @@ final class DlnaMusicDrillDownCountIntegrationTest extends TestCase
     /** The album under test, by `media_items` UUID. */
     private string $albumMediaItemId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -106,6 +107,7 @@ final class DlnaMusicDrillDownCountIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

@@ -34,6 +34,7 @@ class BackupManagerTest extends TestCase
     /** @var list<string> Scratch dirs created by the end-to-end case. */
     private array $scratchDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         // Captured-logger idiom (BackupManagerRestoreTest precedent): the
@@ -64,6 +65,7 @@ class BackupManagerTest extends TestCase
         $this->backupManager = new BackupManager($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

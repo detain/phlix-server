@@ -231,6 +231,7 @@ final class CapturingContainerBuilder extends ContainerBuilder
     /** @var list<array<string, mixed>> */
     public array $seen = [];
 
+    #[\Override]
     public function addDefinitions(string|array|\DI\Definition\Source\DefinitionSource ...$definitions): ContainerBuilder
     {
         foreach ($definitions as $definition) {

@@ -63,6 +63,7 @@ final class OAuth2HttpClientTimeoutTest extends TestCase
 
     private int $port = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -83,6 +84,7 @@ final class OAuth2HttpClientTimeoutTest extends TestCase
         $this->assertGreaterThan(0, $this->port);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_resource($this->server)) {
@@ -174,6 +176,7 @@ final class OAuth2HttpClientTimeoutTest extends TestCase
         // UNVERIFIED socket — on this host (no ext-swoole) that errors outright
         // rather than returning the cURL branch's null shape asserted here.
         $client = new class (1) extends OAuth2HttpClient {
+            #[\Override]
             protected function asyncWaitAvailable(): bool
             {
                 return true;

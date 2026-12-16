@@ -126,6 +126,7 @@ class PluginSettingsRepository implements PluginSettingsStore
      *         no row at all (the caller uses NULL to trigger a one-time legacy
      *         settings.json import).
      */
+    #[\Override]
     public function get(string $pluginName): ?array
     {
         $rows = $this->db->query(
@@ -175,6 +176,7 @@ class PluginSettingsRepository implements PluginSettingsStore
      *
      * @return void
      */
+    #[\Override]
     public function save(string $pluginName, array $settings): void
     {
         $now = StampClock::stamp(); // S-server-plugins-25: ONE php-mint stamp idiom (UTC axis).
@@ -305,6 +307,7 @@ class PluginSettingsRepository implements PluginSettingsStore
      *
      * @param string $pluginName Bundled-plugin key.
      */
+    #[\Override]
     public function exists(string $pluginName): bool
     {
         $rows = $this->db->query('SELECT 1 FROM plugin_settings WHERE plugin_name = ? LIMIT 1', [$pluginName]);

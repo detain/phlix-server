@@ -31,12 +31,14 @@ class ConnectionPoolTest extends TestCase
     private string $savedConfigPath = '';
     private ?ConnectionPool $savedInstance = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         [$this->savedConnections, $this->savedConfigPath, $this->savedInstance] = $this->readPoolState();
         $this->writePoolState([], '', null);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->writePoolState($this->savedConnections, $this->savedConfigPath, $this->savedInstance);

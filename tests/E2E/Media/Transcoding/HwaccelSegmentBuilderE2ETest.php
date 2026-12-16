@@ -115,6 +115,7 @@ final class HwaccelSegmentBuilderE2ETest extends TestCase
 
     private int $serverSeq = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_executable(self::FFMPEG) || !is_executable(self::FFPROBE)) {
@@ -127,6 +128,7 @@ final class HwaccelSegmentBuilderE2ETest extends TestCase
         mkdir($this->root, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->servers as $server) {

@@ -105,6 +105,7 @@ final class MediaScannerDegenerateVideoStreamTest extends TestCase
     /** Absolute path of the temp logger config the logging cases install. */
     private string $logConfig = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Always hand the process back a logger pointed at the real config, the

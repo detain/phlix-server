@@ -56,6 +56,7 @@ final class SodiumTokenCipherTest extends TestCase
 {
     private const TOKEN = 'trakt-access-token-0f3d9a';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -428,6 +429,7 @@ final class SodiumTokenCipherTest extends TestCase
         @rmdir($dir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

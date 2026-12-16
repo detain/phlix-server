@@ -120,6 +120,7 @@ class LibraryControllerTest extends TestCase
     /** @var string|null memoized scratch dir for {@see self::libDir()} */
     private static ?string $sharedLibDir = null;
 
+    #[\Override]
     public static function tearDownAfterClass(): void
     {
         if (self::$sharedLibDir !== null && is_dir(self::$sharedLibDir)) {

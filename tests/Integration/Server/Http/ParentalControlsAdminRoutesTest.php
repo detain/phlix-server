@@ -62,6 +62,7 @@ final class ParentalControlsAdminRoutesTest extends TestCase
     private string $loggerConfigPath = '';
     private Router $router;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -94,6 +95,7 @@ final class ParentalControlsAdminRoutesTest extends TestCase
         AdminRoutes::register($this->router, $this->container());
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537): a bare
@@ -339,6 +341,7 @@ final class ParentalControlsAdminRoutesTest extends TestCase
              * @param ContainerBuilder<\DI\Container> $builder
              * @param array<string, mixed>            $appConfig
              */
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

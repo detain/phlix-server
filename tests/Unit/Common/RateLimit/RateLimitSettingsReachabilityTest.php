@@ -34,6 +34,7 @@ use Workerman\MySQL\Connection;
  */
 final class RateLimitSettingsReachabilityTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();

@@ -31,6 +31,7 @@ final class LibraryRootJailTest extends TestCase
 {
     private string $tmp = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -45,6 +46,7 @@ final class LibraryRootJailTest extends TestCase
         file_put_contents($this->tmp . '/secrets/outside.mkv', 'outside');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->tmp);

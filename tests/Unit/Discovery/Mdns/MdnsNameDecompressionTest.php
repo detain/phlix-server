@@ -24,6 +24,7 @@ final class MdnsNameDecompressionTest extends TestCase
 {
     private MdnsSocket $socket;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

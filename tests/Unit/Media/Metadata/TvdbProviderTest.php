@@ -51,6 +51,7 @@ class TvdbProviderTest extends TestCase
     /** @var list<array{level: string, message: string, context: array<string, mixed>}> */
     private array $logs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         // The real client under the provider self-builds its MEDIA-channel
@@ -181,6 +182,7 @@ class TvdbProviderTest extends TestCase
                 $this->sink = &$seen;
             }
 
+            #[\Override]
             protected function requestCurl(string $url, array $headers): ResponseInterface
             {
                 $sink = $this->sink;

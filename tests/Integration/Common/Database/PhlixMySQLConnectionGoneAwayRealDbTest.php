@@ -44,6 +44,7 @@ final class PhlixMySQLConnectionGoneAwayRealDbTest extends TestCase
 {
     use UsesScratchDatabase;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -54,6 +55,7 @@ final class PhlixMySQLConnectionGoneAwayRealDbTest extends TestCase
         $this->db->query('CREATE TABLE gone_t (v VARCHAR(64) NOT NULL) ENGINE=InnoDB');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

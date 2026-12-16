@@ -21,6 +21,7 @@ final class CoreServicesProviderTest extends TestCase
     private string $tempDir = '';
     private string $loggerConfigPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -43,6 +44,7 @@ final class CoreServicesProviderTest extends TestCase
         file_put_contents($this->loggerConfigPath, $config);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

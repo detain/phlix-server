@@ -73,6 +73,7 @@ final class WsQueryTokenGateTest extends TestCase
     private string $tempDir = '';
     private string $logPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -81,6 +82,7 @@ final class WsQueryTokenGateTest extends TestCase
         $this->bindFileLogger();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv('PHLIX_WS_QUERY_TOKEN');

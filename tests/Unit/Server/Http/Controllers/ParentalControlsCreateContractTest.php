@@ -98,6 +98,7 @@ final class ParentalControlsCreateContractTest extends TestCase
     /** Emulates AUTO_INCREMENT / LAST_INSERT_ID(). */
     private int $lastInsertId = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

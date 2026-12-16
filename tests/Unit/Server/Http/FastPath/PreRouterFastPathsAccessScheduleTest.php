@@ -44,6 +44,7 @@ final class PreRouterFastPathsAccessScheduleTest extends TestCase
     /** @var list<string> Every SQL statement the scripted connection was asked to run. */
     private array $queries = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->mediaPath = sys_get_temp_dir() . '/phlix-sched-' . bin2hex(random_bytes(6)) . '.mp4';
@@ -53,6 +54,7 @@ final class PreRouterFastPathsAccessScheduleTest extends TestCase
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->mediaPath !== '' && is_file($this->mediaPath)) {

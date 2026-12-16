@@ -87,6 +87,7 @@ final class ProbeRecordingRunner extends FfmpegRunner
         parent::__construct($ffmpegPath, $ffprobePath, $transcodeDir);
     }
 
+    #[\Override]
     protected function runShellCapture(string $cmd): ?string
     {
         $this->commands[] = $cmd;

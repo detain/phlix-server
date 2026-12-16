@@ -25,6 +25,7 @@ final class HelmChartBootPostureTest extends TestCase
 {
     private string $root;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = dirname(__DIR__, 3);

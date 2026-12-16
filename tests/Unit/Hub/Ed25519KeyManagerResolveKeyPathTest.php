@@ -24,6 +24,7 @@ final class Ed25519KeyManagerResolveKeyPathTest extends TestCase
     /** @var string|false prior env value for restore in tearDown */
     private string|false $savedEnv;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -36,6 +37,7 @@ final class Ed25519KeyManagerResolveKeyPathTest extends TestCase
         putenv('PHLIX_HUB_KEY_PATH');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

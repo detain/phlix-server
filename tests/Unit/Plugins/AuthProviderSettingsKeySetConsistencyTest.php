@@ -35,6 +35,7 @@ final class AuthProviderSettingsKeySetConsistencyTest extends TestCase
 
     private string $oidcDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +48,7 @@ final class AuthProviderSettingsKeySetConsistencyTest extends TestCase
         OidcPlugin::setPluginDirectory($this->oidcDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ([$this->ldapDir, $this->oidcDir] as $dir) {

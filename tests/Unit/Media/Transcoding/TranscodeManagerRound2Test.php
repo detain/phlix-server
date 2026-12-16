@@ -25,12 +25,14 @@ final class TranscodeManagerRound2Test extends TestCase
 
     private string $root;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/phlix_r2_' . uniqid();
         mkdir($this->root, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->root);

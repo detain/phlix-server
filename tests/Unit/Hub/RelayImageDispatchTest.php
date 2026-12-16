@@ -90,6 +90,7 @@ final class RelayImageDispatchTest extends TestCase
     private string $posterBytes = '';
     private string $avatarBytes = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -136,6 +137,7 @@ final class RelayImageDispatchTest extends TestCase
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -493,6 +495,7 @@ final class RelayImageDispatchTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

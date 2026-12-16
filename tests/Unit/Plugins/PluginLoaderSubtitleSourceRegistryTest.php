@@ -49,6 +49,7 @@ final class PluginLoaderSubtitleSourceRegistryTest extends TestCase
     private SubtitleSourceRegistry $subtitleRegistry;
     private string $stagedDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -83,6 +84,7 @@ final class PluginLoaderSubtitleSourceRegistryTest extends TestCase
         $this->subtitleRegistry = new SubtitleSourceRegistry();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -198,45 +200,54 @@ final class PluginLoaderSubtitleSourceRegistryTest extends TestCase
  */
 final class FakeSubtitlePlugin implements LifecycleInterface, SubtitleSourceInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
     }
 
+    #[\Override]
     public function getName(): string
     {
         return 'opensubtitles';
     }
 
+    #[\Override]
     public function getPriority(): int
     {
         return 0;
     }
 
+    #[\Override]
     public function searchByPath(string $path, array $languages): array
     {
         return [];
     }
 
+    #[\Override]
     public function searchByHash(string $movieHash, int $byteSize, array $languages): array
     {
         return [];
     }
 
+    #[\Override]
     public function searchByImdbId(string $imdbId, array $languages): array
     {
         return [];
     }
 
+    #[\Override]
     public function download(SubtitleCandidate $candidate): SubtitleFile
     {
         return new SubtitleFile(

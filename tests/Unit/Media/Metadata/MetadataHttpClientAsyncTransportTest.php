@@ -38,6 +38,7 @@ final class MetadataHttpClientAsyncTransportTest extends TestCase
     /** @var list<array{url: string, options: array<string, mixed>}> */
     private array $dispatches = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

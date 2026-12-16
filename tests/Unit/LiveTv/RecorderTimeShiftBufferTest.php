@@ -29,12 +29,14 @@ final class RecorderTimeShiftBufferTest extends TestCase
 {
     private string $storagePath;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         $this->storagePath = sys_get_temp_dir() . '/phlix-ts-' . uniqid('', true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Defensive cleanup of any buffer dirs a test left behind.

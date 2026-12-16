@@ -20,6 +20,7 @@ class CastManagerTest extends TestCase
     private StructuredLogger $loggerMock;
     private CastManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->discoveryMock = $this->createMock(CastDiscovery::class);

@@ -36,12 +36,14 @@ final class FfmpegRunnerToneMapThreadingTest extends TestCase
 
     private const FALLBACK_TONE_MAP = 'FALLBACK_DERIVED_TONEMAP_FILTER';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         HwaccelRegistry::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         HwaccelRegistry::reset();

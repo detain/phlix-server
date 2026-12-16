@@ -87,6 +87,7 @@ class HttpClient implements HttpClientInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function get(string $url, array $params = [], array $headers = []): array
     {
         if (!empty($params)) {
@@ -99,6 +100,7 @@ class HttpClient implements HttpClientInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function getWithHeaders(string $url, array $params = [], array $headers = []): array
     {
         if (!empty($params)) {
@@ -111,6 +113,7 @@ class HttpClient implements HttpClientInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function post(string $url, array $data = [], array $headers = []): array
     {
         return $this->request('POST', $url, $data, $headers);

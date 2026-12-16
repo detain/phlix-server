@@ -45,6 +45,7 @@ final class ImageResizerTest extends TestCase
 
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -53,6 +54,7 @@ final class ImageResizerTest extends TestCase
         mkdir($this->tmpDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -887,6 +889,7 @@ class CountingResizer extends ImageResizer
     public int $targetDirCalls = 0;
     public int $atomicCalls = 0;
 
+    #[\Override]
     public function targetDir(string $targetKey): string
     {
         $this->targetDirCalls++;
@@ -894,6 +897,7 @@ class CountingResizer extends ImageResizer
         return parent::targetDir($targetKey);
     }
 
+    #[\Override]
     public function atomicWriteVariant(string $variantFile, string $bytes): bool
     {
         $this->atomicCalls++;

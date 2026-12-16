@@ -31,6 +31,7 @@ class HlsControllerTest extends TestCase
     private ?string $logFile = null;
     private ?string $logDir = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_hlsctl_' . uniqid();
@@ -38,6 +39,7 @@ class HlsControllerTest extends TestCase
         $this->streamer = new HlsStreamer($this->segmentDir, 'http://localhost:8096', new QualitySelector());
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

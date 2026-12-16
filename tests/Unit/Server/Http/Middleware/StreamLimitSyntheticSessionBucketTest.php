@@ -44,6 +44,7 @@ final class StreamLimitSyntheticSessionBucketTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -62,6 +63,7 @@ final class StreamLimitSyntheticSessionBucketTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

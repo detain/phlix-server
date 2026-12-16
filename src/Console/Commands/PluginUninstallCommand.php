@@ -46,6 +46,7 @@ final class PluginUninstallCommand extends Command
     /**
      * Declare the required `name` argument.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addArgument('name', InputArgument::REQUIRED, 'The plugin manifest name to uninstall');
@@ -58,6 +59,7 @@ final class PluginUninstallCommand extends Command
      *         or {@see Command::FAILURE} (1) when it is not found or fails to
      *         uninstall.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $nameRaw = $input->getArgument('name');

@@ -12,12 +12,14 @@ class QsvToneMapperTest extends TestCase
 {
     private QsvToneMapper $toneMapper;
 
+    #[\Override]
     protected function setUp(): void
     {
         putenv(QsvToneMapper::RENDER_DEVICE_ENV);
         $this->toneMapper = new QsvToneMapper();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(QsvToneMapper::RENDER_DEVICE_ENV);

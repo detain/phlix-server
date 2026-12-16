@@ -32,6 +32,7 @@ final class MusicScanPrefetcherTest extends TestCase
     /** @var list<string> Paths to clean up. */
     private array $paths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->paths as $path) {

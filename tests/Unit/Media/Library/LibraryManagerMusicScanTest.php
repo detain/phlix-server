@@ -25,6 +25,7 @@ final class LibraryManagerMusicScanTest extends TestCase
     /** @var list<string> */
     private array $cleanup = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->cleanup as $dir) {

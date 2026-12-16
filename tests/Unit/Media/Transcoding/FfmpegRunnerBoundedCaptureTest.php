@@ -206,6 +206,7 @@ final class FfmpegRunnerBoundedCaptureTest extends TestCase
         return $bin;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempDirs as $dir) {

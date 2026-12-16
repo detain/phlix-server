@@ -67,11 +67,13 @@ class RokuEcpClientTest extends TestCase
                 parent::__construct('192.168.1.200');
             }
 
+            #[\Override]
             protected function hasDeferredPlayTimer(): bool
             {
                 return false;
             }
 
+            #[\Override]
             protected function fetchBlocking(string $method, string $url, ?string $body): string
             {
                 $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];
@@ -125,11 +127,13 @@ class RokuEcpClientTest extends TestCase
                 parent::__construct('192.168.1.100', 8060);
             }
 
+            #[\Override]
             protected function hasDeferredPlayTimer(): bool
             {
                 return false;
             }
 
+            #[\Override]
             protected function fetchBlocking(string $method, string $url, ?string $body): ?string
             {
                 return null;
@@ -199,11 +203,13 @@ class RokuEcpClientTest extends TestCase
                 parent::__construct('192.168.1.100', 8060);
             }
 
+            #[\Override]
             protected function hasDeferredPlayTimer(): bool
             {
                 return false;
             }
 
+            #[\Override]
             protected function fetchBlocking(string $method, string $url, ?string $body): ?string
             {
                 return null;
@@ -246,17 +252,20 @@ class RokuEcpClientTest extends TestCase
             public bool $asyncCalled = false;
             public bool $blockingCalled = false;
 
+            #[\Override]
             protected function preferAsyncHttp(): bool
             {
                 return true;
             }
 
+            #[\Override]
             protected function fetchAsync(string $method, string $url, ?string $body): string
             {
                 $this->asyncCalled = true;
                 return '';
             }
 
+            #[\Override]
             protected function fetchBlocking(string $method, string $url, ?string $body): string
             {
                 $this->blockingCalled = true;
@@ -330,11 +339,13 @@ final class RecordingEcpClient extends RokuEcpClient
         parent::__construct('192.168.1.100', 8060);
     }
 
+    #[\Override]
     protected function hasDeferredPlayTimer(): bool
     {
         return false;
     }
 
+    #[\Override]
     protected function fetchBlocking(string $method, string $url, ?string $body): ?string
     {
         $this->requests[] = ['method' => $method, 'url' => $url, 'body' => $body];

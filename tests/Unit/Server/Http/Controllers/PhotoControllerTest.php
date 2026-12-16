@@ -25,6 +25,7 @@ class PhotoControllerTest extends TestCase
     private ExifProvider $exifProvider;
     private Connection&MockObject $db;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);

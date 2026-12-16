@@ -43,6 +43,7 @@ final class BackupConfigRecursionTest extends TestCase
     /** @var list<string> Directories to remove in tearDown. */
     private array $temp = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->temp as $dir) {

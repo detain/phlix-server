@@ -126,6 +126,7 @@ final class MusicTrackPathHashLookupTest extends TestCase
     /** @var array<string, string> label => seeded media_items UUID */
     private array $nonAsciiIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -152,6 +153,7 @@ final class MusicTrackPathHashLookupTest extends TestCase
         $this->createPlanTable();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null) {

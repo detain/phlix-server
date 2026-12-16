@@ -68,12 +68,14 @@ class CookieDualEmitTest extends TestCase
         'user' => ['id' => 'u-1', 'username' => 'alice'],
     ];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         putenv('PHLIX_COOKIE_INSECURE');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv('PHLIX_COOKIE_INSECURE');

@@ -27,6 +27,7 @@ class HubClientTest extends TestCase
     private string $tmpDir;
     private string $keyPath;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-hub-client-test-' . uniqid();
@@ -34,6 +35,7 @@ class HubClientTest extends TestCase
         $this->keyPath = $this->tmpDir . '/key.pem';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->tmpDir)) {
@@ -1588,6 +1590,7 @@ final class RecordingTimerHubClient extends HubClient
     /** @var list<int> Timer ids passed to the cancel seam, in cancel order. */
     public array $canceled = [];
 
+    #[\Override]
     protected function scheduleTimer(float|int $interval, callable $callback, bool $persistent): int
     {
         $this->scheduled[] = [
@@ -1599,6 +1602,7 @@ final class RecordingTimerHubClient extends HubClient
         return count($this->scheduled);
     }
 
+    #[\Override]
     protected function cancelTimer(int $timerId): void
     {
         $this->canceled[] = $timerId;
@@ -1616,11 +1620,13 @@ final class PersistCountingJwtValidator implements HubJwtValidatorInterface
 
     public bool $throws = false;
 
+    #[\Override]
     public function validate(string $jwt): ?HubUserClaims
     {
         return null;
     }
 
+    #[\Override]
     public function refreshJwks(): void
     {
         if ($this->throws) {

@@ -66,16 +66,19 @@ final class GithubOAuthProvider extends AbstractOAuth2Provider implements Provid
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function name(): string
     {
         return 'github';
     }
 
+    #[\Override]
     protected function authorizationEndpoint(): string
     {
         return self::AUTHORIZE_URL;
     }
 
+    #[\Override]
     protected function tokenEndpoint(): string
     {
         return self::TOKEN_URL;
@@ -92,6 +95,7 @@ final class GithubOAuthProvider extends AbstractOAuth2Provider implements Provid
      * is only ever the one IT exchanged the code for, inside
      * {@see authenticateWithCode()}.
      */
+    #[\Override]
     public function supportsAuthentication(array $credentials): bool
     {
         return isset($credentials['code']);
@@ -100,6 +104,7 @@ final class GithubOAuthProvider extends AbstractOAuth2Provider implements Provid
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function authenticate(array $credentials): AuthResult
     {
         if (isset($credentials['code'])) {
@@ -273,6 +278,7 @@ final class GithubOAuthProvider extends AbstractOAuth2Provider implements Provid
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getUserInfo(string $externalId): ?UserInfo
     {
         return null;
@@ -281,6 +287,7 @@ final class GithubOAuthProvider extends AbstractOAuth2Provider implements Provid
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function linkAccount(string $localUserId, array $externalIds): void
     {
     }

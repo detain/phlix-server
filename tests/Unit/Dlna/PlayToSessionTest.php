@@ -20,6 +20,7 @@ class PlayToSessionTest extends TestCase
     private PlaybackController $playbackControllerMock;
     private StructuredLogger $logger;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->clientMock = $this->createMock(RendererControlClient::class);
@@ -28,6 +29,7 @@ class PlayToSessionTest extends TestCase
         CastPollBudget::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         CastPollBudget::reset();

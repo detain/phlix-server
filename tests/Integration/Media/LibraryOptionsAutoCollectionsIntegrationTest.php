@@ -65,6 +65,7 @@ final class LibraryOptionsAutoCollectionsIntegrationTest extends TestCase
     /** @var list<string> Scratch dirs created for path validation (M-SERVER-41). */
     private array $createdDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -107,6 +108,7 @@ final class LibraryOptionsAutoCollectionsIntegrationTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null) {

@@ -91,6 +91,7 @@ final class PooledMySQLConnectionIdleProbeGateTest extends TestCase
                  * @param int                             $fetchmode
                  * @return mixed
                  */
+                #[\Override]
                 public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
                 {
                     $this->ownLog[] = 'query:' . $query;
@@ -104,6 +105,7 @@ final class PooledMySQLConnectionIdleProbeGateTest extends TestCase
                     return [];
                 }
 
+                #[\Override]
                 public function closeConnection(): void
                 {
                     $this->closes++;

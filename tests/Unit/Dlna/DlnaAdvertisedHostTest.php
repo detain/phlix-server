@@ -23,6 +23,7 @@ final class DlnaAdvertisedHostTest extends TestCase
 {
     private string $configDir = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();

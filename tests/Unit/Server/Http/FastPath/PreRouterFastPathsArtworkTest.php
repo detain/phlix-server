@@ -61,6 +61,7 @@ final class PreRouterFastPathsArtworkTest extends TestCase
     /** @var list<string> Extra temp artwork files created per-test; cleaned in tearDown. */
     private array $tempFiles = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         SignedUrl::resetSharedForTesting();
@@ -70,6 +71,7 @@ final class PreRouterFastPathsArtworkTest extends TestCase
         touch($this->artworkPath, 1_700_000_000);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->artworkPath !== '' && is_file($this->artworkPath)) {

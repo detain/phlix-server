@@ -72,6 +72,7 @@ final class StreamThemeMusicFetcher implements ThemeMusicFetcherInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function fetch(string $url, int $timeoutSeconds): ?string
     {
         $timeout = $timeoutSeconds > 0 ? $timeoutSeconds : 8;

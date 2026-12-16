@@ -28,11 +28,13 @@ class NvencProbe implements VendorProbeInterface
     private const VENDOR_NAME = 'nvenc';
     private const ENCODER_PREFIX = 'h264_nvenc';
 
+    #[\Override]
     public function getVendorName(): string
     {
         return self::VENDOR_NAME;
     }
 
+    #[\Override]
     public function isAvailable(): bool
     {
         if (!file_exists('/usr/bin/nvidia-smi') && !file_exists('/usr/bin/nvidia-smi')) {
@@ -44,6 +46,7 @@ class NvencProbe implements VendorProbeInterface
         return is_string($output) && trim($output) !== '';
     }
 
+    #[\Override]
     public function probe(string $ffmpeg_path, ?LoggerInterface $logger = null): ?HwaccelCapability
     {
         if (!$this->isAvailable()) {
@@ -75,6 +78,7 @@ class NvencProbe implements VendorProbeInterface
         );
     }
 
+    #[\Override]
     public function runAcceptanceTest(
         string $ffmpeg_path,
         string $test_clip_path,

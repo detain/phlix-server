@@ -32,6 +32,7 @@ final class LyricTagScanner extends MusicLibraryScanner
         $this->probeCount = 0;
     }
 
+    #[\Override]
     protected function readConcurrency(): int
     {
         return 1;
@@ -44,6 +45,7 @@ final class LyricTagScanner extends MusicLibraryScanner
      *
      * @return array<string, mixed>
      */
+    #[\Override]
     protected function probeViaGetId3(string $path): array
     {
         $this->probeCount++;
@@ -64,6 +66,7 @@ final class LyricTagScanner extends MusicLibraryScanner
     }
 
     /** @return array<string, mixed>|null */
+    #[\Override]
     protected function probeViaFfprobe(string $path): ?array
     {
         throw new \LogicException('ffprobe path must not run in this test');

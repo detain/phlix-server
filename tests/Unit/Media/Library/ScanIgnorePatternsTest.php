@@ -33,6 +33,7 @@ final class ScanIgnorePatternsTest extends TestCase
 {
     private ?string $tmpDir = null;
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir !== null && is_dir($this->tmpDir)) {

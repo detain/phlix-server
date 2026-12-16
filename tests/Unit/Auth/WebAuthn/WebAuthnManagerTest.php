@@ -21,6 +21,7 @@ final class WebAuthnManagerTest extends TestCase
     private Connection $db;
     private WebAuthnCredentialRepository $credentialRepo;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);

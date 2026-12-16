@@ -63,6 +63,7 @@ class ChromaPrintFfi implements ChromaPrintInterface
      * Fails loudly: the C ABI cannot fingerprint a path; the shipped path
      * is {@see ChromaPrintShelled}.
      */
+    #[\Override]
     public function fingerprint(string $path): string
     {
         throw new ChromaPrintNotAvailableException(
@@ -78,6 +79,7 @@ class ChromaPrintFfi implements ChromaPrintInterface
      * Always false: the path contract cannot be served even when the
      * library loads. The verdict is memoized.
      */
+    #[\Override]
     public function isAvailable(): bool
     {
         if ($this->available !== null) {

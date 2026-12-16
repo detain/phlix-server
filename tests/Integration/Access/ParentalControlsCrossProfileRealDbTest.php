@@ -52,6 +52,7 @@ final class ParentalControlsCrossProfileRealDbTest extends TestCase
     private int $scheduleOfProfileTwo = 0;
     private int $tagOfProfileTwo = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -88,6 +89,7 @@ final class ParentalControlsCrossProfileRealDbTest extends TestCase
         $this->tagOfProfileTwo = (new ProfileTagService($db))->setTag($this->profileTwo, 's208-violence', 'blocked');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

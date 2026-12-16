@@ -187,6 +187,7 @@ class StructuredLogger implements LoggerInterface
                 // noticeSwallowedWriteFailure(): silence stops being
                 // forever-invisible; the wrapper still NEVER throws.
                 $this->logger->pushHandler(new class ([$handler]) extends WhatFailureGroupHandler {
+                    #[\Override]
                     public function handle(LogRecord $record): bool
                     {
                         foreach ($this->handlers as $inner) {
@@ -201,8 +202,21 @@ class StructuredLogger implements LoggerInterface
                     }
 
                     /**
+                     * 2026-12-16 (psalm 6.21.5 absorb): MissingOverrideAttribute and
+                     * MoreSpecificImplementedParamType pull opposite ways here. Monolog's
+                     * concrete bases (Handler/GroupHandler/WhatFailureGroupHandler) loosen
+                     * handleBatch's docblock to array<array-key, mixed>, but the batch is
+                     * forwarded straight to HandlerInterface::handleBatch(), which phpstan
+                     * types array<LogRecord> — widening the parameter here would move the
+                     * unsoundness from the tool into the call (phpstan argument.type). The
+                     * narrower docblock is the honest type for what this belt wraps; the
+                     * LSP variance is Monolog's own base-vs-interface inconsistency, so it
+                     * is suppressed with evidence, not papered over.
+                     *
+                     * @psalm-suppress MoreSpecificImplementedParamType
                      * @param array<array-key, LogRecord> $records
                      */
+                    #[\Override]
                     public function handleBatch(array $records): void
                     {
                         foreach ($this->handlers as $inner) {
@@ -510,41 +524,49 @@ class StructuredLogger implements LoggerInterface
         return $override === 'debug' ? $override : null;
     }
 
+    #[\Override]
     public function emergency(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Emergency, $message, $context);
     }
 
+    #[\Override]
     public function alert(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Alert, $message, $context);
     }
 
+    #[\Override]
     public function critical(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Critical, $message, $context);
     }
 
+    #[\Override]
     public function error(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Error, $message, $context);
     }
 
+    #[\Override]
     public function warning(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Warning, $message, $context);
     }
 
+    #[\Override]
     public function notice(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Notice, $message, $context);
     }
 
+    #[\Override]
     public function info(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Info, $message, $context);
     }
 
+    #[\Override]
     public function debug(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Debug, $message, $context);
@@ -562,6 +584,7 @@ class StructuredLogger implements LoggerInterface
      *        narrow a parameter type (LSP), and a caller holding the interface is
      *        free to pass an integer-keyed array.
      */
+    #[\Override]
     public function log($level, string|Stringable $message, array $context = []): void
     {
         $context['channel'] = $this->channel;

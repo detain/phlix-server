@@ -759,6 +759,7 @@ final class UpsertSyntaxAdoptionTest extends TestCase
     /** Mirror state for the verbatim dialect oracle below. */
     private static bool $oracleAliasSupported = true;
 
+    #[\Override]
     protected function tearDown(): void
     {
         UpsertSyntax::reset();

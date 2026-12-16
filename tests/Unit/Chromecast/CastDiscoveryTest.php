@@ -19,6 +19,7 @@ class CastDiscoveryTest extends TestCase
     private StructuredLogger $loggerMock;
     private CastDiscovery $discovery;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->mdnsMock = $this->createMock(MdnsDiscovery::class);

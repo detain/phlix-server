@@ -34,6 +34,7 @@ final class SegmentEncodeStallWatchdogRealFfmpegTest extends TestCase
 
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -41,6 +42,7 @@ final class SegmentEncodeStallWatchdogRealFfmpegTest extends TestCase
         mkdir($this->dir, 0o755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->dir . '/*') ?: [] as $file) {

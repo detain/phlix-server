@@ -46,6 +46,7 @@ final class TraktSettingsEndToEndTest extends TestCase
     /** @var string|null Temp config file handed to TraktOAuthController. */
     private ?string $traktConfigFile = null;
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->traktConfigFile !== null && is_file($this->traktConfigFile)) {
@@ -97,6 +98,7 @@ final class TraktSettingsEndToEndTest extends TestCase
         return new TraktOAuthController(
             logger: null,
             stateStore: new class implements TraktOAuthStateStore {
+                #[\Override]
                 public function put(string $state, string $codeVerifier, ?string $userId = null): void
                 {
                 }
@@ -104,11 +106,13 @@ final class TraktSettingsEndToEndTest extends TestCase
                 /**
                  * @return array{code_verifier: string, user_id: ?string}|null
                  */
+                #[\Override]
                 public function consumeWithIdentity(string $state): ?array
                 {
                     return null;
                 }
 
+                #[\Override]
                 public function consume(string $state): ?string
                 {
                     return $this->consumeWithIdentity($state)['code_verifier'] ?? null;
@@ -359,12 +363,14 @@ final class TraktRecordingSettingsRepository extends SettingsRepository
         $this->stored = $seed;
     }
 
+    #[\Override]
     public function set(string $key, mixed $value, string $valueType): void
     {
         $this->stored[$key] = $value;
         $this->types[$key] = $valueType;
     }
 
+    #[\Override]
     public function getOverride(string $key): ?array
     {
         if (!array_key_exists($key, $this->stored)) {
@@ -380,6 +386,7 @@ final class TraktRecordingSettingsRepository extends SettingsRepository
     /**
      * @return array<string, mixed>
      */
+    #[\Override]
     public function getAllOverrides(): array
     {
         return $this->stored;

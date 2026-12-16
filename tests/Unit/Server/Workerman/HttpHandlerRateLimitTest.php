@@ -40,11 +40,13 @@ final class HttpHandlerRateLimitTest extends TestCase
 {
     private ?string $savedRemoteAddr = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->savedRemoteAddr = $_SERVER['REMOTE_ADDR'] ?? null;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->savedRemoteAddr === null) {

@@ -42,6 +42,7 @@ final class SyncPlayVisibilityRestTest extends TestCase
 
     private InMemorySyncPlaySnapshotService $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

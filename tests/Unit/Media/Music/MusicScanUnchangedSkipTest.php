@@ -43,6 +43,7 @@ final class MusicScanUnchangedSkipTest extends TestCase
     /** @var list<string> Temp directories to remove. */
     private array $tempDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempDirs as $dir) {

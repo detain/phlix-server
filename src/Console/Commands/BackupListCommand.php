@@ -50,6 +50,7 @@ final class BackupListCommand extends Command
      * @return int {@see Command::SUCCESS} (0) once the list is rendered, or
      *         {@see Command::FAILURE} (1) when the manager throws.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         try {

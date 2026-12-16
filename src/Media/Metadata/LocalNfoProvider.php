@@ -107,6 +107,7 @@ class LocalNfoProvider implements MetadataProviderInterface
      *         MetadataProviderInterface::search() rather than the wider
      *         `array<int, mixed>` an override is not allowed to return.
      */
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         // Local NFO doesn't support search
@@ -125,6 +126,7 @@ class LocalNfoProvider implements MetadataProviderInterface
      *     - For directory: ['type' => 'movie'|'tvshow'|'generic', 'metadata' => [...]]
      *     - Empty array if file/directory not found or parsing fails
      */
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         // If externalId is a file path, parse that NFO
@@ -154,6 +156,7 @@ class LocalNfoProvider implements MetadataProviderInterface
      *            - logos: Logo images found (if recognized)
      *            - thumbs: Thumbnail images found (if recognized)
      */
+    #[\Override]
     public function getImages(string $externalId): array
     {
         // Local NFO typically doesn't contain images, but we can
@@ -171,6 +174,7 @@ class LocalNfoProvider implements MetadataProviderInterface
      *
      * @return array<string> Provider names: ['local', 'nfo']
      */
+    #[\Override]
     public function getProviders(): array
     {
         return ['local', 'nfo'];
@@ -179,6 +183,7 @@ class LocalNfoProvider implements MetadataProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getSourceName(): string
     {
         return 'local';

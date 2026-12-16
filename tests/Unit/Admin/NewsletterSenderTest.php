@@ -19,6 +19,7 @@ class NewsletterSenderTest extends TestCase
     /** @var Connection&MockObject */
     private Connection $db;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);
@@ -205,6 +206,7 @@ class NewsletterSenderTest extends TestCase
     {
         $failing = new class ($this->db) extends NewsletterSender {
             /** @param array{envelope_to: string, subject: string, body: string, headers: string} $wire */
+            #[\Override]
             protected function transportMail(array $wire): bool
             {
                 return false;
@@ -219,6 +221,7 @@ class NewsletterSenderTest extends TestCase
 
         $succeeding = new class ($this->db) extends NewsletterSender {
             /** @param array{envelope_to: string, subject: string, body: string, headers: string} $wire */
+            #[\Override]
             protected function transportMail(array $wire): bool
             {
                 return true;
@@ -366,9 +369,12 @@ class NewsletterSenderTest extends TestCase
                 /** @var list<array{string, string}> */
                 public array $seen = [];
 
-                protected function sendNewsletter(string $userId, string $weekStart): bool
+                #[\Override]
+                protected function sendNewsletter(string $userId, string $weekStartStr): bool
                 {
-                    $this->seen[] = [$userId, $weekStart];
+                    // 2026-12-16 (psalm 6.21.5 ParamNameMismatch absorb): the base
+                    // declares $weekStartStr; renamed verbatim, no behavior change.
+                    $this->seen[] = [$userId, $weekStartStr];
                     return true;
                 }
             };

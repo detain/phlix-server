@@ -25,12 +25,14 @@ final class MediaAssetWorkerLadderTest extends TestCase
 {
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix_asset_worker_' . bin2hex(random_bytes(6));
         mkdir($this->dir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (array_merge((array) glob($this->dir . '/*'), (array) glob($this->dir . '/.*')) as $file) {
@@ -88,6 +90,7 @@ final class MediaAssetWorkerLadderTest extends TestCase
             // that throws simulates the dequeue/rename DB hiccup leak from
             // outside the per-job try.
             $worker = new class ($store, $processor, $logger, 1) extends MediaAssetWorker {
+                #[\Override]
                 public function runOnce(): int
                 {
                     throw new RuntimeException('claim hiccup');

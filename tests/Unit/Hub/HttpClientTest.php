@@ -11,6 +11,7 @@ use RuntimeException;
 
 class HttpClientTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(HttpClient::ENV_TLS_VERIFY);

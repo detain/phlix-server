@@ -65,6 +65,7 @@ final class DlnaStreamRouteTest extends TestCase
     /** @var list<string> minted config roots removed in tearDown (S439 zero-residue). */
     private array $mintedConfigRoots = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -78,6 +79,7 @@ final class DlnaStreamRouteTest extends TestCase
         file_put_contents($this->mediaPath, self::BODY);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();
@@ -127,6 +129,7 @@ final class DlnaStreamRouteTest extends TestCase
             {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 if (!isset($this->map[$id])) {
@@ -139,6 +142,7 @@ final class DlnaStreamRouteTest extends TestCase
                 return $this->map[$id];
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return isset($this->map[$id]);

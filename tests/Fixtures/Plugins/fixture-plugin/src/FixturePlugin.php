@@ -22,16 +22,19 @@ final class FixturePlugin implements LifecycleInterface
     public bool $onEnableCalled = false;
     public bool $onDisableCalled = false;
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $this->onEnableCalled = true;
     }
 
+    #[\Override]
     public function onDisable(): void
     {
         $this->onDisableCalled = true;
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [

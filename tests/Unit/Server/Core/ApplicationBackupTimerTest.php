@@ -46,6 +46,7 @@ class ApplicationBackupTimerTest extends TestCase
      * environment. Seeding one worker makes the real scheduling observable
      * instead of exception-swallowed.
      */
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -61,6 +62,7 @@ class ApplicationBackupTimerTest extends TestCase
         Timer::delAll();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

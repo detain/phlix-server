@@ -47,6 +47,7 @@ final class LibraryRescanSweepRealDbTest extends TestCase
     /** @var list<string> Library ids seeded by THIS run, cleaned in tearDown. */
     private array $libraryIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->requireRealDatabase(
@@ -66,6 +67,7 @@ final class LibraryRescanSweepRealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->db->query(

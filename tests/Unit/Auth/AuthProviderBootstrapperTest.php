@@ -18,6 +18,7 @@ final class AuthProviderBootstrapperTest extends TestCase
     private string $oidcDir;
     private string $ldapDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ final class AuthProviderBootstrapperTest extends TestCase
         LdapPlugin::setPluginDirectory($this->ldapDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -379,6 +381,7 @@ final class AuthProviderBootstrapperTest extends TestCase
         $racyRegistry = new class extends AuthProviderRegistry {
             private int $hasProviderCalls = 0;
 
+            #[\Override]
             public function hasProvider(string $key): bool
             {
                 // First call = the pre-build fast-path (race not yet lost → a
@@ -386,6 +389,7 @@ final class AuthProviderBootstrapperTest extends TestCase
                 return $this->hasProviderCalls++ > 0;
             }
 
+            #[\Override]
             public function registerProvider(
                 \Phlix\Shared\Auth\ProviderInterface $provider,
                 string $instance = self::DEFAULT_INSTANCE
@@ -418,11 +422,13 @@ final class AuthProviderBootstrapperTest extends TestCase
         // instance is never actually registered, so hasProvider() stays false
         // even after registerProvider() throws — the throw MUST propagate.
         $brokenRegistry = new class extends AuthProviderRegistry {
+            #[\Override]
             public function hasProvider(string $key): bool
             {
                 return false;
             }
 
+            #[\Override]
             public function registerProvider(
                 \Phlix\Shared\Auth\ProviderInterface $provider,
                 string $instance = self::DEFAULT_INSTANCE
@@ -652,6 +658,7 @@ final class AuthProviderBootstrapperTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function get(string $pluginName): ?array
             {
                 // A settings read is a DB round trip: the event loop yields here.
@@ -676,11 +683,13 @@ final class AuthProviderBootstrapperTest extends TestCase
                 $this->visibleDuringReads = [];
             }
 
+            #[\Override]
             public function save(string $pluginName, array $settings): void
             {
                 $this->inner->save($pluginName, $settings);
             }
 
+            #[\Override]
             public function exists(string $pluginName): bool
             {
                 return $this->inner->exists($pluginName);
@@ -754,11 +763,13 @@ final class AuthProviderBootstrapperTest extends TestCase
         $racyRegistry = new class extends AuthProviderRegistry {
             private int $hasProviderCalls = 0;
 
+            #[\Override]
             public function hasProvider(string $key): bool
             {
                 return $this->hasProviderCalls++ > 0;
             }
 
+            #[\Override]
             public function registerProvider(
                 \Phlix\Shared\Auth\ProviderInterface $provider,
                 string $instance = self::DEFAULT_INSTANCE

@@ -65,6 +65,7 @@ final class ServerSelfDetailTest extends TestCase
     private ?ContainerInterface $sharedContainer = null;
     private ?Application $sharedApplication = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -99,6 +100,7 @@ final class ServerSelfDetailTest extends TestCase
         // unenrolled fallback branch, exactly like the L-1 harness.
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (['media_asset', 'similarity'] as $sharedQueueName) {
@@ -145,6 +147,7 @@ final class ServerSelfDetailTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

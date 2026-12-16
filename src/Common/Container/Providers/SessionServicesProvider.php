@@ -52,6 +52,7 @@ final class SessionServicesProvider implements ServiceProviderInterface
      *
      * @since 0.10.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         // S445 write-through bridge publisher (HTTP side). Null when

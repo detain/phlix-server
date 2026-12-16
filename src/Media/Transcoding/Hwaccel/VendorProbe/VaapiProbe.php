@@ -45,11 +45,13 @@ class VaapiProbe implements VendorProbeInterface
      */
     private const ACCEPTANCE_SENTINEL = 'vaapi_acceptance_ok';
 
+    #[\Override]
     public function getVendorName(): string
     {
         return self::VENDOR_NAME;
     }
 
+    #[\Override]
     public function isAvailable(): bool
     {
         if (!is_dir('/dev/dri')) {
@@ -66,6 +68,7 @@ class VaapiProbe implements VendorProbeInterface
         return is_string($output) && trim($output) !== '';
     }
 
+    #[\Override]
     public function probe(string $ffmpeg_path, ?LoggerInterface $logger = null): ?HwaccelCapability
     {
         if (!$this->isAvailable()) {
@@ -104,6 +107,7 @@ class VaapiProbe implements VendorProbeInterface
         );
     }
 
+    #[\Override]
     public function runAcceptanceTest(
         string $ffmpeg_path,
         string $test_clip_path,

@@ -175,6 +175,7 @@ final class SyncPlayBridgeTest extends TestCase
     // Real unix-socket transport (in-venue, real filesystem socket pair)
     // -----------------------------------------------------------------
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->listener?->close();
@@ -581,16 +582,19 @@ final class RecordingBridgeEventLoop implements \Workerman\Events\EventInterface
     /** @var list<int> ids cancelled via offRepeat */
     public array $offRepeatIds = [];
 
+    #[\Override]
     public function delay(float $delay, callable $func, array $args = []): int
     {
         return 0;
     }
 
+    #[\Override]
     public function offDelay(int $timerId): bool
     {
         return true;
     }
 
+    #[\Override]
     public function repeat(float $interval, callable $func, array $args = []): int
     {
         $this->repeatCalls++;
@@ -603,6 +607,7 @@ final class RecordingBridgeEventLoop implements \Workerman\Events\EventInterface
         return $this->lastArmedTimerId;
     }
 
+    #[\Override]
     public function offRepeat(int $timerId): bool
     {
         $this->offRepeatCalls++;
@@ -612,50 +617,61 @@ final class RecordingBridgeEventLoop implements \Workerman\Events\EventInterface
         return true;
     }
 
+    #[\Override]
     public function onReadable($stream, callable $func): void
     {
     }
 
+    #[\Override]
     public function offReadable($stream): bool
     {
         return true;
     }
 
+    #[\Override]
     public function onWritable($stream, callable $func): void
     {
     }
 
+    #[\Override]
     public function offWritable($stream): bool
     {
         return true;
     }
 
+    #[\Override]
     public function onSignal(int $signal, callable $func): void
     {
     }
 
+    #[\Override]
     public function offSignal(int $signal): bool
     {
         return true;
     }
 
+    #[\Override]
     public function deleteAllTimer(): void
     {
     }
 
+    #[\Override]
     public function run(): void
     {
     }
 
+    #[\Override]
     public function stop(): void
     {
     }
 
+    #[\Override]
     public function getTimerCount(): int
     {
         return 0;
     }
 
+    #[\Override]
     public function setErrorHandler(callable $errorHandler): void
     {
     }

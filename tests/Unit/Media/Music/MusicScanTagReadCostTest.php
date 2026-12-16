@@ -40,6 +40,7 @@ final class MusicScanTagReadCostTest extends TestCase
     /** @var list<string> Fixtures to remove. */
     private array $files = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,6 +52,7 @@ final class MusicScanTagReadCostTest extends TestCase
         CountingStreamWrapper::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (in_array(CountingStreamWrapper::SCHEME, stream_get_wrappers(), true)) {

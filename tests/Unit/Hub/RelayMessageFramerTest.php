@@ -21,6 +21,7 @@ class RelayMessageFramerTest extends TestCase
 {
     private RelayMessageFramer $framer;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->framer = new RelayMessageFramer();

@@ -46,12 +46,14 @@ final class StatsCollectorTopsWindowTest extends TestCase
     /** @var list<string> minted config roots removed in tearDown (S439 zero-residue). */
     private array $mintedConfigRoots = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         EffectiveConfig::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         EffectiveConfig::reset();

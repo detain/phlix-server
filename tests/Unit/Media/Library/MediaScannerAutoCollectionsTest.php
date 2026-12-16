@@ -44,11 +44,13 @@ final class MediaScannerAutoCollectionsTest extends TestCase
     /** @var list<string> Queue directories to sweep in tearDown (S439 zero-residue). */
     private array $tmpQueues = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {

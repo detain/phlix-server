@@ -50,6 +50,7 @@ final class PluginLoaderMetadataWriterRegistryTest extends TestCase
     private MetadataWriterRegistry $writerRegistry;
     private string $stagedDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -84,6 +85,7 @@ final class PluginLoaderMetadataWriterRegistryTest extends TestCase
         $this->writerRegistry = new MetadataWriterRegistry();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -226,25 +228,30 @@ final class PluginLoaderMetadataWriterRegistryTest extends TestCase
  */
 final class FakeMetadataWriterPlugin implements LifecycleInterface, MetadataWriterInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
     }
 
+    #[\Override]
     public function supports(string $type): bool
     {
         return $type === 'movie';
     }
 
+    #[\Override]
     public function write(MediaItem $item, array $canonicalMetadata, string $mediaDir): void
     {
     }
@@ -256,15 +263,18 @@ final class FakeMetadataWriterPlugin implements LifecycleInterface, MetadataWrit
  */
 final class FakePlainPlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];

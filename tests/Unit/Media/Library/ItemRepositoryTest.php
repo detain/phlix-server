@@ -15,6 +15,7 @@ class ItemRepositoryTest extends TestCase
     /** @var list<string> Temp roots created by artifact-pruner tests. */
     private array $tempRoots = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempRoots as $root) {

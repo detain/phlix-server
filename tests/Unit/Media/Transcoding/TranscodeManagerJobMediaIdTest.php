@@ -18,12 +18,14 @@ class TranscodeManagerJobMediaIdTest extends TestCase
 {
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_tmjm_' . uniqid();
         mkdir($this->segmentDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->segmentDir)) {

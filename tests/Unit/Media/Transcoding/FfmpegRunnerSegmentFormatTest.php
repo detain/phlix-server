@@ -110,6 +110,7 @@ final class FfmpegRunnerSegmentFormatTest extends TestCase
     private const OUT_TS = '/tmp/segs/job1/seg-v720p-00042.ts';
     private const OUT_M4S = '/tmp/segs/job1/seg-v720p-00042.m4s';
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(self::THREADS_ENV);

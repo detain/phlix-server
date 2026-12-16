@@ -39,6 +39,7 @@ final class DiscoveryServerGateTest extends TestCase
     /** @var array<string, bool> gate state consulted by the settings double */
     private array $gateState = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -59,6 +60,7 @@ final class DiscoveryServerGateTest extends TestCase
         ];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

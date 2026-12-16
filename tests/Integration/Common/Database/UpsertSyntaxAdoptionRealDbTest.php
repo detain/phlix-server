@@ -46,6 +46,7 @@ final class UpsertSyntaxAdoptionRealDbTest extends TestCase
 {
     use UsesScratchDatabase;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class UpsertSyntaxAdoptionRealDbTest extends TestCase
         $this->db->query('CREATE TABLE user_settings (user_id CHAR(36) PRIMARY KEY, max_streams INT NULL, preferred_audio_language VARCHAR(16) NULL) ENGINE=InnoDB');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

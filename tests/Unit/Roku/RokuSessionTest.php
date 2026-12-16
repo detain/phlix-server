@@ -15,12 +15,14 @@ use Workerman\MySQL\Connection;
 
 class RokuSessionTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         CastPollBudget::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         CastPollBudget::reset();

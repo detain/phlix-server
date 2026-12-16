@@ -13,12 +13,14 @@ class RequestTest extends TestCase
     /** @var array<string, mixed> */
     private array $originalServer = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         $this->originalServer = $_SERVER;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $_SERVER = $this->originalServer;

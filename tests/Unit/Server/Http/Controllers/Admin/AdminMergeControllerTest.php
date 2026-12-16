@@ -516,6 +516,7 @@ final class AdminMergeControllerTest extends TestCase
             private int $findByIdsCount = 0;
 
             /** @param array<string, mixed> $row */
+            #[\Override]
             public function seed(array $row): string
             {
                 $id = 'id-' . (++$this->seq);
@@ -531,6 +532,7 @@ final class AdminMergeControllerTest extends TestCase
                 return $id;
             }
 
+            #[\Override]
             public function findById(string $id): ?array
             {
                 $this->findByIdCount++;
@@ -547,6 +549,7 @@ final class AdminMergeControllerTest extends TestCase
              *
              * @psalm-suppress LessSpecificImplementedReturnType -- test double's rows are array<mixed> by design
              */
+            #[\Override]
             public function findByIds(array $ids, bool $applyProfileTagFilter = true): array
             {
                 $this->findByIdsCount++;
@@ -559,16 +562,19 @@ final class AdminMergeControllerTest extends TestCase
                 return $out;
             }
 
+            #[\Override]
             public function findByIdCallCount(): int
             {
                 return $this->findByIdCount;
             }
 
+            #[\Override]
             public function findByIdsCallCount(): int
             {
                 return $this->findByIdsCount;
             }
 
+            #[\Override]
             public function getTopLevelByLibrary(string $libraryId, int $limit = 500, int $offset = 0): array
             {
                 $matches = [];
@@ -585,6 +591,7 @@ final class AdminMergeControllerTest extends TestCase
                 return array_slice($matches, $offset, $limit);
             }
 
+            #[\Override]
             public function countDescendants(string $itemId): int
             {
                 $count = 0;
@@ -604,6 +611,7 @@ final class AdminMergeControllerTest extends TestCase
                 return $count;
             }
 
+            #[\Override]
             public function findByParent(string $parentId): array
             {
                 $out = [];
@@ -619,6 +627,7 @@ final class AdminMergeControllerTest extends TestCase
              * @param array<int, string> $parentIds
              * @return array<string, array<int, array<string, mixed>>>
              */
+            #[\Override]
             public function findByParents(array $parentIds): array
             {
                 $out = [];
@@ -628,6 +637,7 @@ final class AdminMergeControllerTest extends TestCase
                 return $out;
             }
 
+            #[\Override]
             public function update(string $id, array $data): void
             {
                 if (!isset($this->store[$id])) {
@@ -638,6 +648,7 @@ final class AdminMergeControllerTest extends TestCase
                 }
             }
 
+            #[\Override]
             public function delete(string $id): void
             {
                 unset($this->store[$id]);

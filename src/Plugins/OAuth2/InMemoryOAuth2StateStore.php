@@ -27,6 +27,7 @@ final class InMemoryOAuth2StateStore implements OAuth2StateStore
     /** @var array<string, array{code_verifier: string, context?: array<string, mixed>}> */
     private array $entries = [];
 
+    #[\Override]
     public function put(string $state, string $codeVerifier, ?array $context = null): void
     {
         $entry = ['code_verifier' => $codeVerifier];
@@ -36,6 +37,7 @@ final class InMemoryOAuth2StateStore implements OAuth2StateStore
         $this->entries[$state] = $entry;
     }
 
+    #[\Override]
     public function consume(string $state): ?array
     {
         if (!isset($this->entries[$state])) {

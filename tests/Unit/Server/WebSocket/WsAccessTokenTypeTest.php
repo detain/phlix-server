@@ -45,6 +45,7 @@ final class WsAccessTokenTypeTest extends TestCase
     /** @var list<string> temp log files minted by silentLogger(), removed in tearDown() */
     private array $mintedLogPaths = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -52,6 +53,7 @@ final class WsAccessTokenTypeTest extends TestCase
         ConnectionPool::getInstance()->clear();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $workers = new \ReflectionProperty(\Workerman\Worker::class, 'workers');
@@ -228,6 +230,7 @@ final class WsAccessTokenTypeTest extends TestCase
                 $this->count = &$calls;
             }
 
+            #[\Override]
             public function validateToken(string $token): ?array
             {
                 $this->count++;

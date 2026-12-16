@@ -99,12 +99,14 @@ final class TranscodeManagerVodMpdTest extends TestCase
 
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_s58_' . uniqid();
         mkdir($this->segmentDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->rrmdir($this->segmentDir);

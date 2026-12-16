@@ -556,6 +556,7 @@ class InMemorySeriesRepository extends ItemRepository
         return $id;
     }
 
+    #[\Override]
     public function findById(string $id): ?array
     {
         if (!isset($this->store[$id])) {
@@ -564,6 +565,7 @@ class InMemorySeriesRepository extends ItemRepository
         return $this->hydrate($this->store[$id]);
     }
 
+    #[\Override]
     public function findByParent(string $parentId): array
     {
         $out = [];
@@ -575,6 +577,7 @@ class InMemorySeriesRepository extends ItemRepository
         return $out;
     }
 
+    #[\Override]
     public function findByParents(array $parentIds): array
     {
         if ($parentIds === []) {
@@ -611,6 +614,7 @@ class InMemorySeriesRepository extends ItemRepository
         return $row;
     }
 
+    #[\Override]
     public function update(string $id, array $data): void
     {
         if ($this->failOnUpdate) {
@@ -624,6 +628,7 @@ class InMemorySeriesRepository extends ItemRepository
         }
     }
 
+    #[\Override]
     public function delete(string $id): void
     {
         unset($this->store[$id]);

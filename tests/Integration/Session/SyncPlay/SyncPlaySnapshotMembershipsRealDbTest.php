@@ -59,6 +59,7 @@ final class SyncPlaySnapshotMembershipsRealDbTest extends TestCase
 
     private SyncPlaySnapshotService $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class SyncPlaySnapshotMembershipsRealDbTest extends TestCase
         $this->store = new SyncPlaySnapshotService();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

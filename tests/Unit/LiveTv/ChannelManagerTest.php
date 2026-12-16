@@ -16,6 +16,7 @@ class ChannelManagerTest extends TestCase
     /** @var StructuredLogger&MockObject */
     private $mockLogger;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

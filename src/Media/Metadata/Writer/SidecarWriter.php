@@ -99,6 +99,7 @@ final class SidecarWriter implements MetadataWriterInterface
     ) {
     }
 
+    #[\Override]
     public function supports(string $type): bool
     {
         return in_array($type, self::SUPPORTED_TYPES, true);
@@ -113,6 +114,7 @@ final class SidecarWriter implements MetadataWriterInterface
      *                                     source over MAX_SIDECAR_IMAGE_BYTES (named, R2).
      * @throws RuntimeException            I/O failure mid-write (previous on-disk bytes stay intact).
      */
+    #[\Override]
     public function write(MediaItem $item, array $canonicalMetadata, string $mediaDir): void
     {
         $this->assertDirectoryWritable($item->id, $mediaDir);

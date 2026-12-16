@@ -21,6 +21,7 @@ class CastSessionTest extends TestCase
     private StructuredLogger $loggerMock;
     private CastDevice $device;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->clientMock = $this->createMock(CastApiClient::class);
@@ -37,6 +38,7 @@ class CastSessionTest extends TestCase
         CastPollBudget::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         CastPollBudget::reset();

@@ -32,6 +32,7 @@ final class RecordingLogger extends AbstractLogger
      * @param string|\Stringable $message
      * @param array<array-key, mixed> $context
      */
+    #[\Override]
     public function log($level, string|\Stringable $message, array $context = []): void
     {
         $this->records[] = [

@@ -29,6 +29,7 @@ final class InMemoryOidcStateStore implements OidcStateStore
     /** @var array<string, array{code_verifier: string, nonce: string, context?: array<string, mixed>}> */
     private array $entries = [];
 
+    #[\Override]
     public function put(string $state, string $codeVerifier, string $nonce, ?array $context = null): void
     {
         $entry = [
@@ -41,6 +42,7 @@ final class InMemoryOidcStateStore implements OidcStateStore
         $this->entries[$state] = $entry;
     }
 
+    #[\Override]
     public function consume(string $state): ?array
     {
         if (!isset($this->entries[$state])) {

@@ -227,6 +227,7 @@ final class TransactionalStreamsConnection extends Connection
      * @param int                           $fetchmode
      * @return mixed
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = PDO::FETCH_ASSOC)
     {
         $sql = trim((string) $query);
@@ -284,6 +285,7 @@ final class TransactionalStreamsConnection extends Connection
      * @throws PDOException When a transaction is already open — transactions do
      *         NOT nest on either connection class Phlix wires.
      */
+    #[\Override]
     public function beginTrans(): bool
     {
         if ($this->snapshot !== null) {
@@ -301,6 +303,7 @@ final class TransactionalStreamsConnection extends Connection
      * @throws Throwable When {@see $commitFailure} is set — nothing is committed
      *         and the transaction stays open, so a rollback can still restore it.
      */
+    #[\Override]
     public function commitTrans(): bool
     {
         if ($this->commitFailure !== null) {
@@ -313,6 +316,7 @@ final class TransactionalStreamsConnection extends Connection
         return true;
     }
 
+    #[\Override]
     public function rollBackTrans(): bool
     {
         if ($this->snapshot !== null) {

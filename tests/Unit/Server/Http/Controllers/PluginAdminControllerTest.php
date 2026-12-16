@@ -50,6 +50,7 @@ final class PluginAdminControllerTest extends TestCase
     /** @var list<string> E2W captured-logger dirs (INFO-SERVER-51 pins). */
     private array $e2wLoggerDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -122,6 +123,7 @@ final class PluginAdminControllerTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

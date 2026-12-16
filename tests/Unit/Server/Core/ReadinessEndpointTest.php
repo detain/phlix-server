@@ -80,6 +80,7 @@ final class ReadinessEndpointTest extends TestCase
     private string $loggerConfigPath = '';
     private string $stampPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -119,6 +120,7 @@ final class ReadinessEndpointTest extends TestCase
         putenv(WebSocketServer::LIVENESS_FILE_ENV . '=' . $this->stampPath);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439 residue sweep (same rationale as HealthRoutesAuthGuardTest): the
@@ -182,6 +184,7 @@ final class ReadinessEndpointTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

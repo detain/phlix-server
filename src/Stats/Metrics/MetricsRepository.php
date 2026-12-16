@@ -90,6 +90,7 @@ final class MetricsRepository implements MetricsRepositoryInterface
      *     p99_ms: int
      * }
      */
+    #[\Override]
     public function snapshot(int $windowSeconds = 60): array
     {
         $windowSeconds = max(1, $windowSeconds);
@@ -157,6 +158,7 @@ final class MetricsRepository implements MetricsRepositoryInterface
      *     p95_ms: int
      * }>
      */
+    #[\Override]
     public function history(int $minutes = 60, int $resolutionSeconds = 60): array
     {
         $minutes           = max(1, $minutes);
@@ -238,6 +240,7 @@ final class MetricsRepository implements MetricsRepositoryInterface
      *     last_seen_at: string
      * }>
      */
+    #[\Override]
     public function liveConnections(int $ttlSeconds = 10): array
     {
         $ttlSeconds = max(1, $ttlSeconds);
@@ -291,6 +294,7 @@ final class MetricsRepository implements MetricsRepositoryInterface
      *     max_ms: int
      * }>
      */
+    #[\Override]
     public function topRoutes(int $minutes = 15, int $limit = 20): array
     {
         $minutes = max(1, $minutes);

@@ -49,6 +49,7 @@ final class WebhookSubscriptionSecretMigration135RealDbTest extends TestCase
      */
     private array $migrationResults = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class WebhookSubscriptionSecretMigration135RealDbTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

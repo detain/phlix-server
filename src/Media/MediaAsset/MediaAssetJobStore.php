@@ -1418,6 +1418,7 @@ final class MediaAssetJobStore
         // whatever SPL stored — the is_string belts below are load-bearing documentation
         // of that, and phpstan flags a narrowed template that makes them dead (E1 SRV-CURE).
         $heap = new /** @extends \SplHeap<array-key> */ class extends \SplHeap {
+            #[\Override]
             protected function compare(mixed $value1, mixed $value2): int
             {
                 if (!is_string($value1) || !is_string($value2)) {

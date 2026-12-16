@@ -24,12 +24,14 @@ use RuntimeException;
  */
 final class CookiePolicyTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         putenv('PHLIX_COOKIE_INSECURE');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv('PHLIX_COOKIE_INSECURE');

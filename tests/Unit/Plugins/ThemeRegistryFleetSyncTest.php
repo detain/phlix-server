@@ -46,6 +46,7 @@ final class ThemeRegistryFleetSyncTest extends TestCase
     /** @var list<array{level: string, message: string, context: array<string, mixed>}> */
     private array $logCalls = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -139,12 +140,14 @@ final class ThemeRegistryFleetSyncTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function themeSourceName(): string
             {
                 return $this->source;
             }
 
             /** @return list<array<array-key, mixed>> */
+            #[\Override]
             public function providedThemes(): array
             {
                 return [[
@@ -358,12 +361,14 @@ final class ThemeRegistryFleetSyncTest extends TestCase
         $this->expect($this->loader, 'getEntryInstance')
             ->with('phlix-plugin-evil')
             ->andReturn(new class implements ThemeSourceInterface {
+                #[\Override]
                 public function themeSourceName(): string
                 {
                     return 'evil-themes';
                 }
 
                 /** @return list<array<array-key, mixed>> */
+                #[\Override]
                 public function providedThemes(): array
                 {
                     return [[

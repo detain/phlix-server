@@ -11,6 +11,7 @@ class HlsStreamerTest extends TestCase
     private HlsStreamer $hlsStreamer;
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_test_segments_' . uniqid();
@@ -23,6 +24,7 @@ class HlsStreamerTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Cleanup test directory

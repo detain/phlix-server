@@ -12,6 +12,7 @@ class SdProgramMapperTest extends TestCase
 {
     private SdProgramMapper $mapper;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->mapper = new SdProgramMapper();

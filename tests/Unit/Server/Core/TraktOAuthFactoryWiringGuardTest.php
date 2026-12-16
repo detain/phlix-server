@@ -65,6 +65,7 @@ final class TraktOAuthFactoryWiringGuardTest extends TestCase
     private ?Application $sharedApplication = null;
     private string|false $priorEnvValue = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -101,6 +102,7 @@ final class TraktOAuthFactoryWiringGuardTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->priorEnvValue === false) {
@@ -153,6 +155,7 @@ final class TraktOAuthFactoryWiringGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

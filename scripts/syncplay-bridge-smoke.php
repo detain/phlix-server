@@ -96,11 +96,13 @@ if ($pid === 0) {
 
         private ?string $userId = 'smoke-member';
 
+        #[\Override]
         public function getId(): string
         {
             return 'smoke-probe';
         }
 
+        #[\Override]
         public function send(string|array $data): bool
         {
             $decoded = is_string($data) ? json_decode($data, true) : $data;
@@ -109,64 +111,77 @@ if ($pid === 0) {
             return true;
         }
 
+        #[\Override]
         public function sendMessage(string $type, array $data = []): void
         {
             $this->sent[] = ['type' => $type, 'data' => $data];
         }
 
+        #[\Override]
         public function close(): void
         {
         }
 
+        #[\Override]
         public function updateActivity(): void
         {
         }
 
+        #[\Override]
         public function getLastActivity(): int
         {
             // Wall-clock timestamp is the stub's contract (data, not an interval measurement).
             return time();
         }
 
+        #[\Override]
         public function isAuthenticated(): bool
         {
             return $this->authenticated;
         }
 
+        #[\Override]
         public function setAuthenticated(bool $authenticated, ?string $userId = null): void
         {
             $this->authenticated = $authenticated;
             $this->userId = $userId;
         }
 
+        #[\Override]
         public function getUserId(): ?string
         {
             return $this->userId;
         }
 
+        #[\Override]
         public function setSessionId(?string $sessionId): void
         {
         }
 
+        #[\Override]
         public function getSessionId(): ?string
         {
             return null;
         }
 
+        #[\Override]
         public function set(string $key, mixed $value): void
         {
         }
 
+        #[\Override]
         public function get(string $key, mixed $default = null): mixed
         {
             return $default;
         }
 
+        #[\Override]
         public function has(string $key): bool
         {
             return false;
         }
 
+        #[\Override]
         public function remove(string $key): void
         {
         }
@@ -174,6 +189,7 @@ if ($pid === 0) {
         /**
          * @return array<string, mixed>
          */
+        #[\Override]
         public function getAll(): array
         {
             return [];

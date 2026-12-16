@@ -17,6 +17,7 @@ class MigrationRunnerTest extends TestCase
 {
     private string $tmpDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -25,6 +26,7 @@ class MigrationRunnerTest extends TestCase
         $this->tmpDir = $dir;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {

@@ -34,6 +34,7 @@ final class CookiePolicyProductionInsecureWarnTest extends TestCase
     /** @var array<string, string|false> env values captured before the test */
     private array $envBackup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -44,6 +45,7 @@ final class CookiePolicyProductionInsecureWarnTest extends TestCase
         $this->env('PHLIX_ENV', null);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->envBackup as $name => $value) {

@@ -26,6 +26,7 @@ final class HttpHandlerServeStaticTest extends TestCase
 {
     private string $publicRoot = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $root = sys_get_temp_dir() . '/phlix-servestatic-' . bin2hex(random_bytes(6));
@@ -55,6 +56,7 @@ final class HttpHandlerServeStaticTest extends TestCase
         $this->publicRoot = (string) realpath($root);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->publicRoot === '' || !is_dir($this->publicRoot)) {

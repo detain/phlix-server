@@ -22,6 +22,7 @@ final class ThemeMusicStreamControllerTest extends TestCase
 {
     private string $tmpRoot;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ final class ThemeMusicStreamControllerTest extends TestCase
         mkdir($this->tmpRoot, 0o775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDir($this->tmpRoot);

@@ -92,6 +92,7 @@ final class WebPortalServicesProvider implements ServiceProviderInterface
      *
      * @since 0.10.1
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $webConfig = is_array($appConfig['web_portal'] ?? null) ? $appConfig['web_portal'] : [];

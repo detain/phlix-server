@@ -43,6 +43,7 @@ final class NetworkServicesProvider implements ServiceProviderInterface
      *
      * @since 0.11.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         // Read through EffectiveConfig, NOT $appConfig.

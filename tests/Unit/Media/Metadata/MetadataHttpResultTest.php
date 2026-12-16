@@ -30,6 +30,7 @@ class MetadataHttpResultTest extends TestCase
 {
     use RunsInCoroutine;
 
+    #[\Override]
     protected function setUp(): void
     {
         // The end-to-end transport test drives the real client, which logs

@@ -59,6 +59,7 @@ final class AbrLadderTest extends TestCase
 
     private AbrLadder $ladder;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->ladder = new AbrLadder();
@@ -789,6 +790,7 @@ final class AbrLadderTest extends TestCase
     public function testSelectorWithoutGenericFallsBackToBuiltInDefaults(): void
     {
         $selector = new class extends QualitySelector {
+            #[\Override]
             public function getProfile(string $name): ?array
             {
                 return null;
@@ -807,6 +809,7 @@ final class AbrLadderTest extends TestCase
     public function testDegenerateZeroProfileIsCoercedToSafeDefaults(): void
     {
         $selector = new class extends QualitySelector {
+            #[\Override]
             public function getProfile(string $name): array
             {
                 return [
@@ -831,6 +834,7 @@ final class AbrLadderTest extends TestCase
     public function testPartialProfileResolutionUsesDefaultHeight(): void
     {
         $selector = new class extends QualitySelector {
+            #[\Override]
             public function getProfile(string $name): array
             {
                 return [

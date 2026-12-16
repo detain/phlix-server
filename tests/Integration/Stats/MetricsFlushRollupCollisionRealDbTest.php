@@ -122,6 +122,7 @@ SQL;
         return $result;
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -141,6 +142,7 @@ SQL;
         $this->assertSame(MigrationRunner::EXIT_SUCCESS, MigrationRunner::exitCodeFor($result));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

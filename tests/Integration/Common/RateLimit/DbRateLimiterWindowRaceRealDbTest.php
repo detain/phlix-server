@@ -53,6 +53,7 @@ final class DbRateLimiterWindowRaceRealDbTest extends TestCase
 
     private const KEY = 'register:203.0.113.7';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class DbRateLimiterWindowRaceRealDbTest extends TestCase
         $this->db->query($ddl);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

@@ -49,6 +49,7 @@ final class ThemingServicesProvider implements ServiceProviderInterface
      *
      * @since 0.14.0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $definitions = [

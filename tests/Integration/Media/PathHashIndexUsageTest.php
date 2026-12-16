@@ -65,6 +65,7 @@ final class PathHashIndexUsageTest extends TestCase
     /** @var list<string> the absolute paths this test seeded, for the IN(...) probe */
     private array $seededPaths = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -114,6 +115,7 @@ final class PathHashIndexUsageTest extends TestCase
         $db->query('ANALYZE TABLE media_items');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null) {

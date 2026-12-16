@@ -40,12 +40,14 @@ final class NewsletterScheduleTest extends TestCase
 
     private string $savedTimezone = 'UTC';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->savedTimezone = date_default_timezone_get();
         date_default_timezone_set('UTC');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         date_default_timezone_set($this->savedTimezone);

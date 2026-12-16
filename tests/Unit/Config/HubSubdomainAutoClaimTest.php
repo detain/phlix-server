@@ -30,12 +30,14 @@ final class HubSubdomainAutoClaimTest extends TestCase
     /** @var array<string, string|false> */
     private array $envBackup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->envBackup[self::ENV_KEY] = getenv(self::ENV_KEY);
         putenv(self::ENV_KEY);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->envBackup as $key => $value) {

@@ -74,6 +74,7 @@ class ChromaPrintShelled implements ChromaPrintInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function fingerprint(string $path): string
     {
         if (!file_exists($path)) {
@@ -143,6 +144,7 @@ class ChromaPrintShelled implements ChromaPrintInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function isAvailable(): bool
     {
         if (!file_exists($this->fpcalcPath)) {

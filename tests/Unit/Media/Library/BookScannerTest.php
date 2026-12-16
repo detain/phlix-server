@@ -29,6 +29,7 @@ class BookScannerTest extends TestCase
     private ItemRepository $itemRepo;
     private BookScanner $scanner;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);

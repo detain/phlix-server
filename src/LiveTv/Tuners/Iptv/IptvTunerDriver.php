@@ -89,6 +89,7 @@ class IptvTunerDriver implements TunerDriverInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function getName(): string
     {
         return 'iptv';
@@ -101,6 +102,7 @@ class IptvTunerDriver implements TunerDriverInterface
      *
      * @return IptvDevice[] Array containing the IPTV device
      */
+    #[\Override]
     public function discoverDevices(): array
     {
         $this->logger?->info('IptvTunerDriver: discovering devices');
@@ -121,6 +123,7 @@ class IptvTunerDriver implements TunerDriverInterface
      * @return array<int, array{channel_number:int, name:string, type:string, transport_stream_id:null,
      * program_id:null}> Channel list
      */
+    #[\Override]
     public function getChannelLineup(HdHomeRunDevice|IptvDevice|DvbtDevice $device): array
     {
         if (!$device instanceof IptvDevice) {
@@ -161,6 +164,7 @@ class IptvTunerDriver implements TunerDriverInterface
      * @return array<int, array{channel_number:int, name:string, type:string, transport_stream_id:null,
      * program_id:null}> Discovered channels
      */
+    #[\Override]
     public function scanChannels(HdHomeRunDevice|IptvDevice|DvbtDevice $device): array
     {
         if (!$device instanceof IptvDevice) {
@@ -215,6 +219,7 @@ class IptvTunerDriver implements TunerDriverInterface
      * @return string The stream URL
      * @throws \RuntimeException When the tuned entry violates the stream policy
      */
+    #[\Override]
     public function getStreamUrl(HdHomeRunDevice|IptvDevice|DvbtDevice $device, int $channelNumber): string
     {
         if (!$device instanceof IptvDevice) {

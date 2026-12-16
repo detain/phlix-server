@@ -29,6 +29,7 @@ final class AuthServicesProviderSecretGuardTest extends TestCase
     /** @var string|false */
     private string|false $originalJwtSecret = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -36,6 +37,7 @@ final class AuthServicesProviderSecretGuardTest extends TestCase
         $this->originalJwtSecret = getenv('JWT_SECRET');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->restoreEnv('PHLIX_ENV', $this->originalPhlixEnv);

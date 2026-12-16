@@ -32,12 +32,14 @@ final class ApplicationScheduleGateTest extends TestCase
 {
     private const SIGNED_SECRET = 'application-schedule-gate-test-secret';
 
+    #[\Override]
     protected function setUp(): void
     {
         putenv('PHLIX_SIGNED_URL_SECRET=' . self::SIGNED_SECRET);
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

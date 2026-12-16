@@ -42,6 +42,7 @@ final class ThemesControllerTest extends TestCase
             {
             }
 
+            #[\Override]
             public function themeSourceName(): string
             {
                 return $this->name;
@@ -50,6 +51,7 @@ final class ThemesControllerTest extends TestCase
             /**
              * @return list<array<array-key, mixed>>
              */
+            #[\Override]
             public function providedThemes(): array
             {
                 return $this->themes;

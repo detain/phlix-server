@@ -71,6 +71,7 @@ final class NewsletterQueueDedupMigration125RealDbTest extends TestCase
      */
     private int $migrationRuns = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -84,6 +85,7 @@ final class NewsletterQueueDedupMigration125RealDbTest extends TestCase
         $this->db->query(self::FIXTURE_DDL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

@@ -75,6 +75,7 @@ final class ParentalControlsAuthorizationTest extends TestCase
     /** @var list<string> Every SQL statement the controllers put through the connection. */
     private array $statements = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

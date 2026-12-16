@@ -27,6 +27,7 @@ final class TranscodeManagerConcurrencyLimitTest extends TestCase
 {
     private string $segmentDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -34,6 +35,7 @@ final class TranscodeManagerConcurrencyLimitTest extends TestCase
         mkdir($this->segmentDir, 0o755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_dir($this->segmentDir)) {

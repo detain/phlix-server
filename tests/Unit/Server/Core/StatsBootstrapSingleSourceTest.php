@@ -45,6 +45,7 @@ final class StatsBootstrapSingleSourceTest extends TestCase
 
     private string $start;
 
+    #[\Override]
     protected function setUp(): void
     {
         $root = dirname(__DIR__, 4);

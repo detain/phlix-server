@@ -35,11 +35,13 @@ final class SyncPlayBridgeOwnerStampTest extends TestCase
     /** @var list<SyncPlayBridgeListener> */
     private array $listeners = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         BootIdentity::resetForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->listeners as $listener) {

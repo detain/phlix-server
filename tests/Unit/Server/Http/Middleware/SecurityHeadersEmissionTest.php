@@ -25,6 +25,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class SecurityHeadersEmissionTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -33,6 +34,7 @@ final class SecurityHeadersEmissionTest extends TestCase
         putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(SecurityHeaders::ENV_PUBLIC_SCHEME);

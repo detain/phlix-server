@@ -35,6 +35,7 @@ use ReflectionMethod;
  */
 class DeviceRegistryAddressFilterTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

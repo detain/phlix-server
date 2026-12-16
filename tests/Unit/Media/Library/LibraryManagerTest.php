@@ -27,11 +27,13 @@ class LibraryManagerTest extends TestCase
     /** @var list<string> Non-empty scratch roots (artifact-pruner tests) removed recursively. */
     private array $cleanupRoots = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->cleanup as $dir) {

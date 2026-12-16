@@ -19,6 +19,7 @@ class LibraryRootGuardTest extends TestCase
 
     private string $tempDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -28,6 +29,7 @@ class LibraryRootGuardTest extends TestCase
         LibraryRootGuard::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LibraryRootGuard::reset();

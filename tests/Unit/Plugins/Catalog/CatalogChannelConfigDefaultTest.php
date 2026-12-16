@@ -97,6 +97,7 @@ final class CatalogChannelConfigDefaultTest extends TestCase
 
         $service = new PluginCatalogService(
             new class ($this->uninitialisedConnection(), $this->realConfigDir()) extends SettingsRepository {
+                #[\Override]
                 public function getEffective(string $key): mixed
                 {
                     // No override row (and no DB): the effective value IS the

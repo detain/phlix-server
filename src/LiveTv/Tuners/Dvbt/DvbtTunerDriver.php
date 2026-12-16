@@ -56,6 +56,7 @@ class DvbtTunerDriver implements TunerDriverInterface
     /**
      * @inheritDoc
      */
+    #[\Override]
     public function getName(): string
     {
         return 'dvbt';
@@ -68,6 +69,7 @@ class DvbtTunerDriver implements TunerDriverInterface
      *
      * @return DvbtDevice[] Array of discovered devices
      */
+    #[\Override]
     public function discoverDevices(): array
     {
         $this->logger?->info('DvbtTunerDriver: discovering devices');
@@ -91,6 +93,7 @@ class DvbtTunerDriver implements TunerDriverInterface
      *           transport_stream_id:null, program_id:null}> Channel list
      * @throws \InvalidArgumentException If device is not a DvbtDevice
      */
+    #[\Override]
     public function getChannelLineup(HdHomeRunDevice|IptvDevice|DvbtDevice $device): array
     {
         if (!$device instanceof DvbtDevice) {
@@ -117,6 +120,7 @@ class DvbtTunerDriver implements TunerDriverInterface
      *           transport_stream_id:null, program_id:null}> Discovered channels
      * @throws \InvalidArgumentException If device is not a DvbtDevice
      */
+    #[\Override]
     public function scanChannels(HdHomeRunDevice|IptvDevice|DvbtDevice $device): array
     {
         if (!$device instanceof DvbtDevice) {
@@ -148,6 +152,7 @@ class DvbtTunerDriver implements TunerDriverInterface
      * @return string The stream URL (DVR device path or HLS URL)
      * @throws \InvalidArgumentException If device is not a DvbtDevice
      */
+    #[\Override]
     public function getStreamUrl(HdHomeRunDevice|IptvDevice|DvbtDevice $device, int $channelNumber): string
     {
         if (!$device instanceof DvbtDevice) {

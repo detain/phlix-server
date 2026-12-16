@@ -179,6 +179,7 @@ class TvdbProvider implements MetadataProviderInterface
      *                rating: float|null
      *            }> Search results sorted by relevance
      */
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         $language = MetadataValue::asString($options['language'] ?? null, $this->language);
@@ -236,6 +237,7 @@ class TvdbProvider implements MetadataProviderInterface
      *                           - imdb_id, tvdb_id
      *                           - actors (array), episodes (array), episode_count, season_count
      */
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         $language = MetadataValue::asString($options['language'] ?? null, $this->language);
@@ -329,6 +331,7 @@ class TvdbProvider implements MetadataProviderInterface
      *            - season_posters: Per-season poster images
      *            - season_thumbs: Wide season thumbnails
      */
+    #[\Override]
     public function getImages(string $externalId): array
     {
         $bucketTypes = [
@@ -365,6 +368,7 @@ class TvdbProvider implements MetadataProviderInterface
      *
      * @return array<int, string> Provider names: ['tvdb', 'thetvdb']
      */
+    #[\Override]
     public function getProviders(): array
     {
         return ['tvdb', 'thetvdb'];
@@ -373,6 +377,7 @@ class TvdbProvider implements MetadataProviderInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getSourceName(): string
     {
         return 'tvdb';

@@ -24,11 +24,13 @@ use Phlix\Casting\CastPollBudget;
  */
 final class CastPollBudgetTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         CastPollBudget::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         CastPollBudget::reset();

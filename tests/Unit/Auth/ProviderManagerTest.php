@@ -17,6 +17,7 @@ final class ProviderManagerTest extends TestCase
     private AuthProviderRegistry $registry;
     private UserRepository $userRepo;
 
+    #[\Override]
     protected function setUp(): void
     {
         $db = $this->createMock(Connection::class);

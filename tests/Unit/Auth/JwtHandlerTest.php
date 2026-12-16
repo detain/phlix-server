@@ -11,6 +11,7 @@ class JwtHandlerTest extends TestCase
 {
     private JwtHandler $jwtHandler;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->jwtHandler = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);

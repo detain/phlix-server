@@ -35,11 +35,13 @@ class QsvProbe implements VendorProbeInterface
     /** The codec whose encoder names the capability's default line. */
     private const PRIMARY_CODEC = 'h264';
 
+    #[\Override]
     public function getVendorName(): string
     {
         return self::VENDOR_NAME;
     }
 
+    #[\Override]
     public function isAvailable(): bool
     {
         $output = ShellTimeout::gpuTool('vainfo 2>/dev/null | grep -i "Intel" || true');
@@ -47,6 +49,7 @@ class QsvProbe implements VendorProbeInterface
         return is_string($output) && trim($output) !== '';
     }
 
+    #[\Override]
     public function probe(string $ffmpeg_path, ?LoggerInterface $logger = null): ?HwaccelCapability
     {
         if (!$this->isAvailable()) {
@@ -84,6 +87,7 @@ class QsvProbe implements VendorProbeInterface
         );
     }
 
+    #[\Override]
     public function runAcceptanceTest(
         string $ffmpeg_path,
         string $test_clip_path,

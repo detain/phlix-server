@@ -27,6 +27,7 @@ final class EmbeddedMetadataWriterRealBinaryTest extends TestCase
     /** @var list<string> */
     private array $dirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->dirs as $dir) {

@@ -66,6 +66,7 @@ final class WsQueryTokenAdminControlTest extends TestCase
     private string $tempDir = '';
     private string $logPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -75,6 +76,7 @@ final class WsQueryTokenAdminControlTest extends TestCase
         $this->bindFileLogger();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv('PHLIX_WS_QUERY_TOKEN');
@@ -642,6 +644,7 @@ final class WsQueryTokenAdminRowFakeSettings extends SettingsRepository
         $this->rows = $rows;
     }
 
+    #[\Override]
     public function getEffective(string $key): mixed
     {
         $this->reads++;

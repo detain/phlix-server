@@ -101,6 +101,7 @@ class InMemoryServerSettingsConnection extends Connection
      *
      * @return mixed Rows for a SELECT, true for a write.
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = PDO::FETCH_ASSOC)
     {
         $query = trim((string) $query);

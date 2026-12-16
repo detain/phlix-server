@@ -62,6 +62,7 @@ final class Manifest extends \Phlix\Shared\Plugin\Manifest
      *
      * @throws InvalidManifestException When the JSON is malformed or the root is not an object.
      */
+    #[\Override]
     public static function fromJson(string $json): static
     {
         try {

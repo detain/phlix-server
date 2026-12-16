@@ -119,6 +119,7 @@ final class SkipSchemaConnection extends Connection
      * @param int $fetchmode
      * @return array<int, mixed>|int|string|null
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         unset($fetchmode);
@@ -147,6 +148,7 @@ final class SkipSchemaConnection extends Connection
     }
 
     /** @return string */
+    #[\Override]
     public function lastInsertId()
     {
         return (string) $this->autoInc;

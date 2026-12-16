@@ -27,12 +27,14 @@ class SizeRotatingFileHandlerTest extends TestCase
 {
     private string $tempDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/phlix_size_rot_' . uniqid('', true);
         mkdir($this->tempDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->tempDir . '/*') ?: [] as $file) {

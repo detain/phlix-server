@@ -26,6 +26,7 @@ use RuntimeException;
  */
 final class MaintenanceControllerTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

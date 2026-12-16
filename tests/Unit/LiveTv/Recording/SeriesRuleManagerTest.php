@@ -22,6 +22,7 @@ class SeriesRuleManagerTest extends TestCase
     /** @var StructuredLogger&MockObject */
     private $mockLogger;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +48,7 @@ class SeriesRuleManagerTest extends TestCase
         $queryCount = 0;
         $mockResult = new class extends ResultSet {
             public int $num_rows = 1;
+            #[\Override]
             public function fetch(): array
             {
                 return [
@@ -81,6 +83,7 @@ class SeriesRuleManagerTest extends TestCase
         // Mock empty result
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;
@@ -102,6 +105,7 @@ class SeriesRuleManagerTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;
@@ -121,6 +125,7 @@ class SeriesRuleManagerTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;
@@ -140,6 +145,7 @@ class SeriesRuleManagerTest extends TestCase
     {
         $mockResultGet = new class extends ResultSet {
             public int $num_rows = 1;
+            #[\Override]
             public function fetch(): array
             {
                 return [
@@ -172,6 +178,7 @@ class SeriesRuleManagerTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 0;
+            #[\Override]
             public function fetch(): array|false
             {
                 return false;

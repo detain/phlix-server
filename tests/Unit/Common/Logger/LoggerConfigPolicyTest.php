@@ -32,6 +32,7 @@ class LoggerConfigPolicyTest extends TestCase
 {
     private string $tempDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         // Scratch for the behavioural fallback arms below; the config-shape
@@ -41,6 +42,7 @@ class LoggerConfigPolicyTest extends TestCase
         StructuredLogger::resetLoggingDeathNotices();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         StructuredLogger::resetLoggingDeathNotices();

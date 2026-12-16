@@ -85,6 +85,7 @@ final class MusicScanWriteAmplificationIntegrationTest extends TestCase
     /** @var list<string> Paths to remove, in creation order. */
     private array $cleanup = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -126,6 +127,7 @@ final class MusicScanWriteAmplificationIntegrationTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->db?->stopLog();

@@ -75,6 +75,7 @@ final class ProfilesSwitchAndRatingIntegrationTest extends TestCase
 
     private ?UserProfileManager $profiles = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -95,6 +96,7 @@ final class ProfilesSwitchAndRatingIntegrationTest extends TestCase
         $this->profiles = new UserProfileManager($this->conn());
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setProfileId(null);

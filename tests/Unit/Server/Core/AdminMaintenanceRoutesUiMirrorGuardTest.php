@@ -181,6 +181,7 @@ final class AdminMaintenanceRoutesUiMirrorGuardTest extends TestCase
     private ?ContainerInterface $sharedContainer = null;
     private ?Application $sharedApplication = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -217,6 +218,7 @@ final class AdminMaintenanceRoutesUiMirrorGuardTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -272,6 +274,7 @@ final class AdminMaintenanceRoutesUiMirrorGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

@@ -74,6 +74,7 @@ final class MediaItemCreateAtomicityRealDbTest extends TestCase
         . " CONSTRAINT fk_media_item_people_media_item_id FOREIGN KEY (media_item_id) REFERENCES media_items (id) ON DELETE CASCADE"
         . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -87,6 +88,7 @@ final class MediaItemCreateAtomicityRealDbTest extends TestCase
         $this->db->query(self::PEOPLE_DDL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // H-08 normalization (disclosed): the hand-rolled DROP lacked

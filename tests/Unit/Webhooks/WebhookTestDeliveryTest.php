@@ -60,6 +60,7 @@ final class WebhookTestDeliveryTest extends TestCase
     private const WEBHOOK_URL = 'https://hooks.example.com/deliver';
     private const WEBHOOK_SECRET = 'sh4red-s3cret';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -71,6 +72,7 @@ final class WebhookTestDeliveryTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['93.184.216.34']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();
@@ -146,16 +148,19 @@ final class WebhookTestDeliveryTest extends TestCase
                 parent::__construct($db, $logger);
             }
 
+            #[\Override]
             protected function getHttpClient(): WebhookHttpClient
             {
                 return $this->testHttpClient;
             }
 
+            #[\Override]
             protected function sleepMilliseconds(int $milliseconds): void
             {
                 // No wall-clock delay between retry attempts under test.
             }
 
+            #[\Override]
             protected function nowSeconds(): int
             {
                 return $this->testClock !== null ? (int) ($this->testClock)() : time();

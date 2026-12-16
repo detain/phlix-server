@@ -16,12 +16,14 @@ final class TrickplayArtefactsTest extends TestCase
 
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/trickplay_artefacts_' . uniqid('', true);
         mkdir($this->dir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (array_diff(scandir($this->dir) ?: [], ['.', '..']) as $entry) {

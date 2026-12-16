@@ -44,6 +44,7 @@ use Workerman\Protocols\Http\Request as WorkermanRequest;
  */
 final class HttpHandlerDirectCancelHookTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         // The cancel group is per-coroutine context; clear it so a test that

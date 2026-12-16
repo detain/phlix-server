@@ -76,6 +76,7 @@ final class SecurityAuditCheckTest extends TestCase
     /** @var list<string> */
     private array $tempFiles = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempFiles as $file) {

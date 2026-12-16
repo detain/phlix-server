@@ -41,6 +41,7 @@ final class WebSocketServerReapTeardownTest extends TestCase
     /** @var array<int, \Workerman\Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -48,6 +49,7 @@ final class WebSocketServerReapTeardownTest extends TestCase
         ConnectionPool::getInstance()->clear();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $workers = new \ReflectionProperty(\Workerman\Worker::class, 'workers');

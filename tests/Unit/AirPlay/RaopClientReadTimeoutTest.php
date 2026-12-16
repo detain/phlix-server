@@ -55,6 +55,7 @@ final class RaopClientReadTimeoutTest extends TestCase
 
     private string $scratchDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->scratchDir = sys_get_temp_dir() . '/phlix_raop_readtimeout_' . uniqid('', true);
@@ -63,6 +64,7 @@ final class RaopClientReadTimeoutTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_resource($this->process)) {

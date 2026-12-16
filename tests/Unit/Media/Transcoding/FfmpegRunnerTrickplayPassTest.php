@@ -24,12 +24,14 @@ final class FfmpegRunnerTrickplayPassTest extends TestCase
 {
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/trickplay_pass_' . uniqid('', true);
         mkdir($this->dir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->dir);

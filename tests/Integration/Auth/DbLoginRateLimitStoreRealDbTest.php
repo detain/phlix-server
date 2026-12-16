@@ -99,6 +99,7 @@ final class DbLoginRateLimitStoreRealDbTest extends TestCase
     /** @var list<string> identifiers this test minted — ditto. */
     private array $identifiers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -114,6 +115,7 @@ final class DbLoginRateLimitStoreRealDbTest extends TestCase
         $this->ensureBinCollation();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

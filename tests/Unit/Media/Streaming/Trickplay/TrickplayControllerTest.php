@@ -14,12 +14,14 @@ class TrickplayControllerTest extends TestCase
     private string $tempDir;
     private string $baseUrl = 'http://localhost:8096';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/trickplay_test_' . uniqid();
         mkdir($this->tempDir . '/trickplay/job-123', 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->tempDir);

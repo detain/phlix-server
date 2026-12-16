@@ -15,6 +15,7 @@ final class ProbeCacheRecordingLogger extends AbstractLogger
     /** @var list<array{level: string, message: string}> */
     public array $entries = [];
 
+    #[\Override]
     public function log($level, \Stringable|string $message, array $context = []): void
     {
         $this->entries[] = ['level' => is_string($level) ? $level : '', 'message' => (string) $message];

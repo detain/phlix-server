@@ -31,6 +31,7 @@ final class AuthManagerAccountRateLimitTest extends TestCase
 
     private ?string $savedRemoteAddr = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -38,6 +39,7 @@ final class AuthManagerAccountRateLimitTest extends TestCase
         $this->savedRemoteAddr = $_SERVER['REMOTE_ADDR'] ?? null;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

@@ -38,12 +38,14 @@ final class MediaItemTrickplayBifTest extends TestCase
 
     private const ITEM_ID = 'item-bif-1';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/s275_bif_' . uniqid();
         mkdir($this->tempDir . '/trickplay/' . self::ITEM_ID, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tempDir === '' || !is_dir($this->tempDir)) {

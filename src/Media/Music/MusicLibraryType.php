@@ -41,6 +41,7 @@ final class MusicLibraryType implements \Phlix\Media\Library\LibraryTypeInterfac
      *
      * @return string The type string ('music')
      */
+    #[\Override]
     public function getType(): string
     {
         return self::TYPE;
@@ -51,6 +52,7 @@ final class MusicLibraryType implements \Phlix\Media\Library\LibraryTypeInterfac
      *
      * @return string Display label ('Music')
      */
+    #[\Override]
     public function getLabel(): string
     {
         return 'Music';
@@ -67,6 +69,7 @@ final class MusicLibraryType implements \Phlix\Media\Library\LibraryTypeInterfac
      * @param LoggerInterface|null $logger Optional logger
      * @return AudioScanner Configured audio scanner
      */
+    #[\Override]
     public function getScanner(
         \Workerman\MySQL\Connection $db,
         ItemRepository $itemRepo,

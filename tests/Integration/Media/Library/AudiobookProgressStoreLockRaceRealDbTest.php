@@ -51,6 +51,7 @@ final class AudiobookProgressStoreLockRaceRealDbTest extends TestCase
     private const USER = '11111111-1111-4111-8111-111111111111';
     private const BOOK = '22222222-2222-4222-8222-222222222222';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -85,6 +86,7 @@ final class AudiobookProgressStoreLockRaceRealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

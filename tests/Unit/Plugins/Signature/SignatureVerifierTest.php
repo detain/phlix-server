@@ -21,6 +21,7 @@ final class SignatureVerifierTest extends TestCase
 
     private string $tmpDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -28,6 +29,7 @@ final class SignatureVerifierTest extends TestCase
         mkdir($this->tmpDir, 0775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

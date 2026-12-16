@@ -19,12 +19,14 @@ final class FfmpegRunnerDecodeThreadsTest extends TestCase
 
     private string|false $envBefore = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->envBefore = getenv(self::ENV);
         putenv(self::ENV);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->envBefore === false) {

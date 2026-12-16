@@ -19,11 +19,13 @@ class SubtitleBurnerTest extends TestCase
         return $this->createMock(FfmpegRunner::class);
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         putenv(SubtitleBurner::RENDER_DEVICE_ENV);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(SubtitleBurner::RENDER_DEVICE_ENV);

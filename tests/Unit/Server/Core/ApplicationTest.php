@@ -12,6 +12,7 @@ class ApplicationTest extends TestCase
 {
     use RequiresRealDatabase;
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: bootApplication() constructs the real Application, whose eager

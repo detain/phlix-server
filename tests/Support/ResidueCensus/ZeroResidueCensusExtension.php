@@ -44,6 +44,7 @@ final class ZeroResidueCensusExtension implements Extension
     /** Glob shape shared with TempDirMintGuardTest — every first-party temp entry. */
     public const RESIDUE_GLOB = '/phlix_*';
 
+    #[\Override]
     public function bootstrap(Configuration $configuration, Facade $facade, ParameterCollection $parameters): void
     {
         $baseline = self::snapshot(sys_get_temp_dir());
@@ -55,6 +56,7 @@ final class ZeroResidueCensusExtension implements Extension
                 {
                 }
 
+                #[\Override]
                 public function notify(ExecutionFinished $event): void
                 {
                     // `self::` here would bind to the anonymous class — name the outer explicitly.

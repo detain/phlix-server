@@ -15,6 +15,7 @@ final class PluginRepositoryTest extends TestCase
 {
     private Connection&MockObject $db;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

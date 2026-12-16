@@ -42,6 +42,7 @@ final class SmartPlaylistRefreshWiringTest extends TestCase
     /** @var string Temp directory backing $loggerConfigPath. */
     private string $tempDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -66,6 +67,7 @@ final class SmartPlaylistRefreshWiringTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -203,6 +205,7 @@ final class SmartPlaylistRefreshWiringTest extends TestCase
              * @param ContainerBuilder<\DI\Container> $builder
              * @param array<string, mixed>            $appConfig
              */
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

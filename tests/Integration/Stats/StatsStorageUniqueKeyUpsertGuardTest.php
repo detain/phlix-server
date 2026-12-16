@@ -94,6 +94,7 @@ final class StatsStorageUniqueKeyUpsertGuardTest extends TestCase
 
     private string $fixDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -105,6 +106,7 @@ final class StatsStorageUniqueKeyUpsertGuardTest extends TestCase
         $this->fixDir = $this->scratchFixDir('fix', [self::MIGRATION_105]);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

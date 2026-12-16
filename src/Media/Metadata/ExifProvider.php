@@ -52,6 +52,7 @@ class ExifProvider implements MetadataProviderInterface
      *
      * @since 0.16.0
      */
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         return [];
@@ -62,6 +63,7 @@ class ExifProvider implements MetadataProviderInterface
      *
      * @since 0.16.0
      */
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         return [];
@@ -72,6 +74,7 @@ class ExifProvider implements MetadataProviderInterface
      *
      * @since 0.16.0
      */
+    #[\Override]
     public function getImages(string $externalId): array
     {
         return [];
@@ -82,6 +85,7 @@ class ExifProvider implements MetadataProviderInterface
      *
      * @since 0.16.0
      */
+    #[\Override]
     public function getProviders(): array
     {
         return ['exif'];
@@ -92,6 +96,7 @@ class ExifProvider implements MetadataProviderInterface
      *
      * @since 0.16.0
      */
+    #[\Override]
     public function getSourceName(): string
     {
         return 'exif';

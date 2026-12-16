@@ -168,6 +168,7 @@ class TlsRelayConnection extends AsyncTcpConnection
      * inbound/outbound state machine; everything else (plaintext/local legs) is
      * delegated verbatim to the vendored parent so its behaviour is untouched.
      */
+    #[\Override]
     public function checkConnection(): void
     {
         if ($this->transport !== 'ssl') {

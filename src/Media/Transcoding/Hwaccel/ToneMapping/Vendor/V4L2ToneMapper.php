@@ -28,6 +28,7 @@ final class V4L2ToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'v4l2';
@@ -36,6 +37,7 @@ final class V4L2ToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function supportsHardwareToneMapping(): bool
     {
         return false;
@@ -44,6 +46,7 @@ final class V4L2ToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterChain(HdrMetadata $hdr): ToneMapFilterChain
     {
         $maxLuminance = $hdr->max_luminance;

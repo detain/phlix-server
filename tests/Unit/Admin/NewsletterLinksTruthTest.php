@@ -51,6 +51,7 @@ final class NewsletterLinksTruthTest extends TestCase
 
     private string $templateDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class NewsletterLinksTruthTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

@@ -43,6 +43,7 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
         ];
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         // S-server-once-23 arms report through DegradedBuild -> LoggerFactory;
@@ -54,6 +55,7 @@ final class PreRouterFastPathsRatingGateTest extends TestCase
         file_put_contents($this->mediaPath, 'ABCDEFGHIJKLMNOP');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->mediaPath !== '' && is_file($this->mediaPath)) {

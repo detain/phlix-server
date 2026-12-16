@@ -58,6 +58,7 @@ final class CookieWsHandshakeRealSocketTest extends TestCase
 
     private int $serverSeq = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -65,6 +66,7 @@ final class CookieWsHandshakeRealSocketTest extends TestCase
         mkdir($this->artifactDir, 0o777, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->servers as $server) {

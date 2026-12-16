@@ -328,6 +328,7 @@ final class FakeProgressConnection extends Connection
         $this->id = $server->nextId++;
     }
 
+    #[\Override]
     public function beginTrans()
     {
         $this->log[] = 'begin';
@@ -338,6 +339,7 @@ final class FakeProgressConnection extends Connection
         return true;
     }
 
+    #[\Override]
     public function commitTrans()
     {
         $this->log[] = 'commit';
@@ -351,6 +353,7 @@ final class FakeProgressConnection extends Connection
         return true;
     }
 
+    #[\Override]
     public function rollBackTrans()
     {
         $this->log[] = 'rollback';
@@ -367,6 +370,7 @@ final class FakeProgressConnection extends Connection
      * @param mixed $fetchmode
      * @return mixed
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = PDO::FETCH_ASSOC)
     {
         $sql = trim((string) $query);

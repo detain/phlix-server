@@ -35,6 +35,7 @@ class WebhookRetentionSweepTest extends TestCase
     /** @var list<string> */
     private array $tempConfigDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempConfigDirs as $dir) {

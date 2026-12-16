@@ -354,6 +354,7 @@ final class LastfmApiTest extends TestCase
         };
 
         $api = new class ('API_KEY', 'SHARED_SECRET', null, $http) extends LastfmApi {
+            #[\Override]
             protected function maxResponseBytes(): int
             {
                 return 64;

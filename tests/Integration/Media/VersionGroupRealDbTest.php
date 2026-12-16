@@ -104,6 +104,7 @@ final class VersionGroupRealDbTest extends \PHPUnit\Framework\TestCase
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         SQL;
 
+    #[\Override]
     protected function setUp(): void
     {
         $db = $this->openScratchDatabase(
@@ -117,6 +118,7 @@ final class VersionGroupRealDbTest extends \PHPUnit\Framework\TestCase
         $db->query(self::MEDIA_STREAMS_DDL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

@@ -513,6 +513,7 @@ class FakeCoroutineSocket extends \Swoole\Coroutine\Socket
      * @param mixed $port
      * @param mixed $timeout
      */
+    #[\Override]
     public function connect($host, $port = 0, $timeout = 0): bool
     {
         $this->connectCalls++;
@@ -527,6 +528,7 @@ class FakeCoroutineSocket extends \Swoole\Coroutine\Socket
     /**
      * @return array{host: string, port: int}|false
      */
+    #[\Override]
     public function getsockname(): array|false
     {
         $this->socknameCalls++;
@@ -534,6 +536,7 @@ class FakeCoroutineSocket extends \Swoole\Coroutine\Socket
         return $this->sockname;
     }
 
+    #[\Override]
     public function close(): bool
     {
         $this->closeCalls++;

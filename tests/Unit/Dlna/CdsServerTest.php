@@ -22,6 +22,7 @@ class CdsServerTest extends TestCase
     private DlnaServer $dlnaServer;
     private MockObject $itemRepositoryMock;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->itemRepositoryMock = $this->createMock(ItemRepository::class);

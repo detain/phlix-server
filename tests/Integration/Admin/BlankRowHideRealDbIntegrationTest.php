@@ -76,6 +76,7 @@ final class BlankRowHideRealDbIntegrationTest extends TestCase
 
     private string $templateDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -84,6 +85,7 @@ final class BlankRowHideRealDbIntegrationTest extends TestCase
         $this->assertNotNull($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439 zero-residue law: this class mints a /tmp/phlix_* template dir —

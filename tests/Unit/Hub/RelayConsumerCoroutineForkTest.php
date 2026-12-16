@@ -62,6 +62,7 @@ final class RelayConsumerCoroutineForkTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -77,6 +78,7 @@ final class RelayConsumerCoroutineForkTest extends TestCase
         Timer::delAll();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();

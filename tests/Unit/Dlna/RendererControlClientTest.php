@@ -42,6 +42,7 @@ class RendererControlClientTest extends TestCase
 
     private StructuredLogger $logger;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->logger = $this->createMock(StructuredLogger::class);
@@ -262,6 +263,7 @@ final class RecordingRendererControlDouble extends RendererControlClient
         parent::__construct('http://192.168.1.100:8200/control/AVTransport', $logger);
     }
 
+    #[\Override]
     protected function postSoap(string $url, string $action, string $soapAction, string $envelope): ?string
     {
         $this->calls[] = [

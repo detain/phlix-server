@@ -86,6 +86,7 @@ final class AuthManagerSessionTeardownWiringGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

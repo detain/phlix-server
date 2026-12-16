@@ -15,6 +15,7 @@ class NatPmpClientTest extends TestCase
 {
     private NatPmpClient $client;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->client = new NatPmpClient(new NullLogger(), 500);

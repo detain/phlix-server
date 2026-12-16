@@ -14,6 +14,7 @@ class HwaccelProfileFactoryTest extends TestCase
 {
     private HwaccelRegistry $registry;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -21,6 +22,7 @@ class HwaccelProfileFactoryTest extends TestCase
         $this->registry = HwaccelRegistry::getInstance();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         HwaccelRegistry::reset();

@@ -51,6 +51,7 @@ final class MediaServicesProviderTmdbKeyTest extends TestCase
     /** @var string|false Pre-test TMDB_API_KEY, restored in tearDown. */
     private string|false $envKeyBefore = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         // The config/env fallback reads TMDB_API_KEY. Pin it to empty so the
@@ -60,6 +61,7 @@ final class MediaServicesProviderTmdbKeyTest extends TestCase
         putenv('TMDB_API_KEY=');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (is_string($this->envKeyBefore)) {

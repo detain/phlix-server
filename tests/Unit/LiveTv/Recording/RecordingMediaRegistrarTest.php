@@ -31,6 +31,7 @@ final class RecordingMediaRegistrarTest extends TestCase
     /** @var array<int, string> Temp files created for a test, cleaned up in tearDown. */
     private array $tmpFiles = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tmpFiles as $f) {

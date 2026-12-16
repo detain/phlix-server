@@ -21,6 +21,7 @@ final class HttpInstallerTest extends TestCase
     private string $root = '';
     private StructuredLogger&MockObject $logger;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -33,6 +34,7 @@ final class HttpInstallerTest extends TestCase
         $this->logger = $this->createMock(StructuredLogger::class);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -365,6 +367,7 @@ final class HttpInstallerTest extends TestCase
         // install volume, so rename() can't move it. The install must still
         // succeed via the recursive copy fallback, landing the plugin in place.
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            #[\Override]
             protected function attemptAtomicMove(string $tempDir, string $destination): bool
             {
                 return false; // force the copy fallback
@@ -389,11 +392,13 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($existing . '/old-marker.txt', 'old');
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            #[\Override]
             protected function attemptAtomicMove(string $tempDir, string $destination): bool
             {
                 return false; // force the copy fallback
             }
 
+            #[\Override]
             protected function copyDirectory(string $source, string $destination): void
             {
                 throw new \RuntimeException('simulated copy failure');
@@ -461,6 +466,7 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($existing . '/old-marker.txt', 'old');
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            #[\Override]
             protected function attemptAtomicMove(string $tempDir, string $destination): bool
             {
                 return false; // force the copy fallback
@@ -516,16 +522,19 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($existing . '/old-marker.txt', 'old');
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            #[\Override]
             protected function attemptAtomicMove(string $tempDir, string $destination): bool
             {
                 return false; // force the copy fallback
             }
 
+            #[\Override]
             protected function copyDirectory(string $source, string $destination): void
             {
                 throw new \RuntimeException('simulated copy failure');
             }
 
+            #[\Override]
             protected function removeTempDirectory(string $tempDir): void
             {
                 // S439 zero-residue: do the disk work, then die reporting.
@@ -1351,6 +1360,7 @@ final class HttpInstallerTest extends TestCase
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
             /** @return array{bytes:int, entries:int} */
+            #[\Override]
             protected function extractionBudget(): array
             {
                 return ['bytes' => 1024, 'entries' => 100];
@@ -1378,6 +1388,7 @@ final class HttpInstallerTest extends TestCase
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
             /** @return array{bytes:int, entries:int} */
+            #[\Override]
             protected function extractionBudget(): array
             {
                 return ['bytes' => 268435456, 'entries' => 1];
@@ -1403,6 +1414,7 @@ final class HttpInstallerTest extends TestCase
         $zip->close();
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            #[\Override]
             protected function freeDiskSpace(string $path): int
             {
                 return 1024;
@@ -1429,6 +1441,7 @@ final class HttpInstallerTest extends TestCase
         $zip->close();
 
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
+            #[\Override]
             protected function freeDiskSpace(string $path): int|false
             {
                 return false;
@@ -1511,11 +1524,13 @@ final class HttpInstallerTest extends TestCase
         // the inflate or launders the refusal into 'Failed to extract'.
         $installer = new class ($this->base, $this->logger) extends HttpInstaller {
             /** @return array{bytes:int, entries:int} */
+            #[\Override]
             protected function extractionBudget(): array
             {
                 return ['bytes' => 1048576, 'entries' => 100];
             }
 
+            #[\Override]
             protected function freeDiskSpace(string $path): int
             {
                 return 1 << 40;

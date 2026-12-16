@@ -92,6 +92,7 @@ final class LiveTvServicesProvider implements ServiceProviderInterface
      *
      * @since SV-3.1b0
      */
+    #[\Override]
     public function register(ContainerBuilder $builder, array $appConfig): void
     {
         $builder->addDefinitions([

@@ -17,6 +17,7 @@ final class UserAvatarControllerTest extends TestCase
     private AvatarStorage $avatarStorage;
     private UserRepository&MockObject $userRepository;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ final class UserAvatarControllerTest extends TestCase
         $this->avatarStorage = new AvatarStorage($tmpDir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         \Mockery::close();

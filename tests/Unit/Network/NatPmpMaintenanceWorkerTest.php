@@ -50,6 +50,7 @@ final class NatPmpMaintenanceWorkerTest extends TestCase
     /** @var array<string, array<int, int>> */
     private array $savedPidMap = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tmpDir = sys_get_temp_dir() . '/phlix-natpmp-maint-' . uniqid('', true);
@@ -71,6 +72,7 @@ final class NatPmpMaintenanceWorkerTest extends TestCase
         Timer::delAll();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         Timer::delAll();
@@ -135,6 +137,7 @@ final class NatPmpMaintenanceWorkerTest extends TestCase
             $this->tmpDir
         ) extends PortForwardService {
             /** Covariant narrowing: this seam always pins a concrete gateway. */
+            #[\Override]
             protected function discoverDefaultGateway(): string
             {
                 return '192.168.1.1';
@@ -684,6 +687,7 @@ final class NatPmpMaintenanceWorkerTest extends TestCase
             public int $cascades = 0;
 
             /** @return array{success: bool, public_endpoint: string|null, method: string|null, external_ip: string|null} */
+            #[\Override]
             public function autoConfigure(): array
             {
                 $this->cascades++;
@@ -692,6 +696,7 @@ final class NatPmpMaintenanceWorkerTest extends TestCase
             }
 
             /** Covariant narrowing: this seam always pins a concrete gateway. */
+            #[\Override]
             protected function discoverDefaultGateway(): string
             {
                 return '192.168.1.1';

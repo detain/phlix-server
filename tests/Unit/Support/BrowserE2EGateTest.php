@@ -55,6 +55,7 @@ final class BrowserE2EGateTest extends TestCase
     /** @var list<string> */
     private array $tempPaths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempPaths as $path) {

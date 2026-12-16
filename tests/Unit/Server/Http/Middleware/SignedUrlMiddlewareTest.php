@@ -14,6 +14,7 @@ final class SignedUrlMiddlewareTest extends TestCase
 {
     private SignedUrl $signer;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->signer = new SignedUrl('middleware-test-secret', 3600);

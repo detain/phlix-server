@@ -60,6 +60,7 @@ final class StreamLanguageUtf8RoundTripTest extends TestCase
 
     private string $itemId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -81,6 +82,7 @@ final class StreamLanguageUtf8RoundTripTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

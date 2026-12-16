@@ -40,6 +40,7 @@ final class FolderWatchWiringTest extends TestCase
     /** @var string Temp directory backing $loggerConfigPath. */
     private string $tempDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -64,6 +65,7 @@ final class FolderWatchWiringTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -295,6 +297,7 @@ final class FolderWatchWiringTest extends TestCase
              * @param ContainerBuilder<\DI\Container> $builder
              * @param array<string, mixed>            $appConfig
              */
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

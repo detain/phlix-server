@@ -12,6 +12,7 @@ class ThemeMediaFinderTest extends TestCase
 {
     private string $fixturesDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -19,6 +20,7 @@ class ThemeMediaFinderTest extends TestCase
         mkdir($this->fixturesDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->fixturesDir);

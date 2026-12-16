@@ -78,6 +78,7 @@ final class HttpInstallerBoundedDownloadTest extends TestCase
     /** @var list<string> phlix_plugin_* files present before each download call */
     private array $tempLedgerBefore = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -93,6 +94,7 @@ final class HttpInstallerBoundedDownloadTest extends TestCase
         $this->startServer();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->stopServer();

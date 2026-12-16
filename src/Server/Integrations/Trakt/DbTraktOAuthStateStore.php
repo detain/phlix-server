@@ -74,6 +74,7 @@ final class DbTraktOAuthStateStore implements TraktOAuthStateStore
      *
      * @throws \RuntimeException If database insert fails
      */
+    #[\Override]
     public function put(string $state, string $codeVerifier, ?string $userId = null): void
     {
         $id = Uuid::v4();
@@ -111,6 +112,7 @@ final class DbTraktOAuthStateStore implements TraktOAuthStateStore
      *
      * @return string|null The code verifier if found and consumed, null otherwise
      */
+    #[\Override]
     public function consume(string $state): ?string
     {
         $entry = $this->consumeWithIdentity($state);
@@ -128,6 +130,7 @@ final class DbTraktOAuthStateStore implements TraktOAuthStateStore
      *         to null so the CALLER decides — the Trakt callback refuses
      *         unbound state.
      */
+    #[\Override]
     public function consumeWithIdentity(string $state): ?array
     {
         // Atomic consume: SELECT within transaction, then DELETE

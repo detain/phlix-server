@@ -57,6 +57,7 @@ final class SyncPlayEchoAdvanceTest extends TestCase
     /** Anchor wall-time captured right after the seed play command. */
     private int $t0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -67,6 +68,7 @@ final class SyncPlayEchoAdvanceTest extends TestCase
         $this->t0 = Messages::nowMs();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

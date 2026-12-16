@@ -30,12 +30,14 @@ final class LastfmControllerTest extends TestCase
      */
     private string|false $ambientDomain = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->ambientDomain = getenv('PHLIX_DOMAIN');
         putenv('PHLIX_DOMAIN=phlix.test');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->ambientDomain === false) {
@@ -563,11 +565,13 @@ final class InMemoryLastfmOAuthStateStore implements LastfmOAuthStateStore
     /** @var array<string, string> state => userId */
     public array $entries = [];
 
+    #[\Override]
     public function put(string $state, string $userId): void
     {
         $this->entries[$state] = $userId;
     }
 
+    #[\Override]
     public function consume(string $state): ?string
     {
         if (!isset($this->entries[$state])) {

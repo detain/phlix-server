@@ -29,6 +29,7 @@ final class TranscodeFileServerCacheTest extends TestCase
 
     private string $jobDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->jobDir = sys_get_temp_dir() . '/phlix_13c_' . bin2hex(random_bytes(6));
@@ -38,6 +39,7 @@ final class TranscodeFileServerCacheTest extends TestCase
         file_put_contents($this->jobDir . '/vod.m3u8', self::VOD_PLAYLIST);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->jobDir !== '' && is_dir($this->jobDir)) {

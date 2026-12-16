@@ -49,6 +49,7 @@ final class LibraryRescanFullReadTest extends TestCase
     /** @var list<string> Scratch directories to remove. */
     private array $cleanup = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->cleanup as $dir) {

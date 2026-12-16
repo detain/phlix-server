@@ -35,6 +35,7 @@ final class HubChartPlaceholderSecretGuardTest extends TestCase
     /** @var string Repository root (tests/Unit/Deploy → repo root). */
     private string $repoRoot;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->repoRoot = dirname(__DIR__, 3);

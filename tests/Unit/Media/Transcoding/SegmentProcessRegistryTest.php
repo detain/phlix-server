@@ -749,6 +749,7 @@ final class SegmentProcessRegistryTest extends TestCase
             public array $records = [];
 
             /** @param array<array-key, mixed> $context */
+            #[\Override]
             public function log($level, $message, array $context = []): void
             {
                 $this->records[] = ['message' => (string) $message, 'context' => $context];

@@ -14,6 +14,7 @@ final class BootstrapEnvTest extends TestCase
 {
     private string $file;
 
+    #[\Override]
     public static function setUpBeforeClass(): void
     {
         // Loads the function definitions. The auto-run at include is a no-op
@@ -21,6 +22,7 @@ final class BootstrapEnvTest extends TestCase
         require_once dirname(__DIR__, 3) . '/scripts/bootstrap_env.php';
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->file = tempnam(sys_get_temp_dir(), 'phlix_env_');
@@ -37,6 +39,7 @@ final class BootstrapEnvTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         @unlink($this->file);

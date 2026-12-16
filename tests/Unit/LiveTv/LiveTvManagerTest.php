@@ -33,6 +33,7 @@ class LiveTvManagerTest extends TestCase
     private $mockLogger;
     private TunerDriverInterface $tunerDriver;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

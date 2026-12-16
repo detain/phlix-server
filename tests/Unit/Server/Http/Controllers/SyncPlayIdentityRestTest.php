@@ -33,6 +33,7 @@ final class SyncPlayIdentityRestTest extends TestCase
     private SyncPlayManager $manager;
     private SyncPlayController $controller;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

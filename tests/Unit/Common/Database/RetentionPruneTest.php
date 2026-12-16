@@ -42,6 +42,7 @@ final class RetentionPruneTest extends TestCase
         return $db;
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

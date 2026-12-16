@@ -91,6 +91,7 @@ final class TraktSettingsPreservationTest extends TestCase
             // S-metadata-20: the store is required wiring now; disconnect()
             // never touches it — this is an inert no-op seam.
             stateStore: new class implements TraktOAuthStateStore {
+                #[\Override]
                 public function put(string $state, string $codeVerifier, ?string $userId = null): void
                 {
                 }
@@ -98,11 +99,13 @@ final class TraktSettingsPreservationTest extends TestCase
                 /**
                  * @return array{code_verifier: string, user_id: ?string}|null
                  */
+                #[\Override]
                 public function consumeWithIdentity(string $state): ?array
                 {
                     return null;
                 }
 
+                #[\Override]
                 public function consume(string $state): ?string
                 {
                     return null;

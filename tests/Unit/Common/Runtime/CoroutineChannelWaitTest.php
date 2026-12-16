@@ -29,6 +29,7 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 #[RequiresPhpExtension('swoole')]
 final class CoroutineChannelWaitTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         if (! extension_loaded('swoole')) {

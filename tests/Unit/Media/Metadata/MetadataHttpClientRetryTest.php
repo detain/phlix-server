@@ -40,6 +40,7 @@ use Workerman\Http\Response;
  */
 class MetadataHttpClientRetryTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
@@ -414,6 +415,7 @@ final class RecordingRetryHttpClient extends MetadataHttpClient
         $this->sink = &$sink;
     }
 
+    #[\Override]
     protected function requestCurl(string $url, array $headers): ResponseInterface
     {
         $this->transportCalls++;
@@ -427,6 +429,7 @@ final class RecordingRetryHttpClient extends MetadataHttpClient
         return new Response($step[0], [], $step[1]);
     }
 
+    #[\Override]
     protected function sleepBeforeRetry(float $delayMs): void
     {
         // Read/copy/write-back, not a &-read alias: the property itself is

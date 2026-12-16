@@ -101,26 +101,31 @@ final class AdminMetadataSourceControllerTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function sourceName(): string
             {
                 return $this->name;
             }
 
+            #[\Override]
             public function supportedMediaTypes(): array
             {
                 return $this->types;
             }
 
+            #[\Override]
             public function search(string $query, array $options = []): array
             {
                 return [];
             }
 
+            #[\Override]
             public function getDetails(string $externalId, array $options = []): array
             {
                 return [];
             }
 
+            #[\Override]
             public function getImages(string $externalId): array
             {
                 return [];

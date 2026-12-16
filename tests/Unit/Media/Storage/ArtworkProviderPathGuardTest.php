@@ -38,6 +38,7 @@ final class ArtworkProviderPathGuardTest extends TestCase
 {
     private string $tmpDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -46,6 +47,7 @@ final class ArtworkProviderPathGuardTest extends TestCase
         mkdir($this->tmpDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

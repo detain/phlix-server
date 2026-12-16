@@ -43,6 +43,7 @@ final class MediaAssetBackfillTest extends TestCase
     /** Where the fake media files live. */
     private string $mediaDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/phlix_s284_' . uniqid();
@@ -54,6 +55,7 @@ final class MediaAssetBackfillTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->root !== '' && is_dir($this->root)) {

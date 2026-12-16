@@ -654,6 +654,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
     // Fixtures
     // -----------------------------------------------------------------
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -691,6 +692,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -746,6 +748,7 @@ final class ApplicationRouterWirePathGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

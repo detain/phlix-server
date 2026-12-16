@@ -61,6 +61,7 @@ final class MusicEncodedRouteParamE2eTest extends TestCase
     /** @var array<string, mixed> superglobals mutated by fromGlobals() tests */
     private array $savedServer = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -74,6 +75,7 @@ final class MusicEncodedRouteParamE2eTest extends TestCase
         $this->router = $this->composedMusicRouter($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $_SERVER = $this->savedServer;

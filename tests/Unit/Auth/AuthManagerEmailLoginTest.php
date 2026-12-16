@@ -25,6 +25,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class AuthManagerEmailLoginTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -38,6 +39,7 @@ final class AuthManagerEmailLoginTest extends TestCase
     /** @var list<string> log files minted by silentLogger(), removed in tearDown(). */
     private array $mintedLogPaths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

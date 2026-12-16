@@ -70,6 +70,7 @@ final class AdminPasswordHandoffRealDbTest extends TestCase
     /** @var list<string> log dirs minted by logDir(), removed in tearDown(). */
     private array $mintedLogDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -92,6 +93,7 @@ final class AdminPasswordHandoffRealDbTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanScratchFixDirs();

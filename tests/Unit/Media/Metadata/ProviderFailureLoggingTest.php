@@ -45,6 +45,7 @@ class ProviderFailureLoggingTest extends TestCase
     /** @var list<array{level: string, message: string, context: array<string, mixed>}> */
     private array $logs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->logs = [];

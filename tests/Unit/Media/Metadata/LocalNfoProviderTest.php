@@ -13,6 +13,7 @@ class LocalNfoProviderTest extends TestCase
     private LocalNfoProvider $provider;
     private string $testDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
@@ -24,6 +25,7 @@ class LocalNfoProviderTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Clean up test files

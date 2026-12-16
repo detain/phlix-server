@@ -24,6 +24,7 @@ use Workerman\MySQL\Connection;
  */
 final class TranscodeServicesProviderTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -31,6 +32,7 @@ final class TranscodeServicesProviderTest extends TestCase
         HwAccelConfig::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         HwaccelRegistry::reset();

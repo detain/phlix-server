@@ -29,6 +29,7 @@ final class HttpClientFactory implements HttpClientFactoryInterface
      *
      * @return HttpClientInterface A configured HTTP client instance.
      */
+    #[\Override]
     public function create(string $baseUrl): HttpClientInterface
     {
         return new HttpClient($baseUrl, null, 30);

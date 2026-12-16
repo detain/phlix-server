@@ -64,6 +64,7 @@ final class PluginInstallCommand extends Command
     /**
      * Declare the required `source` argument.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addArgument(
@@ -79,6 +80,7 @@ final class PluginInstallCommand extends Command
      * @return int {@see Command::SUCCESS} (0) once the plugin is installed, or
      *         {@see Command::FAILURE} (1) when installation fails.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $sourceRaw = $input->getArgument('source');

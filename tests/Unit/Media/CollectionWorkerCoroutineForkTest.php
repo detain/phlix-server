@@ -44,6 +44,7 @@ final class CollectionWorkerCoroutineForkTest extends TestCase
 
     private string $queueDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,6 +52,7 @@ final class CollectionWorkerCoroutineForkTest extends TestCase
         mkdir($this->queueDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->queueDir . '/*') ?: [] as $f) {

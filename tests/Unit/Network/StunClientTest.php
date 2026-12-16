@@ -57,6 +57,7 @@ class StunClientTest extends TestCase
     /** @var list<resource> */
     private array $listeners = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->listeners as $listener) {
@@ -558,6 +559,7 @@ final class ProbeRecordingLogger extends AbstractLogger
      * @param string|Stringable $message
      * @param array<array-key, mixed> $context
      */
+    #[\Override]
     public function log($level, string|Stringable $message, array $context = []): void
     {
         $this->records[] = ['message' => (string) $message, 'context' => $context];

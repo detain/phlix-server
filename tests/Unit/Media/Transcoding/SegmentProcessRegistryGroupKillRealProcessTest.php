@@ -35,6 +35,7 @@ final class SegmentProcessRegistryGroupKillRealProcessTest extends TestCase
 
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -42,6 +43,7 @@ final class SegmentProcessRegistryGroupKillRealProcessTest extends TestCase
         mkdir($this->dir, 0o755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob(addcslashes($this->dir, '*?[]\\') . '/*') ?: [] as $file) {

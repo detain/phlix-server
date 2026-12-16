@@ -40,6 +40,7 @@ final class ZeroResidueCensusTest extends TestCase
     /** @var list<string> */
     private array $scratchDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->scratchDirs as $dir) {

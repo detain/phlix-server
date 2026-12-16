@@ -47,6 +47,7 @@ final class HttpHandlerImageFastPathWiringTest extends TestCase
     private string $posterPath = '';
     private string $posterBytes = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -63,6 +64,7 @@ final class HttpHandlerImageFastPathWiringTest extends TestCase
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SignedUrl::resetSharedForTesting();

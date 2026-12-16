@@ -27,6 +27,7 @@ final class OidcProviderTest extends TestCase
     /** @var list<string> temp logger dirs created by the S-server-auth-05 pins */
     private array $capturedLoggerDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class OidcProviderTest extends TestCase
         DiscoveryDocument::clearMemoryCache();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

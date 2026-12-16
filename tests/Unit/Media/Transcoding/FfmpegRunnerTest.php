@@ -156,6 +156,7 @@ class FfmpegRunnerTest extends TestCase
     /** @var array<int, string> Absolute paths of fake-ffprobe stubs to clean up. */
     private array $fakeProbePaths = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->fakeProbePaths as $bin) {
@@ -266,6 +267,7 @@ class FfmpegRunnerTest extends TestCase
     // probeHardwareAcceleration() static guard (SV-HWACCEL-FIX)
     // -------------------------------------------------------------------------
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

@@ -96,6 +96,7 @@ final class HealthRoutesAuthGuardTest extends TestCase
     private ?ContainerInterface $sharedContainer = null;
     private ?Application $sharedApplication = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -136,6 +137,7 @@ final class HealthRoutesAuthGuardTest extends TestCase
         $this->seedEnrollment();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore
@@ -232,6 +234,7 @@ final class HealthRoutesAuthGuardTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

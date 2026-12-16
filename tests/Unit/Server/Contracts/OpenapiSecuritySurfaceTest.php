@@ -111,6 +111,7 @@ final class OpenapiSecuritySurfaceTest extends TestCase
 
     private ?Application $sharedApplication = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -146,6 +147,7 @@ final class OpenapiSecuritySurfaceTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (['media_asset', 'similarity'] as $sharedQueueName) {
@@ -509,6 +511,7 @@ final class OpenapiSecuritySurfaceTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

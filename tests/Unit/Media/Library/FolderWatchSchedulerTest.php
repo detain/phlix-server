@@ -33,6 +33,7 @@ use RuntimeException;
  */
 final class FolderWatchSchedulerTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');

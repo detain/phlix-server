@@ -30,6 +30,7 @@ final class NonListConnection extends Connection
      * @param int $fetchmode
      * @return null
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         unset($query, $params, $fetchmode);

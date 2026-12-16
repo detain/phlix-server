@@ -50,6 +50,7 @@ final class EmbeddedMetadataWriterTest extends TestCase
     /** @var list<string> */
     private array $dirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->dirs as $dir) {
@@ -875,6 +876,7 @@ final class S89ScriptedRunner implements ExternalCommandRunnerInterface
         };
     }
 
+    #[\Override]
     public function run(string $commandLine, ?float $timeoutSeconds = null): array
     {
         $this->calls[] = $commandLine;
@@ -900,6 +902,7 @@ final class S89RowRepo extends ItemRepository
         parent::__construct($db);
     }
 
+    #[\Override]
     public function findById(string $id): ?array
     {
         return $this->rows[$id] ?? null;

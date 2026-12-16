@@ -59,6 +59,7 @@ final class AdminUpdatesRoutesTest extends TestCase
     private ContainerInterface $container;
     private RecordingVersionMarkerFetcher $fetcher;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -94,6 +95,7 @@ final class AdminUpdatesRoutesTest extends TestCase
         AdminRoutes::register($this->router, $this->container);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // PHPUnit 12.5.50 captures error_log per test (TestCase.php:2537): a bare
@@ -352,6 +354,7 @@ final class AdminUpdatesRoutesTest extends TestCase
              * @param ContainerBuilder<\DI\Container> $builder
              * @param array<string, mixed>            $appConfig
              */
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;
@@ -386,6 +389,7 @@ final class AdminUpdatesRoutesTest extends TestCase
              *
              * @return mixed
              */
+            #[\Override]
             public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
             {
                 $sql = trim((string) $query);

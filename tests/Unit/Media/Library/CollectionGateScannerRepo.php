@@ -53,6 +53,7 @@ final class CollectionGateScannerRepo extends ItemRepository
         return $this->findByIdCalls;
     }
 
+    #[\Override]
     public function findByPath(string $path, ?string $libraryId = null): ?array
     {
         return null;
@@ -62,11 +63,13 @@ final class CollectionGateScannerRepo extends ItemRepository
      * @param array<int, string> $paths
      * @return array<string, array<string, mixed>>
      */
+    #[\Override]
     public function findPathsMap(array $paths, ?string $libraryId = null): array
     {
         return [];
     }
 
+    #[\Override]
     public function findTopLevelByCanonical(string $libraryId, string $type, string $canonicalKey): ?array
     {
         return null;
@@ -75,6 +78,7 @@ final class CollectionGateScannerRepo extends ItemRepository
     /**
      * @param array<string, mixed> $data
      */
+    #[\Override]
     public function create(array $data): string
     {
         $id = 'id-' . (++$this->seq);
@@ -90,6 +94,7 @@ final class CollectionGateScannerRepo extends ItemRepository
         return $id;
     }
 
+    #[\Override]
     public function findById(string $id): ?array
     {
         $this->findByIdCalls++;

@@ -64,6 +64,7 @@ final class MediaDedupePathsCommand extends Command
     /**
      * Declare options.
      */
+    #[\Override]
     protected function configure(): void
     {
         $this->addOption(
@@ -93,6 +94,7 @@ final class MediaDedupePathsCommand extends Command
      * @return int {@see Command::SUCCESS} (0) on completion, or
      *         {@see Command::FAILURE} (1) on error.
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         // Dry-run is the default and wins over --apply if both are given, so an

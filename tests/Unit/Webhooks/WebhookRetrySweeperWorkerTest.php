@@ -51,6 +51,7 @@ class WebhookRetrySweeperWorkerTest extends TestCase
     /** @var list<int> */
     private array $armedTimers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -63,6 +64,7 @@ class WebhookRetrySweeperWorkerTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->armedTimers as $timerId) {

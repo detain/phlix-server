@@ -21,6 +21,7 @@ final class MetricsCollectorTest extends TestCase
     /** @var callable(): int A frozen clock returning 1000. */
     private $clock;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

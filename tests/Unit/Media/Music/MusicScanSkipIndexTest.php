@@ -28,6 +28,7 @@ final class MusicScanSkipIndexTest extends TestCase
     /** @var list<string> Files to remove. */
     private array $files = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->files as $file) {

@@ -54,6 +54,7 @@ final class Plugin implements LifecycleInterface
         return self::$pluginDirectory ?? __DIR__;
     }
 
+    #[\Override]
     protected function settingsStoreKey(): string
     {
         return self::PLUGIN_NAME;
@@ -64,6 +65,7 @@ final class Plugin implements LifecycleInterface
      * is not driven by the PluginLoader in production. It is kept for parity and
      * builds a provider from the DB-backed settings when invoked directly.
      */
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $settings = $this->getSettings();
@@ -81,6 +83,7 @@ final class Plugin implements LifecycleInterface
         $registry->registerProvider($provider);
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
@@ -88,6 +91,7 @@ final class Plugin implements LifecycleInterface
     /**
      * @return array<class-string, callable|string>
      */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -113,6 +117,7 @@ final class Plugin implements LifecycleInterface
      *
      * @return array<string, mixed>
      */
+    #[\Override]
     protected function loadFileSettings(): array
     {
         $settingsFile = self::getPluginDirectory() . '/settings.json';
@@ -138,6 +143,7 @@ final class Plugin implements LifecycleInterface
      *
      * @param array<string, mixed> $settings
      */
+    #[\Override]
     protected function persistFileSettings(array $settings): void
     {
         $settingsFile = self::getPluginDirectory() . '/settings.json';

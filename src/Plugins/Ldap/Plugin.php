@@ -54,6 +54,7 @@ final class Plugin implements LifecycleInterface
         return __DIR__;
     }
 
+    #[\Override]
     protected function settingsStoreKey(): string
     {
         return self::PLUGIN_NAME;
@@ -74,6 +75,7 @@ final class Plugin implements LifecycleInterface
         return $filtered;
     }
 
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
         $settings = $this->filterSettings($this->getSettings());
@@ -103,6 +105,7 @@ final class Plugin implements LifecycleInterface
         $registry->registerProvider($ldapProvider);
     }
 
+    #[\Override]
     public function onDisable(): void
     {
         // S-auth-09: the wrapper static cache holds live LdapRecord connections
@@ -115,6 +118,7 @@ final class Plugin implements LifecycleInterface
     /**
      * @return array<class-string, callable|string>
      */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
@@ -126,6 +130,7 @@ final class Plugin implements LifecycleInterface
      *
      * @return array<string, mixed>
      */
+    #[\Override]
     protected function loadFileSettings(): array
     {
         $settingsFile = self::getPluginDirectory() . '/settings.json';
@@ -150,6 +155,7 @@ final class Plugin implements LifecycleInterface
      *
      * @param array<string, mixed> $settings
      */
+    #[\Override]
     protected function persistFileSettings(array $settings): void
     {
         $settingsFile = self::getPluginDirectory() . '/settings.json';

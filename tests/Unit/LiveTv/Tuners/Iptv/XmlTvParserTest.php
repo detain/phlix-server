@@ -13,11 +13,13 @@ class XmlTvParserTest extends TestCase
 {
     private XmlTvParser $parser;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->parser = new XmlTvParser();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

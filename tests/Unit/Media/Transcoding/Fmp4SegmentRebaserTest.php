@@ -1047,6 +1047,7 @@ final class Fmp4SegmentRebaserTest extends TestCase
         self::assertSame([PHP_INT_MIN + 73717], $this->tfdtValues($segment));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempFiles as $path) {

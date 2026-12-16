@@ -27,6 +27,7 @@ final class PluginCatalogServiceTest extends TestCase
     /** The flagship first-party catalog entry the stable channel must serve. */
     private const SAMPLE_THEME = 'phlix-plugin-sample-theme';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -35,6 +36,7 @@ final class PluginCatalogServiceTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['93.184.216.34']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

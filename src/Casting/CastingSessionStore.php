@@ -125,6 +125,7 @@ final class CastingSessionStore implements CastingSessionStoreInterface
      * last-writer-wins REPLACE semantics. A second failure is a real DB outage:
      * return false and let the manager fail the start closed.
      */
+    #[\Override]
     public function insert(string $sessionId, string $type, string $deviceId, string $userId, array $state): bool
     {
         $this->purgeStale();
@@ -163,6 +164,7 @@ final class CastingSessionStore implements CastingSessionStoreInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function find(string $type, string $deviceId): ?CastingSessionRecord
     {
         $this->purgeStale();
@@ -191,6 +193,7 @@ final class CastingSessionStore implements CastingSessionStoreInterface
      * rows here — that is precisely the "your session is gone, evict yourself"
      * signal the managers' poll loops rely on.
      */
+    #[\Override]
     public function touch(string $sessionId): bool
     {
         $now = ($this->monotonicClock)();
@@ -231,6 +234,7 @@ final class CastingSessionStore implements CastingSessionStoreInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function delete(string $sessionId): void
     {
         unset($this->lastTouchedAt[$sessionId]);
@@ -246,6 +250,7 @@ final class CastingSessionStore implements CastingSessionStoreInterface
      * row must never leave a stale optimistic entry behind. A lookup failure
      * only costs one extra real UPDATE later, so it is swallowed.
      */
+    #[\Override]
     public function deleteByDevice(string $type, string $deviceId): void
     {
         try {
@@ -267,6 +272,7 @@ final class CastingSessionStore implements CastingSessionStoreInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function findByUser(string $userId): array
     {
         $result = $this->db->query(

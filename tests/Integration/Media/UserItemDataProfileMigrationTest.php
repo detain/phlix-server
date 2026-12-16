@@ -69,6 +69,7 @@ final class UserItemDataProfileMigrationTest extends TestCase
     /** @var array<string, string> item label => media item UUID */
     private array $items = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -89,6 +90,7 @@ final class UserItemDataProfileMigrationTest extends TestCase
         $this->seedFixture();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

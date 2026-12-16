@@ -196,6 +196,7 @@ final class SkippedTestNameReportingTest extends TestCase
 
     private string $tmpDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $dir = sys_get_temp_dir() . '/phlix-s345-' . bin2hex(random_bytes(6));
@@ -203,6 +204,7 @@ final class SkippedTestNameReportingTest extends TestCase
         $this->tmpDir = $dir;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tmpDir === '') {

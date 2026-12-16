@@ -32,6 +32,7 @@ class MusicLibraryManagerTest extends TestCase
     private ItemRepository $itemRepo;
     private MusicLibraryManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);

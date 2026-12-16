@@ -86,6 +86,7 @@ final class WebhookEventRecord implements JsonSerializable
      *
      * @return array<string, mixed>
      */
+    #[\Override]
     public function jsonSerialize(): array
     {
         return [

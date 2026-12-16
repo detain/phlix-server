@@ -44,6 +44,7 @@ final class AuthManagerSignupGateTest extends TestCase
      * Reset it (and the default client IP) before each test so attempts from
      * one test never trip the limiter in another.
      */
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -53,6 +54,7 @@ final class AuthManagerSignupGateTest extends TestCase
         $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         unset($_SERVER['REMOTE_ADDR']);

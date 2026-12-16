@@ -94,6 +94,7 @@ final class DbRemediationRealDbTest extends TestCase
     /** @var list<string> */
     private array $configDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -107,6 +108,7 @@ final class DbRemediationRealDbTest extends TestCase
         $this->run = 'r' . bin2hex(random_bytes(5));
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->configDirs as $dir) {
@@ -126,6 +128,7 @@ final class DbRemediationRealDbTest extends TestCase
         parent::tearDown();
     }
 
+    #[\Override]
     public static function tearDownAfterClass(): void
     {
         if (self::$admin !== null && self::$scratchDb !== '') {

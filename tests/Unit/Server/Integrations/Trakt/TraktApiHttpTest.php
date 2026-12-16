@@ -750,6 +750,7 @@ final class ScriptedTraktHttpClient implements HttpClientInterface
      * @return array<mixed>
      * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
+    #[\Override]
     public function get(string $url, array $params = [], array $headers = []): array
     {
         return $this->answer('get', $url, $params, [], $headers);
@@ -761,6 +762,7 @@ final class ScriptedTraktHttpClient implements HttpClientInterface
      * @return array<mixed>
      * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
+    #[\Override]
     public function getWithHeaders(string $url, array $params = [], array $headers = []): array
     {
         return $this->answer('getWithHeaders', $url, $params, [], $headers);
@@ -772,6 +774,7 @@ final class ScriptedTraktHttpClient implements HttpClientInterface
      * @return array<mixed>
      * @psalm-suppress LessSpecificImplementedReturnType -- scripted/return shapes vary per leg; interface fidelity checked by behavior
      */
+    #[\Override]
     public function post(string $url, array $data = [], array $headers = []): array
     {
         return $this->answer('post', $url, [], $data, $headers);

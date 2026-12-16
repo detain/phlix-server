@@ -284,6 +284,7 @@ final class SyncPlayEnvelopePinHarness
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

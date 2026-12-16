@@ -91,6 +91,7 @@ final class CsrfMatrixTest extends TestCase
 
     private string $publicRoot = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -101,6 +102,7 @@ final class CsrfMatrixTest extends TestCase
         $this->publicRoot = (string) realpath($root);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->publicRoot !== '' && is_dir($this->publicRoot)) {

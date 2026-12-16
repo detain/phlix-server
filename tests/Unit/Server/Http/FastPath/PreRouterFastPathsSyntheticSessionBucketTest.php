@@ -57,6 +57,7 @@ final class PreRouterFastPathsSyntheticSessionBucketTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -80,6 +81,7 @@ final class PreRouterFastPathsSyntheticSessionBucketTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setProfileId(null);

@@ -372,6 +372,7 @@ final class ForkWarningRecorder extends AbstractLogger
      * @param string|Stringable $message
      * @param array<array-key, mixed> $context
      */
+    #[\Override]
     public function log($level, string|Stringable $message, array $context = []): void
     {
         if ((string) $level === LogLevel::WARNING) {

@@ -36,6 +36,7 @@ final class ScanJobRoundTripTest extends TestCase
     /** @var string UUID of the parent library row created for the FK. */
     private string $libraryId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -51,6 +52,7 @@ final class ScanJobRoundTripTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->db !== null && $this->libraryId !== '') {

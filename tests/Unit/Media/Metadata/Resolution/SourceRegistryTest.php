@@ -136,30 +136,35 @@ final class SourceRegistryTest extends TestCase
             ) {
             }
 
+            #[\Override]
             public function sourceName(): string
             {
                 return $this->name;
             }
 
             /** @return list<non-empty-string> */
+            #[\Override]
             public function supportedMediaTypes(): array
             {
                 return $this->types;
             }
 
             /** @return list<array{id: non-empty-string, title: string}> */
+            #[\Override]
             public function search(string $query, array $options = []): array
             {
                 return [];
             }
 
             /** @return array<string, mixed> */
+            #[\Override]
             public function getDetails(string $externalId, array $options = []): array
             {
                 return [];
             }
 
             /** @return array<string, list<array{url: non-empty-string}>> */
+            #[\Override]
             public function getImages(string $externalId): array
             {
                 return [];

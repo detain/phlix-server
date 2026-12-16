@@ -74,6 +74,7 @@ final class StubScheduleConnection extends Connection
      *
      * @return list<array<string, mixed>>
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = PDO::FETCH_ASSOC): array
     {
         return str_contains($query, 'access_schedules') ? [$this->row] : [];

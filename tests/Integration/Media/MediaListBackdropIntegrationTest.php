@@ -68,6 +68,7 @@ final class MediaListBackdropIntegrationTest extends TestCase
     /** @var array<string, string> Logical fixture key → media_items UUID. */
     private array $ids = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -86,6 +87,7 @@ final class MediaListBackdropIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

@@ -45,6 +45,7 @@ final class AdminSettingsControllerAuthGuardTest extends TestCase
     /** @var (callable(): void)|null */
     private $restore = null;
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (isset($this->restore)) {

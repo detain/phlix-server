@@ -59,6 +59,7 @@ final class RecordingVersionMarkerFetcher implements VersionMarkerFetcherInterfa
      *
      * @return void
      */
+    #[\Override]
     public function fetch(string $url, callable $onDone): void
     {
         $this->urls[] = $url;

@@ -21,6 +21,7 @@ final class MediaAssetJobStoreChapterLadderTest extends TestCase
     private string $dir;
     private MediaAssetJobStore $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix_asset_ladder_' . bin2hex(random_bytes(6));
@@ -28,6 +29,7 @@ final class MediaAssetJobStoreChapterLadderTest extends TestCase
         $this->store = new MediaAssetJobStore($this->dir);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (array_merge((array) glob($this->dir . '/*'), (array) glob($this->dir . '/.*')) as $file) {

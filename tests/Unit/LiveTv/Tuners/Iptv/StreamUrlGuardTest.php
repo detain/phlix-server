@@ -24,6 +24,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class StreamUrlGuardTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();

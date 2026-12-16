@@ -24,6 +24,7 @@ use function DI\value;
  */
 final class DegradedBuildTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');

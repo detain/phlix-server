@@ -39,6 +39,7 @@ use Workerman\MySQL\Connection;
  */
 final class BootOverlayConsumerTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +48,7 @@ final class BootOverlayConsumerTest extends TestCase
         HwaccelRegistry::reset();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439: the container graph this test resolves constructs MediaAssetJobStore

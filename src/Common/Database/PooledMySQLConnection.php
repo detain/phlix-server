@@ -208,6 +208,7 @@ final class PooledMySQLConnection extends Connection
      * @param int                              $fetchmode
      * @return mixed
      */
+    #[\Override]
     public function query($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         return $this->lease()->query($query, $params, $fetchmode);
@@ -232,6 +233,7 @@ final class PooledMySQLConnection extends Connection
      *   `false` when there is no row. `mixed` is the honest type; narrowing it to
      *   match the parent would hide that falsy result from every caller.
      */
+    #[\Override]
     public function row($query = '', $params = null, $fetchmode = \PDO::FETCH_ASSOC)
     {
         return $this->lease()->row($query, $params, $fetchmode);
@@ -249,6 +251,7 @@ final class PooledMySQLConnection extends Connection
      *   `string`, but Connection::single() returns PDOStatement::fetchColumn(),
      *   which yields `false` when there is no row. `mixed` is the honest type.
      */
+    #[\Override]
     public function single($query = '', $params = null)
     {
         return $this->lease()->single($query, $params);
@@ -266,11 +269,13 @@ final class PooledMySQLConnection extends Connection
      *   `array`, but the pooled lease can also surface a non-array result. `mixed`
      *   is the honest type; see row()/single() above for the same reasoning.
      */
+    #[\Override]
     public function column($query = '', $params = null)
     {
         return $this->lease()->column($query, $params);
     }
 
+    #[\Override]
     public function beginTrans(): bool
     {
         $conn = $this->lease();
@@ -282,6 +287,7 @@ final class PooledMySQLConnection extends Connection
         return $result;
     }
 
+    #[\Override]
     public function commitTrans(): bool
     {
         $conn = $this->lease();
@@ -293,6 +299,7 @@ final class PooledMySQLConnection extends Connection
         return $result;
     }
 
+    #[\Override]
     public function rollBackTrans(): bool
     {
         $conn = $this->lease();
@@ -307,6 +314,7 @@ final class PooledMySQLConnection extends Connection
     /**
      * @return string
      */
+    #[\Override]
     public function lastInsertId()
     {
         // Must NOT trigger the lazy return: the id resolves on the connection
@@ -326,6 +334,7 @@ final class PooledMySQLConnection extends Connection
      * this may be called from signal handlers or destructors during worker
      * shutdown when no coroutine context is active.
      */
+    #[\Override]
     public function closeConnection(): void
     {
         if ($this->cliConn !== null) {

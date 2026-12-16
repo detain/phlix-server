@@ -98,6 +98,7 @@ final class MusicDtoMediaItemIdIntegrationTest extends TestCase
     /** Artist seeded with a NULL `media_item_id` (the failed-mint shape). */
     private int $unmintedArtistId = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -112,6 +113,7 @@ final class MusicDtoMediaItemIdIntegrationTest extends TestCase
         $this->seedFixtures();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

@@ -40,6 +40,7 @@ final class VideoToolboxProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'videotoolbox';
@@ -48,6 +49,7 @@ final class VideoToolboxProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getInputDeviceArgs(HwaccelCapability $capability): string
     {
         return ' -hwaccel videotoolbox';
@@ -56,6 +58,7 @@ final class VideoToolboxProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getCodecArg(HwaccelCapability $capability, string $codec): string
     {
         $encoder = $this->getEncoderName($codec);
@@ -66,6 +69,7 @@ final class VideoToolboxProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getQualityArgs(string $quality_level, int $target_bitrate): string
     {
         $mapping = $this->qualityMappings[$quality_level] ?? $this->qualityMappings['medium'];
@@ -84,6 +88,7 @@ final class VideoToolboxProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterArgs(array $filters): string
     {
         if ($filters === []) {
@@ -107,6 +112,7 @@ final class VideoToolboxProfile extends AbstractHwaccelProfile
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getMaxConcurrent(): int
     {
         return 0;

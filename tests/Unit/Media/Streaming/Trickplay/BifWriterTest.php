@@ -47,6 +47,7 @@ final class BifWriterTest extends TestCase
     /** @var list<string> Temporary directories to clean up. */
     private array $tempDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tempFiles as $file) {

@@ -50,6 +50,7 @@ final class PasswordResetMailerTest extends TestCase
                 parent::__construct(['from_email' => 'phlix@example.test'], $templateDir);
             }
 
+            #[\Override]
             protected function transportMail(array $wire): bool
             {
                 $this->capture[] = $wire;

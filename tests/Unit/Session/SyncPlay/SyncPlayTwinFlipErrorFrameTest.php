@@ -47,6 +47,7 @@ final class SyncPlayTwinFlipErrorFrameTest extends TestCase
         return new TestableSyncPlayManager(new MessageHandler(ConnectionPool::getInstance()));
     }
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

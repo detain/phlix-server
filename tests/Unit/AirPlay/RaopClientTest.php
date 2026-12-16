@@ -118,6 +118,7 @@ class RaopClientTest extends TestCase
                 parent::__construct('127.0.0.1', 7000);
             }
 
+            #[\Override]
             protected function sendRaw(string $data): string
             {
                 $this->recorder->sent[] = $data;

@@ -32,6 +32,7 @@ final class PreRouterFastPathsAvatarTest extends TestCase
     private AvatarStorage $avatarStorage;
     private PreRouterFastPaths $fastPaths;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,6 +51,7 @@ final class PreRouterFastPathsAvatarTest extends TestCase
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

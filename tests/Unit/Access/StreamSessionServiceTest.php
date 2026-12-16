@@ -28,6 +28,7 @@ class StreamSessionServiceTest extends TestCase
     /** @var array<int, Worker> */
     private array $savedWorkers = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -46,6 +47,7 @@ class StreamSessionServiceTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $workers = new ReflectionProperty(Worker::class, 'workers');

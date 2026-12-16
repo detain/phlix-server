@@ -12,6 +12,7 @@ use Phlix\Common\Logger\LoggerFactory;
 
 class TmdbProviderTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');

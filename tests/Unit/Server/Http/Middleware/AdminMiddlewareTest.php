@@ -21,6 +21,7 @@ final class AdminMiddlewareTest extends TestCase
      * Ensure a clean coroutine-local context between tests so the
      * Context-publication assertions don't see leakage from prior runs.
      */
+    #[\Override]
     protected function setUp(): void
     {
         Context::destroy();

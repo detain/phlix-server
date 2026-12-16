@@ -27,6 +27,7 @@ final class ComposerRunnerTest extends TestCase
     private string $tmpDir = '';
     private string $pluginDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -36,6 +37,7 @@ final class ComposerRunnerTest extends TestCase
         mkdir($this->pluginDir, 0775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

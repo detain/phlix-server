@@ -43,6 +43,7 @@ class MetadataHttpClientStatusTest extends TestCase
     /** A 32-hex legacy v3 key — the shape that must never ride a Bearer header. */
     private const V3_KEY = 'a3f5c9d8e7b6a5c4d3e2f1a0b9c8d7e6';
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
@@ -84,6 +85,7 @@ class MetadataHttpClientStatusTest extends TestCase
                 $this->steps = $steps;
             }
 
+            #[\Override]
             protected function requestCurl(string $url, array $headers): ResponseInterface
             {
                 $step = array_shift($this->steps);
@@ -470,6 +472,7 @@ class MetadataHttpClientStatusTest extends TestCase
                 $this->sink = &$seen;
             }
 
+            #[\Override]
             protected function requestCurl(string $url, array $headers): ResponseInterface
             {
                 // Read/copy/write-back, not a &-read alias: the property is
@@ -670,6 +673,7 @@ class MetadataHttpClientStatusTest extends TestCase
             /** @var int Transport calls actually made. */
             public int $attempts = 0;
 
+            #[\Override]
             protected function requestCurl(string $url, array $headers): ResponseInterface
             {
                 $this->attempts++;
@@ -679,6 +683,7 @@ class MetadataHttpClientStatusTest extends TestCase
                 return new Response(503, [], str_repeat('x', 65));
             }
 
+            #[\Override]
             protected function maxResponseBytes(): int
             {
                 return 64;
@@ -750,6 +755,7 @@ class MetadataHttpClientStatusTest extends TestCase
                 $this->sink = &$sleeps;
             }
 
+            #[\Override]
             protected function requestCurl(string $url, array $headers): ResponseInterface
             {
                 $this->transportCalls++;
@@ -761,6 +767,7 @@ class MetadataHttpClientStatusTest extends TestCase
                 return new Response($step[0], $step[2] ?? [], $step[1]);
             }
 
+            #[\Override]
             protected function sleepBeforeRetry(float $delayMs): void
             {
                 $sink = $this->sink;
@@ -1050,6 +1057,7 @@ PHP;
                     parent::__construct('http://127.0.0.1:' . $port . '/3', 'k', 2, null);
                 }
 
+                #[\Override]
                 protected function sleepBeforeRetry(float $delayMs): void
                 {
                     $this->slept[] = $delayMs;

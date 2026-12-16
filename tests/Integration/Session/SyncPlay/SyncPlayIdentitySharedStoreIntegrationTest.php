@@ -70,6 +70,7 @@ final class SyncPlayIdentitySharedStoreIntegrationTest extends TestCase
     /** @var list<string> created group ids to purge from the shared snapshot table */
     private array $createdGroupIds = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -78,6 +79,7 @@ final class SyncPlayIdentitySharedStoreIntegrationTest extends TestCase
         $this->assertNotNull($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

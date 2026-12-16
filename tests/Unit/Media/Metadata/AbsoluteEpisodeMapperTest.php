@@ -22,6 +22,7 @@ class AbsoluteEpisodeMapperTest extends TestCase
 {
     private AbsoluteEpisodeMapper $mapper;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->mapper = new AbsoluteEpisodeMapper();

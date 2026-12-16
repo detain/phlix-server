@@ -113,6 +113,7 @@ final class PooledConnectionConcurrencyTest extends TestCase
 
     private string $segmentDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -172,6 +173,7 @@ final class PooledConnectionConcurrencyTest extends TestCase
         mkdir($this->segmentDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->segmentDir !== '' && is_dir($this->segmentDir)) {

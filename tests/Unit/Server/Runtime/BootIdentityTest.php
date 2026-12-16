@@ -22,11 +22,13 @@ use PHPUnit\Framework\TestCase;
  */
 final class BootIdentityTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         BootIdentity::resetForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         BootIdentity::resetForTesting();

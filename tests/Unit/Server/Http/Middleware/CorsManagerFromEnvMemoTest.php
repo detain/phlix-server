@@ -18,6 +18,7 @@ final class CorsManagerFromEnvMemoTest extends TestCase
 {
     private string $original = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         CorsManager::resetFromEnvMemoForTesting();
@@ -25,6 +26,7 @@ final class CorsManagerFromEnvMemoTest extends TestCase
         $this->original = is_string($got) ? $got : '';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         CorsManager::resetFromEnvMemoForTesting();

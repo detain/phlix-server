@@ -26,6 +26,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
 
     private string $jobDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/trickplay_cond_' . uniqid('', true);
@@ -37,6 +38,7 @@ final class TrickplayControllerConditionalGetTest extends TestCase
         $this->writeArtefact('thumbs.bif', $this->sampleBif());
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeDirectory($this->tempDir);

@@ -33,12 +33,14 @@ use PHPUnit\Framework\TestCase;
  */
 final class ProfilesFirstProfileOnSignupTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         AuthManager::resetRateLimitStore();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

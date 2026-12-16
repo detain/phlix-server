@@ -47,6 +47,7 @@ final class PluginLoaderSourceRegistryTest extends TestCase
     private SourceRegistry $sourceRegistry;
     private string $stagedDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -84,6 +85,7 @@ final class PluginLoaderSourceRegistryTest extends TestCase
         $this->sourceRegistry = new SourceRegistry();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -226,44 +228,52 @@ final class PluginLoaderSourceRegistryTest extends TestCase
  */
 final class FakeMetadataSourcePlugin implements LifecycleInterface, MetadataSourceInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];
     }
 
+    #[\Override]
     public function sourceName(): string
     {
         return 'fakesource';
     }
 
     /** @return list<non-empty-string> */
+    #[\Override]
     public function supportedMediaTypes(): array
     {
         return ['anime', 'series'];
     }
 
     /** @return list<array{id: non-empty-string, title: string}> */
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         return [];
     }
 
     /** @return array<string, mixed> */
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         return [];
     }
 
     /** @return array<string, list<array{url: non-empty-string}>> */
+    #[\Override]
     public function getImages(string $externalId): array
     {
         return [];
@@ -276,15 +286,18 @@ final class FakeMetadataSourcePlugin implements LifecycleInterface, MetadataSour
  */
 final class PlainLifecyclePlugin implements LifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
     /** @return array<class-string, string|callable> */
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];

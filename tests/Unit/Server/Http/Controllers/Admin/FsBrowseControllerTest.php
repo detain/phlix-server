@@ -37,6 +37,7 @@ final class FsBrowseControllerTest extends TestCase
     /** Whether symlink() succeeded so the symlink-escape test can run. */
     private bool $symlinkAvailable = false;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -57,6 +58,7 @@ final class FsBrowseControllerTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->removeTree($this->root);

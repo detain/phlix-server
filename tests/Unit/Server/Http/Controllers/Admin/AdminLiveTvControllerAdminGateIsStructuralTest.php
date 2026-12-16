@@ -469,6 +469,7 @@ final class AdminLiveTvControllerAdminGateIsStructuralTest extends TestCase
         return $container;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

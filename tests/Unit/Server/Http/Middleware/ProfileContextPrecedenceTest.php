@@ -63,6 +63,7 @@ final class ProfileContextPrecedenceTest extends TestCase
     /** What `user_profiles.is_active` says — must only be a fallback. */
     private const ACCOUNT_ACTIVE_PROFILE = 'profile-account-active';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -70,6 +71,7 @@ final class ProfileContextPrecedenceTest extends TestCase
         RequestContext::setProfileId(null);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

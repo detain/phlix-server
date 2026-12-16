@@ -37,6 +37,7 @@ final class AdminHubControllerTest extends TestCase
     /** @var list<string> Throwaway logger dirs created by the E2W pins. */
     private array $loggerDirs = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,6 +51,7 @@ final class AdminHubControllerTest extends TestCase
         putenv('PHLIX_RELAY_DISABLED');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->dir . '/*') ?: [] as $f) {
@@ -741,11 +743,13 @@ final class AdminHubControllerTest extends TestCase
             {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 return $this->client;
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return true;

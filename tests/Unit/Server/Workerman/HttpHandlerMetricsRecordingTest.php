@@ -274,6 +274,7 @@ final class HttpHandlerMetricsRecordingTest extends TestCase
         self::assertSame($start[1][0], $end[1][0], 'END must correlate back to START by uid');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

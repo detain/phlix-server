@@ -22,6 +22,7 @@ final class ViteAssetsMemoTest extends TestCase
     private string $manifest = '';
     private int $frozen = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         ViteAssets::resetParsedForTesting();
@@ -34,6 +35,7 @@ final class ViteAssetsMemoTest extends TestCase
         touch($this->manifest, $this->frozen);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         ViteAssets::resetParsedForTesting();

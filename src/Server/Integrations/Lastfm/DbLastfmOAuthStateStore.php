@@ -72,6 +72,7 @@ final class DbLastfmOAuthStateStore implements LastfmOAuthStateStore
      *
      * @throws \RuntimeException If database insert fails
      */
+    #[\Override]
     public function put(string $state, string $userId): void
     {
         $id = Uuid::v4();
@@ -107,6 +108,7 @@ final class DbLastfmOAuthStateStore implements LastfmOAuthStateStore
      *
      * @return string|null The user ID if found and consumed, null otherwise
      */
+    #[\Override]
     public function consume(string $state): ?string
     {
         // Atomic consume: SELECT within transaction, then DELETE

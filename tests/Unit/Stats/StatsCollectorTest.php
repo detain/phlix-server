@@ -15,6 +15,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class StatsCollectorTest extends TestCase
 {
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -23,6 +24,7 @@ class StatsCollectorTest extends TestCase
         StatsCollector::resetWriteFailureCounters();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         StatsCollector::resetWriteFailureCounters();

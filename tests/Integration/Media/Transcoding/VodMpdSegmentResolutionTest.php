@@ -51,6 +51,7 @@ final class VodMpdSegmentResolutionTest extends TestCase
     /** Built once (real encodes), reused by every case; removed in tearDownAfterClass. */
     private static ?string $root = null;
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_executable(self::FFMPEG) || !is_executable(self::FFPROBE)) {
@@ -58,6 +59,7 @@ final class VodMpdSegmentResolutionTest extends TestCase
         }
     }
 
+    #[\Override]
     public static function tearDownAfterClass(): void
     {
         if (self::$root === null || !is_dir(self::$root)) {

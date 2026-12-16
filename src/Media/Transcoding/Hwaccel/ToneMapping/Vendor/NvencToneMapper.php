@@ -28,6 +28,7 @@ final class NvencToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getVendor(): string
     {
         return 'nvenc';
@@ -36,6 +37,7 @@ final class NvencToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function supportsHardwareToneMapping(): bool
     {
         return true;
@@ -44,6 +46,7 @@ final class NvencToneMapper implements HwaccelToneMapperInterface
     /**
      * {@inheritdoc}
      */
+    #[\Override]
     public function getFilterChain(HdrMetadata $hdr): ToneMapFilterChain
     {
         $desat = $hdr->getDesaturation();

@@ -117,6 +117,7 @@ final class OrphanMusicContainerReapIntegrationTest extends TestCase
     /** @var list<string> Extra files (renamed poisons) to remove. */
     private array $cleanupFiles = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -135,6 +136,7 @@ final class OrphanMusicContainerReapIntegrationTest extends TestCase
         $this->insertLibrary($this->libraryId, [$this->root]);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $db = $this->db;

@@ -26,6 +26,7 @@ class LibraryBridgeTest extends TestCase
     /** @var HlsStreamer&MockObject */
     private MockObject $hlsStreamerMock;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->itemRepositoryMock = $this->createMock(ItemRepository::class);

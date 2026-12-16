@@ -27,6 +27,7 @@ class WebhookDispatcherTest extends TestCase
     /** @var list<string> */
     private array $tempFiles = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->db = $this->createMock(Connection::class);
@@ -39,6 +40,7 @@ class WebhookDispatcherTest extends TestCase
         SsrfGuard::setResolver(static fn (string $host): array => ['93.184.216.34']);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();
@@ -495,11 +497,13 @@ class WebhookDispatcherTest extends TestCase
                 parent::__construct($db, $logger);
             }
 
+            #[\Override]
             protected function getHttpClient(): WebhookHttpClient
             {
                 return $this->fakeClient;
             }
 
+            #[\Override]
             protected function sleepMilliseconds(int $milliseconds): void
             {
                 $this->recordedSleeps[] = $milliseconds;
@@ -590,6 +594,7 @@ class WebhookDispatcherTest extends TestCase
                 parent::__construct($db, $logger);
             }
 
+            #[\Override]
             protected function getHttpClient(): WebhookHttpClient
             {
                 return $this->fakeClient;

@@ -78,6 +78,7 @@ final class MediaRatingsControllerTest extends TestCase
     /** @var array<string, mixed> */
     private array $baseConfig = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -104,6 +105,7 @@ final class MediaRatingsControllerTest extends TestCase
         ];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439 cross-talk: MediaServicesProvider::register() may have run and
@@ -201,6 +203,7 @@ final class MediaRatingsControllerTest extends TestCase
              * @param ContainerBuilder<Container> $builder
              * @param array<string, mixed>        $appConfig
              */
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

@@ -45,6 +45,7 @@ final class StreamLimitProfileNotFoundEnvelopeTest extends TestCase
     /** @var UserProfileManager&MockObject */
     private UserProfileManager $profiles;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -60,6 +61,7 @@ final class StreamLimitProfileNotFoundEnvelopeTest extends TestCase
         RequestContext::setProfileId(null);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);

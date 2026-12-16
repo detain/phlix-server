@@ -68,6 +68,7 @@ final class AdminSettingsControllerErrorEnvelopeTest extends TestCase
     private string $tempDir = '';
     private string $logPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -98,6 +99,7 @@ final class AdminSettingsControllerErrorEnvelopeTest extends TestCase
         LoggerFactory::init($this->tempDir . '/logger.php');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         LoggerFactory::reset();

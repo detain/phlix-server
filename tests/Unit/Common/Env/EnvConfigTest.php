@@ -27,6 +27,7 @@ final class EnvConfigTest extends TestCase
         'PHLIX_E04_OPTOUT',
     ];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (self::NAMES as $name) {

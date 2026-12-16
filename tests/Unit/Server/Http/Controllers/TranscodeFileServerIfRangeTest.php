@@ -28,6 +28,7 @@ final class TranscodeFileServerIfRangeTest extends TestCase
 
     private string $jobDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->jobDir = sys_get_temp_dir() . '/phlix_s48_' . bin2hex(random_bytes(6));
@@ -36,6 +37,7 @@ final class TranscodeFileServerIfRangeTest extends TestCase
         file_put_contents($this->jobDir . '/job-s48/master.m3u8', '#EXTM3U');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->jobDir !== '') {

@@ -29,18 +29,21 @@ final class ToneMapThreadingSpyRunner extends FfmpegRunner
         parent::__construct('/usr/bin/ffmpeg', '/usr/bin/ffprobe', '/tmp');
     }
 
+    #[\Override]
     public function probe(string $inputPath): ?array
     {
         $this->probeCalls++;
         return null;
     }
 
+    #[\Override]
     public function needsToneMapping(string $inputPath): bool
     {
         $this->needsToneMappingCalls++;
         return $this->needsToneMappingReturn;
     }
 
+    #[\Override]
     public function getToneMappingProfile(string $inputPath, string $outputPath, string $codec): ?string
     {
         $this->getToneMappingProfileCalls++;

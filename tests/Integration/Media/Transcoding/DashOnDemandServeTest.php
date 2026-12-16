@@ -63,6 +63,7 @@ final class DashOnDemandServeTest extends TestCase
     /** @var array<string, true> Every filename a case asked the controller to serve. */
     private array $requestedFiles = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         if (!is_executable(self::FFMPEG) || !is_executable(self::FFPROBE)) {
@@ -86,6 +87,7 @@ final class DashOnDemandServeTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // S439 hardening (RUNSUIT cure lane, 2026-11-20): drain the settle pipeline

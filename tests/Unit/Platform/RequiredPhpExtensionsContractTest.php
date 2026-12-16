@@ -75,13 +75,21 @@ final class RequiredPhpExtensionsContractTest extends TestCase
 
     /**
      * The lowest PHP the project supports, and therefore the version
-     * `config.platform.php` must pin. Derived from `require.php` (">=8.3") by
+     * `config.platform.php` must pin. Derived from `require.php` (">=8.3.16") by
      * {@see testPlatformPinsTheLowestSupportedPhp}, not asserted independently.
+     *
+     * The floor moved 8.3.0 -> 8.3.16 on 2026-12-16 by OWNER RULING: vimeo/psalm
+     * 6.21.5 (the static-analysis unlock) requires php ~8.3.16, and the doctrine
+     * of this guard is that the platform pin tells the truth about the lowest
+     * installable PHP — so require.php and the pin move together rather than
+     * leaving a lock older installs cannot satisfy. Host fleet and CI both run
+     * 8.3.37-era images; the [require.php] floor is the deployment contract.
      */
-    private const EXPECTED_PLATFORM_PHP = '8.3.0';
+    private const EXPECTED_PLATFORM_PHP = '8.3.16';
 
     private static string $repoRoot;
 
+    #[\Override]
     public static function setUpBeforeClass(): void
     {
         self::$repoRoot = dirname(__DIR__, 3);
@@ -277,7 +285,7 @@ final class RequiredPhpExtensionsContractTest extends TestCase
         $require = $composer['require'];
 
         self::assertSame(
-            '>=8.3',
+            '>=8.3.16',
             $require['php'],
             'The php requirement moved. config.platform.php must follow it to the new LOWEST '
             . 'supported version — pinning the highest would let a package that needs the newer '
@@ -286,7 +294,8 @@ final class RequiredPhpExtensionsContractTest extends TestCase
         self::assertSame(
             self::EXPECTED_PLATFORM_PHP,
             $platform['php'],
-            'config.platform.php must be the lowest supported PHP (8.3.0), not the version of '
+            'config.platform.php must be the lowest supported PHP (8.3.16 since the '
+            . 'psalm 6.21.5 owner unlock), not the version of '
             . 'whatever box last ran composer.',
         );
     }

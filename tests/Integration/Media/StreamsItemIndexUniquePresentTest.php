@@ -126,6 +126,7 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         SQL;
 
+    #[\Override]
     protected function setUp(): void
     {
         $db = $this->openScratchDatabase(
@@ -139,6 +140,7 @@ final class StreamsItemIndexUniquePresentTest extends \PHPUnit\Framework\TestCas
         $db->query(self::MEDIA_ITEM_PEOPLE_DDL);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

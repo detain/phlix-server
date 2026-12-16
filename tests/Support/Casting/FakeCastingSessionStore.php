@@ -59,6 +59,7 @@ final class FakeCastingSessionStore implements CastingSessionStoreInterface
     /** @var list<array{type: string, deviceId: string}> */
     public array $findCalls = [];
 
+    #[\Override]
     public function insert(string $sessionId, string $type, string $deviceId, string $userId, array $state): bool
     {
         $this->insertCalls[] = [
@@ -94,6 +95,7 @@ final class FakeCastingSessionStore implements CastingSessionStoreInterface
         return true;
     }
 
+    #[\Override]
     public function find(string $type, string $deviceId): ?CastingSessionRecord
     {
         $this->findCalls[] = ['type' => $type, 'deviceId' => $deviceId];
@@ -111,6 +113,7 @@ final class FakeCastingSessionStore implements CastingSessionStoreInterface
         return null;
     }
 
+    #[\Override]
     public function touch(string $sessionId): bool
     {
         $this->touchCalls[] = $sessionId;
@@ -127,12 +130,14 @@ final class FakeCastingSessionStore implements CastingSessionStoreInterface
         return isset($this->rows[$sessionId]);
     }
 
+    #[\Override]
     public function delete(string $sessionId): void
     {
         $this->deleteCalls[] = $sessionId;
         unset($this->rows[$sessionId]);
     }
 
+    #[\Override]
     public function deleteByDevice(string $type, string $deviceId): void
     {
         $this->deleteByDeviceCalls[] = ['type' => $type, 'deviceId' => $deviceId];
@@ -144,6 +149,7 @@ final class FakeCastingSessionStore implements CastingSessionStoreInterface
         }
     }
 
+    #[\Override]
     public function findByUser(string $userId): array
     {
         $records = [];

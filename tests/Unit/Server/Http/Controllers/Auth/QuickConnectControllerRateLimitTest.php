@@ -218,6 +218,7 @@ final class QcRecordingRateLimiter implements RateLimiterInterface
     {
     }
 
+    #[\Override]
     public function hit(string $key): RateLimitState
     {
         $this->hits[] = $key;
@@ -231,10 +232,12 @@ final class QcRecordingRateLimiter implements RateLimiterInterface
         );
     }
 
+    #[\Override]
     public function reset(string $key): void
     {
     }
 
+    #[\Override]
     public function peek(string $key): RateLimitState
     {
         return $this->hit($key);

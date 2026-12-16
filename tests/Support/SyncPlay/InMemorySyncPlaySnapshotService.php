@@ -32,21 +32,25 @@ final class InMemorySyncPlaySnapshotService extends SyncPlaySnapshotService
     /** @var array<string, array<string, mixed>> serialized_state rows by group id */
     private array $rows = [];
 
+    #[\Override]
     public function publishGroup(GroupState $group): void
     {
         $this->rows[$group->getId()] = $group->serialize();
     }
 
+    #[\Override]
     public function removeGroup(string $groupId): void
     {
         unset($this->rows[$groupId]);
     }
 
+    #[\Override]
     public function loadSerialized(string $groupId): ?array
     {
         return $this->rows[$groupId] ?? null;
     }
 
+    #[\Override]
     public function getGroupState(string $groupId): ?array
     {
         $serialized = $this->rows[$groupId] ?? null;
@@ -57,6 +61,7 @@ final class InMemorySyncPlaySnapshotService extends SyncPlaySnapshotService
         return GroupState::deserialize($serialized)->getState();
     }
 
+    #[\Override]
     public function listGroups(): array
     {
         $groups = [];
@@ -83,6 +88,7 @@ final class InMemorySyncPlaySnapshotService extends SyncPlaySnapshotService
      *
      * @return array<string, list<string>> group id → list of member user ids
      */
+    #[\Override]
     public function listGroupMemberships(): array
     {
         $memberships = [];

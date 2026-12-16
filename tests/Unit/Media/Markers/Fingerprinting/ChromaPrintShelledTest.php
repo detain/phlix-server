@@ -11,6 +11,7 @@ class ChromaPrintShelledTest extends TestCase
     private string $tempFpcalc;
     private string $tempDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/chromaprint_test_' . uniqid();
@@ -18,6 +19,7 @@ class ChromaPrintShelledTest extends TestCase
         $this->tempFpcalc = $this->tempDir . '/fpcalc';
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if (file_exists($this->tempFpcalc)) {

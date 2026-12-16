@@ -16,6 +16,7 @@ class MetadataManagerTest extends TestCase
     private MetadataManager $manager;
     private MetadataProviderInterface $mockProvider;
 
+    #[\Override]
     protected function setUp(): void
     {
         LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');

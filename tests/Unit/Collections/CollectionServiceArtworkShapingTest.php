@@ -56,6 +56,7 @@ final class CollectionServiceArtworkShapingTest extends TestCase
 
     private SignedUrl $signer;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -64,6 +65,7 @@ final class CollectionServiceArtworkShapingTest extends TestCase
         $this->signer = SignedUrl::fromEnv();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv('PHLIX_SIGNED_URL_SECRET');

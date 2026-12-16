@@ -40,6 +40,7 @@ class SyncPlayE2ETest extends TestCase
      */
     private array $sentMessagesByConnectionId = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -49,6 +50,7 @@ class SyncPlayE2ETest extends TestCase
         $this->sentMessagesByConnectionId = [];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->pool->clear();

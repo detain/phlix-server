@@ -13,6 +13,7 @@ final class PluginTest extends TestCase
     private string $pluginDir;
     private string $originalDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -21,6 +22,7 @@ final class PluginTest extends TestCase
         $this->originalDir = Plugin::getPluginDirectory();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

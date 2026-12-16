@@ -51,12 +51,14 @@ namespace Phlix\Tests\Unit\LiveTv {
     {
         private string $tmpDir;
 
+        #[\Override]
         protected function setUp(): void
         {
             $this->tmpDir = \sys_get_temp_dir() . '/srvstream01-' . \bin2hex(\random_bytes(6));
             \mkdir($this->tmpDir, 0700);
         }
 
+        #[\Override]
         protected function tearDown(): void
         {
             unset($GLOBALS['SRVSTREAM01_KILLS']);

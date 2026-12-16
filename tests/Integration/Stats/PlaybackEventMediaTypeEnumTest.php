@@ -72,6 +72,7 @@ final class PlaybackEventMediaTypeEnumTest extends TestCase
 
     private string $sessionId = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -81,6 +82,7 @@ final class PlaybackEventMediaTypeEnumTest extends TestCase
         $this->assertNotNull($this->db);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->purgeFixtures();

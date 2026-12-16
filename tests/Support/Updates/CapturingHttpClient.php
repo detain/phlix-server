@@ -115,6 +115,7 @@ final class CapturingHttpClient extends Client
      *
      * @return mixed Always null; nothing is sent.
      */
+    #[\Override]
     public function request(string $url, array $options = []): mixed
     {
         if ($this->throwOnRequest) {

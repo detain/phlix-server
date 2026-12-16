@@ -34,12 +34,14 @@ final class SyncPlayGroupListVisibilityTest extends TestCase
 {
     private const ADMIN_USER_ID = 'jwt-admin';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         ConnectionPool::getInstance()->clear();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

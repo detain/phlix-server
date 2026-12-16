@@ -59,6 +59,7 @@ final class UserDeleteCommand extends Command
         parent::__construct();
     }
 
+    #[\Override]
     protected function configure(): void
     {
         $this
@@ -77,6 +78,7 @@ final class UserDeleteCommand extends Command
      *         last admin, was not confirmed with --force, or the delete throws;
      *         else {@see Command::SUCCESS} (0).
      */
+    #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $identifier = self::stringArgument($input, 'user');

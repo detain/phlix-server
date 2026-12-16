@@ -30,6 +30,7 @@ final class SimilarityWorkerTest extends TestCase
     /** @var list<string> Queue directories to clean up in tearDown. */
     private array $tmpQueues = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->tmpQueues as $dir) {

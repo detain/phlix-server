@@ -33,11 +33,13 @@ final class MediaAssetJobStoreIdempotencyTest extends TestCase
 {
     private string $queueDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->queueDir = sys_get_temp_dir() . '/phlix_s284_store_' . uniqid();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->queueDir === '' || !is_dir($this->queueDir)) {

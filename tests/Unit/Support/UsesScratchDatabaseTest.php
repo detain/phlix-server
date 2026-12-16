@@ -38,6 +38,7 @@ final class UsesScratchDatabaseTest extends TestCase
     /** @var array<string, string|false> env values captured before the run */
     private array $savedEnv = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +48,7 @@ final class UsesScratchDatabaseTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->cleanupScratchDatabase();

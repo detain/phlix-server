@@ -67,6 +67,7 @@ final class MigrationDiscoveryOrderTest extends TestCase
     /** @var list<string> scratch fixture dirs, torn down even on failure */
     private array $fixtureDirs = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->fixtureDirs as $dir) {

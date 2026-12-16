@@ -81,6 +81,7 @@ LISTING;
     /** @var list<string> scratch files owned by this test, removed in tearDown */
     private array $scratch = [];
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->scratch as $path) {
@@ -118,6 +119,7 @@ LISTING;
     public function test_vaapi_probe_yields_codec_correct_encoders_not_alphabetical_first(): void
     {
         $probe = new class () extends VaapiProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
@@ -147,6 +149,7 @@ LISTING;
     public function test_qsv_probe_yields_codec_correct_encoders_not_alphabetical_first(): void
     {
         $probe = new class () extends QsvProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
@@ -166,6 +169,7 @@ LISTING;
     public function test_amf_probe_yields_codec_correct_encoders_not_alphabetical_first(): void
     {
         $probe = new class () extends AmfProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
@@ -185,6 +189,7 @@ LISTING;
     public function test_videotoolbox_probe_yields_codec_correct_encoders(): void
     {
         $probe = new class () extends VideoToolboxProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
@@ -202,6 +207,7 @@ LISTING;
     public function test_v4l2_probe_yields_codec_correct_encoders(): void
     {
         $probe = new class () extends V4L2Probe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
@@ -230,30 +236,35 @@ LISTING;
         $ffmpeg = $this->fakeFfmpeg();
 
         $vaapi = (new class () extends VaapiProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
             }
         })->probe($ffmpeg);
         $qsv = (new class () extends QsvProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
             }
         })->probe($ffmpeg);
         $amf = (new class () extends AmfProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
             }
         })->probe($ffmpeg);
         $v4l2 = (new class () extends V4L2Probe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;
             }
         })->probe($ffmpeg);
         $videotoolbox = (new class () extends VideoToolboxProbe {
+            #[\Override]
             public function isAvailable(): bool
             {
                 return true;

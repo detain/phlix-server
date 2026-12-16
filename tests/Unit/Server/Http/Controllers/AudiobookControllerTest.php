@@ -62,6 +62,7 @@ class AudiobookControllerTest extends TestCase
         return $path;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

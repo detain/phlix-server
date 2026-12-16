@@ -73,6 +73,7 @@ final class HttpHandlerHeadNoBodyTest extends TestCase
     /** @var list<string> Absolute paths created in setUp(), removed in tearDown(). */
     private array $created = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         $root = sys_get_temp_dir() . '/phlix-s113-' . bin2hex(random_bytes(6));
@@ -103,6 +104,7 @@ final class HttpHandlerHeadNoBodyTest extends TestCase
         $this->publicRoot = (string) realpath($root);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->created as $file) {

@@ -29,6 +29,7 @@ final class ComskipRunnerCoroutineForkTest extends TestCase
 
     private string $tempDir;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -36,6 +37,7 @@ final class ComskipRunnerCoroutineForkTest extends TestCase
         mkdir($this->tempDir, 0755, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (glob($this->tempDir . '/*') ?: [] as $f) {

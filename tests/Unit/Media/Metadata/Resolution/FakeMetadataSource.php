@@ -36,16 +36,19 @@ final class FakeMetadataSource implements MetadataSourceInterface
     ) {
     }
 
+    #[\Override]
     public function sourceName(): string
     {
         return $this->name;
     }
 
+    #[\Override]
     public function supportedMediaTypes(): array
     {
         return $this->mediaTypes;
     }
 
+    #[\Override]
     public function search(string $query, array $options = []): array
     {
         $this->searchCalls++;
@@ -55,12 +58,14 @@ final class FakeMetadataSource implements MetadataSourceInterface
         return $this->searchResults;
     }
 
+    #[\Override]
     public function getDetails(string $externalId, array $options = []): array
     {
         $this->getDetailsCalls++;
         return $this->details;
     }
 
+    #[\Override]
     public function getImages(string $externalId): array
     {
         return [];

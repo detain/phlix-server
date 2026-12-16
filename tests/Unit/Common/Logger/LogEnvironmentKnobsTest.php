@@ -39,6 +39,7 @@ class LogEnvironmentKnobsTest extends TestCase
     /** @var list<string> env names this class mutates */
     private const TOUCHED = [LogChannels::LOG_STDOUT_ENV, LogChannels::LOG_LEVEL_ENV];
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/phlix_test_logenv_' . uniqid('', true);
@@ -48,6 +49,7 @@ class LogEnvironmentKnobsTest extends TestCase
         }
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (self::TOUCHED as $name) {

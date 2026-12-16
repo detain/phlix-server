@@ -33,6 +33,7 @@ final class IdTokenValidatorKidRefetchTest extends TestCase
     /** @var array<string,int> */
     private array $calls = ['discovery' => 0, 'jwks' => 0];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -43,6 +44,7 @@ final class IdTokenValidatorKidRefetchTest extends TestCase
         mkdir($this->cacheDir, 0775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

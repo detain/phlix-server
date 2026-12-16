@@ -34,6 +34,7 @@ final class ArtworkFetchSsrfTest extends TestCase
     /** @var int DNS lookups performed through the injected resolver. */
     private int $resolverCalls = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -49,6 +50,7 @@ final class ArtworkFetchSsrfTest extends TestCase
         });
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SsrfGuard::reset();
@@ -373,6 +375,7 @@ final class ArtworkFetchSsrfTest extends TestCase
             /**
              * @param array<array-key, mixed> $options
              */
+            #[\Override]
             public function request(string $url, array $options = []): mixed
             {
                 ($this->handler)($url, $options);

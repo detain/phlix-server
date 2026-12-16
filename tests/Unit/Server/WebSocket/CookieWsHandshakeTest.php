@@ -34,6 +34,7 @@ final class CookieWsHandshakeTest extends TestCase
     private JwtHandler $jwtHandler;
     private string $jwtSecret = 'cookie-ws-handshake-secret-256bit-x';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -41,6 +42,7 @@ final class CookieWsHandshakeTest extends TestCase
         $this->jwtHandler = new JwtHandler($this->jwtSecret, 'HS256', 3600, 604800);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         ConnectionPool::getInstance()->clear();

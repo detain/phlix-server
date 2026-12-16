@@ -18,6 +18,7 @@ class SubdomainClientTest extends TestCase
     private HubClient $hubClient;
     private SubdomainClient $subdomainClient;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -40,6 +41,7 @@ class SubdomainClientTest extends TestCase
         );
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->recursiveDelete($this->tmpDir);

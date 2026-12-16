@@ -18,6 +18,7 @@ final class LogControllerTest extends TestCase
 {
     private string $dir;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/phlix_logtest_' . bin2hex(random_bytes(4));
@@ -29,6 +30,7 @@ final class LogControllerTest extends TestCase
         file_put_contents(dirname($this->dir) . '/phlix_outside_secret', "TOPSECRET\n");
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach (['app.log', 'error.log', 'notes.txt', 'late.log'] as $f) {

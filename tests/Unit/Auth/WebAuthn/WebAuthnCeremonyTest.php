@@ -53,6 +53,7 @@ final class WebAuthnCeremonyTest extends TestCase
 
     private WebAuthnManager $manager;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->users = [

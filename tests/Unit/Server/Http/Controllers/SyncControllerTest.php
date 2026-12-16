@@ -38,6 +38,7 @@ final class SyncControllerTest extends TestCase
     private SyncController $controller;
     private FakeCustomFormatSyncer $syncer;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->syncer = new FakeCustomFormatSyncer();
@@ -203,6 +204,7 @@ final class FakeCustomFormatSyncer extends CustomFormatSyncer
         // Skip parent constructor which needs real dependencies
     }
 
+    #[\Override]
     public function syncAll(): SyncResult
     {
         if ($this->syncException !== null) {
@@ -219,16 +221,19 @@ final class FakeCustomFormatSyncer extends CustomFormatSyncer
         );
     }
 
+    #[\Override]
     public function getLastSyncTime(): ?int
     {
         return $this->lastSyncTime;
     }
 
+    #[\Override]
     public function setEnabled(bool $enabled): void
     {
         $this->enabled = $enabled;
     }
 
+    #[\Override]
     public function isEnabled(): bool
     {
         return $this->enabled;

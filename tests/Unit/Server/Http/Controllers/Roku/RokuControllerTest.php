@@ -73,6 +73,7 @@ final class RokuControllerTest extends TestCase
     private Application $app;
     private Router $router;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -95,6 +96,7 @@ final class RokuControllerTest extends TestCase
         (new ReflectionMethod(Application::class, 'loadRokuRoutes'))->invoke($this->app);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         RequestContext::setUserId(null);
@@ -114,6 +116,7 @@ final class RokuControllerTest extends TestCase
             {
             }
 
+            #[\Override]
             public function get(string $id): mixed
             {
                 if (!isset($this->map[$id])) {
@@ -126,6 +129,7 @@ final class RokuControllerTest extends TestCase
                 return $this->map[$id];
             }
 
+            #[\Override]
             public function has(string $id): bool
             {
                 return isset($this->map[$id]);

@@ -22,6 +22,7 @@ final class MetadataWriteJobStoreTest extends TestCase
 {
     private string $queueDir = '';
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->queueDir !== '' && is_dir($this->queueDir)) {

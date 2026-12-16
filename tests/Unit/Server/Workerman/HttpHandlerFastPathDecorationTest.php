@@ -51,6 +51,7 @@ final class HttpHandlerFastPathDecorationTest extends TestCase
     /** @var list<string> */
     private array $created = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -76,6 +77,7 @@ final class HttpHandlerFastPathDecorationTest extends TestCase
         SignedUrl::resetSharedForTesting();
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         SignedUrl::resetSharedForTesting();

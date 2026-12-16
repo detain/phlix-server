@@ -32,14 +32,17 @@ final class LifecycleShimTest extends TestCase
  */
 final class LegacyImplementer implements LegacyLifecycleInterface
 {
+    #[\Override]
     public function onEnable(ContainerInterface $container): void
     {
     }
 
+    #[\Override]
     public function onDisable(): void
     {
     }
 
+    #[\Override]
     public function subscribedEvents(): array
     {
         return [];

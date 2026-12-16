@@ -32,6 +32,7 @@ final class DispatchSmokeTest extends TestCase
     private string $loggerConfigPath = '';
     private string $serverConfigPath = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -68,6 +69,7 @@ final class DispatchSmokeTest extends TestCase
         file_put_contents($this->serverConfigPath, $serverConfig);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -110,6 +112,7 @@ final class DispatchSmokeTest extends TestCase
             {
             }
 
+            #[\Override]
             public function register(ContainerBuilder $builder, array $appConfig): void
             {
                 $connection = $this->connection;

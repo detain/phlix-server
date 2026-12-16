@@ -86,6 +86,7 @@ class AudiobookLibraryManager extends LibraryManager
      *
      * @since 0.18.0
      */
+    #[\Override]
     public function rescanLibrary(string $libraryId, array $paths = [], ?callable $onProgress = null): ScanResult
     {
         // hrtime(), not microtime() (review r2 F6): CLAUDE.md's explicit rule for

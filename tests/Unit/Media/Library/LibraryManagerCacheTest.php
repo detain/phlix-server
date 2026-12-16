@@ -21,6 +21,7 @@ class LibraryManagerCacheTest extends TestCase
     private MusicLibraryService $musicLibraryService;
     private int $queryCount = 0;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();

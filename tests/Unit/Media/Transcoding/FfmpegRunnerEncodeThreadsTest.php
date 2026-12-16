@@ -19,6 +19,7 @@ final class FfmpegRunnerEncodeThreadsTest extends TestCase
 {
     private const THREADS_ENV = 'PHLIX_SEGMENT_ENCODE_THREADS';
 
+    #[\Override]
     protected function tearDown(): void
     {
         putenv(self::THREADS_ENV);
@@ -203,6 +204,7 @@ final class RecordingRunner extends FfmpegRunner
     /** @var list<string> */
     public array $commands = [];
 
+    #[\Override]
     protected function runShellCapture(string $cmd): ?string
     {
         $this->commands[] = $cmd;

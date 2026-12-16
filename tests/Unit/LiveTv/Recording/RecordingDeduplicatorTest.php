@@ -16,6 +16,7 @@ class RecordingDeduplicatorTest extends TestCase
     /** @var Connection&MockObject */
     private $mockDb;
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -56,6 +57,7 @@ class RecordingDeduplicatorTest extends TestCase
     {
         $mockResult = new class extends ResultSet {
             public int $num_rows = 1;
+            #[\Override]
             public function fetch(): array
             {
                 return ['recording_id' => 'rec_existing'];

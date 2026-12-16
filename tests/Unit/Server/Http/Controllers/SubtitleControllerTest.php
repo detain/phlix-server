@@ -22,6 +22,7 @@ class SubtitleControllerTest extends TestCase
 
     private string $cacheDir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -29,6 +30,7 @@ class SubtitleControllerTest extends TestCase
         mkdir($this->cacheDir, 0o775, true);
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->tempFile !== '' && is_file($this->tempFile)) {

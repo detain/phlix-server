@@ -20,6 +20,7 @@ class StructuredLoggerTest extends TestCase
      */
     private array $config;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->tempDir = sys_get_temp_dir() . '/phlix_test_logs_' . uniqid();
@@ -40,6 +41,7 @@ class StructuredLoggerTest extends TestCase
         ];
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         // Clean up temp files
@@ -277,11 +279,13 @@ class StructuredLoggerTest extends TestCase
         // StreamHandler does when a concurrent-coroutine deprecation is captured
         // during its fwrite window). The wrapper must swallow it.
         $throwing = new class implements HandlerInterface {
+            #[\Override]
             public function isHandling(LogRecord $record): bool
             {
                 return true;
             }
 
+            #[\Override]
             public function handle(LogRecord $record): bool
             {
                 throw new \UnexpectedValueException(
@@ -290,11 +294,13 @@ class StructuredLoggerTest extends TestCase
             }
 
             /** @param array<LogRecord> $records */
+            #[\Override]
             public function handleBatch(array $records): void
             {
                 throw new \UnexpectedValueException('Writing to the log file failed');
             }
 
+            #[\Override]
             public function close(): void
             {
             }

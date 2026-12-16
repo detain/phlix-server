@@ -20,6 +20,7 @@ final class FfmpegRunnerDetachedLaunchTest extends TestCase
 {
     private string $dir = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $dir = sys_get_temp_dir() . '/phlix-detached-launch-' . bin2hex(random_bytes(6));
@@ -29,6 +30,7 @@ final class FfmpegRunnerDetachedLaunchTest extends TestCase
         $this->dir = $dir;
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         if ($this->dir !== '' && is_dir($this->dir)) {
@@ -143,6 +145,7 @@ final class FfmpegRunnerDetachedLaunchTest extends TestCase
             /** The stubbed shell output: a string, or null for a shell that failed to run. */
             public ?string $output = null;
 
+            #[\Override]
             protected function runShellCapture(string $cmd): ?string
             {
                 return $this->output;

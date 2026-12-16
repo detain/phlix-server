@@ -38,6 +38,7 @@ class SyncPlay extends Module
     /** @var array<int, string> */
     protected array $requiredFields = ['host', 'port'];
 
+    #[\Override]
     public function _before(\Codeception\TestInterface $test): void
     {
         parent::_before($test);

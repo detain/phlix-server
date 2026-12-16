@@ -25,6 +25,7 @@ final class PluginsProviderSignatureWiringTest extends TestCase
     /** @var array<string,string|false> */
     private array $savedEnv = [];
 
+    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -38,6 +39,7 @@ final class PluginsProviderSignatureWiringTest extends TestCase
         putenv('PHLIX_PLUGINS_REQUIRE_SIGNATURE');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         foreach ($this->savedEnv as $name => $value) {

@@ -19,6 +19,7 @@ final class ManifestSchemaTest extends TestCase
 
     private ManifestSchema $schema;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->schema = new ManifestSchema();

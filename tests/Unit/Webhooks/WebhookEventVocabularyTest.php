@@ -379,9 +379,11 @@ final class WebhookEventVocabularyTest extends TestCase
      *  - every `events[].type` of the schema, in schema order, must lead the
      *    catalogue (an 8th schema event reddens this until the catalogue and
      *    the picker grow to match — which is the drift review's whole point);
-     *  - what follows must be exactly the three account-lifecycle names the
-     *    server emits but the shipped schema does not yet list (the widened
-     *    vocabulary is the phlix-shared cascade's to ship);
+     *  - what follows must be empty: the account-lifecycle trio the
+     *    catalogue once led beyond the schema moved inside it when shared
+     *    v0.60.0 widened webhook-events.json to the full 10-event
+     *    vocabulary (S-contracts-08) — a non-empty tail now means a
+     *    catalogue emission with no shipped wire truth behind it;
      *  - every `reserved[].type` must stay out of the subscribable list.
      */
     public function testCatalogueMirrorsTheVendoredSchemaLive(): void
@@ -417,10 +419,11 @@ final class WebhookEventVocabularyTest extends TestCase
         );
 
         $this->assertSame(
-            ['user.login', 'user.logout', 'user.created'],
+            [],
             array_slice(WebhookEventCatalog::EVENTS, count($schemaTypes)),
-            'the only names the catalogue may carry beyond the shipped schema are the three live account-lifecycle '
-            . 'events (the phlix-shared cascade owns widening the schema to include them)'
+            'the catalogue may carry no names beyond the shipped schema: the account-lifecycle trio '
+            . 'joined the schema when shared v0.60.0 widened it (S-contracts-08), so a non-empty tail now '
+            . 'means a catalogue emission without shipped wire truth behind it'
         );
 
         $reserved = $schema['reserved'] ?? [];

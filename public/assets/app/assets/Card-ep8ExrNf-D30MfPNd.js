@@ -1,2 +1,0 @@
-import{H as e,Pt as t,_ as n,s as r,w as i,z as a}from"./messages-CJrHtZON-D7j2szoO.js";var o=r(i({__name:`Card`,props:{padding:{type:Boolean,default:!0}},setup(r){return(i,o)=>(a(),n(`div`,{class:t([`phlix-card`,{"phlix-card--no-padding":!r.padding}])},[e(i.$slots,`default`,{},void 0,!0)],2))}}),[[`__scopeId`,`data-v-0e99c3b2`]]);export{o as t};
-//# sourceMappingURL=Card-ep8ExrNf-D30MfPNd.js.map

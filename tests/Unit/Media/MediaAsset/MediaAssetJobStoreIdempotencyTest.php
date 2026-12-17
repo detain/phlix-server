@@ -7,6 +7,7 @@ namespace Phlix\Tests\Unit\Media\MediaAsset;
 use Phlix\Media\MediaAsset\MediaAssetJob;
 use Phlix\Media\MediaAsset\MediaAssetJobStore;
 use Phlix\Media\MediaAsset\StreamProbeJob;
+use Phlix\Tests\Support\AssertionEscape\AssertedContract;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -412,6 +413,7 @@ final class MediaAssetJobStoreIdempotencyTest extends TestCase
      * The writer and rename seams RECORD what the directory holds at each step. The assertions run after the
      * enqueue, outside the seams, so a direct write to the final name fails here.
      */
+    #[AssertedContract(count: 11)]
     public function testAStreamJobIsWrittenThroughATempFileAndRenamedIntoPlace(): void
     {
         $seen = [

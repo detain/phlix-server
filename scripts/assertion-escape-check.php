@@ -4,9 +4,11 @@
  * S120 — turn the assertion-escape guard's report into a CI exit code.
  *
  * `tests/Support/AssertionEscape/AssertionEscapeGuardExtension` writes
- * `.phpunit-assertion-escapes.json` when a test run contained an assertion failure
- * that did not decide its test's outcome. This script turns that report into a
- * non-zero exit.
+ * `.phpunit-assertion-escapes.json` when a marked test performed a different number of
+ * assertions than its `#[AssertedContract]` pin (on PHPUnit 12; before the 2026-12-16
+ * re-anchor the condition was "an assertion failure did not decide its test's
+ * outcome" — see the collector's dated mechanism section). This script turns that
+ * report into a non-zero exit.
  *
  * ## Why a separate script
  *
@@ -82,12 +84,17 @@ if ($reports === []) {
     exit(0);
 }
 
-fwrite(STDERR, "S120 assertion-escape guard: FAILED — an assertion failed without failing its test.\n");
-fwrite(STDERR, "An assertion inside a callback is being swallowed between the assertion and\n");
-fwrite(STDERR, "PHPUnit. ExpectationFailedException extends RuntimeException extends Exception,\n");
-fwrite(STDERR, "so catch (\\Throwable), catch (\\Exception) and catch (\\RuntimeException) all eat\n");
-fwrite(STDERR, "it — and so does a `return` inside a `finally`, with no catch involved at all.\n");
-fwrite(STDERR, "Remedy: have the callback RECORD what it saw and assert OUTSIDE the callback.\n\n");
+fwrite(STDERR, "S120 assertion-escape guard: FAILED — a marked test drifted from its pinned contract.\n");
+fwrite(STDERR, "On PHPUnit 12 the runtime arm compares each #[AssertedContract] count against\n");
+fwrite(STDERR, "Test\\Finished::numberOfAssertionsPerformed(); drift means an assertion was deleted,\n");
+fwrite(STDERR, "short-circuited, or swallowed between the assertion and PHPUnit (historically the\n");
+fwrite(STDERR, "10.5 event arm reported the same channel: ExpectationFailedException extends\n");
+fwrite(STDERR, "RuntimeException extends Exception, so catch (\\Throwable), catch (\\Exception) and\n");
+fwrite(STDERR, "catch (\\RuntimeException) all eat it — and so does a `return` inside a `finally`,\n");
+fwrite(STDERR, "with no catch involved at all).\n");
+fwrite(STDERR, "Remedy: re-measure in ledger mode (PHLIX_S120_LEDGER=1) and move the contract AND\n");
+fwrite(STDERR, "the AssertionCensusGuardTest pin in the same commit — or restore the assertion the\n");
+fwrite(STDERR, "contract counts.\n\n");
 
 foreach ($violations as $violation) {
     if (!is_array($violation)) {

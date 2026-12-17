@@ -40,6 +40,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Server\Http\Controllers\Admin;
 
+use Phlix\Tests\Support\AssertionEscape\AssertedContract;
 use PHPUnit\Framework\TestCase;
 use Phlix\Admin\BackupManager;
 use Phlix\Common\Logger\LoggerFactory;
@@ -403,6 +404,7 @@ final class BackupControllerBodyPersistenceTest extends TestCase
      */
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    #[AssertedContract(count: 8)]
     public function test_schedule_request_body_reaches_the_persisted_config_file(): void
     {
         $backupDir = $this->tmpdir('phlix_s271_backups_');

@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Phlix\Tests\Support\AssertionEscape;
 
 /**
- * S120 — records assertion failures that did NOT decide their test's outcome.
+ * S120 — records a marked adoption test that performed a different number of
+ * assertions than its {@see AssertedContract} pins.
  *
  * ## The defect class this exists to catch
  *
@@ -26,156 +27,107 @@ namespace Phlix\Tests\Support\AssertionEscape;
  *    assertion, with a misleading diff instead of the named message that was written
  *    to explain the failure.
  *
- * ## Why this collector can see it when a static analyser cannot
+ * ## Mechanism — 2026-12-16 re-anchor (PHPUnit 12.5.50)
  *
- * `Assert::assertThat()` (`vendor/phpunit/phpunit/src/Framework/Assert.php`, read at
- * PHPUnit 10.5.64) wraps the constraint evaluation in `try { … } finally { … }` and
- * emits `PHPUnit\Event\Test\AssertionFailed` from the `finally` **before** the
- * exception propagates. The event therefore fires even when the exception is
- * subsequently swallowed. Comparing "assertion failures emitted" against "did an
- * assertion failure decide the outcome" is exact, needs no whole-program analysis,
- * and costs one integer increment per failing assertion.
+ * ORIGINAL (10.5, kept here as history because the reasoning still describes the
+ * terrain): `Assert::assertThat()` emitted
+ * `PHPUnit\Event\Test\AssertionFailed` from a `finally` BEFORE the exception
+ * propagated, so comparing "assertion failures emitted" against "did a failure decide
+ * the outcome" saw every swallowed assertion exactly, at the cost of one integer
+ * increment. That event was REMOVED upstream in PHPUnit 11; 12.5.50 dispatches nothing
+ * per-assertion (audited against the installed tree: no assertion-level event or
+ * subscriber exists, and `Assert::assertThat()` is a bare
+ * `self::$count += ...; $constraint->evaluate(...)` with no emitter). The event-based
+ * detector is structurally dead on 12.x — the interim `⚠ 2026-12-16` note kept this
+ * class wired-but-blind pending the owner ruling; the ruling arrived with the dep-wave
+ * additions and this revision implements it.
  *
- * ⚠ 2026-12-16 (PHPUnit 12.5.50): the emitter described in this section no longer exists.
- * PHPUnit 11 removed `Test\AssertionFailed` and 12.5.50 dispatches nothing per assertion
- * (`Assert::assertThat()` carries no emitter — read on disk). Nothing calls
- * `assertionFailed()` on 12.x, so the runtime family (extension → report → check script)
- * is structurally blind while still wired; the mutation prober decides the same defect
- * class on outcome alone and is the armed limb. See the dated note in
- * {@see AssertionEscapeGuardExtension} and the 2026-12-16 dep-wave owner ruling, pending
- * which this file is kept verbatim for a future restore.
+ * CURRENT: the one per-test channel that survived is
+ * `Test\Finished::numberOfAssertionsPerformed()`. A raw count cannot distinguish a
+ * PASSED from a FAILED assertion (both increment), so it does not replicate the old
+ * detector. It does something stronger in kind for ADOPTION tests: each marked test
+ * pins its exact assertion count, and any drift — a deleted assertion, a swallowed one
+ * that never re-fires, an early `return` that skips assertions, a mock expectation
+ * quietly dropped — lands on a number different from the pin, is named in the report
+ * file the CI check script already consumes, and reddens the run. The count is
+ * MEASURED via the extension's ledger mode (`PHLIX_S120_LEDGER=1`), never hand-
+ * computed — pinning from measurement is the house law.
  *
- * ## Known blind spots — stated as limitations, not a claim of completeness
+ * WHAT THIS DOES NOT REPLACE, stated plainly: an un-marked test with a swallowed
+ * assertion still needs the mutation prober (`scripts/assertion-escape-audit.php
+ * --probe`, outcome-based, unaffected by the event removal) to be seen — that stays
+ * the armed census for EVERY closure-assertion site, and its site count is itself
+ * pinned by `tests/Unit/Support/AssertionCensusGuardTest`. The ledger's coverage grows
+ * marker-by-marker; the prober's does not (it enumerates automatically). Both halves
+ * are additive, neither replaces the other — the same law the 10.5-era design stated.
  *
- * The collector sees exactly what `Assert::assertThat()` emits. Three failure paths
- * throw an `AssertionFailedError`/`ExpectationFailedException` WITHOUT going through
- * `assertThat()`, and therefore emit no `AssertionFailed` event at all (all read at
- * PHPUnit 10.5.64); a fourth blind spot is the budget rule itself. All four are covered
- * by `scripts/assertion-escape-audit.php --probe`, which decides a site by MUTATION
- * rather than by event, and is the reason that script is kept alongside this one.
+ * ## Known blind spots — carried forward where they still apply
  *
- *  1. `Assert::fail()` — `vendor/phpunit/phpunit/src/Framework/Assert.php:2282` throws
- *     `AssertionFailedError` directly, so a swallowed `$this->fail(...)` is invisible
- *     here. `scripts/assertion-escape-audit.php` covers that shape by planting a
- *     tripwire and observing the run instead.
- *  2. Mock parameter and invocation rules —
- *     `.../MockObject/Runtime/Rule/Parameters.php:117` calls `$parameter->evaluate(...)`
- *     directly and `.../Constraint/Constraint.php:106` throws
- *     `ExpectationFailedException`; sibling rules throw from their own `verify()`
- *     (e.g. `.../Rule/InvokedCount.php:60`). Currently HARMLESS, and the reason is
- *     structural rather than lucky: `TestCase.php:688` calls `verifyMockObjects()`
- *     AFTER `runTest()` returns, i.e. outside any in-test callback, so a swallowed
- *     `->with()` mismatch is re-raised where nothing is catching it and the test still
- *     goes red. What is lost is only this collector's diagnosis, not the failure.
- *  3. `markTestSkipped()` / `markTestIncomplete()` —
- *     `class_parents(SkippedWithMessageException::class)` and
- *     `class_parents(IncompleteTestError::class)` are BOTH
- *     `AssertionFailedError → PHPUnit\Framework\Exception → RuntimeException` (verified
- *     by execution), so either one raised inside a callback that production wraps in
- *     `catch (\Throwable)`/`catch (\RuntimeException)` is eaten silently and emits
- *     nothing. Currently HARMLESS because there are none to eat: a token scan over all
- *     701 files under `tests/` finds 0 `markTestSkipped`/`markTestIncomplete` calls
- *     lexically inside an anonymous `function` body. (Re-derived 2026-08-02 with an
- *     independent nikic/php-parser AST walk over the now-753 files: still 0.)
- *  4. THE BUDGET ITSELF, when the VISIBLE failure emits no event. This one is
- *     different in kind from 1-3: the swallowed assertion IS seen, and the collector
- *     discards it anyway. `FAILED_OUTCOME_BUDGET = 1` assumes that a test whose outcome
- *     is `failed` failed *through* an `assertThat()` assertion, which spends the budget.
- *     When the visible failure comes from a path in 1-2 instead — `Assert::fail()`, or a
- *     mock invocation-count/parameter rule — the budget is never spent and it absorbs
- *     exactly one genuinely swallowed assertion. Reported as no violation at all.
- *     NOT hypothetical: this is precisely how
+ *  1-3 (from the 10.5 ledger, still true of the PROBER's domain, restated honestly for
+ *     this one): `Assert::fail()`, mock parameter/invocation rules, and
+ *     `markTestSkipped()`/`markTestIncomplete()` raise without the (now nonexistent)
+ *     `AssertionFailed` event. Under the CURRENT design they are blind spots only if a
+ *     marked test's DRIFT happens invisibly: e.g. a swallowed `Assert::fail()` inside a
+ *     marked test keeps the performed count unchanged, so the mismatch never fires and
+ *     the prober decides that shape (it is one of the 93 enumerated sites whenever it
+ *     lives in a closure). Mock-rule drift DOES move the count in the ways that matter:
+ *     a dropped expectation stops counting at verify time and reddens the pin.
+ *  4. THE OLD BUDGET IS GONE: the 10.5 design's `FAILED_OUTCOME_BUDGET = 1` heuristic
+ *     (and its documented escape — a test failing through a non-event path absorbed one
+ *     real swallow) was a property of the event detector. The ledger has no budget: the
+ *     expected number is pinned per test, so the budget-class blind spot cannot exist.
+ *     The historical evidence entry stays:
  *     `tests/Unit/Playlists/SmartPlaylistRefreshSubscriberTest::test_drain_tick_refreshes_the_linked_smart_collections`
- *     escaped both this guard and CI between S120 shipping and 2026-08-02. Breaking the
- *     production binding it pinned turned the test red on
- *     `refreshSmartCollection … called 0 times` — a mock rule, no event — while this
- *     collector stayed silent and `scripts/assertion-escape-check.php` exited 0.
- *     Deliberately NOT closed here: separating "the event that became the outcome" from
- *     "an event that was swallowed" needs message correlation between `AssertionFailed`
- *     and `Failed::throwable()`, whose texts differ by construction (the first carries
- *     the constraint description, the second the rendered diff). A correlation heuristic
- *     that mis-fires reports healthy tests as vacuous, and a noisy guard gets deleted —
- *     which costs more than this gap. `--probe` decides the same site correctly and
- *     without heuristics: it reports it `DEGRADED` and exits 1 (verified 2026-08-02).
+ *     escaped the budget design between S120 shipping and 2026-08-02; `--probe` decides
+ *     it correctly (`DEGRADED`, exit 1, verified 2026-08-02).
  *
  * ## Known false-positive class — and why there is deliberately no opt-out
  *
- * The MEASUREMENT above is exact. The VERDICT derived from it is not: the collector
- * reads "an assertion failed and the test did not" as a defect, and one legitimate
- * shape produces exactly that reading — a test that DELIBERATELY catches its own
- * assertion failure, which is the normal way to test a custom assertion helper or
- * `Constraint`:
+ * Unchanged from 2026-08-02, restated for the ledger: a test that DELIBERATELY catches
+ * its own assertion failure (the normal way to test a custom assertion helper) would,
+ * if marked, pin a count that includes the caught assertion — and the ledger compares
+ * totals, so the self-swallow shape is INVISIBLE to the count channel exactly as it was
+ * to the event channel, and `--probe` deliberately excludes it too (a green test whose
+ * tripwire is caught by its own `catch (AssertionFailedError)` cannot be decided by
+ * mutation either). Marking such a test is permitted and useless; do not mark it.
+ * No suppression mechanism and no allow-list exists here either: a census the guarded
+ * party can quietly resize is not a census.
  *
- *     try { $this->assertSame(1, 2, '…'); }
- *     catch (\PHPUnit\Framework\AssertionFailedError $e) { $caught = $e; }
- *     $this->assertNotNull($caught, 'the helper must report a failure');
+ * Remedies when a legitimate behavior change moves a marked count, in order:
  *
- * That test is correct and is reported `VACUOUS (an assertion failed, the test did
- * not)`, which fails CI via `scripts/assertion-escape-check.php`. A milder variant: a
- * test that fails in its body while `tearDown()` also asserts and fails is reported
- * `SWALLOWED-BUT-RED` even though PHPUnit already printed both failures and nothing was
- * hidden. Note that `expectException(ExpectationFailedException::class)` is NOT an
- * escape from this — the event still fires and the outcome is still `passed`.
- *
- * No suppression attribute and no allow-list is provided, and that is a decision rather
- * than an omission. This guard's entire value is that it cannot be waved away; an
- * opt-out is reached for at exactly the moment a maintainer is looking at a real
- * escape and wants the red to stop, so it would be used to silence the defect class
- * far more often than the false positive. There are 0 tests of this shape in the suite
- * today, so an opt-out would ship with no caller — speculative machinery guarding a
- * hypothetical.
- *
- * If you hit this, the remedies in order of preference, none of which trips the guard:
- *
- *  1. Exercise the `Constraint` through its non-throwing path —
- *     `Constraint::evaluate(mixed $other, string $description = '', bool $returnResult
- *     = false): ?bool` (`.../Constraint/Constraint.php:38`) returns a bool instead of
- *     throwing when `$returnResult` is true, and emits no event.
- *  2. For a helper that is not a `Constraint`, assert on what it RECORDS rather than on
- *     the exception it throws — the same callback-records/assert-outside shape this
- *     whole guard exists to enforce.
- *  3. Only if neither fits: add a suppression keyed on the test id here, greppable and
- *     with the justification inline. Do NOT delete the extension — a real escape is
- *     silent by construction, so removing the guard removes the only thing that can
- *     see it.
- *
- * @phpstan-type Violation array{test: string, kind: string, failures: list<string>, outcome: string}
+ *  1. Re-measure in ledger mode and update BOTH the attribute and the pin in
+ *     `AssertionCensusGuardTest` in the same commit — the point is a deliberate,
+ *     visible double-move, not inertia.
+ *  2. If the change shrinks the assertions, prefer adding the missing assertion back
+ *     (the count IS the adoption contract).
+ *  3. Un-marking entirely is allowed but must update the census pin in the same commit —
+ *     silently deleting a marker is the exact mutation this file's history says was the
+ *     only un-punished escape, and the new census test exists because the old design
+ *     could not see a removed marker.
  */
 final class EscapeCollector
 {
-    /**
-     * A test that FAILS is expected to emit exactly one `AssertionFailed` — the one
-     * that propagated and became the failure. Anything above that budget was
-     * swallowed. A test with any other outcome has a budget of zero.
-     *
-     * ⚠ This is a heuristic, not a measurement, and it is blind spot 4 in the class
-     * docblock: it assumes the visible failure went through `Assert::assertThat()`. If
-     * it did not (`Assert::fail()`, a mock parameter/invocation rule), the budget goes
-     * unspent and hides one real escape. Do NOT "fix" that by lowering the budget to 0 —
-     * every honest single-assertion failure in the suite would then be reported.
-     */
-    private const FAILED_OUTCOME_BUDGET = 1;
-
     private string $currentTest = '';
 
-    /** @var list<string> */
-    private array $currentFailures = [];
+    private ?int $currentDeclared = null;
 
     private string $currentOutcome = 'passed';
 
     /** @var list<array{test: string, kind: string, failures: list<string>, outcome: string}> */
     private array $violations = [];
 
-    public function testPrepared(string $testId): void
+    /** @var list<array{id: string, performed: int, declared: int|null}> */
+    private array $ledger = [];
+
+    /**
+     * Called from the Prepared subscriber with the marker's count resolved from the
+     * test method's attribute (null = unmarked; the test is unconstrained).
+     */
+    public function prepare(string $testId, ?int $declared): void
     {
         $this->currentTest = $testId;
-        $this->currentFailures = [];
+        $this->currentDeclared = $declared;
         $this->currentOutcome = 'passed';
-    }
-
-    public function assertionFailed(string $message): void
-    {
-        $this->currentFailures[] = $message;
     }
 
     public function outcome(string $outcome): void
@@ -183,23 +135,29 @@ final class EscapeCollector
         $this->currentOutcome = $outcome;
     }
 
-    public function testFinished(): void
+    public function finish(int $performed): void
     {
-        $budget = $this->currentOutcome === 'failed' ? self::FAILED_OUTCOME_BUDGET : 0;
+        $this->ledger[] = [
+            'id' => $this->currentTest,
+            'performed' => $performed,
+            'declared' => $this->currentDeclared,
+        ];
 
-        if (count($this->currentFailures) > $budget) {
+        if ($this->currentDeclared !== null && $performed !== $this->currentDeclared) {
             $this->violations[] = [
                 'test' => $this->currentTest,
-                'kind' => $this->currentOutcome === 'failed'
-                    ? 'SWALLOWED-BUT-RED (the failure the reader sees is not the one that fired first)'
-                    : 'VACUOUS (an assertion failed, the test did not)',
+                'kind' => 'ASSERTION-COUNT-MISMATCH (the contract declares ' . $this->currentDeclared
+                    . ', the run performed ' . $performed . ')',
                 'outcome' => $this->currentOutcome,
-                'failures' => $this->currentFailures,
+                'failures' => [
+                    'AssertedContract(count: ' . $this->currentDeclared . ')'
+                        . ' vs numberOfAssertionsPerformed: ' . $performed,
+                ],
             ];
         }
 
         $this->currentTest = '';
-        $this->currentFailures = [];
+        $this->currentDeclared = null;
         $this->currentOutcome = 'passed';
     }
 
@@ -209,5 +167,17 @@ final class EscapeCollector
     public function violations(): array
     {
         return $this->violations;
+    }
+
+    /**
+     * Ledger mode only: the full per-test performed/declared census, used to MEASURE
+     * the number an `#[AssertedContract]` will pin (and to audit drift when a pin and
+     * the corpus disagree).
+     *
+     * @return list<array{id: string, performed: int, declared: int|null}>
+     */
+    public function ledger(): array
+    {
+        return $this->ledger;
     }
 }

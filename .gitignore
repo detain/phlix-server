@@ -37,6 +37,8 @@ junit.xml
 .phpunit.result.cache
 # S120 assertion-escape guard report (written only when a run has violations)
 .phpunit-assertion-escapes.json
+# S120 ledger mode (PHLIX_S120_LEDGER=1) bless aid — full per-test census, never committed
+.phpunit-assertion-census-ledger.json
 # S120 × S457 — per-paraunit-worker variants of the same report (chunk-id suffix);
 # scripts/assertion-escape-check.php globs and consumes the whole family.
 .phpunit-assertion-escapes.*.json

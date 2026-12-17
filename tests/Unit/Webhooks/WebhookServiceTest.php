@@ -13,6 +13,7 @@ namespace Phlix\Tests\Unit\Webhooks;
 
 use DateTimeImmutable;
 use InvalidArgumentException;
+use Phlix\Tests\Support\AssertionEscape\AssertedContract;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Common\Net\SsrfGuard;
@@ -413,6 +414,7 @@ class WebhookServiceTest extends TestCase
      * very same processDelivery body inside failSafe(), so the containment
      * guarantee is unchanged — only the seat that arms it is.
      */
+    #[AssertedContract(count: 5)]
     public function testThrowingDependencyInsideATimerCallbackIsContainedAndLogged(): void
     {
         $logger = $this->createMock(StructuredLogger::class);

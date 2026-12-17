@@ -2,6 +2,7 @@
 
 namespace Phlix\Tests\Unit\Common\Logger;
 
+use Phlix\Tests\Support\AssertionEscape\AssertedContract;
 use PHPUnit\Framework\TestCase;
 use Phlix\Common\Logger\StructuredLogger;
 use Monolog\Handler\HandlerInterface;
@@ -265,6 +266,7 @@ class StructuredLoggerTest extends TestCase
         }
     }
 
+    #[AssertedContract(count: 7)]
     public function testThrowingInnerHandlerDoesNotCrashLoggingAndSiblingsStillWrite(): void
     {
         $appLog   = $this->tempDir . '/app.log';

@@ -1782,8 +1782,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // v0.60.0 cipher SSOT promotion): -2 retired src/Server/Integrations/Trakt/
     // {TokenCipher,SodiumTokenCipher}.php, +1 tests/Unit/Server/Integrations/
     // Trakt/CipherSharedDelegationTest.php; rotated from the measured red
-    // (2326) in the same commit.
-    private const EXPECTED_PHP_FILES = 2326;
+    // (2326) in the same commit. +2 S120 re-anchor (owner ruling 2026-12-16):
+    // tests/Support/AssertionEscape/AssertedContract.php and tests/Unit/Support/
+    // AssertionCensusGuardTest.php; rotated from the measured red (2328) in the
+    // same commit.
+    private const EXPECTED_PHP_FILES = 2328;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

@@ -74,16 +74,27 @@ final class RequiredPhpExtensionsContractTest extends TestCase
     private const VENDOR_DECLARED_ADDITIONS = ['reflection', 'date'];
 
     /**
-     * The lowest PHP the project supports, and therefore the version
-     * `config.platform.php` must pin. Derived from `require.php` (">=8.3.16") by
-     * {@see testPlatformPinsTheLowestSupportedPhp}, not asserted independently.
+     * The version `config.platform.php` pins — the DEV-INSTALL resolution floor.
      *
-     * The floor moved 8.3.0 -> 8.3.16 on 2026-12-16 by OWNER RULING: vimeo/psalm
-     * 6.21.5 (the static-analysis unlock) requires php ~8.3.16, and the doctrine
-     * of this guard is that the platform pin tells the truth about the lowest
-     * installable PHP — so require.php and the pin move together rather than
-     * leaving a lock older installs cannot satisfy. Host fleet and CI both run
-     * 8.3.37-era images; the [require.php] floor is the deployment contract.
+     * Two floors deliberately differ (owner ruling 2026-12-16, corrected same day):
+     *
+     *  - `require.php` (">=8.3") is the DEPLOYMENT contract, enforced at runtime by
+     *    `vendor/composer/platform_check.php` in every shipped image. It stays at
+     *    8.3.0 because the intel/nvidia server images are built on Ubuntu 24.04, whose
+     *    distro PHP is permanently 8.3.6 (epoch pin; SRUs backport fixes, never the
+     *    version) — `composer check-platform-reqs --no-dev` in those builds is exactly
+     *    the executed gate that catches claiming a higher floor than the images run.
+     *    CI-observed 2026-12-17: a ">=8.3.16" deployment floor failed that gate with
+     *    'php 8.3.6 ... requires php (>=8.3.16) failed'.
+     *  - `config.platform.php` (8.3.16) is what `composer install` pretends to be when
+     *    resolving and CHECKING the LOCK's platform needs. vimeo/psalm 6.21.5 — the
+     *    unlock the owner funded — self-requires `~8.3.16` (verified on the installed
+     *    `vendor/vimeo/psalm/composer.json`), so the static-analysis set is
+     *    installable only on machines at that level or newer; the fake says so, and
+     *    the README documents running psalm in a container on older dev boxes.
+     *
+     * Together these mean: production keeps running everywhere at 8.3, the toolchain
+     * lock resolves at 8.3.16, and neither claim is a lie about the other.
      */
     private const EXPECTED_PLATFORM_PHP = '8.3.16';
 
@@ -285,18 +296,19 @@ final class RequiredPhpExtensionsContractTest extends TestCase
         $require = $composer['require'];
 
         self::assertSame(
-            '>=8.3.16',
+            '>=8.3',
             $require['php'],
-            'The php requirement moved. config.platform.php must follow it to the new LOWEST '
-            . 'supported version — pinning the highest would let a package that needs the newer '
-            . 'PHP into a lock that older installs then cannot satisfy.',
+            'The deployment floor moved. It must stay at the lowest PHP the shipped images '
+            . 'actually run — the Ubuntu 24.04 (intel/nvidia) images ship distro PHP 8.3.6, and '
+            . 'check-platform-reqs in those builds is the executed gate; raising this floor is '
+            . 'a Docker-side migration, not a composer edit.',
         );
         self::assertSame(
             self::EXPECTED_PLATFORM_PHP,
             $platform['php'],
-            'config.platform.php must be the lowest supported PHP (8.3.16 since the '
-            . 'psalm 6.21.5 owner unlock), not the version of '
-            . 'whatever box last ran composer.',
+            'config.platform.php must be the DEV-INSTALL resolution floor — at least '
+            . 'vimeo/psalm 6.21.5\'s own php constraint — not the version of '
+            . 'whatever box last ran composer, and not (deliberately) the deployment floor.',
         );
     }
 

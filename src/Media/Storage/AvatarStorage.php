@@ -31,6 +31,11 @@ use Phlix\Common\Fs\Mime;
  * target-key/base-dir assertion applies), and the temp-then-rename store.
  *
  * Security guarantees:
+ * - User ids are shape-gated (charset `[A-Za-z0-9-]+`) at the top of every
+ *   public primitive BEFORE any path is composed — the
+ *   `ArtworkStorage::itemDir()` symmetry phlix-server-library-052 asked for:
+ *   a traversal id can never steer a read, write or delete out of the
+ *   storage directory, whoever the caller is.
  * - MIME type is verified via both {@see getimagesize()} and {@see finfo_file()}
  *   so a file cannot bypass the image validator by renaming a PHP script.
  * - Dimension cap of 4096×4096 prevents memory exhaustion from giant uploads.
@@ -67,6 +72,17 @@ class AvatarStorage
     /** PHP executable MIME — explicitly rejected even if the extension is harmless. */
     private const FORBIDDEN_MIME = 'application/x-httpd-php';
 
+    /**
+     * Accepted user-id shape: exactly the character class
+     * {@see ArtworkStorage::itemDir()} gates item ids with and
+     * `PreRouterFastPaths::STORAGE_ID_PATTERN` gates the avatar route with —
+     * auth-issued UUIDs (hex + dashes) and profile ids fit; no slash, dot,
+     * backslash, whitespace or NUL does. The D modifier is load-bearing: bare
+     * `$` matches before a trailing newline, so `'user-1' . "\n"` would slip
+     * through — itemDir's sanitize-then-compare rejects it, and so must this.
+     */
+    private const USER_ID_PATTERN = '/^[A-Za-z0-9-]+$/D';
+
     /** Maximum image dimension before resize (prevents memory exhaustion). */
     private const MAX_DIMENSION = 4096;
 
@@ -92,11 +108,14 @@ class AvatarStorage
      * @param string $userId   User UUID
      * @param string $tmpPath  Path to the uploaded tmp file
      * @return string          The stored file path
-     * @throws \InvalidArgumentException if validation fails (MIME, size, dimensions)
+     * @throws \InvalidArgumentException if the userId fails the storage id shape,
+     *                                   or the upload fails validation (MIME, size, dimensions)
      * @throws \RuntimeException         if storage fails (I/O, permissions)
      */
     public function store(string $userId, string $tmpPath): string
     {
+        $this->validateUserId($userId);
+
         $this->ensureStorageDirExists();
 
         $this->validateTmpFile($tmpPath);
@@ -127,9 +146,12 @@ class AvatarStorage
      * Delete the avatar file for a user (no-op if none exists).
      *
      * @param string $userId User UUID
+     * @throws \InvalidArgumentException if the userId fails the storage id shape
      */
     public function delete(string $userId): void
     {
+        $this->validateUserId($userId);
+
         $path = $this->storageDir . $userId . '.jpg';
 
         if (is_file($path)) {
@@ -142,9 +164,12 @@ class AvatarStorage
      *
      * @param string $userId User UUID
      * @return string|null
+     * @throws \InvalidArgumentException if the userId fails the storage id shape
      */
     public function path(string $userId): ?string
     {
+        $this->validateUserId($userId);
+
         $path = $this->storageDir . $userId . '.jpg';
 
         return is_file($path) ? $path : null;
@@ -159,9 +184,12 @@ class AvatarStorage
      * @param string      $userId      User UUID
      * @param string|null $avatarPath  Override path (for re-signing on update)
      * @return string|null             Signed URL or null if no avatar
+     * @throws \InvalidArgumentException if the userId fails the storage id shape
      */
     public function url(string $userId, ?string $avatarPath = null): ?string
     {
+        $this->validateUserId($userId);
+
         if ($avatarPath === null) {
             if ($this->path($userId) === null) {
                 return null;
@@ -172,6 +200,30 @@ class AvatarStorage
         $resourcePath = '/api/v1/users/' . $userId . '/avatar';
 
         return $signer->mint($resourcePath);
+    }
+
+    /**
+     * Reject a malformed user id BEFORE any path is composed.
+     *
+     * phlix-server-library-052: every public primitive here builds
+     * `storageDir . $userId . '.jpg'` (or interpolates the id into the avatar
+     * URL), so a caller passing raw input — `'../../etc/passwd'`, a NUL byte,
+     * whitespace — would steer reads and deletes outside the storage dir.
+     * Today's callers mint auth-issued UUIDs and the avatar fast path gates
+     * `STORAGE_ID_PATTERN` (PreRouterFastPaths), but that gate lives in the
+     * ROUTER: the seat demands ArtworkStorage::itemDir() symmetry — the
+     * primitive itself must reject, so a future caller cannot regress to
+     * traversal. The character class is exactly the fast path's and
+     * itemDir's: `^[A-Za-z0-9-]+$`.
+     *
+     * @param string $userId User (or profile) id
+     * @throws \InvalidArgumentException if the id is empty or carries a character outside the class
+     */
+    private function validateUserId(string $userId): void
+    {
+        if (preg_match(self::USER_ID_PATTERN, $userId) !== 1) {
+            throw new \InvalidArgumentException('Invalid user ID for avatar storage');
+        }
     }
 
     /**

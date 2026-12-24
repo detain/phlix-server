@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Media\Storage;
 
 use Phlix\Media\Storage\AvatarStorage;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -341,6 +342,141 @@ final class AvatarStorageTest extends TestCase
         $this->assertIsInt($storedSize);
         $this->assertIsInt($sourceSize);
         $this->assertLessThan($sourceSize, $storedSize);
+    }
+
+    // ------------------------------------------------------------------
+    // phlix-server-library-052: user-id shape gate (pre-filesystem)
+    // ------------------------------------------------------------------
+
+    /**
+     * Ids outside the storage charset `[A-Za-z0-9-]+` — the exact class
+     * ArtworkStorage::itemDir() gates item ids with and the avatar fast path
+     * (PreRouterFastPaths::STORAGE_ID_PATTERN) gates the route with.
+     *
+     * @return \Generator<string, array{0: string}>
+     */
+    public static function invalidUserIds(): \Generator
+    {
+        yield 'parent traversal'      => ['../victim'];
+        yield 'deep traversal'        => ['../../etc/passwd'];
+        yield 'dot-dot only'          => ['..'];
+        yield 'absolute path'         => ['/etc/passwd'];
+        yield 'embedded slash'        => ['user/1'];
+        yield 'embedded backslash'    => ['user\\1'];
+        yield 'embedded dot'          => ['user.name'];
+        yield 'embedded space'        => ['user 1'];
+        yield 'trailing newline'      => ["user-1\n"];
+        yield 'NUL byte'              => ["user-1\0.jpg"];
+        yield 'empty id'              => [''];
+        yield 'url-encoded traversal' => ['..%2f..%2fetc'];
+    }
+
+    /**
+     * store() must reject a malformed id BEFORE composing any path — proven
+     * against a not-yet-existing storage dir: pre-gate, store() would have
+     * mkdir'd it and written the avatar out at the traversal target.
+     */
+    #[DataProvider('invalidUserIds')]
+    public function testStoreRejectsMalformedUserIdWithoutTouchingFilesystem(string $userId): void
+    {
+        $gatedDir = $this->tmpDir . '/gated';
+        $storage  = new AvatarStorage($gatedDir);
+
+        $source = imagecreatetruecolor(64, 64);
+        imagefill($source, 0, 0, self::alloc($source, 9, 9, 9));
+        $tmpFile = $this->tmpDir . '/gate-source.jpg';
+        imagejpeg($source, $tmpFile, 90);
+        imagedestroy($source);
+
+        try {
+            $storage->store($userId, $tmpFile);
+            self::fail(sprintf('store() must reject id %s', var_export($userId, true)));
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('Invalid user ID for avatar storage', $e->getMessage());
+        }
+
+        self::assertDirectoryDoesNotExist($gatedDir, 'the gate must run before ensureStorageDirExists()');
+        // A '../victim'-shaped id would have landed the avatar one level up.
+        self::assertFileDoesNotExist($this->tmpDir . '/victim.jpg');
+    }
+
+    /**
+     * delete() must throw on a traversal id AND leave the file the traversal
+     * would have targeted intact.
+     */
+    public function testDeleteRejectsTraversalUserIdWithoutUnlinking(): void
+    {
+        $avatarDir = $this->tmpDir . '/av';
+        mkdir($avatarDir, 0755, true);
+        $storage = new AvatarStorage($avatarDir);
+
+        // The file a '../secret' id would compose to: av/../secret.jpg = tmpDir/secret.jpg
+        $secret = $this->tmpDir . '/secret.jpg';
+        file_put_contents($secret, 'not-an-avatar');
+
+        try {
+            $storage->delete('../secret');
+            self::fail('delete() must reject a traversal id');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('Invalid user ID for avatar storage', $e->getMessage());
+        }
+
+        self::assertFileExists($secret, 'the traversal target must not be unlinked');
+    }
+
+    /**
+     * path() must reject every malformed id with the exact gate message
+     * instead of composing (and stat-ing) a traversal path.
+     */
+    #[DataProvider('invalidUserIds')]
+    public function testPathRejectsMalformedUserId(string $userId): void
+    {
+        try {
+            $this->storage->path($userId);
+            self::fail(sprintf('path() must reject id %s', var_export($userId, true)));
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('Invalid user ID for avatar storage', $e->getMessage());
+        }
+    }
+
+    /**
+     * url() must gate the id itself — even with an override path supplied,
+     * where it would otherwise interpolate the raw id into the signed
+     * '/api/v1/users/<id>/avatar' resource path.
+     */
+    #[DataProvider('invalidUserIds')]
+    public function testUrlRejectsMalformedUserId(string $userId): void
+    {
+        try {
+            $this->storage->url($userId, '/somewhere/override.jpg');
+            self::fail(sprintf('url() must reject id %s', var_export($userId, true)));
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('Invalid user ID for avatar storage', $e->getMessage());
+        }
+    }
+
+    /**
+     * The gate must admit the ids real callers mint: auth-issued CHAR(36)
+     * UUIDs (hex + dashes) end-to-end through store/path/url.
+     */
+    public function testCanonicalUuidUserIdIsAcceptedEndToEnd(): void
+    {
+        $uuid = \Phlix\Common\Uuid::v4();
+
+        $source = imagecreatetruecolor(100, 100);
+        imagefill($source, 0, 0, self::alloc($source, 30, 120, 210));
+        $tmpFile = $this->tmpDir . '/uuid-source.jpg';
+        imagejpeg($source, $tmpFile, 90);
+        imagedestroy($source);
+
+        $stored = $this->storage->store($uuid, $tmpFile);
+        $this->assertFileExists($stored);
+        $this->assertSame($stored, $this->storage->path($uuid));
+        $url = $this->storage->url($uuid, $stored);
+        $this->assertStringContainsString('/api/v1/users/' . $uuid . '/avatar', (string) $url);
+
+        $this->storage->delete($uuid);
+        $this->assertFileDoesNotExist($stored);
     }
 
     private function removeDirectory(string $dir): void

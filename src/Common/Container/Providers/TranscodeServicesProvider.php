@@ -248,7 +248,8 @@ final class TranscodeServicesProvider implements ServiceProviderInterface
                     // HwaccelRegistry.php:78-92, never config/hwaccel_base.php. The same
                     // is true of probe_timeout, test_clip_path and fallback_to_software.
                     // Only `enabled` and `prefer_hardware` reach a consumer, via the
-                    // setConfig() above. See docs/developers/hardware-acceleration.md.
+                    // setConfig() above. See the external phlix-docs page:
+                    // https://detain.github.io/phlix-docs/developers/hardware-acceleration.html
                     $runner->probeHardwareAcceleration();
 
                     return $runner;

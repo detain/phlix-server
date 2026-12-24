@@ -768,6 +768,62 @@ scheduling either way. **Retake whenever the stream options change.**
 | Regression guards | `tests/Unit/LiveTv/Tuners/Iptv/M3UParserTest.php`: `testParseUrlThrowsOversizedWhenBodyExceedsCap`, `testParseUrlAcceptsBodyExactlyAtCapAndParses`, `testFetcherReceivesTheConfiguredCap` (the 8 MiB cap); `testParseUrlRefusesNonHttpPlaylistBeforeFetching`; stream-07 hop section — `testDefaultFetchRefusesRedirectHopToDeniedCidrBeforeDiallingIt`, `testDefaultFetchRefusesRedirectHopToFileScheme`, `testDefaultFetchFollowsReJailedRelativeHopAndParses`, `testDefaultFetchRedirectBudgetExhausted` (entry + `MAX_REDIRECTS` followed hops, the 6th redirect fatal — the hop-budget bound firing in CI), `testDefaultFetchSurfacesHttpErrorStatus`. `tests/Unit/LiveTv/Tuners/Iptv/XmlTvParserMaxBytesTest.php`: `test_payload_under_limit_parses_normally`, `test_payload_over_limit_throws`, `test_transport_never_reads_past_the_configured_cap_plus_one`, `test_default_max_bytes_constant_is_64_mib` (keeps this doc's numbers pinned to code). `tests/Unit/LiveTv/Epg/SchedulesDirect/SdApiClientTest.php` F-5: `test_station_path_identity_for_canonical_sd_ids`, `test_station_path_refuses_non_bare_token`, `test_response_cap_is_above_legitimate_batch_sizes` (`MAX_RESPONSE_BYTES` 64–256 MiB band). `tests/Unit/LiveTv/Tuners/Iptv/StreamUrlGuardTest.php` guards the jail both walks dial through. No test shows the TIMEOUT values firing — the measurement above is that evidence. |
 
 
+## Exception 21 — MusicBrainz plugin https lookups routed to blocking cURL (registered 2026-12-23, S-mb-001, findings phlix-musicbrainz-001/-005)
+
+The `detain/phlix-plugin-musicbrainz` transport is venue-gated: its async
+`workerman/http-client` arm is structurally dead on the production adapter
+(Exception 2's TLS law), so **every** https enrichment leg — i.e. every
+production leg — is one blocking `curl_exec()` inside the worker. The plugin's
+docblocks cited this register as the authority for that posture; until this
+entry the register carried zero musicbrainz entries, so those citations were
+false to the ledger. Exception 10 (OMDb) is the shape precedent; the
+difference is venue: OMDb's drain is contained to one `count = 1` scan worker,
+while MusicBrainz's drain timer runs wherever `MediaItemAdded` fired — the 14
+HTTP workers and the `library-scan` managed worker alike.
+
+| | |
+|---|---|
+| Site | The vendored plugin `detain/phlix-plugin-musicbrainz`, `src/HttpClient.php` (not in this tree): `get()` → `selectsAsyncTransport()` falls to `getBlocking()` (one `curl_exec()`) whenever `requiresBlockingCurl()` is true — an `https://` URL **and** `Worker::$eventLoopClass === 'Workerman\Events\Swoole'`. That predicate is a string-compare mirror of `Phlix\Common\Http\EventLoopTls::requiresBlockingCurl()`; the plugin cannot import a server class, so it restates the comparison (the same mirror Exception 10 registers). Every MusicBrainz and Cover Art Archive URL is https, so under the production adapter **every** enrichment leg takes this arm; plain CLI / PHPUnit legs (venues with no loop that can drive the async arm) take it too. |
+| Reached from | The plugin's enrichment drain: `onMediaItemAdded()` enqueues into the in-memory `EnrichmentQueue`, and a re-arming `Workerman\Timer` at `rate_limit_delay` (default **1100 ms**, settings floor 1000 ms / ceiling 60000 ms) releases one item per tick → `MusicBrainzApi::request()` → `HttpClient::get()`. The venue is wherever the event fired: `start.php`'s F1 block bootstraps enabled plugins into every HTTP worker's ListenerRegistry (**14** by default), and the `library-scan` managed worker (`count = 1`) dispatches `MediaItemAdded` per scanned item; the admin inline music scan dispatches it synchronously on an HTTP worker (Exception 7's seat). One enrichment is up to 4 legs at the shipped `normal` search depth (recording search, release lookup, cover-art check, artist lookup) and up to 6 at `deep`; legs are paced ≥ 1.1 s apart by the process-wide slot ledger. |
+| Why it is sync | Exception 2's reason, inherited: under `Workerman\Events\Swoole` the plugin's async arm stalls after the TLS handshake and never completes, so the async arm is structurally dead in production. A bounded blocking fetch on a 1-req/s-etiquette-gated enrichment call beats a request that can never complete. |
+| Bound | `CURLOPT_TIMEOUT => $this->timeout` (**15 s** — `HttpClient`'s constructor default, not settings-backed; `MusicBrainzApi` constructs `new HttpClient()` with no arguments). `CURLOPT_CONNECTTIMEOUT` is NOT set (filed separately as phlix-musicbrainz-024), so the 15 s is the whole-transfer bound, covering connect and handshake; the option set minus it hangs past 30 s (below). `CURLOPT_PROTOCOLS = HTTPS\|HTTP`, `CURLOPT_REDIR_PROTOCOLS = HTTPS`, `CURLOPT_FOLLOWLOCATION = false` — `get()` walks redirects itself and re-gates each hop (MBS-2). Pacing/backoff park: inside a coroutine the sleeper is `Swoole\Coroutine::sleep()` (cooperative); outside a coroutine a park longer than one `rate_limit_delay` is **refused** (fail-fast throw, phlix-musicbrainz-003), so the raw-`usleep` freeze outside a coroutine is ≤ 1.1 s. Backoff window: a 429/503 raises `backoffLevel` (bounded at `MAX_BACKOFF_LEVEL = 6`) and parks the next slot `min(MAX_BACKOFF_MS = **60 s**, max(delay × 2^level, Retry-After))`. |
+| Cost and blast radius | Worst-case leg stall **15 s of one worker per leg**. Whether the freeze is live today depends on the hook-mask defect Exception 2 records: on the HTTP workers the curated mask (no `SWOOLE_HOOK_NATIVE_CURL`) does not reach the worker, so a leg inside a timer coroutine currently yields — a latent-defect property, not a design property, and this register states the stall: when the mask is enforced, every leg becomes a genuine ≤ 15 s freeze of ~1/14 of HTTP capacity, every connection on that worker included. On the `library-scan` worker Exception 10's posture applies (mask applied at the fork, stall real today): scan progress and `MediaItemAdded` dispatch pause for the duration. Per item at `normal` depth: up to 4 × 15 s = ≤ 60 s of stall spread over ≥ 3 × 1.1 s of pacing; `deep` adds up to 2 more legs. A 429/503 storm parks each draining process's next slot for up to the 60 s backoff ceiling — a drain-rate cost, not additional freeze. The slot ledger and backoff are per-process static, so concurrently draining workers each pay their own stall and learn their own backoff (the cross-process etiquette multiplication is filed separately as phlix-musicbrainz-002; this entry registers the stall). |
+| Observability | The backoff level and window are readable on the process-state snapshot: `MusicBrainzApi::processStateForTesting()` returns `backoffLevel` and `backoffUntilHrMs` (monotonic ms) alongside the pacing slot and memo accounting, so "enrichment parked in a 429 backoff" is distinguishable from "enrichment stalled on a frozen worker" without log scraping. |
+
+### Measurement (2026-12-23, birth certificate)
+
+Taken on the dev host with PHP 8.3.38 CLI and libcurl 8.5.0, against the plugin
+at `6739c406`. The probe called the real `HttpClient::getBlocking()` by
+reflection (shipped 15 s constructor default) against a loopback TCP peer that
+accepts and never answers — the register's silent-peer shape — with a verbatim
+copy of the same option set run alongside to surface the curl error. The
+control is that option set **minus** `CURLOPT_TIMEOUT`:
+
+```text
+A   real getBlocking, silent peer      elapsed=15003.8ms  status=NULL body=NULL
+A'  option-copy harness, silent peer   elapsed=15002.7ms  errno=28
+    "Operation timed out after 15002 milliseconds with 0 bytes received"
+B   real getBlocking, refused peer     elapsed=0.9ms      status=NULL body=NULL
+C   option set minus CURLOPT_TIMEOUT   still hanging when killed at 30 s (exit 124)
+```
+
+Row A is the load-bearing case: the shipped bound fires, 3.8 ms past 15 s
+(select granularity). Row C is the conviction — with the bound removed the same
+silent peer strands the transfer past 30 s, and nothing else in the set catches
+it (there is no `CURLOPT_CONNECTTIMEOUT`, phlix-musicbrainz-024). Row B shows
+transport failure returning instantly. The probe dials plain `http://`
+loopback because `getBlocking()`'s own option set permits it — the trust fence
+lives in `get()` (MBS-2) — and the production https leg shares the same
+`CURLOPT_TIMEOUT` whole-transfer bound (Exception 10's shape A: handshake
+complete, then silent, is bounded by exactly this option). **Retake whenever
+`getBlocking()`'s option set changes.**
+
+| | |
+|---|---|
+| Regression guards (plugin-side) | `tests/Unit/HttpClientAsyncWaitTest.php`: `testSwooleVenueWithHttpsSelectsBlockingCurl` (the venue gate — Swoole loop + https, the exact production shape, selects the blocking arm) with its cleartext and non-Swoole-venue counterpart arms keeping the async selection honest; `tests/Unit/HttpClientTest.php`: `testConstructorDefaultTimeout` (the 15 s constructor default named in the Bound row) plus the fixture-server legs driving `getBlocking` for real over a local `php -S`. No guard in either tree shows the bound firing — the measurement above is that evidence. |
+
+---
+
 ## Pending owner decision — direct-play and playlist file reads on the event loop (registered 2026-11-17, UNMEASURED)
 
 > **Status: DECISION NEEDED. This is not an accepted exception.** It is recorded

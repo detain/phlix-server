@@ -32,6 +32,25 @@ use Workerman\MySQL\Connection;
  * creation, updates, deletion, and scanning operations. It coordinates between
  * the database, media scanner, and folder watcher components.
  *
+ * Library list cache scope (finding phlix-server-library-068): the static
+ * {@see self::$cachedLibraries} list behind {@see getAllLibraries()} is
+ * process-local — every Workerman worker process (the HTTP pool, the
+ * background-timer worker, managed forks) holds its own copy. Every write
+ * site in this class ({@see createLibrary()}, {@see updateLibrary()},
+ * {@see deleteLibrary()}) evicts the copy in the process that performed the
+ * write — invalidation is NOT create-only — so a read in the writing process
+ * is read-your-writes. Other processes are never notified: they converge on
+ * the new row set only once their cached entry ages out via
+ * {@see self::LIBRARIES_CACHE_TTL} (60s). There is no cross-process
+ * invalidation and none is planned. A flow that needs immediate
+ * cross-process freshness must read the row by id — {@see getLibrary()} /
+ * {@see fetchLibraryRow()} is a direct DB read and never cached — rather
+ * than relying on the list. Named bounded-stale consumers: the portal
+ * `GET /api/v1/libraries` (LibraryController) may serve a list up to one
+ * TTL stale in a worker that did not run the write, and
+ * FolderWatchScheduler::syncLibraries() notices a create/update/delete made
+ * in another worker within one TTL plus its own tick.
+ *
  * @author Phlix Development Team
  * @version 1.0.0
  * @description Manages media library operations including creation, updates, deletion, and scanning
@@ -193,13 +212,20 @@ class LibraryManager
         'theme_audio_url',
     ];
 
-    /** @var array<int, array<string, mixed>>|null Cached libraries list */
+    /**
+     * @var array<int, array<string, mixed>>|null Cached libraries list.
+     * Process-local static: one independent copy per worker process. See the
+     * class docblock for the invalidation/TTL convergence contract.
+     */
     private static ?array $cachedLibraries = null;
 
     /** @var int|null Timestamp when libraries cache was loaded */
     private static ?int $librariesCacheTimestamp = null;
 
-    /** @var int Cache TTL in seconds (60 seconds) */
+    /**
+     * @var int Cache TTL in seconds (60 seconds) — the only bound on how long
+     * a process that did not perform a write serves a stale libraries list.
+     */
     private const LIBRARIES_CACHE_TTL = 60;
 
     /**
@@ -301,7 +327,12 @@ class LibraryManager
             [$id, $name, $type, json_encode($paths), json_encode($options)]
         );
 
-        // Invalidate libraries cache since list has changed
+        // Invalidate the libraries cache since the list has changed. This
+        // eviction is process-local (static $cachedLibraries): the writing
+        // worker stops serving the old list immediately, while the other
+        // worker processes converge only once their own entry ages out after
+        // LIBRARIES_CACHE_TTL (60s). Same contract at the update/delete write
+        // sites; see the class docblock.
         self::$cachedLibraries = null;
         self::$librariesCacheTimestamp = null;
 
@@ -397,6 +428,13 @@ class LibraryManager
     /**
      * Retrieves all libraries ordered by display order and name.
      *
+     * May serve the process-local static cache (see the class docblock): a
+     * write through this class evicts the copy in the writing process, so
+     * reads there are read-your-writes, but a process that did not perform
+     * the write can serve a list up to {@see self::LIBRARIES_CACHE_TTL}
+     * seconds stale. Callers needing immediate cross-process freshness must
+     * use {@see getLibrary()} (direct DB read, never cached).
+     *
      * @return array<int, array<string, mixed>> Array of library data arrays with decoded paths and options
      *
      * @example
@@ -483,7 +521,8 @@ class LibraryManager
             $values
         );
 
-        // Invalidate libraries cache since list has changed
+        // Invalidate this process's libraries cache since the list has
+        // changed; other workers converge via LIBRARIES_CACHE_TTL (60s).
         self::$cachedLibraries = null;
         self::$librariesCacheTimestamp = null;
 
@@ -506,7 +545,8 @@ class LibraryManager
 
         $this->db->query("DELETE FROM libraries WHERE id = ?", [$id]);
 
-        // Invalidate libraries cache since list has changed
+        // Invalidate this process's libraries cache since the list has
+        // changed; other workers converge via LIBRARIES_CACHE_TTL (60s).
         self::$cachedLibraries = null;
         self::$librariesCacheTimestamp = null;
 
@@ -2090,7 +2130,8 @@ class LibraryManager
      * Clears the static libraries cache.
      *
      * Used primarily for testing to ensure each test starts with a clean cache state.
-     * Also clears the cache timestamp.
+     * Also clears the cache timestamp. Like the write-site evictions, this only
+     * touches the calling process's copy — there is no cross-process flush.
      *
      * @return void
      */

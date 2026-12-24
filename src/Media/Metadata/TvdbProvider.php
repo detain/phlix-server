@@ -40,8 +40,18 @@ use Phlix\Shared\Security\Base64Url;
  * and the theme-music lookup; only the wire side moved to v4 (S-14 migration leg).
  *
  * ## Caching
- * Responses are cached in-memory for the duration of the instance lifecycle.
- * Use MetadataHttpClient for persistent caching across requests.
+ * Response caching is owned by the shared {@see MetadataHttpClient}, not by
+ * this class (finding phlix-server-metadata-038). Every data lookup goes
+ * through {@see MetadataHttpClient::getResult()} on the client this provider
+ * talks through — the injected one, or the bearer-capable client the
+ * constructor builds — which keeps a process-local LRU keyed on endpoint +
+ * params + headers, stores 2xx bodies only, bounds the store on entry count
+ * and serialized bytes, and ages each key out on a monotonic one-hour TTL. A
+ * repeat lookup inside that window is served from that store; nothing here is
+ * cached "for the duration of the instance lifecycle", and the client is
+ * in-process — it is not a persistent cross-restart cache. The only state
+ * this provider holds on itself is the v4 bearer token (see Authentication
+ * below), which is never part of the client's response cache.
  *
  * ## Authentication — v4 token ceremony (S-14 migration)
  * The v3 `api_key` query-param posture is retired. v4 requires an exchanged JWT:
@@ -64,7 +74,7 @@ use Phlix\Shared\Security\Base64Url;
  * @version 1.0.0
  * @description TVDB API v4 provider for TV series metadata with episode support
  * @see MetadataProviderInterface For provider contract
- * @see MetadataHttpClient For HTTP client with persistent caching
+ * @see MetadataHttpClient For the HTTP client owning the response LRU/TTL cache
  */
 class TvdbProvider implements MetadataProviderInterface
 {

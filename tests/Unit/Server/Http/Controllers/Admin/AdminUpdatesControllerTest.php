@@ -9,6 +9,7 @@ use Phlix\Auth\UserRepository;
 use Phlix\Common\Logger\AuditLogger;
 use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Server\Http\Controllers\Admin\AdminUpdatesController;
+use Phlix\Server\Http\Controllers\ControllerCopy;
 use Phlix\Server\Http\Middleware\AdminMiddleware;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Updates\CoreUpdateCheckService;
@@ -350,8 +351,9 @@ final class AdminUpdatesControllerTest extends TestCase
     /**
      * A transport that THROWS SYNCHRONOUSLY (instead of calling back with an
      * error) must not become an unhandled 500 inside the resident worker, and
-     * must leave nothing persisted. The S273 survival token lives in the
-     * controller const asserted here — code-resident exactly once.
+     * must leave nothing persisted. S-http-003: the wire carries the PLAIN
+     * named copy — the S273 survival token never reaches a payload; it stays
+     * code-resident, pinned by {@see testSurvivalTokenIsCodeResidentNotOnTheWire}.
      */
     public function testCheckReportsServiceUnavailableWhenTheTransportThrowsSynchronously(): void
     {
@@ -365,9 +367,14 @@ final class AdminUpdatesControllerTest extends TestCase
         self::assertFalse($payload['success']);
         self::assertStringNotContainsString('transport exploded', (string) $response->body);
         self::assertSame(
-            AdminUpdatesController::SURVIVAL_TOKEN . ' core update check could not be dispatched',
+            ControllerCopy::UPDATE_CHECK_DISPATCH_FAILED,
             $payload['error'],
-            'The dispatch-failure message must carry the token const — the literal lives once, in src.',
+            'S-http-003: the dispatch-failure body carries plain copy from its named home.',
+        );
+        self::assertStringNotContainsString(
+            AdminUpdatesController::SURVIVAL_TOKEN,
+            (string) $response->body,
+            'S-http-003: the survival token string is absent from the response payload.',
         );
         self::assertSame('update_check_dispatch_failed', $payload['code']);
         self::assertSame(
@@ -404,6 +411,38 @@ final class AdminUpdatesControllerTest extends TestCase
             );
             self::assertFalse($param->allowsNull(), sprintf('$%s must not be nullable.', $param->getName()));
         }
+    }
+
+    /**
+     * S-http-003: the S273 survival token is a code-resident grep-anchor, not
+     * wire copy. Mirrors the QuickConnectController discipline
+     * ({@see \Phlix\Tests\Unit\Server\Http\Controllers\Auth\QuickConnectControllerTest::testSurvivalTokenIsCodeResident}):
+     * the suite pins the const's shape and greps the SOURCE for the literal —
+     * exactly one occurrence in src, and no concatenation of it into a
+     * response arm — instead of asserting the token as payload text.
+     */
+    public function testSurvivalTokenIsCodeResidentNotOnTheWire(): void
+    {
+        self::assertSame(13, strlen(AdminUpdatesController::SURVIVAL_TOKEN));
+        self::assertMatchesRegularExpression(
+            '/^S273[A-Z0-9]{9}$/',
+            AdminUpdatesController::SURVIVAL_TOKEN,
+        );
+
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 6) . '/src/Server/Http/Controllers/Admin/AdminUpdatesController.php',
+        );
+
+        self::assertSame(
+            1,
+            substr_count($source, AdminUpdatesController::SURVIVAL_TOKEN),
+            'The token literal lives in exactly one place in src — the const declaration.',
+        );
+        self::assertSame(
+            0,
+            substr_count($source, 'self::SURVIVAL_TOKEN .'),
+            'S-http-003: the token must never be concatenated onto a response payload.',
+        );
     }
 
     /**

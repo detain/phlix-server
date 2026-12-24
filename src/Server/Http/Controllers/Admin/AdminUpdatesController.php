@@ -58,12 +58,15 @@ use Throwable;
 final class AdminUpdatesController
 {
     /**
-     * Code-resident survival token for S273's trigger endpoint.
+     * S273 lane survival token — code-resident by design (S-http-003).
      *
-     * Referenced in the 503 response below and asserted in
-     * {@see \Phlix\Tests\Unit\Server\Http\Controllers\Admin\AdminUpdatesControllerTest},
-     * so the string exists exactly once in the tree and greps pin the wiring,
-     * not a comment.
+     * This constant is the token's single home and the wire never carries it:
+     * the 503 dispatch-failure arm below speaks
+     * {@see ControllerCopy::UPDATE_CHECK_DISPATCH_FAILED} instead. The suite
+     * pins the token's shape and greps this source file for the literal,
+     * mirroring {@see \Phlix\Server\Http\Controllers\Auth\QuickConnectController}'s
+     * survival discipline — the string exists exactly once in the tree and
+     * greps pin the wiring, not a comment.
      */
     public const SURVIVAL_TOKEN = 'S273CHECKX6P5';
 
@@ -71,9 +74,10 @@ final class AdminUpdatesController
      * SH-003 (M-SERVER-05 idiom): the operator-facing `message` carried by the
      * 503 dispatch-failure envelope of {@see check()}. The thrown transport
      * text is system copy; it is logged server-side ({@see logFailure()}) and
-     * the wire carries this constant. The `error` field keeps the S273
-     * survival token (pinned by the era test) and the envelope SHAPE is
-     * unchanged; no wire error codes are added — contract law.
+     * the wire carries this constant. The `error` field speaks
+     * {@see ControllerCopy::UPDATE_CHECK_DISPATCH_FAILED} — S-http-003 retired
+     * the survival token from the wire — and the envelope SHAPE is unchanged;
+     * no wire error codes are added — contract law.
      */
     // Concatenated to keep the PSR-12 warning-strict src gate happy; the
     // runtime value is one flat string (pinned verbatim by the law test).
@@ -228,7 +232,7 @@ final class AdminUpdatesController
 
             return (new Response())->status(503)->json([
                 'success' => false,
-                'error'   => self::SURVIVAL_TOKEN . ' core update check could not be dispatched',
+                'error'   => ControllerCopy::UPDATE_CHECK_DISPATCH_FAILED,
                 'code'    => 'update_check_dispatch_failed',
                 'message' => self::GENERIC_FAILURE_MESSAGE,
             ]);

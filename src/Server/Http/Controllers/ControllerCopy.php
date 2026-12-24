@@ -89,6 +89,17 @@ final class ControllerCopy
      */
     public const UNAUTHENTICATED_LABEL = 'Unauthorized';
 
+    /**
+     * The 503 dispatch-failure `error` label on the admin update-check
+     * trigger (S-http-003). Before this constant the arm spoke the S273
+     * survival token as payload text — an internal lane marker on the wire;
+     * the token stays code-resident in
+     * {@see \Phlix\Server\Http\Controllers\Admin\AdminUpdatesController},
+     * whose test now greps the source, not the response. House voice: an
+     * `error` label is terse and stays bare, like the segment family above.
+     */
+    public const UPDATE_CHECK_DISPATCH_FAILED = 'core update check could not be dispatched';
+
     /** Single home; every constant above is referenced, never instantiated. */
     private function __construct()
     {

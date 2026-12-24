@@ -4,8 +4,13 @@
 -- movie-type titles. This is the foundation for movie metadata matching; the
 -- importer (ImdbDatasetImporter) UPSERTs into it and ImdbLookup queries it.
 --
--- Uses CREATE TABLE IF NOT EXISTS so it is safe to re-run (the migration runner
--- applies all migrations every time, with no tracking table).
+-- Uses CREATE TABLE IF NOT EXISTS so it is safe to re-run: the ledger in
+-- schema_migrations (SV-4.9, migration 076) normally SKIPS this file outright
+-- — a recorded file whose checksum matches is not re-applied at all — and it
+-- re-applies the file only when never recorded or checksum-diverged, where
+-- the IF NOT EXISTS form is what keeps that replay safe. (The "no tracking
+-- table" claim this header once carried was false — the ledger predates it;
+-- see the numbering law in docs/data-model.md.)
 
 CREATE TABLE IF NOT EXISTS imdb_titles (
     tconst            VARCHAR(16)       NOT NULL,

@@ -72,9 +72,12 @@
 -- existing row's metadata_json.$.genres array into media_item_genres. This is
 -- idempotent by construction: INSERT IGNORE silently skips rows that already
 -- satisfy the (media_item_id, genre) PRIMARY KEY, so re-running this migration
--- (the apply-all-every-time contract every migration file in this repo obeys
--- — there is no migration-tracking table) is always a safe no-op once the
--- backfill has completed once. `jt.genre IS NOT NULL AND jt.genre <> ''`
+-- is always a safe no-op once the backfill has completed once — the ledger in
+-- schema_migrations (SV-4.9, migration 076) normally SKIPS a recorded file
+-- outright, and it re-applies one only when never recorded or
+-- checksum-diverged. (The "there is no migration-tracking table" claim this
+-- header once carried was false — the ledger predates it; see the numbering
+-- law in docs/data-model.md.) `jt.genre IS NOT NULL AND jt.genre <> ''`
 -- mirrors the same non-empty-string filter ItemRepository::extractGenres()
 -- applies on the PHP write-path side, so backfilled rows and freshly-written
 -- rows share the same shape.

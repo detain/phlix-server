@@ -187,6 +187,26 @@ class TlsRelayConnection extends AsyncTcpConnection
 
         $address = stream_socket_get_name($this->socket, true);
         if (!$address) {
+            // Dated 2026-12-24 (phlix-server-devices-026). This connect-failure
+            // text is copied verbatim from the vendored NON-TLS path: Workerman's
+            // AsyncTcpConnection::checkConnection() emits the identical string at
+            // vendor/workerman/workerman/src/Connection/AsyncTcpConnection.php:472
+            // and :515. The heartbeat cadence that path rides is the vendor
+            // default TcpConnection::TCP_KEEPALIVE_INTERVAL = 55 s
+            // (TcpConnection.php:135), armed by AsyncTcpConnection ONLY for
+            // $this->transport === 'tcp' (AsyncTcpConnection.php:485-494:
+            // SO_KEEPALIVE / TCP_KEEPIDLE / TCP_KEEPINTVL / TCP_KEEPCNT) and NEVER
+            // for 'ssl'. So this TLS leg gets no 55 s keepalive; its liveness is
+            // bounded instead by the 15 s handshake watchdog
+            // (self::HANDSHAKE_TIMEOUT_SECONDS, :152) and the hub's 30 s
+            // pingInterval (RelayConfig.php:123) -- the cadence divergence this
+            // step records. The elapsed math below keeps microtime(true) rather
+            // than this repo's hrtime(true) law ONLY because
+            // $this->connectStartTime is stamped with microtime(true) by the
+            // vendor connect() (AsyncTcpConnection.php:274); subtracting the same
+            // clock is what makes the number meaningful. If the vendor changes
+            // that interval, that clock, or this message, re-check every line
+            // cited above. Behavior untouched -- comment only.
             $this->emitError(
                 self::CONNECT_FAIL,
                 'connect ' . $this->remoteAddress . ' fail after '

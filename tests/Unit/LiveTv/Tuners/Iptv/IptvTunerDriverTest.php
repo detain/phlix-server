@@ -12,6 +12,7 @@ use Phlix\LiveTv\Tuners\Iptv\M3UParser;
 use Phlix\LiveTv\Tuners\Iptv\M3UEntry;
 use Phlix\LiveTv\Tuners\Iptv\XmlTvParser;
 use Phlix\LiveTv\Tuners\Iptv\XmlTvProgramme;
+use Psr\Log\LoggerInterface;
 
 class IptvTunerDriverTest extends TestCase
 {
@@ -363,6 +364,69 @@ class IptvTunerDriverTest extends TestCase
 
         $this->assertCount(1, $lineup);
         $this->assertEquals('Channel 1', $lineup[0]['name']);
+    }
+
+    /**
+     * phlix-server-stream-022: the EPG fetch log record carries the scrubbed
+     * epg_url while the dialed XmlTvParser::parseUrl call keeps the working
+     * token — mirror of the stream_url scrub pins
+     * (RecorderSpawnLogTest::testSpawnRecordingLogsScrubbedStreamUrl).
+     */
+    public function testScanChannelsLogsScrubbedEpgUrl(): void
+    {
+        $device = new IptvDevice(
+            sourceId: 'iptv_token',
+            name: 'Token IPTV',
+            playlistUrl: 'http://example.com/playlist.m3u8',
+            epgUrl: 'http://example.com/epg.xml?token=EPGSECRET',
+            isEnabled: true
+        );
+
+        $this->m3uParser->method('parseUrl')
+            ->willReturn([new M3UEntry(url: 'http://example.com/ch1.m3u8', name: 'Channel 1', tvgChno: 1)]);
+
+        /** @var list<array{message: string, context: array<string, mixed>}> $logged */
+        $logged = [];
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->method('info')
+            ->willReturnCallback(
+                /** @param array<string, mixed> $context */
+                static function (string|\Stringable $message, array $context = []) use (&$logged): void {
+                    $logged[] = ['message' => (string) $message, 'context' => $context];
+                }
+            );
+
+        // Log-only law: the value dialed keeps the working token — the scrub
+        // is applied to the log record, never to the URL being fetched.
+        $this->xmlTvParser->expects($this->once())
+            ->method('parseUrl')
+            ->with('http://example.com/epg.xml?token=EPGSECRET')
+            ->willReturn([]);
+
+        $driver = new IptvTunerDriver(
+            $this->m3uParser,
+            $this->xmlTvParser,
+            $device,
+            $logger
+        );
+
+        $driver->scanChannels($device);
+
+        $fetching = array_values(array_filter(
+            $logged,
+            static fn (array $entry): bool => $entry['message'] === 'IptvTunerDriver: fetching EPG data'
+        ));
+        $this->assertCount(1, $fetching);
+        $this->assertSame(
+            'http://example.com/epg.xml?token=[redacted]',
+            $fetching[0]['context']['epg_url'],
+            'the logged epg_url must be token-scrubbed'
+        );
+        $this->assertStringNotContainsString(
+            'EPGSECRET',
+            json_encode($logged, JSON_THROW_ON_ERROR),
+            'no log record may carry the raw EPG token'
+        );
     }
 
     public function testIptvDeviceHasEpg(): void

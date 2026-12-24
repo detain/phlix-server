@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\LiveTv\Tuners\Iptv;
 
+use Phlix\LiveTv\StreamUrlScrubber;
 use Phlix\LiveTv\Tuners\Dvbt\DvbtDevice;
 use Phlix\LiveTv\Tuners\HdHomeRun\HdHomeRunDevice;
 use Phlix\LiveTv\Tuners\TunerDriverInterface;
@@ -183,7 +184,10 @@ class IptvTunerDriver implements TunerDriverInterface
         if ($device->epgUrl !== null) {
             $this->logger?->info('IptvTunerDriver: fetching EPG data', [
                 'source_id' => $device->sourceId,
-                'epg_url' => $device->epgUrl,
+                // Log-only scrub (phlix-server-stream-022): provider EPG URLs
+                // carry query tokens like the stream URLs of stream-037; the
+                // raw value stays in the parseUrl call below.
+                'epg_url' => StreamUrlScrubber::scrub($device->epgUrl),
             ]);
 
             try {

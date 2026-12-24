@@ -1236,7 +1236,7 @@ class FfmpegRunner
      * Launches an FFmpeg command fully detached from the PHP process.
      *
      * Phlix runs on a long-lived Workerman event loop, so the synchronous
-     * {@see self::probe()} (proc_open + stream_get_contents + proc_close)
+     * {@see self::probe()} (runProbeCommand() → runShellCapture(), timeout-wrapped)
      * MUST NOT be used in the request path — it would block the worker for the
      * entire encode. This backgrounds the command with `nohup ... &`, captures
      * output to `$outDir/ffmpeg.log`, and writes a `.complete` / `.failed`

@@ -193,8 +193,12 @@ return [
         ],
         'sync_interval_minutes' => [
             'label'       => 'Sync interval (minutes)',
-            'description' => 'Intended sync frequency. NOTE: this value is currently ignored — the sync loop '
-                . 'uses a fixed 30-minute interval. Changing it has no effect until the plugin wires it up.',
+            'description' => 'How often the scheduled Trakt→Phlix history pull runs, in minutes. Wired and '
+                . 'enforced: values below 1 fall back to the default 30 and values above 10080 (7 days) are '
+                . 'clamped to it — both substitutions are logged. Saving a change persists the new value, but '
+                . 'the shipped host stores settings without re-delivering them to the running plugin, so the '
+                . 'new interval takes effect at the next enable: restart the host or re-toggle the plugin '
+                . '(finding trakt-021).',
             'link'        => 'https://en.wikipedia.org/wiki/Polling_(computer_science)',
             'link_text'   => 'Polling',
         ],

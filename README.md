@@ -1459,7 +1459,7 @@ the chart arms `PHLIX_JOB_QUEUE_ROOT` there too.
 | `IMDB_ENABLED` | off | no | yes | `config/imdb.php` (config load at boot) |
 | `TRAKT_CLIENT_ID` / `TRAKT_CLIENT_SECRET` | `` | **yes** (secret) | yes (master switch) | `config/scrobblers/trakt.php` — empty client id = Trakt subsystem off at boot |
 | `TRAKT_REDIRECT_URI` | derived from `PHLIX_DOMAIN` | no | yes | `config/scrobblers/trakt.php` |
-| `TRAKT_SYNC_INTERVAL` | `30` min (min 5, max 1440) | no | yes | `config/scrobblers/trakt.php` (config load at boot) |
+| `TRAKT_SYNC_INTERVAL` | **RETIRED — inert** | no | — | **Removed** from `config/scrobblers/trakt.php` (finding trakt-039): the key had zero consumers, so setting the variable does nothing. The only Trakt sync cadence is the per-plugin setting `plugins.settings_json.sync_interval_minutes` (default 30; below 1 falls back to 30, above 10080 is clamped, both logged — armed in phlix-plugin-trakt `TraktPlugin::syncIntervalSeconds()`) |
 | `TRAKT_TOKEN_ENCRYPTION_KEY` | `` | **yes** | yes | `config/scrobblers/trakt.php` + `Application` — required to persist user OAuth tokens |
 | `LASTFM_ENABLED` | `0` (off) | no | yes | `config/lastfm.php` |
 | `LASTFM_API_KEY` / `LASTFM_SHARED_SECRET` | `` | **yes** | yes | `config/lastfm.php` (`LASTFM_SHARED_SECRET` feeds both `shared_secret` and `api_secret`) |

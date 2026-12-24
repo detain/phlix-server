@@ -41,11 +41,21 @@ return [
      */
     'redirect_uri' => EnvConfig::text('TRAKT_REDIRECT_URI', 'https://your-server.com/api/v1/oauth/trakt/callback'),
 
-    /**
-     * Sync interval for Trakt → Phlix history sync (in minutes).
-     * Set TRAKT_SYNC_INTERVAL. Default 30; min 5, max 1440.
-     */
-    'sync_interval' => EnvConfig::integer('TRAKT_SYNC_INTERVAL', 30),
+    // RETIRED (phlix-plugin-trakt::S-trakt-037, finding trakt-039): the
+    // `sync_interval` key and the TRAKT_SYNC_INTERVAL environment variable are
+    // removed. The key was an orphan — no consumer in phlix-server,
+    // phlix-plugin-trakt or phlix-shared ever read it, so the knob shipped as
+    // if live while the docblock promised a "min 5, max 1440" clamp that no
+    // code applied. TRAKT_SYNC_INTERVAL left in the service environment is now
+    // INERT: it is not read at all and nothing takes its place.
+    //
+    // The only Trakt sync cadence is the per-plugin setting
+    // `plugins.settings_json.sync_interval_minutes` (default 30), armed in
+    // phlix-plugin-trakt src/TraktPlugin.php::syncIntervalSeconds() — values
+    // below 1 fall back to 30 and values above 10080 (7 days) are clamped,
+    // both logged. The cadence is deliberately absent from this operator-config
+    // surface: see SETTING_KEY_MAP in
+    // src/Server/Integrations/Trakt/TraktOperatorConfig.php.
 
     /**
      * Token-at-rest encryption key for the OAuth tokens stored in

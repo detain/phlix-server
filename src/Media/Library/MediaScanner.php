@@ -118,6 +118,19 @@ class MediaScanner
     private bool $metadataWriteEnabled = false;
 
     /**
+     * S-library-041: tally of post-insert side-job failures swallowed by
+     * {@see processFile()}'s fail-safe catch arms during the current scan —
+     * the chapter/similarity/collection/metadata-write enqueues plus the
+     * legacy inline similarity computation. Reset at the top of every
+     * {@see scan()} and reported once as an aggregate warning at its end, so
+     * a sustained degradation (an unwritable queue directory dropping every
+     * follow-on job) is visible in one line instead of hiding among per-item
+     * records. Per-scan mutable instance state, exactly like
+     * {@see $containerCache} — one scan runs to completion before the next.
+     */
+    private int $sideEnqueueFailures = 0;
+
+    /**
      * Optional ffprobe runner used to read each time-based file's total
      * duration during the scan, so the player's scrubber knows the full
      * length immediately (rather than growing as an in-progress transcode
@@ -811,6 +824,9 @@ class MediaScanner
 
         $startNs = hrtime(true);
         $this->containerCache = [];
+        // S-library-041: fresh tally of swallowed post-insert enqueue failures
+        // for this scan; reported as one aggregate warning at the end below.
+        $this->sideEnqueueFailures = 0;
         // S33: latch the per-library auto-collections toggle for this scan so the
         // per-item collection-sync gate (see processFile) can read it without
         // threading the flag through the whole scan call chain.
@@ -842,6 +858,19 @@ class MediaScanner
         }
 
         $endNs = hrtime(true);
+        // S-library-041: per-item failures are warn-logged at the catch site;
+        // this is the ONE aggregate line for the scan, so a sustained
+        // degradation (an unwritable queue directory dropping every follow-on
+        // job) is visible at a glance instead of hiding among per-item records.
+        if ($this->sideEnqueueFailures > 0) {
+            $this->logger->warning('Post-insert side jobs dropped during scan', [
+                'library_id' => $libraryId,
+                'path' => $path,
+                'dropped_jobs' => $this->sideEnqueueFailures,
+                'items_added' => $added,
+                'duration_ms' => (int)(($endNs - $startNs) / 1_000_000),
+            ]);
+        }
         $this->dispatchScanCompleted($libraryId, $added, (int)(($endNs - $startNs) / 1_000_000));
 
         return $added;
@@ -1864,14 +1893,15 @@ class MediaScanner
             // store side of this finding shipped in S-07) and json_encode
             // carries JSON_THROW_ON_ERROR — an enqueue failure must never abort
             // the scan (same fail-safe contract as the metadata-write block
-            // below): a full/read-only queue directory degrades to a debug log,
-            // the item stays indexed.
+            // below): a full/read-only queue directory degrades to a warn log
+            // (S-library-041), the item stays indexed.
             try {
                 $duration = is_numeric($metadata['duration_seconds'] ?? null) ? (int) $metadata['duration_seconds'] : 0;
                 $job = new MediaAssetJob((string) $itemId, $path, $duration);
                 $this->mediaAssetJobStore->enqueue($job);
             } catch (\Throwable $e) {
-                $this->logger->debug('Chapter asset enqueue failed for item', [
+                $this->sideEnqueueFailures++;
+                $this->logger->warning('Chapter asset enqueue failed for item', [
                     'item_id' => $itemId,
                     'error' => $e->getMessage(),
                 ]);
@@ -1886,13 +1916,28 @@ class MediaScanner
         // $similarityService is wired (legacy), the inline call is retained for
         // backward compatibility. Failures must never abort the scan.
         if ($this->similarityJobStore !== null) {
-            $job = new SimilarityJob((string) $itemId, (string) $libraryId);
-            $this->similarityJobStore->enqueue($job);
+            // S-library-041: the store enqueue was the one side-enqueue NOT
+            // wrapped like its siblings — JsonJobStore::writeJob() throws
+            // RuntimeException on an unwritable queue dir, which aborted the
+            // scan against this block's own stated contract. Same fail-safe
+            // shape as the chapter/collection/metadata-write arms: warn +
+            // count, the item stays indexed.
+            try {
+                $job = new SimilarityJob((string) $itemId, (string) $libraryId);
+                $this->similarityJobStore->enqueue($job);
+            } catch (\Throwable $e) {
+                $this->sideEnqueueFailures++;
+                $this->logger->warning('Similarity job enqueue failed for item', [
+                    'item_id' => $itemId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         } elseif ($this->similarityService !== null) {
             try {
                 $this->similarityService->computeSimilarForItem((string) $itemId, (string) $libraryId);
             } catch (\Throwable $e) {
-                $this->logger->debug('Similarity computation failed for item', [
+                $this->sideEnqueueFailures++;
+                $this->logger->warning('Similarity computation failed for item', [
                     'item_id' => $itemId,
                     'error' => $e->getMessage(),
                 ]);
@@ -1932,7 +1977,8 @@ class MediaScanner
                     }
                 }
             } catch (\Throwable $e) {
-                $this->logger->debug('Collection sync enqueue failed for item', [
+                $this->sideEnqueueFailures++;
+                $this->logger->warning('Collection sync enqueue failed for item', [
                     'item_id' => $itemId,
                     'error' => $e->getMessage(),
                 ]);
@@ -1952,14 +1998,15 @@ class MediaScanner
         //
         // Enqueue failure must never abort the scan (same fail-safe contract as
         // the collection block above): a full/read-only queue directory degrades
-        // to a debug log, the item stays indexed.
+        // to a warn log (S-library-041), the item stays indexed.
         if ($this->metadataWriteJobStore !== null && $this->metadataWriteEnabled) {
             try {
                 $this->metadataWriteJobStore->enqueue(
                     new MetadataWriteJob((string) $itemId, (string) $libraryId)
                 );
             } catch (\Throwable $e) {
-                $this->logger->debug('Metadata write enqueue failed for item', [
+                $this->sideEnqueueFailures++;
+                $this->logger->warning('Metadata write enqueue failed for item', [
                     'item_id' => $itemId,
                     'error' => $e->getMessage(),
                 ]);

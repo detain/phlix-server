@@ -9,6 +9,8 @@ use Phlix\Media\Library\SeriesContainerNaming;
 use Phlix\Media\Transcoding\FfmpegRunner;
 use Phlix\Media\MediaAsset\MediaAssetJobStore;
 use Phlix\Media\SimilarityJobStore;
+use Phlix\Media\CollectionJobStore;
+use Phlix\Media\Metadata\Writer\MetadataWriteJobStore;
 use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Shared\Events\Library\MediaItemAdded;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -3609,14 +3611,17 @@ class MediaScannerTest extends TestCase
     }
 
     /**
-     * S-library-06 (-052): a chapter-kind enqueue that FAILS (here: the job
-     * store's queue directory is read-only, so MediaAssetJobStore::enqueue()
-     * throws) must degrade the scan the same way its similarity/collection/
-     * metadata-write siblings do — the item stays indexed, the scan completes,
-     * and the failure lands in a debug log. Before this fix the raw enqueue
-     * threw through processFile() and aborted the whole scan tick.
+     * S-library-06 (-052) / S-library-041: a chapter-kind enqueue that FAILS
+     * (here: the job store's queue directory is read-only, so
+     * MediaAssetJobStore::enqueue() throws) must degrade the scan the same way
+     * its similarity/collection/metadata-write siblings do — the item stays
+     * indexed, the scan completes, and the failure lands in a WARN log.
+     * S-library-041 escalated this site (and its three siblings) off the
+     * debug level and added the one aggregate per-scan counter line asserted
+     * here. Before S-library-06 the raw enqueue threw through processFile()
+     * and aborted the whole scan tick.
      */
-    public function testChapterAssetEnqueueFailureDegradesScanToDebugLog(): void
+    public function testChapterAssetEnqueueFailureDegradesScanToWarnLog(): void
     {
         $assetQueue = sys_get_temp_dir() . '/phlix_asset_ro_' . uniqid();
         mkdir($assetQueue, 0775, true);
@@ -3625,8 +3630,16 @@ class MediaScannerTest extends TestCase
         try {
             $assetStore = new MediaAssetJobStore($assetQueue);
 
+            /** @var list<array{0: string, 1: array<string, mixed>}> $warnings */
+            $warnings = [];
+            /** @var list<array{0: string, 1: array<string, mixed>}> $debugs */
             $debugs = [];
             $logger = $this->createMock(\Phlix\Common\Logger\StructuredLogger::class);
+            $logger->method('warning')->willReturnCallback(
+                static function (string|\Stringable $message, array $context = []) use (&$warnings): void {
+                    $warnings[] = [(string) $message, $context];
+                }
+            );
             $logger->method('debug')->willReturnCallback(
                 static function (string|\Stringable $message, array $context = []) use (&$debugs): void {
                     $debugs[] = [(string) $message, $context];
@@ -3657,16 +3670,39 @@ class MediaScannerTest extends TestCase
             $scanner->scan('lib-1', $this->tmpDir, 'movie');
 
             $chapterFailures = array_values(array_filter(
-                $debugs,
+                $warnings,
                 static fn (array $entry): bool => $entry[0] === 'Chapter asset enqueue failed for item'
             ));
             $this->assertCount(
                 1,
                 $chapterFailures,
-                'Exactly one chapter-enqueue failure must be debug-logged.'
+                'Exactly one chapter-enqueue failure must be warn-logged.'
             );
             $this->assertSame('id-1', $chapterFailures[0][1]['item_id'] ?? null);
             $this->assertStringContainsString('could not write', (string) ($chapterFailures[0][1]['error'] ?? ''));
+
+            // S-library-041: the debug-level site is gone — an enqueue failure
+            // must never fall back to debug where a sustained queue-directory
+            // degradation hides.
+            $debugEnqueueFailures = array_values(array_filter(
+                $debugs,
+                static fn (array $entry): bool => str_contains($entry[0], 'enqueue failed')
+                    || str_contains($entry[0], 'computation failed')
+            ));
+            $this->assertCount(
+                0,
+                $debugEnqueueFailures,
+                'No side-enqueue failure may be debug-logged (S-library-041).'
+            );
+
+            // S-library-041: exactly one aggregate counter line per scan.
+            $aggregate = array_values(array_filter(
+                $warnings,
+                static fn (array $entry): bool => $entry[0] === 'Post-insert side jobs dropped during scan'
+            ));
+            $this->assertCount(1, $aggregate, 'The scan must emit exactly one aggregate counter line.');
+            $this->assertSame(1, $aggregate[0][1]['dropped_jobs'] ?? null);
+            $this->assertSame('lib-1', $aggregate[0][1]['library_id'] ?? null);
 
             $this->assertCount(1, $repo->items(), 'The item stays indexed.');
             $this->assertSame(
@@ -3677,6 +3713,121 @@ class MediaScannerTest extends TestCase
         } finally {
             chmod($assetQueue, 0755);
             $this->removeDir($assetQueue);
+        }
+    }
+
+    /**
+     * S-library-041 (finding phlix-server-library-045): an unwritable var/jobs
+     * directory must not silently drop every follow-on job for freshly scanned
+     * items. All four post-insert arms — chapter/similarity/collection/
+     * metadata-write — now degrade to a WARN record each plus ONE aggregate
+     * counter line for the scan, and the scan itself completes. Before this
+     * step the failures hid at debug level, and the similarity STORE enqueue
+     * was not even wrapped: its RuntimeException aborted the scan outright
+     * (provable by reverting just that arm).
+     */
+    public function testUnwritableJobsDirWarnsPerArmAndCompletesScanWithAggregateCounter(): void
+    {
+        // One shared unwritable dir stands in for var/jobs: every store's
+        // ensureQueueDir() is a no-op on an EXISTING directory, and every
+        // write inside it fails, so each enqueue throws.
+        $jobsDir = sys_get_temp_dir() . '/phlix_jobs_ro_' . uniqid();
+        mkdir($jobsDir, 0775, true);
+        chmod($jobsDir, 0555);
+
+        try {
+            $assetStore     = new MediaAssetJobStore($jobsDir);
+            $simStore       = new SimilarityJobStore($jobsDir);
+            $collectionStore = new CollectionJobStore($jobsDir);
+            $metadataStore  = new MetadataWriteJobStore($jobsDir);
+
+            /** @var list<array{0: string, 1: array<string, mixed>}> $warnings */
+            $warnings = [];
+            /** @var list<array{0: string, 1: array<string, mixed>}> $debugs */
+            $debugs = [];
+            $logger = $this->createMock(\Phlix\Common\Logger\StructuredLogger::class);
+            $logger->method('warning')->willReturnCallback(
+                static function (string|\Stringable $message, array $context = []) use (&$warnings): void {
+                    $warnings[] = [(string) $message, $context];
+                }
+            );
+            $logger->method('debug')->willReturnCallback(
+                static function (string|\Stringable $message, array $context = []) use (&$debugs): void {
+                    $debugs[] = [(string) $message, $context];
+                }
+            );
+
+            // findById() is forced to report a numeric tmdb_id so the
+            // collection gate actually reaches its enqueue (see the double).
+            $repo = new TmdbIdScannerRepo($this->createMock(Connection::class));
+
+            $scanner = new MediaScanner(
+                $this->createMock(Connection::class),
+                $repo,
+                $logger,
+                null,               // eventDispatcher
+                null,               // trailerFinder
+                $this->createMock(FfmpegRunner::class), // ffmpeg — gates the chapter enqueue
+                null,               // noiseSuffixes
+                null,               // maxConcurrentScanProbes
+                null,               // similarityService (legacy inline path unused)
+                $collectionStore,
+                $assetStore,
+                $simStore,
+                null,               // ignorePatterns
+                null,               // maxAdoptionCandidates
+                null,               // maxAdoptionProbes
+                $metadataStore
+            );
+
+            $this->tmpDir = $this->makeTempDirWith(['A (2020).mkv']);
+
+            // autoCollections stays on (default) and metadata write-back is
+            // switched on so all four arms run; nothing may escape.
+            $scanner->scan('lib-1', $this->tmpDir, 'movie', false, null, true, true);
+
+            $messages = array_column($warnings, 0);
+            foreach ([
+                'Chapter asset enqueue failed for item',
+                'Similarity job enqueue failed for item',
+                'Collection sync enqueue failed for item',
+                'Metadata write enqueue failed for item',
+            ] as $expected) {
+                $this->assertContains(
+                    $expected,
+                    $messages,
+                    "Each failing post-insert arm must be warn-logged (got: $expected)."
+                );
+            }
+
+            $debugEnqueueFailures = array_values(array_filter(
+                $debugs,
+                static fn (array $entry): bool => str_contains($entry[0], 'enqueue failed')
+                    || str_contains($entry[0], 'computation failed')
+            ));
+            $this->assertCount(
+                0,
+                $debugEnqueueFailures,
+                'No side-enqueue failure may be debug-logged (S-library-041).'
+            );
+
+            $aggregate = array_values(array_filter(
+                $warnings,
+                static fn (array $entry): bool => $entry[0] === 'Post-insert side jobs dropped during scan'
+            ));
+            $this->assertCount(1, $aggregate, 'Exactly one aggregate counter line per scan.');
+            $this->assertSame(4, $aggregate[0][1]['dropped_jobs'] ?? null);
+            $this->assertSame('lib-1', $aggregate[0][1]['library_id'] ?? null);
+
+            $this->assertCount(1, $repo->items(), 'The scan completed and the item stayed indexed.');
+            $this->assertSame(
+                [],
+                glob($jobsDir . '/*.job.json') ?: [],
+                'Failed enqueues leave no half-written job files behind.'
+            );
+        } finally {
+            chmod($jobsDir, 0755);
+            $this->removeDir($jobsDir);
         }
     }
 
@@ -3992,6 +4143,26 @@ final class LibraryRecordingEventDispatcher implements EventDispatcherInterface
     public function reset(): void
     {
         $this->events = [];
+    }
+}
+
+/**
+ * S-library-041 test double: reports the freshly created item as carrying a
+ * numeric tmdb_id, so {@see MediaScanner::processFile()}'s collection-sync
+ * gate (which reads the row back via findById() before enqueueing) actually
+ * reaches its enqueue against the unwritable store in the fixture test.
+ * The real repo's findById() would query the mocked Connection and return
+ * null, silently skipping the arm under test.
+ */
+class TmdbIdScannerRepo extends InMemoryScannerRepo
+{
+    #[\Override]
+    public function findById(string $id): ?array
+    {
+        return [
+            'id' => $id,
+            'metadata_json' => '{"tmdb_id": 4242}',
+        ];
     }
 }
 

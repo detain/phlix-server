@@ -2,6 +2,7 @@
 
 namespace Phlix\Tests\Unit\LiveTv;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Phlix\LiveTv\ChannelManager;
@@ -91,6 +92,77 @@ class ChannelManagerTest extends TestCase
 
         $channels = $this->manager->getAllChannels();
         $this->assertSame([], $channels);
+    }
+
+    /**
+     * S-stream-027 regression dataset — the ORDER BY whitelist in
+     * ChannelManager::getAllChannels() is strict (`in_array(..., true)`), so
+     * only a sortBy byte-identical to an allowed column survives; every other
+     * value, numeric strings included, falls back to 'number' and can never
+     * reach the interpolated `ORDER BY $sortBy $sortOrder` clause.
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function refusedSortByProvider(): array
+    {
+        return [
+            'numeric zero string' => ['0'],
+            'numeric one string' => ['1'],
+            'numeric float string' => ['0.5'],
+            'exponent-shaped string' => ['0e0'],
+            'whitespace string' => [' '],
+            'empty string' => [''],
+            'stacked statement' => ['number; DROP TABLE livetv_channels'],
+            'unlisted column' => ['visibility'],
+        ];
+    }
+
+    #[DataProvider('refusedSortByProvider')]
+    public function testGetAllChannelsRefusesNonWhitelistedSortBy(string $sortBy): void
+    {
+        $capturedSql = null;
+        $this->mockDb->method('query')
+            ->willReturnCallback(function (string $sql, array $params = []) use (&$capturedSql): array {
+                $capturedSql = $sql;
+                return [];
+            });
+
+        $channels = $this->manager->getAllChannels($sortBy);
+
+        $this->assertSame([], $channels);
+        $this->assertIsString($capturedSql);
+        $this->assertStringContainsString('ORDER BY number ASC', $capturedSql);
+    }
+
+    /**
+     * Existing sort behavior is byte-identical: the three whitelisted columns
+     * still interpolate through unchanged.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function acceptedSortByProvider(): array
+    {
+        return [
+            'number' => ['number', 'ORDER BY number ASC'],
+            'name' => ['name', 'ORDER BY name ASC'],
+            'created_at' => ['created_at', 'ORDER BY created_at ASC'],
+        ];
+    }
+
+    #[DataProvider('acceptedSortByProvider')]
+    public function testGetAllChannelsKeepsWhitelistedSortBy(string $sortBy, string $expectedOrderBy): void
+    {
+        $capturedSql = null;
+        $this->mockDb->method('query')
+            ->willReturnCallback(function (string $sql, array $params = []) use (&$capturedSql): array {
+                $capturedSql = $sql;
+                return [];
+            });
+
+        $this->manager->getAllChannels($sortBy);
+
+        $this->assertIsString($capturedSql);
+        $this->assertStringContainsString($expectedOrderBy, $capturedSql);
     }
 
     public function testGetChannelByNumberReturnsNullForNonexistent(): void

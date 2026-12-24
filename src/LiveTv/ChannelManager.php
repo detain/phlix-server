@@ -214,7 +214,7 @@ class ChannelManager
     public function getAllChannels(string $sortBy = 'number', string $sortOrder = 'ASC'): array
     {
         $allowedSorts = ['number', 'name', 'created_at'];
-        $sortBy = in_array($sortBy, $allowedSorts) ? $sortBy : 'number';
+        $sortBy = in_array($sortBy, $allowedSorts, true) ? $sortBy : 'number';
         $sortOrder = strtoupper($sortOrder) === 'DESC' ? 'DESC' : 'ASC';
 
         $result = $this->db->query(

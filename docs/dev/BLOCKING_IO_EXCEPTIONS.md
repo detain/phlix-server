@@ -379,11 +379,11 @@ forked-responder wire tests),
 
 | | |
 |---|---|
-| Site | `src/Dlna/DeviceRegistry.php::fetchBounded()` (UDP-discovered `LOCATION` → `fopen` GET), `src/Dlna/RendererControlClient.php::sendSoapRequest()` (SOAP POST to the pinned control URL), `src/LiveTv/Tuners/HdHomeRun/HdHomeRunDiscovery.php::fetchBounded()` and `HdHomeRunApiClient::get()` (lineup fetch) |
-| Reached from | SSDP device registration (discovery loops), DLNA renderer listing/playback, and the LiveTv HDHomeRun tuner scan — admin/device-triggered paths on HTTP workers, not the media-serving hot path |
+| Site | `src/Dlna/DeviceRegistry.php::fetchBounded()` (UDP-discovered `LOCATION` → `fopen` GET), `src/Dlna/RendererControlClient.php::sendSoapRequest()` (SOAP POST to the pinned control URL), `src/LiveTv/Tuners/HdHomeRun/HdHomeRunDiscovery.php::fetchBounded()` and `HdHomeRunApiClient::get()` (lineup fetch), `HdHomeRunDiscovery::sendSearch()` (`HdHomeRunDiscovery.php:137-189` — the SSDP UDP M-SEARCH broadcast and its receive loop) |
+| Reached from | SSDP device registration (discovery loops), DLNA renderer listing/playback, and the LiveTv HDHomeRun tuner scan — `GET /api/v1/admin/livetv/tuners/scan` (`Application.php:1679`, AdminMiddleware group → `AdminLiveTvController::scanTuners()` → `LiveTvManager::discoverTuners()` → `HdHomeRunTunerDriver::discoverDevices()` → `HdHomeRunDiscovery::discover()` → `sendSearch()`) is the SSDP receive loop's only caller; the controller docblock says POST, the route is registered GET (same stale-verb note Exception 20 records). All admin/device-triggered paths on HTTP workers, not the media-serving hot path |
 | Why it is sync | LAN-peer description documents and SOAP frames are kilobyte-sized single request/response exchanges served by the same-segment device; same rationale the register already accepts for Exception 4. |
-| Bound | Every `LOCATION` is **source-pinned**: the host must be a literal IP equal to the datagram source (`literalIpEqualsSource`) and not a refused address (loopback / `0.0.0.0` / link-local incl. `169.254.169.254` / CGNAT / multicast), enforced **before any socket**. Device descriptions and lineup JSON are fetched with `follow_location = 0` (`max_redirects = 1`) — no automatic redirect walking — with a 3–5 s stream timeout and a hard 1 MiB read ceiling (`LanEndpointGuard::MAX_RESPONSE_BYTES`, read stops at cap+1). `presentationURL`/`<controlURL>`/`<URLBase>` values are same-host-constrained (`sameHostAbsolute`); foreign absolutes are dropped at parse. SOAP replies are capped the same way; renderer URLs failing the LAN gate are rejected in the `RendererControlClient` constructor (fail-loud). `LIBXML_NONET` closes XXE-external-fetch on every `simplexml_load_string` in the touched family. |
-| Cost | Zero against spoofed/off-segment targets (pre-socket refusal); worst case per accepted fetch is the per-site timeout (3–5 s, 10 s for the shipped SOAP control timeout) of one HTTP worker against a silent LAN device; a per-device loop, not a per-viewer-request path. |
+| Bound | Every `LOCATION` is **source-pinned**: the host must be a literal IP equal to the datagram source (`literalIpEqualsSource`) and not a refused address (loopback / `0.0.0.0` / link-local incl. `169.254.169.254` / CGNAT / multicast), enforced **before any socket**. Device descriptions and lineup JSON are fetched with `follow_location = 0` (`max_redirects = 1`) — no automatic redirect walking — with a 3–5 s stream timeout and a hard 1 MiB read ceiling (`LanEndpointGuard::MAX_RESPONSE_BYTES`, read stops at cap+1). `presentationURL`/`<controlURL>`/`<URLBase>` values are same-host-constrained (`sameHostAbsolute`); foreign absolutes are dropped at parse. SOAP replies are capped the same way; renderer URLs failing the LAN gate are rejected in the `RendererControlClient` constructor (fail-loud). `LIBXML_NONET` closes XXE-external-fetch on every `simplexml_load_string` in the touched family. **SSDP receive loop:** `SO_RCVTIMEO`/`SO_SNDTIMEO` are set to `timeoutSecs` — `config/livetv.php` `hdhomerun.ssdp_timeout_secs` (shipped default **5 s**, ctor default 5 at `HdHomeRunDiscovery.php:56`, coerced in `LiveTvServicesProvider`) — and the `while (true)` `socket_recvfrom` loop breaks when the call returns false with EAGAIN (the timeout arm) or 0, so the collect phase is one timeout window plus a datagram drain (each already-queued reply reads without a fresh wait). The bound's FIRING is measured below. |
+| Cost | Zero against spoofed/off-segment targets (pre-socket refusal); worst case per accepted fetch is the per-site timeout (3–5 s, 10 s for the shipped SOAP control timeout) of one HTTP worker against a silent LAN device; a per-device loop, not a per-viewer-request path. The SSDP receive loop adds one bounded collect window: **≤ the configured `ssdp_timeout_secs` (5 s by default)** of one HTTP worker per admin tuner scan, before the per-device description fetches this row already costs. |
 
 Regression guards: `tests/Unit/Dlna/DeviceRegistrySsrfTest.php`,
 `tests/Unit/LiveTv/Tuners/HdHomeRun/HdHomeRunDiscoverySsrfTest.php`,
@@ -391,6 +391,52 @@ Regression guards: `tests/Unit/Dlna/DeviceRegistrySsrfTest.php`,
 executed pre-socket — the legacy `RendererControlClientTest.php` is `@group network`
 and needs a live renderer, so it guards nothing in the default suite),
 `tests/Unit/Common/Net/LanEndpointGuardTest.php`.
+
+### The SSDP receive loop registered (2026-12-28, S-stream-037, finding phlix-server-stream-040)
+
+Until this note the entry covered only the `fopen`-based fetch legs. The SSDP
+receive loop — `HdHomeRunDiscovery::sendSearch()`
+(`src/LiveTv/Tuners/HdHomeRun/HdHomeRunDiscovery.php:137-189`) — is a raw
+ext-socket loop (`socket_create` → `socket_sendto` → `while (true)
+socket_recvfrom`) and was not named anywhere in the register: the ~5 s discovery
+stall on the admin tuner scan was undocumented. It is bounded — the loop breaks
+on the `SO_RCVTIMEO` EAGAIN arm — and the bound now has a birth certificate.
+
+Measurement (2026-12-28, dev host `myadmin1.interserver.net`, PHP 8.3.38 CLI,
+plain — no swoole loop in play, so this is the bound firing, not coroutine
+scheduling). A verbatim copy of `sendSearch()`'s socket choreography dialled a
+loopback UDP port with no listener; this venue returns no ICMP for closed UDP
+ports, so the peer is silent by construction:
+
+```text
+SO_RCVTIMEO=1s  elapsed=1,010.9ms  break=EAGAIN-TIMEOUT
+SO_RCVTIMEO=2s  elapsed=2,047.9ms  break=EAGAIN-TIMEOUT
+SO_RCVTIMEO=5s  elapsed=5,119.9ms  break=EAGAIN-TIMEOUT  (shipped default; second repeat 5,310.9ms)
+no SO_RCVTIMEO  still inside the FIRST socket_recvfrom() when the harness was
+                killed at its 120 s wall ceiling — the in-loop deadline check
+                never got a turn, because the call does not return
+```
+
+The scaling rows are the conviction: the wait tracks the option, bound plus
+select granularity. The no-option control shows what the absence of
+`SO_RCVTIMEO` costs — an indefinite freeze with no way out from PHP, which is
+exactly the shape this register forbids. The external TEST-NET control send was
+refused by this venue's egress policy (`errno 1`, before any receive), so the
+loopback silent-peer rows stand as the measurement.
+
+Venue note: the curated hook mask includes `SWOOLE_HOOK_SOCKETS`
+(`src/Server/Runtime/SwooleRuntime.php` `SAFE_HOOK_NAMES`), so inside a
+coroutine the recv yields; the scan handler is not itself a coroutine, so on the
+request stack the ≤ 5 s window is a real freeze of that worker — same
+coroutine-or-freeze duality Exception 2 records, and the Cost row states the
+stall.
+
+Regression guards: the existing family guards stand (`HdHomeRunDiscoverySsrfTest`
+pins the LOCATION source-pinning and bounded description fetch;
+`HdHomeRunDiscoveryTest::testDiscoverReturnsEmptyOnNetworkError` covers the
+error arm). **No test shows the `SO_RCVTIMEO` bound firing** — the measurement
+above is that evidence. Retake it whenever `sendSearch()`'s socket
+choreography or the `ssdp_timeout_secs` default changes.
 
 ---
 

@@ -126,6 +126,10 @@ final class ErrorPagesTest extends TestCase
         self::assertStringStartsWith('<!doctype html>', $html);
         self::assertStringContainsString('<html lang="en">', $html);
         self::assertStringContainsString('<meta charset="utf-8">', $html);
+        // phlix-server-once-108: the UA must know the page follows the
+        // visitor's scheme, or form controls/scrollbars render light on the
+        // dark-styled pages even though the CSS below carries the dark arm.
+        self::assertStringContainsString('<meta name="color-scheme" content="light dark">', $html);
         self::assertStringContainsString(
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
             $html

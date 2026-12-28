@@ -174,6 +174,7 @@ HTML;
             . '<html lang="en">' . "\n"
             . "<head>\n"
             . '<meta charset="utf-8">' . "\n"
+            . '<meta name="color-scheme" content="light dark">' . "\n"
             . '<meta name="viewport" content="width=device-width, initial-scale=1">' . "\n"
             . '<meta name="robots" content="noindex">' . "\n"
             . '<title>' . $titleFragment . " &mdash; Phlix</title>\n"

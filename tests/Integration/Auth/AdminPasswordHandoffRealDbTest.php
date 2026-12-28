@@ -75,6 +75,17 @@ final class AdminPasswordHandoffRealDbTest extends TestCase
     {
         parent::setUp();
 
+        // The login premises below need a CLEAN brute-force budget. Without a
+        // configured loginRateLimitStore, AuthManager falls back to its
+        // in-memory static window; the Unit throttle suite deliberately fills
+        // that window (that is its premise) and a serialized full run that
+        // orders those files first makes every login here die on
+        // RateLimitException before the contract under test is reached
+        // (observed 2026-12-28, PHP 8.5 wave full leg). Reset before each
+        // case — the same victim-side hardening this wave applied to
+        // RokuEcpClientDeferredPlayTest and PooledMySQLConnectionTest.
+        AuthManager::resetRateLimitStore();
+
         // H-08: gate + scratch create share UsesScratchDatabase (S126 law:
         // skip on genuine absence, LOUD on reachable-but-unusable).
         $this->openScratchDatabase(

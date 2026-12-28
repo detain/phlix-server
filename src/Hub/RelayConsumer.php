@@ -194,6 +194,22 @@ final class RelayConsumer
     private const MAX_PENDING_LOCAL_BYTES_PER_CHANNEL = 1048576;
 
     /**
+     * Upper bound for a cadence passed to Workerman's `Timer::add()` (PHP 8.5
+     * compatibility wave, 2026-12-27). The vendor arm computes its run-time key
+     * as `(int) floor(time() + $interval)`; since PHP 8.5 a float beyond the
+     * int range raises "is not representable as an int, cast occurred" at that
+     * cast, so a config whose pingInterval approaches PHP_INT_MAX made the arm
+     * itself a warning — and the suite's failOnWarning gate counts a warning as
+     * a failure. 10 years is centuries clear of any real cadence, keeps
+     * `time() + $interval` inside the int domain on both legs, and preserves
+     * the practical semantics of a degenerate cadence (it still effectively
+     * never fires). The persisted state file is untouched by the clamp: the
+     * staleAfterSeconds saturation the overflow tests pin is written by
+     * writeRelayState(), not by the timer key.
+     */
+    private const MAX_ARMABLE_TIMER_SECONDS = 315360000;
+
+    /**
      * Idle bound for an in-flight chunked-request accumulator (S-devices-11,
      * devices-032). A stalled upload that never sends its END chunk previously
      * pinned its head + partial body for the life of the worker (or until an
@@ -4342,6 +4358,8 @@ final class RelayConsumer
         }
 
         $interval = $this->config->pingInterval;
+        // Arm-interval firewall — see MAX_ARMABLE_TIMER_SECONDS for the why.
+        $interval = min($interval, self::MAX_ARMABLE_TIMER_SECONDS);
 
         try {
             $this->heartbeatTimer = Timer::add($interval, function (): void {

@@ -979,7 +979,9 @@ class ArtworkStorage
 
         $fp = fopen($tmpFile, 'wb');
         if ($fp === false) {
-            curl_close($ch);
+            // PHP 8.5 wave: CurlHandle objects release on destruct since 8.0;
+            // curl_close() is deprecated since 8.5. unset() = same release point.
+            unset($ch);
             throw new \RuntimeException('Failed to open temp file for artwork download');
         }
 
@@ -1008,7 +1010,10 @@ class ArtworkStorage
         $success = curl_exec($ch);
         $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
-        curl_close($ch);
+        // PHP 8.5 wave: unset() replaces curl_close() — the handle is a
+        // CurlHandle object whose destructor closes it; the function call is
+        // deprecated since 8.5.
+        unset($ch);
         fclose($fp);
 
         if (!$success) {

@@ -343,7 +343,7 @@ final class ImageResizerTest extends TestCase
             self::assertNotFalse($img);
             $bmp = $this->tmpDir . '/real.bmp';
             self::assertTrue(imagebmp($img, $bmp), 'GD must actually write the BMP');
-            imagedestroy($img);
+            unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
             // Fixture proof: it is a real BMP per getimagesize, and its type is
             // genuinely outside ACCEPTED_TYPES, which is what must trip the gate.
@@ -369,7 +369,7 @@ final class ImageResizerTest extends TestCase
         self::assertNotFalse($img);
         $gif = $this->tmpDir . '/real.gif';
         self::assertTrue(imagegif($img, $gif), 'GD must actually write the GIF');
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $info = getimagesize($gif);
         self::assertIsArray($info);
@@ -821,7 +821,7 @@ final class ImageResizerTest extends TestCase
 
         $path = $this->tmpDir . '/' . $name;
         self::assertTrue(imagepng($img, $path));
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
         self::assertFileExists($path);
 
         return $path;

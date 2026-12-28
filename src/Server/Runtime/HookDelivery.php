@@ -230,7 +230,18 @@ final class HookDelivery
         // added to the snapshot, and one missed cannot remove it.
         $observed = $ticks;
         $stop['sampling'] = false;
-        curl_close($handle);
+        // Released by dropping the last reference, NOT with curl_close(): the
+        // handle has been a CurlHandle OBJECT since PHP 8.0, its destructor
+        // closes the connection, and calling curl_close() on it is deprecated
+        // since PHP 8.5. The deprecation is not cosmetic here: this probe runs
+        // inside a Swoole coroutine, and PHPUnit's error handler resolves the
+        // triggering test by walking the call stack — a coroutine root is a new
+        // stack with no TestCase frame, so the notice raised PHPUnit's own
+        // NoTestCaseObjectOnCallStackException INTO the probe, which the
+        // delivery tests then reported as a harness failure (measured
+        // 2026-12-27, PHP 8.5 wave: 5 reds in CuratedHookDeliveryProbeTest).
+        // unset() keeps the deterministic release point curl_close() provided.
+        unset($handle);
 
         $inconclusive = $blockedMs < $blockMs * self::MIN_BLOCKED_FRACTION;
         if ($inconclusive) {

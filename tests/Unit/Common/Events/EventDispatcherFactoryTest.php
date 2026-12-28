@@ -231,6 +231,9 @@ final class EventDispatcherFactoryTest extends TestCase
             $this->assertInstanceOf(DebugEventDispatcher::class, $dispatcher);
         } finally {
             \Phlix\Common\Logger\LoggerFactory::reset();
+            // Boundary law (tests/bootstrap.php): a file that resets the factory
+            // restores the configured state — never leave it bare for the next file.
+            \Phlix\Common\Logger\LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
             @unlink($loggerConfigPath);
             @rmdir($tempDir);
         }

@@ -72,11 +72,30 @@ final class TranscodeManagerWatchdogArmTest extends TestCase
         $tick = new ReflectionMethod(TranscodeManager::class, 'watchdogTick');
         $timerId = new ReflectionProperty(TranscodeManager::class, 'watchdogTimerId');
 
-        $tick->invoke($manager);
-        self::assertNull($timerId->getValue($manager), 'a failed arm must not latch the 0 sentinel');
+        // The premise "outside a Workerman runtime" is not guaranteed by the
+        // randomised order: a sibling test that leaves Timer::$event armed or a
+        // Worker registered makes Timer::add() SUCCEED here (observed
+        // 2026-12-28, PHP 8.5 wave full legs: "Failed asserting that 95 is
+        // null" — and 277 on the 8.3 leg), so the failed-arm contract never
+        // runs. Snapshot-and-zero the two statics for the duration, restore in
+        // finally — the same RokuEcpClientDeferredPlayTest cure. [PHP 8.5 wave]
+        $eventProp = new ReflectionProperty(\Workerman\Timer::class, 'event');
+        $workersProp = new ReflectionProperty(\Workerman\Worker::class, 'workers');
+        $savedEvent = $eventProp->getValue();
+        $savedWorkers = $workersProp->getValue();
+        $eventProp->setValue(null, null);
+        $workersProp->setValue(null, []);
 
-        $tick->invoke($manager);
-        self::assertNull($timerId->getValue($manager), 'the next tick retries, and still fails outside Workerman');
+        try {
+            $tick->invoke($manager);
+            self::assertNull($timerId->getValue($manager), 'a failed arm must not latch the 0 sentinel');
+
+            $tick->invoke($manager);
+            self::assertNull($timerId->getValue($manager), 'the next tick retries, and still fails outside Workerman');
+        } finally {
+            $eventProp->setValue(null, $savedEvent);
+            $workersProp->setValue(null, $savedWorkers);
+        }
     }
 
     /**

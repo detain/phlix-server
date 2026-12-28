@@ -772,7 +772,14 @@ class S3Client
             $result = curl_exec($ch);
             $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         } finally {
-            curl_close($ch);
+            // PHP 8.5 wave: the handle has been a CurlHandle OBJECT since 8.0 —
+            // its destructor closes the connection, and calling curl_close() on
+            // it is deprecated since 8.5. unset() keeps the deterministic
+            // release point the close call provided (same cure as
+            // HookDelivery::probeAgainst(), which documents why the notice is
+            // load-bearing here: coroutine-stack frames make PHPUnit resolve
+            // the trigger to no TestCase at all).
+            unset($ch);
         }
 
         if ($result === false) {

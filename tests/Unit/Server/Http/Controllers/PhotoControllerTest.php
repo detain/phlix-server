@@ -223,7 +223,7 @@ class PhotoControllerTest extends TestCase
         // assertable (gd is a required extension per the repo contract).
         $source = imagecreatetruecolor(8, 8);
         imagejpeg($source, $testFile);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         // Jail the file's directory so the LibraryRootGuard treats it as a
         // legitimate in-library path regardless of host HOME/tmp layout.
@@ -313,7 +313,7 @@ class PhotoControllerTest extends TestCase
         // a real image for the pipeline to reach the stub.
         $source = imagecreatetruecolor(8, 8);
         imagejpeg($source, $testFile);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
         // Fix the source mtime so the (mtime,size) fingerprint half of the key
         // is deterministic; the invalidation leg advances it explicitly below.
         $baseMtime = time() - 3600;
@@ -416,7 +416,7 @@ class PhotoControllerTest extends TestCase
         // IMAGETYPE_PNG), so the pipeline reaches a real renderFitJpeg.
         $source = imagecreatetruecolor(8, 8);
         imagepng($source, $testFile);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $prevRoots = getenv('PHLIX_LIBRARY_ROOTS');
         putenv('PHLIX_LIBRARY_ROOTS=' . $tempDir);
@@ -500,7 +500,7 @@ class PhotoControllerTest extends TestCase
 
         $source = imagecreatetruecolor(8, 8);
         imagejpeg($source, $testFile);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
         // Fixed mtime: the (mtime,size) half of the key never moves, so each
         // distinct width is exactly one distinct memo key.
         touch($testFile, time() - 3600);

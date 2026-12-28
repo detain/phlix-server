@@ -52,7 +52,7 @@ final class ArtworkLazyVariantTest extends TestCase
         self::assertNotFalse($img);
         $path = $this->tmpDir . '/' . $itemId . '/original.jpg';
         self::assertTrue(imagejpeg($img, $path));
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         return $path;
     }

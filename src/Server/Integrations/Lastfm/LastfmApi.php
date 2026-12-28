@@ -467,6 +467,14 @@ class LastfmApi
                     'ignore_errors' => true,
                 ],
             ]);
+            // PHP 8.5 deprecates the implicitly created predefined local
+            // $http_response_header (its successor http_get_last_response_headers()
+            // does not exist on the 8.3 floor); the pre-declared-empty form is
+            // the HttpInstaller/PluginCatalogService-proven idiom — the wrapper
+            // replaces it in THIS scope, transport failure leaves it [].
+            // [PHP 8.5 wave]
+            /** @var list<string>|null $http_response_header */
+            $http_response_header = [];
             // metadata-011: read at most cap+1 bytes so a runaway response
             // cannot buffer unboundedly in the first place; the extra byte
             // trips the cap check in call() and the request fails as a

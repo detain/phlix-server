@@ -269,7 +269,9 @@ final class AsyncVersionMarkerFetcher implements VersionMarkerFetcherInterface
                 );
             }
         } finally {
-            curl_close($ch);
+            // PHP 8.5 wave: CurlHandle objects release on destruct since 8.0;
+            // curl_close() is deprecated since 8.5. unset() = same release point.
+            unset($ch);
         }
 
         return new Response($statusCode, [], $responseBody);

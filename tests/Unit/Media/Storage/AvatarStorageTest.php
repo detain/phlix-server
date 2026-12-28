@@ -108,7 +108,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/source.jpg';
         imagejpeg($source, $tmpFile, 95);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $storedPath = $this->storage->store('user-wide', $tmpFile);
 
@@ -122,7 +122,7 @@ final class AvatarStorageTest extends TestCase
 
         $verify = @imagecreatefromjpeg($storedPath);
         $this->assertNotFalse($verify);
-        imagedestroy($verify);
+        unset($verify); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
     }
 
     public function testStoreAtomicRename(): void
@@ -133,7 +133,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/source2.jpg';
         imagejpeg($source, $tmpFile, 95);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $this->storage->store('user-atomic', $tmpFile);
 
@@ -151,7 +151,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/source3.jpg';
         imagejpeg($source, $tmpFile, 95);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $storedPath = $this->storage->store('user-delete', $tmpFile);
         $this->assertFileExists($storedPath);
@@ -186,7 +186,7 @@ final class AvatarStorageTest extends TestCase
 
             $tmpFile = $this->tmpDir . '/source4.jpg';
             imagejpeg($source, $tmpFile, 95);
-            imagedestroy($source);
+            unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
             $this->storage->store('user-url-test', $tmpFile);
 
@@ -214,7 +214,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/source.png';
         imagepng($source, $tmpFile);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $storedPath = $this->storage->store('user-png', $tmpFile);
 
@@ -234,7 +234,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/source.webp';
         imagewebp($source, $tmpFile, 95);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $storedPath = $this->storage->store('user-webp', $tmpFile);
 
@@ -253,7 +253,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/source.gif';
         imagegif($source, $tmpFile);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $storedPath = $this->storage->store('user-gif', $tmpFile);
 
@@ -280,7 +280,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/huge.jpg';
         imagejpeg($source, $tmpFile, 90);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessageMatches('/exceed.*maximum/i');
@@ -299,7 +299,7 @@ final class AvatarStorageTest extends TestCase
         imagefill($s1, 0, 0, self::alloc($s1, 255, 0, 0));
         $f1 = $sourceDir . '/first.jpg';
         imagejpeg($s1, $f1, 95);
-        imagedestroy($s1);
+        unset($s1); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
         $p1 = $this->storage->store('user-replace', $f1);
 
         // Store second avatar (different color) — same user overwrites
@@ -307,7 +307,7 @@ final class AvatarStorageTest extends TestCase
         imagefill($s2, 0, 0, self::alloc($s2, 0, 0, 255));
         $f2 = $sourceDir . '/second.jpg';
         imagejpeg($s2, $f2, 95);
-        imagedestroy($s2);
+        unset($s2); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
         $p2 = $this->storage->store('user-replace', $f2);
 
         // Same path returned
@@ -330,7 +330,7 @@ final class AvatarStorageTest extends TestCase
 
         $tmpFile = $this->tmpDir . '/q85source.jpg';
         imagejpeg($source, $tmpFile, 100); // source at 100% quality
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $storedPath = $this->storage->store('user-quality', $tmpFile);
 
@@ -386,7 +386,7 @@ final class AvatarStorageTest extends TestCase
         imagefill($source, 0, 0, self::alloc($source, 9, 9, 9));
         $tmpFile = $this->tmpDir . '/gate-source.jpg';
         imagejpeg($source, $tmpFile, 90);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         try {
             $storage->store($userId, $tmpFile);
@@ -467,7 +467,7 @@ final class AvatarStorageTest extends TestCase
         imagefill($source, 0, 0, self::alloc($source, 30, 120, 210));
         $tmpFile = $this->tmpDir . '/uuid-source.jpg';
         imagejpeg($source, $tmpFile, 90);
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $stored = $this->storage->store($uuid, $tmpFile);
         $this->assertFileExists($stored);

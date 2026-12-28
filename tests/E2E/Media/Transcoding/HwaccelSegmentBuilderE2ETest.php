@@ -841,7 +841,7 @@ final class HwaccelSegmentBuilderE2ETest extends TestCase
         $this->assertIsString($raw, "no response body for {$name}");
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $headerSize = (int) curl_getinfo($ch, CURLINFO_HEADER_SIZE);
-        curl_close($ch);
+        unset($ch); // PHP 8.5 wave: curl_close() is a no-op since 8.0, deprecated since 8.5
 
         $contentType = null;
         if (preg_match('/^Content-Type:\s*(\S+)/mi', substr($raw, 0, $headerSize), $m) === 1) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Phlix\Tests\Unit\Media\Metadata\Writer;
 
 use InvalidArgumentException;
+use Phlix\Common\Logger\LoggerFactory;
 use Phlix\Media\Metadata\Writer\MetadataWriteJob;
 use Phlix\Media\Metadata\Writer\MetadataWriteJobStore;
 use PHPUnit\Framework\TestCase;
@@ -21,6 +22,22 @@ use PHPUnit\Framework\TestCase;
 final class MetadataWriteJobStoreTest extends TestCase
 {
     private string $queueDir = '';
+
+    #[\Override]
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // Order-dependent logger hygiene (PHP 8.5 wave, observed 2026-12-28 full
+        // 8.5 leg): a sibling file that ends its run with LoggerFactory::reset()
+        // leaves the factory un-configured for the rest of the serialized
+        // process, so the first channel THIS test constructs takes the once-014
+        // zero-handler fallback — its stderr notice is captured as test output
+        // and refuses under beStrictAboutOutputDuringTests. Restore the
+        // bootstrap's configured state at this file's boundary: the per-file law
+        // tests/bootstrap.php documents (the idiom MediaScannerTest et al use).
+        LoggerFactory::reset();
+        LoggerFactory::init(dirname(__DIR__, 5) . '/config/logger.php');
+    }
 
     #[\Override]
     protected function tearDown(): void

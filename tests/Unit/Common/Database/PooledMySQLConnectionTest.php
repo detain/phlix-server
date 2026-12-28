@@ -346,6 +346,13 @@ final class PooledMySQLConnectionTest extends TestCase
             . "    ],\n"
             . "];\n",
         );
+        LoggerFactory::reset();
+        // Reset BEFORE init: LoggerFactory caches one StructuredLogger per
+        // channel, so an earlier test in the randomised order that touched the
+        // DATABASE channel pins the old (zero-handler) config and this
+        // fixture's notice never reaches app.log — the assert below then reads
+        // '' (observed 2026-12-27 full run, order-dependent flake; the file
+        // already resets in its finally block, this closes the front door too).
         LoggerFactory::init($dir . '/logger.php');
 
         try {
@@ -394,6 +401,9 @@ final class PooledMySQLConnectionTest extends TestCase
             self::assertSame(0, $created[1]->closes, 'the fresh connection must not itself be closed');
         } finally {
             LoggerFactory::reset();
+            // Boundary law (tests/bootstrap.php): a file that resets the factory
+            // restores the configured state — never leave it bare for the next file.
+            LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
             foreach (glob($dir . '/*') ?: [] as $file) {
                 @unlink($file);
             }

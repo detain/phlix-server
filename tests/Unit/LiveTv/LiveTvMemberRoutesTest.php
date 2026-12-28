@@ -843,6 +843,9 @@ final class LiveTvMemberRoutesTest extends TestCase
             $log = (string) file_get_contents($logFile);
         } finally {
             LoggerFactory::reset();
+            // Boundary law (tests/bootstrap.php): a file that resets the factory
+            // restores the configured state — never leave it bare for the next file.
+            LoggerFactory::init(__DIR__ . '/../../../config/logger.php');
             foreach ([$logFile, $logDir . '/logger.php'] as $scratch) {
                 if (is_file($scratch)) {
                     unlink($scratch);

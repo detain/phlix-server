@@ -244,6 +244,11 @@ class CastApiClient
             ],
         ]);
 
+        // Pre-declared empty: PHP 8.5 deprecates the implicitly created
+        // predefined local $http_response_header the fopen below populates
+        // (HttpInstaller-proven idiom). [PHP 8.5 wave]
+        /** @var list<string>|null $http_response_header */
+        $http_response_header = [];
         $handle = @fopen($url, 'rb', false, $context);
 
         if ($handle === false) {

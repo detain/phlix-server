@@ -398,7 +398,10 @@ class SdApiClient
         // Bounded read (F-5): fopen/stream so at most MAX_RESPONSE_BYTES + 1
         // bytes can ever buffer in the worker. The fetch STAYS in this scope
         // because $http_response_header below is the per-scope magic variable
-        // populated by the stream open.
+        // populated by the stream open. Pre-declared empty: PHP 8.5 deprecates
+        // the implicitly created form (HttpInstaller-proven idiom). [PHP 8.5 wave]
+        /** @var list<string>|null $http_response_header */
+        $http_response_header = [];
         $handle = @fopen($url, 'r', false, $context);
 
         if ($handle === false) {

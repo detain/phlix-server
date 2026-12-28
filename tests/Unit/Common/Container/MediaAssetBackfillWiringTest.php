@@ -89,6 +89,9 @@ final class MediaAssetBackfillWiringTest extends TestCase
         }
         parent::tearDown();
         LoggerFactory::reset();
+        // Boundary law (tests/bootstrap.php): a file that resets the factory
+        // restores the configured state — never leave it bare for the next file.
+        LoggerFactory::init(__DIR__ . '/../../../../config/logger.php');
         $this->rmdir($this->tempDir);
     }
 

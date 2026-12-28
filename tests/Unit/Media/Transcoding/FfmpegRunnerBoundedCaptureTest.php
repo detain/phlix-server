@@ -78,8 +78,17 @@ final class FfmpegRunnerBoundedCaptureTest extends TestCase
         $this->assertNotNull($runner->capture('printf prime'));
 
         memory_reset_peak_usage();
+        $baseline = memory_get_usage();
         $captured = $runner->capture($producer);
-        $peakAfter = memory_get_peak_usage(false);
+        // DELTA over the process state at reset time, not the absolute peak:
+        // memory_reset_peak_usage() resets the peak to the CURRENT usage, so
+        // the serialized full run enters this test carrying hundreds of MB of
+        // other tests' footprint and the absolute bound measures the suite,
+        // not the capture (observed 2026-12-28 full legs: 347 MB on 8.3.38 /
+        // 471 MB on 8.5.14 while the overspill read as null exactly as
+        // designed — the shell-level cap held). The contract is "the 256 MiB
+        // never enters PHP memory": a delta claim. [PHP 8.5 wave]
+        $peakAfter = memory_get_peak_usage(false) - $baseline;
 
         $this->assertNull($captured, 'over-cap output must read as a failed capture');
         $this->assertLessThan(

@@ -38,7 +38,7 @@ class SyncPlayTester
     /**
      * Create and register a new mock WebSocket connection.
      */
-    public function createConnection(string $userId = null, bool $authenticated = false): string
+    public function createConnection(?string $userId = null, bool $authenticated = false): string
     {
         return $this->helper->createConnection($userId, $authenticated);
     }

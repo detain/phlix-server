@@ -81,6 +81,19 @@ final class PasswordResetRedemptionE2ERealDbTest extends TestCase
     {
         parent::setUp();
 
+        // The login premise below needs a CLEAN brute-force budget. Without a
+        // configured loginRateLimitStore, AuthManager falls back to its
+        // in-memory static window; the Unit throttle suite deliberately fills
+        // that window (that is its premise) and a serialized full run that
+        // happens to order those files first makes every login here die on
+        // RateLimitException before the contract under test is reached
+        // (observed 2026-12-28, PHP 8.5 wave full leg: 5 errors + 2 failures
+        // in this file alone; CI's split paraunit processes never share the
+        // static). Reset the store before each case — the same victim-side
+        // hardening this wave applied to RokuEcpClientDeferredPlayTest and
+        // PooledMySQLConnectionTest.
+        AuthManager::resetRateLimitStore();
+
         $this->openScratchDatabase(
             'skipping the password-reset redemption real-MySQL proof. Runs in CI.',
             'pwrd'

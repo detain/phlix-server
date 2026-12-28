@@ -707,7 +707,9 @@ class TvdbProvider implements MetadataProviderInterface
         $errno = curl_errno($handle);
         $error = curl_error($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
-        curl_close($handle);
+        // PHP 8.5 wave: CurlHandle objects release on destruct since 8.0;
+        // curl_close() is deprecated since 8.5. unset() = same release point.
+        unset($handle);
 
         if ($completed === false || $errno !== 0) {
             return ['status' => null, 'body' => null, 'errno' => $errno, 'error' => $error];

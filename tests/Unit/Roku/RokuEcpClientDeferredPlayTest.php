@@ -278,10 +278,33 @@ final class RokuEcpClientDeferredPlayTest extends TestCase
         // really reach \Workerman\Timer::add(). Outside a Workerman runtime
         // that call refuses with the environment error — proving the seam did
         // not silently no-op the timer this step depends on.
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Timer can only be used in workerman running environment');
+        //
+        // The premise is "outside a Workerman runtime", which the randomised
+        // order does not guarantee: a sibling test that leaves Timer::$event
+        // armed or a Worker registered (the exact leak class
+        // WorkermanStaticStateLeakGuardTest exists to police across CHILD
+        // processes — within one process the order decides) makes Timer::add()
+        // SUCCEED here and the expected throw never happens (observed
+        // 2026-12-27 full-suite runs: order-dependent red). Snapshot-and-zero
+        // the two statics for the duration of the call, restore in finally —
+        // the same reflection idiom PreRouterFastPathsAccessScheduleTest
+        // ::resetWorkermanEnvironmentForTest() uses. [PHP 8.5 wave]
+        $eventProp = new \ReflectionProperty(\Workerman\Timer::class, 'event');
+        $workersProp = new \ReflectionProperty(\Workerman\Worker::class, 'workers');
+        $savedEvent = $eventProp->getValue();
+        $savedWorkers = $workersProp->getValue();
+        $eventProp->setValue(null, null);
+        $workersProp->setValue(null, []);
 
-        $client->playMedia(self::MEDIA_URL, 'video/mp4');
+        try {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Timer can only be used in workerman running environment');
+
+            $client->playMedia(self::MEDIA_URL, 'video/mp4');
+        } finally {
+            $eventProp->setValue(null, $savedEvent);
+            $workersProp->setValue(null, $savedWorkers);
+        }
     }
 }
 

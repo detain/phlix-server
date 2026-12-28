@@ -97,6 +97,9 @@ class BackupManagerRestoreTest extends TestCase
     protected function tearDown(): void
     {
         LoggerFactory::reset();
+        // Boundary law (tests/bootstrap.php): a file that resets the factory
+        // restores the configured state — never leave it bare for the next file.
+        LoggerFactory::init(__DIR__ . '/../../../config/logger.php');
 
         foreach ($this->restoreTempPaths as $path) {
             if (is_dir($path)) {

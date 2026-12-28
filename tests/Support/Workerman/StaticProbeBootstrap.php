@@ -26,6 +26,22 @@ $probeDumpPath = getenv('PHLIX_S266_STATIC_DUMP');
 
 if (is_string($probeDumpPath) && $probeDumpPath !== '') {
     register_shutdown_function(static function () use ($probeDumpPath): void {
+        // Cancel any pcntl_alarm still pending when the child's work is done.
+        // The four ex-leaker classes touch Workerman timer paths, and the
+        // kernel alarm one of them armed can fire DURING PHP shutdown — after
+        // the no-op SIGALRM swallow from tests/bootstrap.php has been reset
+        // to SIG_DFL by the engine, so the default disposition kills the
+        // child with SIGALRM (exit 142) and the guard reads a healthy run as
+        // a residue failure (measured 2026-12-28, PHP 8.4.29 full-suite leg:
+        // probe child printed its `OK, but there were issues!` summary and
+        // THEN died on `Alarm clock`; 8.5.14/8.3.38 timing did not reproduce,
+        // but the pending alarm is real on every leg — only the shutdown
+        // window differs). The dump below is all that remains of the child's
+        // contract; a stray timer tick cannot inform it.
+        if (function_exists('pcntl_alarm')) {
+            pcntl_alarm(0);
+        }
+
         $workersProperty = new ReflectionProperty(Workerman\Worker::class, 'workers');
         $eventProperty = new ReflectionProperty(Workerman\Timer::class, 'event');
         $workersValue = $workersProperty->getValue();

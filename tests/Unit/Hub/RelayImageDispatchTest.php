@@ -158,6 +158,9 @@ final class RelayImageDispatchTest extends TestCase
         RequestContext::setUserId(null);
         RequestContext::setProfileId(null);
         LoggerFactory::reset();
+        // Boundary law (tests/bootstrap.php): a file that resets the factory
+        // restores the configured state — never leave it bare for the next file.
+        LoggerFactory::init(__DIR__ . '/../../../config/logger.php');
 
         self::removeTree($this->tempDir);
 
@@ -543,7 +546,7 @@ final class RelayImageDispatchTest extends TestCase
         ob_start();
         imagejpeg($image, null, 85);
         $bytes = (string) ob_get_clean();
-        imagedestroy($image);
+        unset($image); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         return $bytes;
     }

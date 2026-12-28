@@ -6,6 +6,15 @@
 # tests/Unit/Support/StaticAnalysisScopeTest.php.
 parameters:
     level: 9
+    # The analysis models the DEPLOYMENT floor, not the machine running composer —
+    # the same doctrine psalm.xml already encodes with phpVersion="8.3" ("the
+    # version CI and production analyse against"). The shipped intel/nvidia images
+    # run Ubuntu 24.04 distro PHP 8.3.6 forever (epoch pin); guards that are live
+    # on 8.3 (GD/long2ip false-returns) are dead-but-honest on 8.5, and an
+    # unpinned phpstan run under a php8.5 binary would call that dead code and
+    # push it out of the file. PHP 8.5 execution is proven by the runtime suite
+    # leg, not by the static model.
+    phpVersion: 80300
     paths:
         - src
         - scripts

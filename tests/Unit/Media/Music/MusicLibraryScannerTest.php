@@ -29,7 +29,8 @@ final class MusicLibraryScannerTest extends TestCase
 {
     /**
      * Retained bytes per buffered file, for the COARSE absolute tripwire the memory
-     * case applies on top of its in-run calibration.
+     * case applies on top of its in-run calibration. Two legs, chosen by
+     * {@see self::maxBytesPerBufferedFile()}.
      *
      * This is a wide safety margin, not a measurement pin: the per-entry cost of one
      * `['file' => SplFileInfo, 'meta' => [...]]` window entry drifts with the PHP
@@ -42,8 +43,37 @@ final class MusicLibraryScannerTest extends TestCase
      * fixture — so the shape this guards against is still over the line, and the
      * precise, drift-immune question ("does memory scale with the tree?") is decided
      * by {@see self::WINDOW_SCALING_SLACK} instead of by a byte count.
+     *
+     * PHP 8.4 already jumped the same curve (measured 2026-12-27/28, PHP 8.5 wave
+     * full legs): an identical 7,968-entry build of this shape costs
+     * **11,985,728 B (1,504 B/entry) on 8.3.38 but 73,689,920 B (9,248 B/entry) on
+     * 8.5.14** — the 8.4/8.5 runtimes' logical memory accounting is ~6x 8.3's for
+     * unchanged code, and the in-test peak measured 73,272,144 B (9,196 B/entry),
+     * byte-close to the standalone probe AND byte-identical across 8.4.29 and
+     * 8.5.14 (the 8.4 leg's red that prompted this correction). A fixed byte
+     * budget cannot survive that, exactly as the 8.3.6 drift note above says; so
+     * the tripwire is leg-aware: 2,400 below 8.4 (~39 % margin
+     * over the widest 8.3 measurement) and 12,000 from 8.4 up (~30 % margin over
+     * 9,248 — the same doctrine as the 8.3 tier). Leak detection stays on
+     * WINDOW_SCALING_SLACK, which cancels the drift by measuring both sides in the
+     * same process: the 8.5 red that prompted this was ONLY the coarse tripwire —
+     * the ratio asserted green at the same instant.
      */
-    private const MAX_BYTES_PER_BUFFERED_FILE = 2400;
+    private const MAX_BYTES_PER_BUFFERED_FILE_LEGACY = 2400;
+    private const MAX_BYTES_PER_BUFFERED_FILE_MODERN = 12000;
+
+    /**
+     * The leg-aware coarse tripwire. A method, not a conditional constant, because
+     * psalm (psalm-tests.xml, the CI gate for tests/) cannot resolve the value of
+     * `const X = PHP_VERSION_ID >= ... ? ... : ...` and reports every use site as
+     * UndefinedConstant (PHP 8.5 wave, measured 2026-12-28).
+     */
+    private static function maxBytesPerBufferedFile(): int
+    {
+        return PHP_VERSION_ID >= 80400
+            ? self::MAX_BYTES_PER_BUFFERED_FILE_MODERN
+            : self::MAX_BYTES_PER_BUFFERED_FILE_LEGACY;
+    }
 
     /**
      * How much more than the bounded window's own in-run cost a tree 1.76x its size
@@ -1248,7 +1278,7 @@ final class MusicLibraryScannerTest extends TestCase
      * in this very process against the cost of the worst-case tree in the same
      * process. Drift cancels; a whole-tree retention cannot hide, because 1.76x the
      * files under a leak means 1.76x the bytes. The absolute figure survives only as
-     * the deliberately coarse tripwire in {@see self::MAX_BYTES_PER_BUFFERED_FILE},
+     * the deliberately coarse tripwire in {@see self::maxBytesPerBufferedFile()},
      * which catches the one thing a ratio cannot see — the window itself becoming
      * expensive per entry.
      */
@@ -1306,7 +1336,7 @@ final class MusicLibraryScannerTest extends TestCase
         // 4. THE COARSE FLOOR THE RATIO CANNOT SEE — per-entry inflation of the
         //    window itself moves both sides together, so keep a deliberately wide
         //    absolute budget as well (see the constant's rationale).
-        $ceiling = 32 * 250 * self::MAX_BYTES_PER_BUFFERED_FILE;
+        $ceiling = 32 * 250 * self::maxBytesPerBufferedFile();
         $this->assertLessThan(
             $ceiling,
             $walk['peak'],

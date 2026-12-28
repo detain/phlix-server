@@ -3787,12 +3787,14 @@ class MediaScannerTest extends TestCase
             $scanner->scan('lib-1', $this->tmpDir, 'movie', false, null, true, true);
 
             $messages = array_column($warnings, 0);
-            foreach ([
+            foreach (
+                [
                 'Chapter asset enqueue failed for item',
                 'Similarity job enqueue failed for item',
                 'Collection sync enqueue failed for item',
                 'Metadata write enqueue failed for item',
-            ] as $expected) {
+                ] as $expected
+            ) {
                 $this->assertContains(
                     $expected,
                     $messages,

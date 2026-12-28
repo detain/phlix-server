@@ -238,7 +238,9 @@ class OAuth2HttpClient
 
         $raw = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        // PHP 8.5 wave: CurlHandle objects release on destruct since 8.0;
+        // curl_close() is deprecated since 8.5. unset() = same release point.
+        unset($ch);
 
         if (!is_string($raw)) {
             return null;

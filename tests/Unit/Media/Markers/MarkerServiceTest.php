@@ -485,7 +485,12 @@ class MarkerServiceTest extends TestCase
                 'created_at' => true, 'updated_at' => ['2026-08-07'],
             ],
             'blank-string-parses-as-now' => [
-                'created_at' => '', 'updated_at' => '  ', 'marker_type' => 'intro',
+                // '' parses as "now" on EVERY supported leg (measured 8.3.38 and
+                // 8.5.14). The whitespace-only sibling '  ' is NOT here by design:
+                // PHP 8.3 parses it as now while PHP 8.5's date parser rejects it
+                // (DateMalformedStringException) — a version-dependent premise, so
+                // it lives in Group C, which pins LEGACY≡SRC PARITY, not a verdict.
+                'created_at' => '', 'updated_at' => '', 'marker_type' => 'intro',
             ],
         ];
         foreach ($nowRows as $name => $row) {
@@ -520,6 +525,13 @@ class MarkerServiceTest extends TestCase
             'marker-type-nope' => ['marker_type' => 'nope'],
             'marker-type-empty-string' => ['marker_type' => ''],
             'created-numeric-string' => ['created_at' => '7', 'updated_at' => '0'],
+            // Whitespace-only timestamp: the LEGACY≡SRC parity this group pins
+            // holds on every leg regardless of the verdict (measured 2026-12-27:
+            // 8.3.38 parses '  ' as now on BOTH paths, 8.5.14 throws
+            // DateMalformedStringException on BOTH paths) — but the verdict
+            // itself is version-dependent, so it must not join Group B's
+            // "parses as now" claims. [PHP 8.5 wave]
+            'whitespace-timestamp-parity' => ['created_at' => '  ', 'updated_at' => '  '],
         ];
         foreach ($throwingRows as $name => $row) {
             $this->assertSame(

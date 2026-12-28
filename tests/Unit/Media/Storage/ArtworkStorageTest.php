@@ -314,7 +314,7 @@ final class ArtworkStorageTest extends TestCase
         imagesavealpha($img, true);
         $rgba = imagecolorat($img, 0, 0);
         $alpha = ($rgba >> 24) & 0x7F;
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
         self::assertSame(127, $alpha, 'Top-left pixel must remain fully transparent');
     }
 
@@ -537,7 +537,7 @@ final class ArtworkStorageTest extends TestCase
         ob_start();
         imagejpeg($img, null, 85);
         $bytes = ob_get_clean();
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         self::assertIsString($bytes);
         self::assertNotSame('', $bytes);
@@ -566,7 +566,7 @@ final class ArtworkStorageTest extends TestCase
         ob_start();
         imagepng($img);
         $bytes = ob_get_clean();
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         self::assertIsString($bytes);
         self::assertNotSame('', $bytes);

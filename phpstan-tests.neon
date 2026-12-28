@@ -51,6 +51,10 @@
 # excusing new code.
 parameters:
     level: 4
+    # Deployment-floor model, same ruling as phpstan.neon (see its comment there):
+    # statics analyse the 8.3 images ship; the 8.5 contract is proven by the
+    # runtime suite leg.
+    phpVersion: 80300
     paths:
         - tests
     bootstrapFiles:

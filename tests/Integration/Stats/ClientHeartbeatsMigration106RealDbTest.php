@@ -124,6 +124,22 @@ final class ClientHeartbeatsMigration106RealDbTest extends TestCase
             ['inst-fixture-aaaaaaaa']
         );
 
+        // Freeze the aged value FROM THE DB — the same clock that wrote it.
+        // This used to re-derive "two days ago" with PHP's DateTimeImmutable
+        // and compare strings; that mixes two clocks (PHP's date.timezone vs
+        // the server's NOW()) and goes red whenever their calendar dates
+        // disagree (measured 2026-12-27 ~01:35 UTC: DB stamped 2026-12-25,
+        // PHP expected 2026-12-26). The contract under test is that the
+        // upsert leaves first_seen_at EXACTLY where the UPDATE put it —
+        // equality against the stored value proves that with one clock.
+        $aged = $db->query(
+            'SELECT first_seen_at FROM client_heartbeats WHERE instance_id = ?',
+            ['inst-fixture-aaaaaaaa']
+        );
+        $this->assertIsArray($aged);
+        $frozenFirstSeen = (string) $aged[0]['first_seen_at'];
+        $this->assertNotSame('', $frozenFirstSeen, 'the aging UPDATE must have written first_seen_at');
+
         $this->assertTrue($store->record('inst-fixture-aaaaaaaa', '1.2.3', 'tizen', 'bt-two'));
         $this->assertTrue($store->record('inst-fixture-aaaaaaaa', '1.2.4', 'tizen', 'bt-three'));
 
@@ -142,8 +158,8 @@ final class ClientHeartbeatsMigration106RealDbTest extends TestCase
         $this->assertSame('bt-three', (string) $row['build_token']);
         $this->assertSame(1, (int) $row['advanced'], 'last_seen_at must move while first_seen_at stays');
         $this->assertSame(
-            (new \DateTimeImmutable('-2 days'))->format('Y-m-d'),
-            substr((string) $row['first_seen_at'], 0, 10),
+            $frozenFirstSeen,
+            (string) $row['first_seen_at'],
             'first_seen_at must be untouched by the ON DUPLICATE update list'
         );
     }

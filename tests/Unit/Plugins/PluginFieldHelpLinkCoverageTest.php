@@ -217,7 +217,7 @@ class PluginFieldHelpLinkCoverageTest extends TestCase
                 ]);
                 curl_exec($ch);
                 $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-                curl_close($ch);
+                unset($ch); // PHP 8.5 wave: curl_close() is a no-op since 8.0, deprecated since 8.5
 
                 // 403 == bot challenge, not a dead link. 0 == transport failure.
                 if ($status !== 0 && $status < 400) {

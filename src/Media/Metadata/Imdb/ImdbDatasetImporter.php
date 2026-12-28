@@ -842,7 +842,9 @@ class ImdbDatasetImporter
             $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
             $curlError = $success === false ? curl_error($ch) : '';
 
-            curl_close($ch);
+            // PHP 8.5 wave: CurlHandle objects release on destruct since 8.0;
+            // curl_close() is deprecated since 8.5. unset() = same release point.
+            unset($ch);
             fclose($fh);
 
             if ($success === false || $httpCode !== 200) {

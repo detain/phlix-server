@@ -405,7 +405,42 @@ final class Bounded
 
             $write = null;
             $except = null;
-            $ready = stream_select($read, $write, $except, 0, self::PUMP_SLICE_MICRO);
+            // A signal landing inside select() makes stream_select() return
+            // false AND raises an EINTR diagnostic. The false branch below is
+            // the designed retry for exactly that condition, so the pairing is
+            // handled noise — but under PHPUnit's failOnWarning gate a raised
+            // warning reddens the suite even when the pump behaved as written
+            // (observed 2026-12-27, PHP 8.5 wave: swoole's 8.5 build delivers
+            // its scheduler signal during the blocking-arm window of
+            // ChapterMarkerServiceCoroutineForkTest; Bounded retried correctly,
+            // the suite failed on the notice). A call-scoped handler swallows
+            // ONLY the EINTR message, ONLY for this call, and forwards every
+            // other diagnostic to the handler that was in force, so a genuine
+            // stream_select failure still surfaces.
+            $outerHandler = set_error_handler(
+                static function (
+                    int $no,
+                    string $str,
+                    string $file = '',
+                    int $line = 0,
+                    array $context = []
+                ) use (&$outerHandler): bool {
+                    if ($no === E_WARNING && str_contains($str, 'Interrupted system call')) {
+                        return true;
+                    }
+
+                    if (!is_callable($outerHandler)) {
+                        return false;
+                    }
+
+                    return (bool) $outerHandler($no, $str, $file, $line, $context);
+                }
+            );
+            try {
+                $ready = stream_select($read, $write, $except, 0, self::PUMP_SLICE_MICRO);
+            } finally {
+                restore_error_handler();
+            }
             if ($ready === false) {
                 // Interrupted by a signal: an empty slice, retry the deadline.
                 continue;

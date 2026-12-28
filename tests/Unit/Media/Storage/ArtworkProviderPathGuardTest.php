@@ -239,7 +239,7 @@ final class ArtworkProviderPathGuardTest extends TestCase
         ob_start();
         imagejpeg($img, null, 85);
         $bytes = ob_get_clean();
-        imagedestroy($img);
+        unset($img); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         self::assertIsString($bytes);
         self::assertNotSame('', $bytes);

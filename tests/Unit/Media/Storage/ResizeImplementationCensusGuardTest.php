@@ -153,7 +153,7 @@ final class ResizeImplementationCensusGuardTest extends TestCase
             $white = \imagecolorallocate($source, 255, 255, 255);
             imagefilledrectangle($source, 300, 100, 700, 400, $white);
             $this->assertNotFalse(imagejpeg($source, $sourcePath, 95));
-            imagedestroy($source);
+            unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
             $expected = self::legacySquareCoverJpeg($sourcePath, 256);
             $this->assertNotNull($expected, 'oracle must produce bytes');
@@ -196,7 +196,7 @@ final class ResizeImplementationCensusGuardTest extends TestCase
         $yellow = \imagecolorallocate($source, 240, 220, 0);
         imagefilledrectangle($source, 150, 20, 250, 120, $yellow);
         $this->assertNotFalse(imagejpeg($source, $testFile, 95));
-        imagedestroy($source);
+        unset($source); // PHP 8.5 wave: imagedestroy() is a no-op since 8.0, deprecated since 8.5
 
         $prevRoots = getenv('PHLIX_LIBRARY_ROOTS');
         putenv('PHLIX_LIBRARY_ROOTS=' . $tempDir);

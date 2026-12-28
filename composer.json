@@ -81,7 +81,6 @@
         "sort-packages": true,
         "platform-check": true,
         "platform": {
-            "php": "8.3.16",
             "ext-ctype": "8.3.0",
             "ext-curl": "8.3.0",
             "ext-dom": "8.3.0",

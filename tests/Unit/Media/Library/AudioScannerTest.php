@@ -796,10 +796,20 @@ class AudioScannerTest extends TestCase
         $moov = $this->mp4Box('moov', $this->mp4Box('udta', $this->mp4Meta($items)));
 
         memory_reset_peak_usage();
+        $baseline = memory_get_usage();
         $tags = $this->writeAndHarvestMp4($this->mp4File($moov, $bogus));
 
         $this->assertSame([], $tags);
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage());
+        // DELTA over the process state at reset time, not the absolute peak:
+        // memory_reset_peak_usage() resets the peak to the CURRENT usage, so in
+        // the serialized full run this bound measures whatever memory the
+        // process already carries (observed 2026-12-28 full legs: absolute
+        // peaks 182 MB on 8.3.38 / 508 MB on 8.5.14 for a walk that allocates
+        // ~nothing; the same allocator-accounting drift the wave documented
+        // for MusicLibraryScannerTest). The contract is "terminates without
+        // honoring the declared length" — a delta claim, and the delta stays
+        // ~0 on every leg. [PHP 8.5 wave]
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     #[Test]

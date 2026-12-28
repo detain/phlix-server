@@ -89,6 +89,9 @@ class ImdbDatasetImporterTest extends TestCase
         // reset so a stale logger never leaks into unrelated suites, and put
         // the ambient level-override knob back exactly as we found it.
         LoggerFactory::reset();
+        // Boundary law (tests/bootstrap.php): a file that resets the factory
+        // restores the configured state — never leave it bare for the next file.
+        LoggerFactory::init(__DIR__ . '/../../../../../config/logger.php');
         if ($this->previousLogLevel !== null) {
             putenv(LogChannels::LOG_LEVEL_ENV . '=' . $this->previousLogLevel);
             $this->previousLogLevel = null;
@@ -143,6 +146,13 @@ class ImdbDatasetImporterTest extends TestCase
         }
         putenv(LogChannels::LOG_LEVEL_ENV . '=');
 
+        // Reset BEFORE init: the factory caches one StructuredLogger per
+        // channel, so a channel another file already built (from the shipped
+        // or a stale temp config) would keep writing there and this capture
+        // would read '' (observed 2026-12-28 full 8.5 leg: "0 is identical to
+        // 2" — the same front-door class as the PooledMySQLConnectionTest
+        // cure). [PHP 8.5 wave]
+        LoggerFactory::reset();
         LoggerFactory::init($configPath);
 
         return $this->captureLogPath;

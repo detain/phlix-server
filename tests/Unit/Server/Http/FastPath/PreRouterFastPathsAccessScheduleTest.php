@@ -446,12 +446,17 @@ final class PreRouterFastPathsAccessScheduleTest extends TestCase
     private static function resetWorkermanEnvironmentForTest(): void
     {
         $timerEvent = new \ReflectionProperty(\Workerman\Timer::class, 'event');
-        $timerEvent->setAccessible(true);
-        $timerEvent->setValue(null);
+        // No setAccessible(): reflection access to private statics has needed no
+        // opt-in since PHP 8.1, and calling it is deprecated since 8.5 — the
+        // deprecation notice rode into the SwooleGatedCoverageGuard child run
+        // (its gated set exercises this helper) and broke that guard's strict
+        // `OK (N tests, N assertions)` summary match (PHP 8.5 wave, 2026-12-27).
+        // Two-argument setValue() on a static: single-argument form is
+        // deprecated on both legs.
+        $timerEvent->setValue(null, null);
 
         $workers = new \ReflectionProperty(\Workerman\Worker::class, 'workers');
-        $workers->setAccessible(true);
-        $workers->setValue([]);
+        $workers->setValue(null, []);
     }
 
     /** True when the scripted connection was asked to register a stream. */

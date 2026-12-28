@@ -1547,7 +1547,7 @@ final class Fmp4HlsThroughControllerE2ETest extends TestCase
         foreach ($batch['handles'] as $key => $handle) {
             $statuses[$key] = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
             curl_multi_remove_handle($batch['multi'], $handle);
-            curl_close($handle);
+            unset($handle); // PHP 8.5 wave: curl_close() is a no-op since 8.0, deprecated since 8.5
         }
         curl_multi_close($batch['multi']);
 

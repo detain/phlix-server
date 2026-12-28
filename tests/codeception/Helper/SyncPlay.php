@@ -58,7 +58,7 @@ class SyncPlay extends Module
     /**
      * Create a mock WebSocket connection and register it.
      */
-    public function createConnection(string $userId = null, bool $authenticated = false): string
+    public function createConnection(?string $userId = null, bool $authenticated = false): string
     {
         $this->connectionCounter++;
         $connectionId = 'test-conn-' . $this->connectionCounter;

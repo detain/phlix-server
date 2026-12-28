@@ -41,7 +41,7 @@ class HubJwtValidatorTest extends TestCase
     /**
      * @param array<string, mixed> $payload
      */
-    private function createJwt(array $payload, int $exp = null): string
+    private function createJwt(array $payload, ?int $exp = null): string
     {
         $header = [
             'alg' => 'EdDSA',

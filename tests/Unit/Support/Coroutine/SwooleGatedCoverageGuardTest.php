@@ -384,8 +384,19 @@ final class SwooleGatedCoverageGuardTest extends TestCase
             // Report-free config on purpose: the child must not write coverage.xml /
             // junit artifacts the parent suite is still producing (the same reason the
             // parallel E2E tail reads phpunit-parallel.xml instead of phpunit.xml).
+            // The child is launched through PHP_BINARY, not the proxy's shebang:
+            // `vendor/bin/phpunit` starts with `#!/usr/bin/env php`, which on a
+            // multi-PHP box binds the child to whatever `php` is on PATH — a
+            // DIFFERENT interpreter than the swoole-loaded parent this guard's
+            // premise names (measured 2026-12-27: parent php8.3 + swoole, PATH php
+            // = 8.5 without swoole, so the leg skipped its 30 gated arms and the
+            // guard reddened a healthy tree). Same-binary spawning is the estate
+            // convention (WorkermanStaticStateLeakGuardTest.php:176,
+            // SecurityAuditCheckTest.php:499); on CI's single setup-php binary
+            // this is byte-equivalent to the old command.
             $command = sprintf(
-                '%s --configuration %s < /dev/null > %s 2>&1',
+                '%s %s --configuration %s < /dev/null > %s 2>&1',
+                escapeshellarg(PHP_BINARY),
                 escapeshellarg(realpath(self::REPO . '/vendor/bin/phpunit')),
                 escapeshellarg($scratch . '/leg.xml'),
                 escapeshellarg($log),

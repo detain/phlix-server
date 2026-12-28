@@ -435,7 +435,7 @@ final class ClockSourceGuardTest extends TestCase
             if (!is_array($t)) {
                 continue; // '.', '=' etc. inside argument syntax
             }
-            if ($t[0] === T_WHITESPACE || $t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) {
+            if (in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
                 continue;
             }
             if ($t[0] === T_CONSTANT_ENCAPSED_STRING) {
@@ -449,9 +449,19 @@ final class ClockSourceGuardTest extends TestCase
                 continue;
             }
             // Interpolated variables inside double-quoted SQL strings.
+            // (in_array, not a === chain: PHP 8.5 shifted the T_* enum values,
+            // and phpstan's phpVersion-pinned stubs mix 8.3 and 8.5 numbers for
+            // different constants in one run — a === chain then "eliminates"
+            // 393 via the runtime T_DOC_COMMENT and calls the 8.3-stubbed
+            // T_START_HEREDOC === 393 provably false. Set membership carries
+            // no numeric-narrowing trail, so the same guard reads clean on
+            // both legs. PHP 8.5 wave, 2026-12-27.)
             if (
-                $t[0] === T_VARIABLE || $t[0] === T_STRING || $t[0] === T_DOUBLE_COLON
-                || $t[0] === T_OBJECT_OPERATOR || $t[0] === T_LNUMBER || $t[0] === T_DNUMBER
+                in_array(
+                    $t[0],
+                    [T_VARIABLE, T_STRING, T_DOUBLE_COLON, T_OBJECT_OPERATOR, T_LNUMBER, T_DNUMBER],
+                    true
+                )
             ) {
                 if (str_ends_with($buffer, '§')) {
                     continue;
@@ -461,7 +471,7 @@ final class ClockSourceGuardTest extends TestCase
                 continue;
             }
             // Heredoc bodies: T_START_HEREDOC/T_END_HEREDOC bookends.
-            if ($t[0] === T_START_HEREDOC || $t[0] === T_END_HEREDOC) {
+            if (in_array($t[0], [T_START_HEREDOC, T_END_HEREDOC], true)) {
                 continue;
             }
             $buffer .= '§';

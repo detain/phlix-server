@@ -287,9 +287,18 @@ class PluginLoader
         // A plugin is still installed DISABLED when it is genuinely new — that
         // default belongs to first install, not to an upgrade an operator never
         // asked to be switched off.
-        $previous = $this->repository->existsByName($manifest->name)
-            ? $this->repository->findByName($manifest->name)
-            : null;
+        //
+        // phlix-server-plugins-046: ONE nullable lookup. findByName() is a
+        // single SELECT that throws PluginNotFoundException when no row
+        // matches, so the old existsByName() probe in front of it was a
+        // second round trip on every re-install that bought nothing — the
+        // answer was always re-fetched. The catch narrows "row absent" to
+        // null; the carry/merge semantics below are unchanged.
+        try {
+            $previous = $this->repository->findByName($manifest->name);
+        } catch (PluginNotFoundException) {
+            $previous = null;
+        }
 
         $defaults = self::defaultSettings($manifest);
         if ($previous !== null) {

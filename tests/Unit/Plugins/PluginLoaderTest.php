@@ -142,7 +142,7 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once()->with($this->stagedDir);
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('brand-new install: no row'));
         $this->expect($this->repository, 'upsert')
             ->once()
             ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
@@ -196,7 +196,6 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(true);
         $this->expect($this->repository, 'findByName')
             ->andReturn(new InstalledPlugin(
                 id: 'id',
@@ -266,7 +265,6 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(true);
         $this->expect($this->repository, 'findByName')
             ->andReturn($this->makeInstalled($manifest, enabled: true));
         $captured = null;
@@ -305,8 +303,10 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
-        $this->repository->shouldNotReceive('findByName');
+        // phlix-server-plugins-046: "no prior row" is now signalled by
+        // findByName() throwing, not by an existsByName() pre-probe.
+        $this->expect($this->repository, 'findByName')
+            ->andThrow(new PluginNotFoundException('brand-new install: no row'));
 
         $captured = null;
         $this->expect($this->repository, 'upsert')
@@ -325,6 +325,60 @@ final class PluginLoaderTest extends TestCase
         $this->makeLoader()->installFromDirectory('/path/to/source');
 
         self::assertFalse($captured, 'A brand-new plugin must install disabled.');
+    }
+
+    /**
+     * phlix-server-plugins-041 (finding phlix-server-plugins-046): the
+     * carry-the-state leg of finalizeInstall() is ONE round trip. The old
+     * existsByName() pre-probe in front of findByName() cost a second SELECT
+     * on every re-install and told the loader nothing findByName() would not
+     * — PluginNotFoundException already means "no row". This pins the count:
+     * existsByName() is never reached, findByName() runs exactly once, and
+     * the stored state still rides into the upsert unchanged.
+     */
+    public function test_finalize_install_carries_state_with_a_single_round_trip(): void
+    {
+        $manifest = $this->manifest();
+        $stored = ['api_key' => 'secret'];
+
+        $this->expect($this->installer, 'installFromDirectory')
+            ->once()
+            ->andReturn([$manifest, $this->stagedDir]);
+        $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
+        $this->expect($this->composer, 'install')->once();
+        $this->repository->shouldNotReceive('existsByName');
+        $this->expect($this->repository, 'findByName')
+            ->once()
+            ->with($manifest->name)
+            ->andReturn(new InstalledPlugin(
+                id: 'row-id',
+                manifest: $manifest,
+                enabled: true,
+                installedAt: new DateTimeImmutable(),
+                settings: $stored,
+                directory: $this->stagedDir,
+            ));
+
+        $captured = null;
+        $this->expect($this->repository, 'upsert')
+            ->once()
+            ->with(
+                Mockery::any(),
+                true,
+                Mockery::on(function ($settings) use (&$captured): bool {
+                    $captured = $settings;
+                    return true;
+                }),
+                'row-id',
+            );
+
+        $this->makeLoader()->installFromDirectory('/x');
+
+        self::assertSame(
+            $stored,
+            $captured,
+            'The single lookup must carry the stored settings unchanged.',
+        );
     }
 
     public function test_install_rejects_invalid_manifest_with_install_exception(): void
@@ -366,7 +420,7 @@ final class PluginLoaderTest extends TestCase
             ->once()
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
         $this->expect($this->repository, 'upsert')->once();
         $this->expect($this->composer, 'install')->once()->with($this->stagedDir);
 
@@ -380,7 +434,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
         $this->expect($this->repository, 'upsert')->once();
 
         $this->expect($this->logger, 'warning')
@@ -418,7 +472,7 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
         $this->expect($this->repository, 'upsert')->once();
 
         $returned = $this->makeLoader()->install('https://example.test/plugin.tar.gz', $sha, $ref);
@@ -452,7 +506,7 @@ final class PluginLoaderTest extends TestCase
                 ->andReturn([$manifest, $this->stagedDir]);
             $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
             $this->expect($this->composer, 'install')->once();
-            $this->expect($this->repository, 'existsByName')->andReturn(false);
+            $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
             $this->expect($this->repository, 'upsert')->once();
 
             $returned = $this->makeLoader()->install('https://example.test/plugin.tar.gz');
@@ -474,7 +528,7 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
         $this->expect($this->repository, 'upsert')->once();
 
         $returned = $this->makeLoader()->install('file:///tmp/plugin.tar.gz');
@@ -891,7 +945,6 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(true);
         $this->expect($this->repository, 'findByName')->andReturn($this->makeInstalled($manifest));
         // phlix-server-plugins-026: the DELETE leg is gone entirely — the
         // crash window between it and the INSERT used to lose the row. The
@@ -1226,7 +1279,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
         // `host` is required: true with NO default — it is materialised as a
         // `null` slot (Option (b) null-fill), NOT dropped. `required` is
         // advisory metadata for the settings UI, not a load-time rejection.
@@ -1259,7 +1312,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
 
         $captured = null;
         $this->expect($this->repository, 'upsert')
@@ -1318,7 +1371,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
 
         $captured = null;
         $this->expect($this->repository, 'upsert')
@@ -1392,7 +1445,13 @@ final class PluginLoaderTest extends TestCase
             ->andReturn([$manifest, $this->stagedDir]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_UNSIGNED);
         $this->expect($this->composer, 'install')->once();
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        // Install leg: brand-new row, so the single nullable lookup throws.
+        // Declared FIRST so Mockery serves this expectation to the install's
+        // findByName() call; the return stub below serves the enable/disable/
+        // uninstall legs.
+        $this->expect($this->repository, 'findByName')
+            ->once()
+            ->andThrow(new PluginNotFoundException('brand-new install: no row'));
         $this->expect($this->repository, 'upsert')->once();
         // The uninstall leg reads the row back disabled so it does not re-run
         // the disable path (the enable/disable legs above already did).
@@ -1509,10 +1568,12 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->composer, 'install')
             ->twice()
             ->with($this->stagedDir);
-        $this->expect($this->repository, 'existsByName')
-            ->twice()
-            ->with('phlix-plugin-fixture')
-            ->andReturn(false, true);
+        // First install is brand-new (lookup throws = no prior row); the
+        // enable leg and the update leg get the hydrated row back. Declaring
+        // the throwing expectation first routes the install's call to it.
+        $this->expect($this->repository, 'findByName')
+            ->once()
+            ->andThrow(new PluginNotFoundException('brand-new install: no row'));
         $this->expect($this->repository, 'findByName')
             ->andReturn($this->makeInstalled($manifest, enabled: true));
         $this->expect($this->container, 'get')
@@ -1629,7 +1690,7 @@ final class PluginLoaderTest extends TestCase
                 ->andReturn([$manifest, $this->stagedDir]);
             $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
             $this->expect($this->composer, 'install')->once();
-            $this->expect($this->repository, 'existsByName')->andReturn(false);
+            $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
             $this->expect($this->repository, 'upsert')
                 ->once()
                 ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
@@ -1661,7 +1722,7 @@ final class PluginLoaderTest extends TestCase
         $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $missing]);
         $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
         $this->expect($this->composer, 'install')->once()->with($missing);
-        $this->expect($this->repository, 'existsByName')->andReturn(false);
+        $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
         $this->expect($this->repository, 'upsert')
             ->once()
             ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);
@@ -1708,7 +1769,7 @@ final class PluginLoaderTest extends TestCase
             $this->expect($this->installer, 'installFromDirectory')->andReturn([$manifest, $staged]);
             $this->expect($this->verifier, 'verify')->andReturn(SignatureVerifier::RESULT_VALID);
             $this->expect($this->composer, 'install')->once()->with($staged);
-            $this->expect($this->repository, 'existsByName')->andReturn(false);
+            $this->expect($this->repository, 'findByName')->andThrow(new PluginNotFoundException('no row'));
             $this->expect($this->repository, 'upsert')
                 ->once()
                 ->with(Mockery::on(fn ($m) => $m === $manifest), false, [], null);

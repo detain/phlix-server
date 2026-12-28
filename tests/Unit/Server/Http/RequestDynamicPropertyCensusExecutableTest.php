@@ -1785,8 +1785,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // (2326) in the same commit. +2 S120 re-anchor (owner ruling 2026-12-16):
     // tests/Support/AssertionEscape/AssertedContract.php and tests/Unit/Support/
     // AssertionCensusGuardTest.php; rotated from the measured red (2328) in the
-    // same commit.
-    private const EXPECTED_PHP_FILES = 2328;
+    // same commit. +1 S-metadata-030: tests/Unit/Media/Metadata/
+    // MetadataHttpClientConnectTimeoutTest.php, the option-shape guard for
+    // finding phlix-server-metadata-033; rotated from the measured red (2328
+    // pinned against 2329 counted) in the same commit.
+    private const EXPECTED_PHP_FILES = 2329;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

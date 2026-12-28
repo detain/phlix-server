@@ -199,6 +199,26 @@ class MetadataHttpClient
     private const RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504];
 
     /**
+     * Seconds allowed for the connect phase of one cURL-arm transfer
+     * (finding phlix-server-metadata-033).
+     *
+     * CURLOPT_TIMEOUT bounds the WHOLE transfer, connect included, so without
+     * a separate connect bound a black-holed provider IP spends the entire
+     * caller-supplied deadline inside the TCP/TLS handshake before anything is
+     * reported — and that cost stacks once per retry attempt. Pinning the
+     * connect phase decouples the failure latency of an unreachable provider
+     * from the transfer budget: at the shipped 10 s default the two bounds
+     * coincide (docs/dev/BLOCKING_IO_EXCEPTIONS.md Exception 2 calls
+     * CURLOPT_CONNECTTIMEOUT "a narrower duplicate" for exactly that reason),
+     * and for any caller that raises $timeout above it the connect phase can
+     * no longer consume the whole budget. 10 s is the documented connect
+     * budget and the value every sibling client in the family pins beside its
+     * transfer timeout: ImdbDatasetImporter::CONNECT_TIMEOUT_SECONDS,
+     * ArtworkStorage::CONNECT_TIMEOUT and S3Client.
+     */
+    private const CONNECT_TIMEOUT_SECONDS = 10;
+
+    /**
      * Grace added to the transport deadline when waiting on the async
      * Channel (finding phlix-server-metadata-047).
      *
@@ -1369,6 +1389,12 @@ class MetadataHttpClient
 
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
+        // Finding phlix-server-metadata-033: bound the connect phase on its
+        // own so a black-holed provider IP cannot consume the whole transfer
+        // budget before the first byte is even attempted. Set AFTER TIMEOUT in
+        // the same arm — the option-shape test pins the adjacency; see
+        // CONNECT_TIMEOUT_SECONDS for why the value is 10.
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, self::CONNECT_TIMEOUT_SECONDS);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
 
         // Finding phlix-server-metadata-009: libcurl verifies peers by

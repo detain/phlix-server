@@ -72,7 +72,11 @@ final class IptvTunerDriverFactory
             isEnabled: true,
         );
 
-        $strictStreamPolicy = (bool) ($iptvConfig['strict_stream_policy'] ?? false);
+        // Fail toward the SHIPPED posture: config/livetv.php defaults this key
+        // to true, so a partial config that omits it must still build the
+        // strict StreamUrlGuard (blocking DNS + full private-range deny).
+        // Only an explicit false opts down to the lenient posture.
+        $strictStreamPolicy = (bool) ($iptvConfig['strict_stream_policy'] ?? true);
         $playlistCacheTtl = isset($iptvConfig['playlist_cache_ttl_secs'])
             && is_int($iptvConfig['playlist_cache_ttl_secs'])
             ? $iptvConfig['playlist_cache_ttl_secs']

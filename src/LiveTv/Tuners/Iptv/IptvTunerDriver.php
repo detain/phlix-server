@@ -161,6 +161,13 @@ class IptvTunerDriver implements TunerDriverInterface
      *
      * Parses the M3U playlist and optionally refreshes EPG data from XMLTV.
      *
+     * RESERVED / UNWIRED — the only caller is
+     * `LiveTvManager::performIptvChannelScan()`, and no route reaches that
+     * walk: the registered `GET /api/v1/admin/livetv/tuners/scan` performs
+     * only SSDP `discoverTuners()`. See
+     * `docs/dev/BLOCKING_IO_EXCEPTIONS.md` Exception 20 — its owner-decision
+     * row records this walk as kept pending the owner's deletion-vs-keep call.
+     *
      * @param HdHomeRunDevice|IptvDevice|DvbtDevice $device The device to scan
      * @return array<int, array{channel_number:int, name:string, type:string, transport_stream_id:null,
      * program_id:null}> Discovered channels

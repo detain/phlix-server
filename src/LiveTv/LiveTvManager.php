@@ -466,17 +466,27 @@ class LiveTvManager
      * For HDHomeRun tuners, triggers a channel scan via the HTTP API.
      * For DVB tuners, iterates through configured frequencies.
      *
+     * RESERVED / UNWIRED — do not build a new path on this method. Nothing
+     * reaches it: the registered admin scan route
+     * `GET /api/v1/admin/livetv/tuners/scan` runs only SSDP
+     * `discoverTuners()` (`AdminLiveTvController::scanTuners()`), and a grep
+     * census finds zero callers of `scanChannels()` in `src/`, `start.php` or
+     * `bin/`. Its IPTV leg — `performIptvChannelScan()` →
+     * `IptvTunerDriver::scanChannels()` — would dial provider M3U and XMLTV
+     * URLs through blocking PHP-stream fetches; those walks are named,
+     * bounded and costed in `docs/dev/BLOCKING_IO_EXCEPTIONS.md`
+     * Exception 20, whose owner-decision row records that this import walk is
+     * KEPT pending the owner's call on deleting it or wiring a real channel
+     * import route. The `@example` that used to sit here advertised a call
+     * pattern unreachable in production and was removed for that reason
+     * (finding phlix-server-stream-048, step S-stream-045).
+     *
      * @param string $tunerId The tuner ID to use for scanning
      * @param array<string, mixed> $options Scan options including:
      *   - frequencies: int[] List of frequencies (Hz) to scan (DVB only)
      *   - symbol_rate: int Symbol rate for cable/satellite (DVB only)
      * @return array<int, array<string, mixed>> Scan results with discovered channels
      * @throws \InvalidArgumentException If tuner not found
-     *
-     * @example
-     * ```php
-     * $channels = $manager->scanChannels('hdhr_12345678', []);
-     * ```
      */
     public function scanChannels(string $tunerId, array $options = []): array
     {
@@ -599,6 +609,10 @@ class LiveTvManager
 
     /**
      * Perform IPTV channel scan using the tuner driver.
+     *
+     * RESERVED / UNWIRED — reached only from `scanChannels()`, which no route
+     * calls (see that method's note and `docs/dev/BLOCKING_IO_EXCEPTIONS.md`
+     * Exception 20's owner-decision row).
      *
      * Uses the M3U parser to get channel lineup and optionally
      * fetches XMLTV data for programme information.

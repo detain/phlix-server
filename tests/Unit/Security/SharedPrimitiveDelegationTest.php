@@ -139,15 +139,12 @@ final class SharedPrimitiveDelegationTest extends TestCase
             $public = sodium_crypto_sign_publickey($keypair);
 
             $build = $managerClass->getMethod('buildPem');
-            $build->setAccessible(true);
             $pem = $build->invoke($manager, $secret);
 
             $parse = $managerClass->getMethod('parsePem');
-            $parse->setAccessible(true);
             $this->assertSame($secret, $parse->invoke($manager, $pem), 'native PEM must round-trip');
 
             $kid = $managerClass->getMethod('extractKidFromPublicKey');
-            $kid->setAccessible(true);
             $this->assertSame(
                 self::legacyEncode(substr(hash('sha256', $public, true), 0, 8)),
                 $kid->invoke($manager, $public),
@@ -164,9 +161,7 @@ final class SharedPrimitiveDelegationTest extends TestCase
     {
         $class = new ReflectionClass(\Phlix\Auth\WebAuthn\WebAuthnManager::class);
         $decode = $class->getMethod('base64UrlDecode');
-        $decode->setAccessible(true);
         $encode = $class->getMethod('base64UrlEncode');
-        $encode->setAccessible(true);
 
         $this->assertSame('0', $decode->invoke(null, 'MA', 'boom'), 'unpadded strict input decodes identically');
         $this->assertSame('Hello World', $decode->invoke(null, $encode->invoke(null, 'Hello World'), 'boom'));
@@ -184,7 +179,6 @@ final class SharedPrimitiveDelegationTest extends TestCase
     {
         $class = new ReflectionClass(\Phlix\Hub\HubJwtValidator::class);
         $decode = $class->getMethod('base64UrlDecode');
-        $decode->setAccessible(true);
         $validator = $class->newInstanceWithoutConstructor();
 
         foreach (self::byteCorpusRaw() as $bytes) {
@@ -298,7 +292,6 @@ final class SharedPrimitiveDelegationTest extends TestCase
     public function testFramerSeamsDelegateToSharedFrameCodec(): void
     {
         $framer = new ReflectionMethod(RelayMessageFramer::class, "encodeFrame");
-        $framer->setAccessible(true);
 
         $vectors = [
             [RelayFrameType::DATA, 0, ""],

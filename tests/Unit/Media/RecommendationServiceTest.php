@@ -460,7 +460,6 @@ final class RecommendationServiceTest extends TestCase
         // verbatim from the parent tree; the posterUrl leg is NOT a fold site
         // and is taken from the untouched private helper via reflection.
         $extract = new ReflectionMethod(RecommendationService::class, 'extractPosterUrl');
-        $extract->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [
@@ -508,7 +507,6 @@ final class RecommendationServiceTest extends TestCase
             ['seed_id' => 's-5', 'similar_item_id' => 'n-5', 'score' => 2, 'reason' => ''],
         ];
         $method = new ReflectionMethod(RecommendationService::class, 'fetchSimilarBySeed');
-        $method->setAccessible(true);
         foreach ($seedVectors as $index => $row) {
             $service = $this->vectorService($row);
             $grouped = $method->invoke($service, ['s-1'], 20);

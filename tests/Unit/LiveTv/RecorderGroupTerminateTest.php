@@ -124,7 +124,6 @@ namespace Phlix\Tests\Unit\LiveTv {
             // Real launch through the real grammar: a long sleep stands in
             // for the capture/encode tree.
             $launch = new \ReflectionMethod(Recorder::class, 'launchDetached');
-            $launch->setAccessible(true);
             $pid = (int) $launch->invoke($recorder, 'sleep 137', $this->tmpDir . '/grp.log');
             $this->assertGreaterThan(0, $pid, 'launchDetached must return a live pid');
 
@@ -143,7 +142,6 @@ namespace Phlix\Tests\Unit\LiveTv {
 
                 $GLOBALS['SRVSTREAM01_KILLS'] = [];
                 $terminate = new \ReflectionMethod(Recorder::class, 'terminateRecording');
-                $terminate->setAccessible(true);
                 $terminate->invoke($recorder, $pid);
 
                 $signals = $this->recordedSignals();
@@ -206,7 +204,6 @@ namespace Phlix\Tests\Unit\LiveTv {
                 $recorder = $this->makeRecorder();
                 $GLOBALS['SRVSTREAM01_KILLS'] = [];
                 $terminate = new \ReflectionMethod(Recorder::class, 'terminateRecording');
-                $terminate->setAccessible(true);
                 $terminate->invoke($recorder, $pid);
 
                 $signals = $this->recordedSignals();

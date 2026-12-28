@@ -166,7 +166,6 @@ final class RecorderStoredPidTerminateTest extends TestCase
     private function launchCaptureStandIn(Recorder $recorder, string $cmd): int
     {
         $launch = new \ReflectionMethod(Recorder::class, 'launchDetached');
-        $launch->setAccessible(true);
         $pid = (int) $launch->invoke($recorder, $cmd, $this->tmpDir . '/launch.log');
         $this->assertGreaterThan(0, $pid, 'launchDetached must return a live pid');
 

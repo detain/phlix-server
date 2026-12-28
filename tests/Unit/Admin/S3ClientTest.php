@@ -1077,7 +1077,6 @@ class S3ClientTest extends TestCase
     private function invokePrivate(object $target, string $method, array $args = [])
     {
         $reflection = new ReflectionMethod($target, $method);
-        $reflection->setAccessible(true);
 
         return $reflection->invokeArgs($target, $args);
     }

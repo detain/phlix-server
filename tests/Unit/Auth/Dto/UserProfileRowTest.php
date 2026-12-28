@@ -216,7 +216,6 @@ class UserProfileRowTest extends TestCase
 
         $decodeGenres = static function (mixed $value): ?array {
             $method = new \ReflectionMethod(UserProfileRow::class, 'decodeGenres');
-            $method->setAccessible(true);
 
             /** @var array<int, mixed>|null $decoded */
             $decoded = $method->invoke(null, $value);

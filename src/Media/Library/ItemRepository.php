@@ -2363,7 +2363,6 @@ class ItemRepository
     {
         try {
             $property = new \ReflectionProperty($this->db, 'pdo');
-            $property->setAccessible(true);
             $pdo = $property->getValue($this->db);
         } catch (\ReflectionException) {
             return false;

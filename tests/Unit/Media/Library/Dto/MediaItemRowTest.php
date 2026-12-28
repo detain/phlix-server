@@ -72,7 +72,6 @@ class MediaItemRowTest extends TestCase
     public function testFromRowDecodeIsByteIdenticalToLegacyAcrossVectors(): void
     {
         $decode = new ReflectionMethod(MediaItemRow::class, 'decodeMetadata');
-        $decode->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [

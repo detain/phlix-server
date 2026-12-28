@@ -1,0 +1,190 @@
+{
+    "description": "Disclosed PHP-deprecation baseline for scripts/php85-deprecation-baseline.php. One band per interpreter (PHP_VERSION_ID major.minor). expected lists EVERY site the suite triggers on a full default run, as measured. New sites fail the gate; sites that stop firing must be deleted from this file in the same commit.",
+    "measured": {
+        "commit": "2f7e35df + php85-server-wave cure (setAccessible sweep + ReflectionMethod two-arg form)",
+        "date": "2026-12-28",
+        "logs": "/tmp/px-85-phlix-server/suite85.log (89 sites: 55 setAccessible + 33 PDO::MYSQL_ATTR_* + 1 ReflectionMethod), suite84.log (1: ReflectionMethod), suite83.log (0)",
+        "afterCure": {
+            "80300": 0,
+            "80400": 0,
+            "80500": 33
+        }
+    },
+    "bands": {
+        "80300": {
+            "expected": []
+        },
+        "80400": {
+            "expected": []
+        },
+        "80500": {
+            "expected": [
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 153,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 267,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 268,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CAPATH is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CAPATH instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 269,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CERT instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 270,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_KEY is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_KEY instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 271,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CIPHER is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CIPHER instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 160,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 161,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 289,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 169,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 170,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 337,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 118,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 119,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_KEY is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_KEY instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 101,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 136,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 137,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CAPATH is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CAPATH instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 138,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 139,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_KEY is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_KEY instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 140,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CIPHER is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CIPHER instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 276,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 277,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 278,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 279,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 195,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 196,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 201,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_CA is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_CA instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 202,
+                    "message": "Constant PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT is deprecated since 8.5, use Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 203,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                },
+                {
+                    "file": "src/Common/Database/PhlixMySQLConnection.php",
+                    "line": 314,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 179,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 183,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                },
+                {
+                    "file": "tests/Unit/Common/Database/PhlixMySQLConnectionSslAttributesTest.php",
+                    "line": 187,
+                    "message": "Constant PDO::MYSQL_ATTR_INIT_COMMAND is deprecated since 8.5, use Pdo\\Mysql::ATTR_INIT_COMMAND instead"
+                }
+            ]
+        }
+    }
+}

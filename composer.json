@@ -108,7 +108,7 @@
         }
     },
     "scripts": {
-        "test": "phpunit",
+        "test": "php scripts/php85-deprecation-baseline.php",
         "stan": "phpstan analyse --no-progress",
         "stan-tests": "phpstan analyse -c phpstan-tests.neon --no-progress",
         "cs": "phpcs",

@@ -175,7 +175,6 @@ class IntroDetectionJobTest extends TestCase
         );
 
         $method = new \ReflectionMethod($job, 'getEpisodesByShow');
-        $method->setAccessible(true);
         /** @var array<int, array{media_item_id: string, fingerprint: string, duration: int}> $episodes */
         $episodes = $method->invoke($job, 'show-1');
 

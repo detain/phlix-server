@@ -5477,7 +5477,6 @@ class ItemRepositoryTest extends TestCase
         $pdo = new \PDO('sqlite::memory:');
         $this->assertTrue($pdo->beginTransaction(), 'fixture: handle must sit in a transaction');
         $property = new \ReflectionProperty(Connection::class, 'pdo');
-        $property->setAccessible(true);
         $property->setValue($db, $pdo);
 
         $db->method('beginTrans')->willReturnCallback(

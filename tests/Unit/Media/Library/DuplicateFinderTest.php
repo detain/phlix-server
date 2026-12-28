@@ -352,9 +352,7 @@ class DuplicateFinderTest extends TestCase
     {
         $finder = new DuplicateFinder($this->createMock(ItemRepository::class));
         $idOf = new \ReflectionMethod(DuplicateFinder::class, 'idOf');
-        $idOf->setAccessible(true);
         $keyFor = new \ReflectionMethod(DuplicateFinder::class, 'canonicalKeyFor');
-        $keyFor->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [

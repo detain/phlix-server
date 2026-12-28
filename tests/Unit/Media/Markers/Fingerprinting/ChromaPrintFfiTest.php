@@ -46,7 +46,6 @@ class ChromaPrintFfiTest extends TestCase
     public function testCdefPinsTheTwoRealExports(): void
     {
         $method = new \ReflectionMethod(ChromaPrintFfi::class, 'getFFIDecls');
-        $method->setAccessible(true);
         $decls = $method->invoke(new ChromaPrintFfi());
 
         $this->assertStringContainsString('chromaprint_get_raw_fingerprint', $decls);
@@ -66,7 +65,6 @@ class ChromaPrintFfiTest extends TestCase
     public function testFfiHandleIsAMemoizedLazyProperty(): void
     {
         $property = new \ReflectionProperty(ChromaPrintFfi::class, 'ffiHandle');
-        $property->setAccessible(true);
 
         $type = (string) $property->getType();
         $this->assertStringContainsString('FFI', $type);

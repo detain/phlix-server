@@ -358,7 +358,6 @@ final class VersionGroupRealDbTest extends \PHPUnit\Framework\TestCase
             new ChapterMarkerService($db)
         );
         $method = new ReflectionMethod($controller, 'buildVersionSources');
-        $method->setAccessible(true);
 
         $sources = $method->invoke($controller, $members, $streams, $a, null);
         $this->assertCount(2, $sources, 'both group members are exposed');

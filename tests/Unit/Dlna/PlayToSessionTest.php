@@ -434,7 +434,6 @@ class PlayToSessionTest extends TestCase
         );
 
         $strike = new \ReflectionProperty(PlayToSession::class, 'consecutivePollFailures');
-        $strike->setAccessible(true);
 
         for ($i = 0; $i < CastPollBudget::MAX_ACTIVE_POLLS; $i++) {
             $this->assertTrue(CastPollBudget::tryBegin());

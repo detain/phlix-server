@@ -380,9 +380,7 @@ class LibraryRowTest extends TestCase
     public function testFromRowDecodeIsByteIdenticalToLegacyAcrossVectors(): void
     {
         $decodePaths = new ReflectionMethod(LibraryRow::class, 'decodePaths');
-        $decodePaths->setAccessible(true);
         $decodeOptions = new ReflectionMethod(LibraryRow::class, 'decodeOptions');
-        $decodeOptions->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [

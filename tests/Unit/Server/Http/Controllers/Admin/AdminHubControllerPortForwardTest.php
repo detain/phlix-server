@@ -187,7 +187,6 @@ final class AdminHubControllerPortForwardTest extends TestCase
     private function seamService(AdminHubController $controller): PortForwardService
     {
         $method = new \ReflectionMethod($controller, 'makePortForwardService');
-        $method->setAccessible(true);
 
         /** @var PortForwardService $service */
         $service = $method->invoke($controller);
@@ -198,7 +197,6 @@ final class AdminHubControllerPortForwardTest extends TestCase
     private function stateFilePath(PortForwardService $service): string
     {
         $method = new \ReflectionMethod($service, 'getConfigFilePath');
-        $method->setAccessible(true);
 
         return (string) $method->invoke($service);
     }

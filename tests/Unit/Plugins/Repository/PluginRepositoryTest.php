@@ -323,7 +323,6 @@ final class PluginRepositoryTest extends TestCase
     {
         $repo = new PluginRepository($this->createMock(Connection::class), '/tmp/plugins');
         $hydrate = new \ReflectionMethod(PluginRepository::class, 'hydrate');
-        $hydrate->setAccessible(true);
 
         $manifestJson = json_encode([
             'name' => 'mm',

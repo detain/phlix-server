@@ -542,9 +542,7 @@ final class MaintenanceTaskRunnerTest extends TestCase
     public function test_count_rows_decode_leg_is_byte_identical_to_legacy_across_vectors(): void
     {
         $dbProperty = new ReflectionProperty(MaintenanceTaskRunner::class, 'db');
-        $dbProperty->setAccessible(true);
         $countRows = new ReflectionMethod(MaintenanceTaskRunner::class, 'countRows');
-        $countRows->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [

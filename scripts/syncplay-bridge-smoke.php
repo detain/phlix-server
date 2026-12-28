@@ -197,7 +197,6 @@ if ($pid === 0) {
     };
 
     $handle = new ReflectionMethod(SyncPlayManager::class, 'handleMessage');
-    $handle->setAccessible(true);
 
     /**
      * Read the served room table RIGHT NOW (newest captured frame).

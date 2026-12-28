@@ -246,7 +246,6 @@ final class AdminLiveTvControllerErrorEnvelopeTest extends TestCase
     public function testSeamKeepsDetailOnFourXxArms(): void
     {
         $error = new ReflectionMethod(AdminLiveTvController::class, 'error');
-        $error->setAccessible(true);
 
         /** @var Response $response */
         $response = $error->invoke(

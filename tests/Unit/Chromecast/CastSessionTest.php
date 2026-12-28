@@ -286,9 +286,7 @@ class CastSessionTest extends TestCase
         );
 
         $strike = new \ReflectionProperty(CastSession::class, 'consecutivePollFailures');
-        $strike->setAccessible(true);
         $tick = new \ReflectionMethod(CastSession::class, 'pollMediaStatusOnce');
-        $tick->setAccessible(true);
 
         for ($i = 0; $i < CastPollBudget::MAX_ACTIVE_POLLS; $i++) {
             $this->assertTrue(CastPollBudget::tryBegin());

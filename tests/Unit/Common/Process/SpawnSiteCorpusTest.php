@@ -158,7 +158,6 @@ namespace Phlix\Tests\Unit\Common\Process {
             /** @var Recorder $recorder */
             $recorder = (new ReflectionClass(Recorder::class))->newInstanceWithoutConstructor();
             $launch = new ReflectionMethod(Recorder::class, 'launchDetached');
-            $launch->setAccessible(true);
 
             $GLOBALS['SRVPROC_RECORDER_SPAWNS'] = [];
             $pid = $launch->invoke(

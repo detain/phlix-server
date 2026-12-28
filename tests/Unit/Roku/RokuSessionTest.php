@@ -175,9 +175,7 @@ class RokuSessionTest extends TestCase
         $session = new RokuSession('session-6', $device, $client, $playbackController, $logger);
 
         $strike = new \ReflectionProperty(RokuSession::class, 'consecutivePollFailures');
-        $strike->setAccessible(true);
         $tick = new \ReflectionMethod(RokuSession::class, 'pollPlayerStateOnce');
-        $tick->setAccessible(true);
 
         for ($i = 0; $i < CastPollBudget::MAX_ACTIVE_POLLS; $i++) {
             $this->assertTrue(CastPollBudget::tryBegin());

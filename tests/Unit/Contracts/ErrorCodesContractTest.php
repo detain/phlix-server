@@ -377,7 +377,7 @@ final class ErrorCodesContractTest extends TestCase
     public function test_emitter_table_matches_live_signatures(): void
     {
         foreach (self::CODE_EMITTERS as $emitter) {
-            $method = new ReflectionMethod("{$emitter['class']}::{$emitter['method']}");
+            $method = new ReflectionMethod($emitter['class'], $emitter['method']);
             $params = $method->getParameters();
             $this->assertArrayHasKey(
                 $emitter['arg'],

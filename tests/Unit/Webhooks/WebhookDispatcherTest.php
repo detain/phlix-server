@@ -438,7 +438,6 @@ class WebhookDispatcherTest extends TestCase
 
         $this->bootstrapWebhooksConfig([]);
         $getConfig = new ReflectionMethod(WebhookDispatcher::class, 'getConfig');
-        $getConfig->setAccessible(true);
         /** @var array<string, mixed> $resolved */
         $resolved = $getConfig->invoke($this->dispatcher);
         $this->assertArrayNotHasKey('parallel_dispatch', $resolved);

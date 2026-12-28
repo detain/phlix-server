@@ -349,7 +349,6 @@ class WorkermanArrTransportTest extends TestCase
     public function testAllowInsecureResolvesFailClosedFromConfigArms(): void
     {
         $resolve = new ReflectionMethod(WorkermanArrTransport::class, 'resolveAllowInsecure');
-        $resolve->setAccessible(true);
 
         $cases = [
             'true enables' => ["<?php\n\nreturn ['allow_insecure' => true];\n", true],
@@ -384,7 +383,6 @@ class WorkermanArrTransportTest extends TestCase
         $this->assertFalse($config['allow_insecure']);
 
         $resolve = new ReflectionMethod(WorkermanArrTransport::class, 'resolveAllowInsecure');
-        $resolve->setAccessible(true);
         $this->assertFalse($resolve->invoke(null, null));
     }
 
@@ -485,7 +483,6 @@ class WorkermanArrTransportTest extends TestCase
     private function clientSettings(WorkermanArrTransport $transport, string $host, bool $ssl): array
     {
         $method = new ReflectionMethod($transport, 'clientSettings');
-        $method->setAccessible(true);
 
         /** @var array<string, mixed> $settings */
         $settings = $method->invoke($transport, $host, $ssl);

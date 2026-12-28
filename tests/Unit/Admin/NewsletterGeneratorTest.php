@@ -388,7 +388,6 @@ class NewsletterGeneratorTest extends TestCase
     public function test_top_media_row_decode_legs_are_byte_identical_to_legacy_across_vectors(): void
     {
         $method = new ReflectionMethod(NewsletterGenerator::class, 'getTopMedia');
-        $method->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [
@@ -468,7 +467,6 @@ class NewsletterGeneratorTest extends TestCase
     public function test_the_poster_initial_leg_is_character_typed_for_multibyte_titles(): void
     {
         $method = new ReflectionMethod(NewsletterGenerator::class, 'getTopMedia');
-        $method->setAccessible(true);
 
         // [name, expected initial] — the '你' leg is the byte-era inversion:
         // byte strlen said 3 (>1) so the old template printed a spliced

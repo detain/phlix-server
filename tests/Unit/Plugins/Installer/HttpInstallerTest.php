@@ -1462,7 +1462,6 @@ final class HttpInstallerTest extends TestCase
 
         // Control: a clean tree passes the sweep untouched.
         $sweep = new \ReflectionMethod(HttpInstaller::class, 'assertNoSymlinkedExtractions');
-        $sweep->setAccessible(true);
         $sweep->invoke($this->installer(), $tree, 'clean.tar.gz');
 
         $this->assertTrue(symlink('/etc/passwd', $tree . '/nested/link'));
@@ -1483,7 +1482,6 @@ final class HttpInstallerTest extends TestCase
         file_put_contents($source . '/blocker', 'child');
 
         $move = new \ReflectionMethod(HttpInstaller::class, 'moveContents');
-        $move->setAccessible(true);
 
         $this->expectException(PluginInstallException::class);
         $this->expectExceptionMessage('Cannot move extracted entry');

@@ -352,7 +352,6 @@ final class ItemRepositorySearchCountTest extends TestCase
 
         // Expire the cooldown without waiting 60 seconds in a unit test.
         $property = (new \ReflectionClass(ItemRepository::class))->getProperty('fulltextBreakerOpenUntilMs');
-        $property->setAccessible(true);
         $property->setValue($repo, 0);
 
         $state['failFulltext'] = false;
@@ -372,7 +371,6 @@ final class ItemRepositorySearchCountTest extends TestCase
         // openUntilMs is the armed half-open state (setting 0 would mean
         // "never opened" and route through the full streak instead).
         $property = (new \ReflectionClass(ItemRepository::class))->getProperty('fulltextBreakerOpenUntilMs');
-        $property->setAccessible(true);
         $property->setValue($repo, 1);
 
         $state['seen'] = [];

@@ -1961,21 +1961,43 @@ by `psalm.xml` at `errorLevel="5"`; there is **no** `psalm-baseline.xml` and the
 workflow fails if one appears. `--show-info=false` matches what CI runs — without
 it Psalm additionally prints ~1400 informational suggestions that are not gated.
 
-**Psalm needs PHP >= 8.3.16.** Psalm 6.x aborts at startup on anything older
-(`Psalm requires a PHP version ">= 8.3.16"`), which includes the 8.3.6 that some
-dev boxes ship. CI is unaffected — `shivammathur/setup-php` with `php-version:
-'8.3'` installs the newest 8.3 patch. If your local PHP is too old, run it in a
-container instead of upgrading the box:
+**Psalm needs PHP >= 8.3.16.** The locked `vimeo/psalm` carries `~8.3.16 ||
+~8.4.3 || ~8.5.0`, and that is the DEV floor, enforced where it actually
+bites: on an interpreter older than it — which includes the 8.3.6 that Ubuntu
+24.04 distro PHP ships — `composer update` cannot solve the dev tree at all,
+and psalm itself aborts at startup (`Psalm requires a PHP version
+">= 8.3.16"`). `composer install` of the committed lock does NOT abort there
+(8.3.6 satisfies the root's `php >=8.3` line, and the install-time "Verifying
+lock file contents can be installed on current platform" leg re-checks the
+root's platform requirements and packages' `ext-*` requirements but NOT
+packages' php-version requirements — measured on composer 2.10.1 against a
+synthetic lock whose one package demands `php >=9.9.0`, three ways: with the
+box faked to 9.9.0, faked to 8.3.0, and with no fake at all on real 8.3.38.
+All three printed the verification leg, installed the package and exited 0,
+so that leg consults neither the fake nor the real PHP line for a package's
+php requirement); neither the `config.platform.php` fake the 8.5 wave removed
+nor its absence ever gated this leg on the PHP line.
+What removing the fake DID raise is the solve floor: `composer update` now
+resolves against the real interpreter. The DEPLOYMENT floor is untouched: `require.php` stays
+`>=8.3`, every shipped image installs with `--no-dev` (the production set
+carries no psalm), and `vendor/composer/platform_check.php` gates `80300`. CI
+is unaffected — `shivammathur/setup-php` with `php-version:
+'8.3'` installs the newest 8.3 patch. If your local PHP is too old, run the
+dev install and the gate together in a container instead of upgrading the box
+(the vendor tree is written into the mounted checkout, so the container must
+build it — reusing a host `vendor/` is not an option on a box that cannot
+install the dev tree):
 
 ```bash
 docker build -t phlix-psalm - <<'EOF'
 FROM php:8.3-cli
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 ADD --chmod=0755 https://github.com/mlocati/docker-php-extension-installer/releases/latest/download/install-php-extensions /usr/local/bin/
 RUN install-php-extensions mysqli pdo_mysql gd zip fileinfo sockets pcntl posix ldap ffi curl swoole
 EOF
 
 docker run --rm --network host -v "$PWD:/app" -w /app -u "$(id -u):$(id -g)" -e HOME=/tmp \
-  phlix-psalm ./vendor/bin/psalm --show-info=false --no-progress
+  phlix-psalm bash -c 'composer install --no-interaction && ./vendor/bin/psalm --show-info=false --no-progress'
 ```
 
 The extension list is not optional — it is the working subset of the

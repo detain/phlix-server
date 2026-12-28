@@ -103,7 +103,6 @@ final class HubClientHostnameCandidatesTest extends TestCase
 
         // Age the memo past its TTL via the monotonic stamp (no sleeps).
         $property = new \ReflectionProperty($client, 'hostnameCandidatesMemoAt');
-        $property->setAccessible(true);
         $property->setValue($client, (hrtime(true) / 1e9) - 301.0);
 
         $this->invokeHeartbeatTick($client);

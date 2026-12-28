@@ -385,7 +385,6 @@ final class SettingsRepositoryTest extends TestCase
     public function testOverrideRowDecodeLegsAreByteIdenticalToLegacyAcrossVectors(): void
     {
         $decode = new ReflectionMethod(SettingsRepository::class, 'decode');
-        $decode->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [
@@ -450,7 +449,6 @@ final class SettingsRepositoryTest extends TestCase
     public function testDecodeDoorAndSharedKernelEqualTheRatifiedTable(): void
     {
         $door = new ReflectionMethod(SettingsRepository::class, 'decode');
-        $door->setAccessible(true);
 
         /** @var list<array{0:string,1:string,2:mixed}> $vectors */
         $vectors = [

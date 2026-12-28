@@ -1459,7 +1459,6 @@ class LibraryManagerTest extends TestCase
                     $this->createMock(MusicLibraryService::class)
                 );
                 $prune = new ReflectionMethod(LibraryManager::class, 'pruneRemovedItems');
-                $prune->setAccessible(true);
 
                 $removed = $prune->invoke($manager, 'lib-1', [$root]);
 
@@ -1519,7 +1518,6 @@ class LibraryManagerTest extends TestCase
             $this->createMock(MusicLibraryService::class)
         );
         $prune = new ReflectionMethod(LibraryManager::class, 'pruneEmptyContainers');
-        $prune->setAccessible(true);
 
         $removed = $prune->invoke($manager, 'lib-1');
 

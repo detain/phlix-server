@@ -3598,7 +3598,6 @@ class MediaScannerTest extends TestCase
                     $logger
                 );
                 $candidates = new \ReflectionProperty(MediaScanner::class, 'adoptionCandidates');
-                $candidates->setAccessible(true);
                 $candidates->setValue($scanner, ['item-1' => ['path' => $tmp, 'probe' => null]]);
 
                 $this->assertFalse($scanner->adoptRecordedPath('item-1'));

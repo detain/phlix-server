@@ -402,7 +402,6 @@ class MusicLibraryManagerTest extends TestCase
     {
         $manager = (new \ReflectionClass(MusicLibraryManager::class))->newInstanceWithoutConstructor();
         $method = new \ReflectionMethod(MusicLibraryManager::class, 'mediaItemFromRow');
-        $method->setAccessible(true);
 
         /** @var list<array<string, mixed>> $vectors */
         $vectors = [

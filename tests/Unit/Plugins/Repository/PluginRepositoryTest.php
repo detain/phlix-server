@@ -219,6 +219,50 @@ final class PluginRepositoryTest extends TestCase
         $repo->updateSettings('phlix-plugin-foo', ['api_key' => 'abc']);
     }
 
+    /**
+     * phlix-server-plugins-017: an unencodable settings map must throw
+     * BEFORE the write is issued. The pre-fix shape was
+     * `(string) json_encode($settings)`, which swallows the encode failure
+     * into a silent '' blob landing in settings_json. A self-recursive
+     * array is the canonical non-encodable input (json_encode's recursion
+     * error), and the never()-spy proves the statement was never sent —
+     * so no '' blob can reach the row.
+     */
+    public function test_upsert_throws_on_unencodable_settings_before_any_write(): void
+    {
+        $manifest = $this->buildManifest('phlix-plugin-foo');
+
+        $this->db->expects($this->never())->method('query');
+
+        /** @var array<string, mixed> $settings */
+        $settings = [];
+        $settings['self'] = &$settings;
+
+        $repo = new PluginRepository($this->db, '/tmp/plugins');
+
+        $this->expectException(\JsonException::class);
+        $repo->upsert($manifest, false, $settings);
+    }
+
+    /**
+     * phlix-server-plugins-017: same law on the settings-only UPDATE path —
+     * the admin save path must fail loudly instead of blanking
+     * settings_json with a '' blob.
+     */
+    public function test_updateSettings_throws_on_unencodable_settings_before_any_write(): void
+    {
+        $this->db->expects($this->never())->method('query');
+
+        /** @var array<string, mixed> $settings */
+        $settings = [];
+        $settings['self'] = &$settings;
+
+        $repo = new PluginRepository($this->db, '/tmp/plugins');
+
+        $this->expectException(\JsonException::class);
+        $repo->updateSettings('phlix-plugin-foo', $settings);
+    }
+
     public function test_delete_removes_row(): void
     {
         $this->db->expects($this->once())

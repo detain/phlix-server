@@ -70,6 +70,13 @@ class PluginRepository
      *                                         kept either way).
      *
      * @return string The id the row now holds.
+     *
+     * @throws \JsonException When settings or the manifest cannot be
+     *                        JSON-encoded (phlix-server-plugins-017). Both
+     *                        blobs are encoded BEFORE the statement is
+     *                        issued, so an unencodable map fails loudly
+     *                        instead of writing a silent '' blob into
+     *                        settings_json/manifest_json.
      */
     public function upsert(
         Manifest $manifest,
@@ -98,8 +105,8 @@ class PluginRepository
                 $enabled ? 1 : 0,
                 // S-server-plugins-25: the ONE php-mint stamp idiom (UTC axis).
                 StampClock::stamp(),
-                (string) json_encode($settings),
-                (string) json_encode($manifest->toArray()),
+                json_encode($settings, JSON_THROW_ON_ERROR),
+                json_encode($manifest->toArray(), JSON_THROW_ON_ERROR),
             ],
         );
         return $id;
@@ -171,13 +178,18 @@ class PluginRepository
      * @param string               $name     Manifest name.
      * @param array<string, mixed> $settings New settings map.
      *
+     * @throws \JsonException When the settings map cannot be JSON-encoded
+     *                        (phlix-server-plugins-017) — thrown before the
+     *                        UPDATE is issued, so settings_json is never
+     *                        blanked with a silent '' blob.
+     *
      * @since 0.10.0
      */
     public function updateSettings(string $name, array $settings): void
     {
         $this->db->query(
             'UPDATE plugins SET settings_json = ? WHERE name = ?',
-            [(string) json_encode($settings), $name],
+            [json_encode($settings, JSON_THROW_ON_ERROR), $name],
         );
     }
 

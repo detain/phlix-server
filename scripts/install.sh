@@ -2355,9 +2355,41 @@ esac
 # Composer
 if ! command -v composer >/dev/null 2>&1; then
 	log "Installing Composer"
-	curl -fsSL https://getcomposer.org/installer -o /tmp/composer-setup.php
-	php /tmp/composer-setup.php --install-dir=/usr/local/bin --filename=composer >/dev/null
-	rm -f /tmp/composer-setup.php
+	# Finding phlix-server-platform-035: the installer used to be fetched under
+	# /tmp by a fixed, guessable file name (composer-setup.php) and then executed
+	# with `php` as root. On a shared/multi-user box any local account can
+	# pre-create or symlink that exact path before the install reaches it, so root
+	# runs an attacker's PHP: a /tmp race with a straight line to root code
+	# execution. The fetch now lands inside a private mktemp -d (0700: nothing else
+	# on the box can even traverse into it) as a 0600 file, is executed from there,
+	# and the EXIT trap removes the directory on every exit path — including a
+	# die() or a failed fetch mid-install — so it cannot be stranded either.
+	#
+	# Deliberately NOT shipped here, recorded instead: verifying the installer
+	# against composer's published SHA256. As an interim that is a weaker defence
+	# than it first looks — the digest has to arrive over the same unpinned HTTPS
+	# origin (or from a release page anchored to that same trust), so it detects a
+	# tampered RESPONSE but not a compromised ORIGIN, and every upstream installer
+	# change would need a re-pin in this file or fresh installs die on a mismatch.
+	# The origin-trust question is the audit's standing trust-model note, not this
+	# step's cure; the local race was the half an unprivileged user could actually
+	# win, and that half is closed.
+	composer_tmpd="$(mktemp -d)" ||
+		die "Could not create a private directory for the Composer installer."
+	# Armed before anything else touches the directory, so no later failure can
+	# leave it behind. The name is assigned exactly once, above, and never reused.
+	trap 'rm -rf "$composer_tmpd"' EXIT
+	# mktemp -d already lands 0700; assert it rather than depend on the default.
+	chmod 700 "$composer_tmpd"
+	composer_setup="$composer_tmpd/composer-setup.php"
+	# Created 0600 BEFORE the fetch, not after: curl makes its -o target with
+	# 0666 & ~umask, so under a permissive umask (022 → 0644, 000 → 0666) root's
+	# downloaded installer would be world-readable — and under umask 000,
+	# world-writable — for the whole window between the fetch and the run.
+	: >"$composer_setup"
+	chmod 600 "$composer_setup"
+	curl -fsSL https://getcomposer.org/installer -o "$composer_setup"
+	php "$composer_setup" --install-dir=/usr/local/bin --filename=composer >/dev/null
 fi
 
 # Workerman runtime preflight: make sure the process-control / socket

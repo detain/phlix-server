@@ -134,6 +134,82 @@ final class FindByMetadataFieldTest extends TestCase
         $this->assertNotEmpty($stillThere, 'the query must be fully parameterized (library survives)');
     }
 
+    // ------------------------------------------------------------------
+    // findManyByMetadataField() — the set form of the seam (S-anilist-036).
+    // ------------------------------------------------------------------
+
+    public function testFindManyAnswersTheWholeSetFromRealJsonEvaluation(): void
+    {
+        $this->assertNotNull($this->db);
+        $repo = new ItemRepository($this->db);
+
+        // Three rows in the anilist shape (top-level integer mal_id) plus one
+        // in the host resolver's nested shape, written through the same
+        // update(['metadata_json' => …]) seam the plugin uses.
+        $bebop = $repo->create([
+            'library_id' => $this->libraryId,
+            'name' => 'Cowboy Bebop',
+            'type' => 'movie',
+            'path' => '/tmp/phlix-fbmf-test/bebop-many.mkv',
+        ]);
+        $repo->update($bebop, ['metadata_json' => ['mal_id' => 205]]);
+
+        $akira = $repo->create([
+            'library_id' => $this->libraryId,
+            'name' => 'Akira',
+            'type' => 'movie',
+            'path' => '/tmp/phlix-fbmf-test/akira-many.mkv',
+        ]);
+        $repo->update($akira, ['metadata_json' => ['mal_id' => 47]]);
+
+        $thing = $repo->create([
+            'library_id' => $this->libraryId,
+            'name' => 'The Thing',
+            'type' => 'movie',
+            'path' => '/tmp/phlix-fbmf-test/thing-many.mkv',
+        ]);
+        $repo->update($thing, ['metadata_json' => ['external_ids' => ['imdb' => 'tt0084787']]]);
+
+        // A mixed set: JSON numbers match int AND string binds (the same
+        // coercion the single-value form proves), a non-matching id is
+        // simply absent, and the nested key resolves through its dotted path.
+        $rows = $repo->findManyByMetadataField('mal_id', [205, '47', 999999]);
+        $this->assertCount(2, $rows, 'both numeric hits, the miss absent');
+
+        $byId = array_column($rows, null, 'id');
+        $this->assertArrayHasKey($bebop, $byId);
+        $this->assertArrayHasKey($akira, $byId);
+        $this->assertSame(205, $byId[$bebop]['metadata']['mal_id'], 'rows come back hydrated');
+        $this->assertSame(47, $byId[$akira]['metadata']['mal_id']);
+
+        $nested = $repo->findManyByMetadataField('external_ids.imdb', ['tt9999999', 'tt0084787']);
+        $this->assertCount(1, $nested);
+        $this->assertSame($thing, $nested[0]['id']);
+    }
+
+    public function testFindManyWithNoMatchesAndEmptyInputReturnsEmptyList(): void
+    {
+        $this->assertNotNull($this->db);
+        $repo = new ItemRepository($this->db);
+
+        $this->assertSame([], $repo->findManyByMetadataField('mal_id', [987654, 987655]));
+        $this->assertSame([], $repo->findManyByMetadataField('mal_id', []));
+    }
+
+    public function testFindManyInjectionMetacharactersAreTreatedAsPlainValues(): void
+    {
+        $this->assertNotNull($this->db);
+        $repo = new ItemRepository($this->db);
+
+        // Same law as the single-value form, now inside an IN list: a value
+        // carrying SQL/JSON metacharacters is a bound parameter, not code.
+        $payload = "205' OR '1'='1";
+        $this->assertSame([], $repo->findManyByMetadataField('mal_id', [$payload, 'nope']));
+
+        $stillThere = $this->db->query('SELECT id FROM libraries WHERE id = ?', [$this->libraryId]);
+        $this->assertNotEmpty($stillThere, 'the query must be fully parameterized (library survives)');
+    }
+
     /**
      * S443 — delegates to the CSPRNG-backed {@see Uuid::v4()}. This copy used
      * to re-implement the old `sprintf(mt_rand(...))` format LOCALLY, which

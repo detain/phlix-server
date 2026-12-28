@@ -75,6 +75,18 @@ class ItemRepository
      */
     private const MAX_PAGEABLE_OFFSET = 100000;
 
+    /**
+     * Largest value set a single {@see findManyByMetadataField()} statement
+     * may bind (S-anilist-036).
+     *
+     * The plugin callers hand this seam at most a walk page (50 ids) or the
+     * fixed status vocabulary, so one chunk answers them; the cap exists for
+     * any future caller, bounding the statement size and the row set a
+     * resident Workerman worker materialises per query — the same bounded-
+     * batch discipline as `DuplicateFinder::DEFAULT_BATCH_SIZE`.
+     */
+    private const METADATA_SET_BATCH_SIZE = 500;
+
     /** @var Connection Database connection */
     private Connection $db;
 
@@ -581,6 +593,89 @@ class ItemRepository
         }
 
         return '$.' . $field;
+    }
+
+    /**
+     * Finds every media item whose `metadata_json` blob carries ANY of the
+     * given values at a given key — the set form of
+     * {@see findByMetadataField()}.
+     *
+     * Host reverse-lookup seam REQUESTED by the anilist plugin
+     * (S-anilist-036 / finding anilist-006): its watchlist walk probes
+     * `method_exists($itemRepository, 'findManyByMetadataField')` and, once
+     * this exists, answers a whole walk page (up to SYNC_PAGE_SIZE=50
+     * distinct `mal_id`s) — and the removal-convergence sweep enumerates all
+     * `anilist_status` stamps — in one query per chunk instead of one
+     * unindexed `JSON_EXTRACT` full-table scan per value. On hosts without
+     * the seam the plugin keeps its capped per-id fallback untouched.
+     *
+     * Same field grammar and binding law as the single-value form:
+     * `$field` is validated by {@see self::metadataJsonPath()} and the
+     * derived path is BOUND, never interpolated; every value is bound as a
+     * string parameter, so a JSON number (`mal_id`) and a JSON string (an
+     * imdb id) both compare equal exactly as in
+     * {@see findByMetadataField()}. Non-scalar values are dropped, repeated
+     * values collapse, and the IN list is chunked at
+     * {@see self::METADATA_SET_BATCH_SIZE} so no caller can mint an
+     * unbounded statement. Empty input (or an invalid field, or a set with
+     * no scalar left) short-circuits to `[]` without touching the DB — a
+     * malformed `IN ()` would otherwise reach MySQL.
+     *
+     * Like {@see findByMetadataField()} this is a mechanical identity
+     * lookup for background write-back, not a user-facing read: no profile
+     * tag filter, and no `LIMIT` — the convergence sweep's contract is the
+     * COMPLETE stamped-row set; truncating it would retract membership
+     * claims the walk never saw. Rows come back hydrated (the decoded blob
+     * in `metadata`, same plain-array shape as {@see findById()}).
+     *
+     * @param string $field Top-level or dotted `metadata_json` key.
+     * @param array<array-key, mixed> $values Scalar values to match; each is
+     *                                        compared as a string.
+     * @return list<array<string, mixed>> Hydrated matching items, in DB
+     *                                    order (a row matches at most one
+     *                                    value of a scalar key, and chunks
+     *                                    are disjoint, so no repeats).
+     */
+    public function findManyByMetadataField(string $field, array $values): array
+    {
+        if ($values === []) {
+            return [];
+        }
+
+        $path = self::metadataJsonPath($field);
+        if ($path === null) {
+            return [];
+        }
+
+        // Normalise into the single-value form's comparison domain: scalars
+        // cast to string (the bound parameter MySQL compares against
+        // JSON_UNQUOTE), non-scalars dropped, repeats collapsed.
+        $bound = [];
+        foreach ($values as $value) {
+            if ($value === null || !is_scalar($value)) {
+                continue;
+            }
+            $bound[] = (string) $value;
+        }
+        $bound = array_values(array_unique($bound));
+        if ($bound === []) {
+            return [];
+        }
+
+        $rows = [];
+        foreach (array_chunk($bound, self::METADATA_SET_BATCH_SIZE) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $results = $this->db->query(
+                'SELECT * FROM media_items'
+                . ' WHERE JSON_UNQUOTE(JSON_EXTRACT(metadata_json, ?)) IN (' . $placeholders . ')',
+                array_merge([$path], $chunk)
+            );
+            foreach ($this->hydrateRows($results) as $row) {
+                $rows[] = $row;
+            }
+        }
+
+        return $rows;
     }
 
     /**

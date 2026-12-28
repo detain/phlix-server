@@ -4624,6 +4624,175 @@ class ItemRepositoryTest extends TestCase
         $this->assertNull($repo->findByMetadataField('mal_id', ['array']));
     }
 
+    // ------------------------------------------------------------------
+    // findManyByMetadataField() — the set form of the host reverse-lookup
+    // seam (S-anilist-036 / finding anilist-006). The anilist walk page asks
+    // for up to 50 distinct mal_ids at once; before this method each one was
+    // its own unindexed JSON_EXTRACT full-table scan.
+    // ------------------------------------------------------------------
+
+    public function testFindManyByMetadataFieldAnswersTheWholeSetInOneQuery(): void
+    {
+        /** @var list<array{sql: string, params: list<mixed>}> $queries */
+        $queries = [];
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$queries): array {
+            if (str_contains($sql, 'JSON_EXTRACT(metadata_json')) {
+                $queries[] = ['sql' => $sql, 'params' => $params];
+
+                return [
+                    ['id' => 'item-a', 'metadata_json' => json_encode(['mal_id' => 205])],
+                    ['id' => 'item-b', 'metadata_json' => json_encode(['mal_id' => 47])],
+                ];
+            }
+
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $rows = $repo->findManyByMetadataField('mal_id', [205, 47, 999999]);
+
+        // One walk page is ONE statement, not one per id.
+        $this->assertCount(1, $queries, 'the whole set rides a single query');
+        $this->assertStringContainsString('IN (?,?,?)', $queries[0]['sql']);
+        // No LIMIT: the removal-convergence sweep's contract is the complete
+        // stamped-row set, so a page cannot be truncated.
+        $this->assertStringNotContainsString('LIMIT', $queries[0]['sql']);
+
+        // Path and every value are bound — nothing is interpolated.
+        $this->assertSame('$.mal_id', $queries[0]['params'][0]);
+        $this->assertSame(['205', '47', '999999'], array_slice($queries[0]['params'], 1));
+        $this->assertStringNotContainsString('205', $queries[0]['sql'], 'values never reach the SQL text');
+
+        // Hydrated rows, same shape as the single-value form.
+        $this->assertCount(2, $rows);
+        $this->assertSame('item-a', $rows[0]['id']);
+        $this->assertSame(205, $rows[0]['metadata']['mal_id'], 'blob decoded into the metadata key');
+    }
+
+    public function testFindManyByMetadataFieldMatchesANestedKeyAcrossTheSet(): void
+    {
+        /** @var ?list<mixed> $params */
+        $params = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $bound = []) use (&$params): array {
+            if (str_contains($sql, 'JSON_EXTRACT(metadata_json')) {
+                $params = is_array($bound) ? $bound : [];
+
+                return [['id' => 'item-imdb', 'metadata_json' => json_encode(['external_ids' => ['imdb' => 'tt0213338']])]];
+            }
+
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $rows = $repo->findManyByMetadataField('external_ids.imdb', ['tt0084787', 'tt0213338']);
+
+        $this->assertIsArray($params);
+        $this->assertSame('$.external_ids.imdb', $params[0], 'dotted key -> nested JSON path');
+        $this->assertCount(1, $rows);
+        $this->assertSame('item-imdb', $rows[0]['id']);
+    }
+
+    public function testFindManyByMetadataFieldWithEmptyInputNeverQueries(): void
+    {
+        // A malformed `IN ()` would otherwise be sent to MySQL.
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->never())->method('query');
+
+        $repo = new ItemRepository($db);
+        $this->assertSame([], $repo->findManyByMetadataField('mal_id', []));
+    }
+
+    public function testFindManyByMetadataFieldRejectsInvalidFieldWithoutQuerying(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->never())->method('query');
+
+        $repo = new ItemRepository($db);
+        foreach (["ids[*]", "mal_id'", '$.mal_id', 'external_ids.', '.mal', 'a..b', ''] as $bad) {
+            $this->assertSame([], $repo->findManyByMetadataField($bad, [1]), "must reject: {$bad}");
+        }
+    }
+
+    public function testFindManyByMetadataFieldDropsNonScalarsAndCollapsesDuplicates(): void
+    {
+        /** @var ?string $sql */
+        $sql = null;
+        /** @var ?list<mixed> $params */
+        $params = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $statement, $bound = []) use (&$sql, &$params): array {
+            if (str_contains($statement, 'JSON_EXTRACT(metadata_json')) {
+                $sql = $statement;
+                $params = is_array($bound) ? $bound : [];
+            }
+
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $this->assertSame([], $repo->findManyByMetadataField('mal_id', [null, ['a'], 205, '205', 205]));
+
+        // Only the scalar survives, and 205 / '205' collapse to one bind slot
+        // (the same string comparison domain as the single-value form).
+        $this->assertIsArray($params);
+        $this->assertSame('$.mal_id', $params[0]);
+        $this->assertSame(['205'], array_slice($params, 1));
+        $this->assertIsString($sql);
+        $this->assertStringContainsString('IN (?)', $sql, 'one collapsed value -> one placeholder');
+    }
+
+    public function testFindManyByMetadataFieldBoundsItsStatementByChunkingASet(): void
+    {
+        // 501 distinct ids must not mint one 501-placeholder statement: the
+        // set is chunked at METADATA_SET_BATCH_SIZE (500).
+        /** @var list<int> $counts */
+        $counts = [];
+        $values = range(1, 501);
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $sql, $params = []) use (&$counts): array {
+            if (str_contains($sql, 'JSON_EXTRACT(metadata_json')) {
+                $counts[] = substr_count($sql, '?');
+            }
+
+            return [];
+        });
+
+        $repo = new ItemRepository($db);
+        $this->assertSame([], $repo->findManyByMetadataField('mal_id', $values));
+
+        // Each statement also binds the JSON path, so the placeholder counts
+        // are 1+500 and 1+1 — never one 502-placeholder statement.
+        $this->assertSame([501, 2], $counts, '500 values in the first statement, 1 in the second');
+    }
+
+    public function testFindManyByMetadataFieldTreatsInjectionMetacharactersAsBoundValues(): void
+    {
+        /** @var ?string $sql */
+        $sql = null;
+        /** @var ?list<mixed> $params */
+        $params = null;
+        $db = $this->createMock(Connection::class);
+        $db->method('query')->willReturnCallback(function (string $statement, $bound = []) use (&$sql, &$params): array {
+            if (str_contains($statement, 'JSON_EXTRACT(metadata_json')) {
+                $sql = $statement;
+                $params = is_array($bound) ? $bound : [];
+            }
+
+            return [];
+        });
+
+        $payload = "205' OR '1'='1";
+        $repo = new ItemRepository($db);
+        $repo->findManyByMetadataField('mal_id', [$payload]);
+
+        $this->assertIsString($sql);
+        $this->assertStringNotContainsString("OR '1", $sql, 'a value is a parameter, never code');
+        $this->assertIsArray($params);
+        $this->assertSame([$payload], array_slice($params, 1));
+    }
+
     /**
      * `findByIds()` runs the P5-S2 profile tag filter by default, and that
      * filter costs TWO `profile_tags` queries per call (blocked + allowed).

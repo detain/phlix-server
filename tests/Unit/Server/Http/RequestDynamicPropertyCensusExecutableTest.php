@@ -1789,7 +1789,7 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // MetadataHttpClientConnectTimeoutTest.php, the option-shape guard for
     // finding phlix-server-metadata-033; rotated from the measured red (2328
     // pinned against 2329 counted) in the same commit.
-    private const EXPECTED_PHP_FILES = 2330;
+    private const EXPECTED_PHP_FILES = 2331;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

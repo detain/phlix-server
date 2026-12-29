@@ -155,7 +155,7 @@ final class AuthControllerLoginIpTest extends TestCase
     ): AuthManager {
         return new AuthManager(
             $repo,
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->capturingAudit(),
             $this->silentLogger(),
             authPolicy: $authPolicy,
@@ -435,7 +435,7 @@ final class AuthControllerLoginIpTest extends TestCase
         $ip = '203.0.113.18';
         $manager = new AuthManager(
             $repo,
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->capturingAudit(),
             $this->silentLogger(),
             providerManager: $providerManager,

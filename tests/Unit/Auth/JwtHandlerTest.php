@@ -14,7 +14,7 @@ class JwtHandlerTest extends TestCase
     #[\Override]
     protected function setUp(): void
     {
-        $this->jwtHandler = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $this->jwtHandler = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
     }
 
     public function testCreateAccessToken(): void
@@ -119,7 +119,7 @@ class JwtHandlerTest extends TestCase
     public function testExpiredTokenReturnsNull(): void
     {
         // Create a handler with very short TTL
-        $shortLivedHandler = new JwtHandler('test-secret-key-12345', 'HS256', -10, 604800);
+        $shortLivedHandler = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', -10, 604800);
         $token = $shortLivedHandler->createAccessToken('user-123');
 
         // Token should be expired
@@ -256,61 +256,129 @@ class JwtHandlerTest extends TestCase
     }
 
     // -----------------------------------------------------------------
-    // S-server-auth-03 / phlix-server-auth-030: header truth. The alg
-    // label and the hash_hmac() call share ONE map (HS256/HS384/HS512),
-    // so an HS512 header finally means an HMAC-SHA512 signature.
+    // S-shared-019 single-kernel law. The shared Jwt codec is the estate's
+    // ONE algorithm pin (HS256): the old HMAC_ALGORITHMS map and its
+    // HS384/HS512 arms are retired with the self-hash kernel. Production
+    // never minted through them — `config/server.php` has never composed a
+    // `jwt` key and AuthServicesProvider defaults the label to HS256 ("The
+    // algorithm is NOT exposed as a setting ... stays boot-only"), so no
+    // live token rides a non-HS256 label and the cutover breaks nothing in
+    // flight. The arms below pin what replaced the retired HS512/HS384
+    // mint proofs.
     // -----------------------------------------------------------------
 
-    public function testHs512HeaderActuallySignsWithSha512(): void
+    public function testConstructorRefusesEveryLabelOutsideTheHs256Pin(): void
     {
-        $handler = new JwtHandler('test-secret-key-12345', 'HS512', 3600, 604800);
-        $token = $handler->createAccessToken('user-123');
-        [$headerEncoded, $payloadEncoded, $signatureEncoded] = explode('.', $token);
+        // Fail-loud at the boundary (code-philosophy Law 4), now INCLUDING
+        // HS384/HS512: the shared kernel cannot honor them, so a label
+        // outside the pin must never reach minting.
+        foreach (['HS384', 'HS512', 'HS256x', 'none', 'RS256', 'hs256', ''] as $lie) {
+            try {
+                new JwtHandler('test-secret-key-12345-32bytes-min!!', $lie);
+                $this->fail("algorithm label '{$lie}' must fail loud at the constructor");
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('Unsupported JWT algorithm', $e->getMessage());
+            }
+        }
+    }
 
-        $header = json_decode(base64_decode(strtr($headerEncoded, '-_', '+/'), true), true);
-        $this->assertSame('HS512', $header['alg']);
-
-        $trueSignature = $this->base64Url(hash_hmac(
-            'sha512',
-            "{$headerEncoded}.{$payloadEncoded}",
-            'test-secret-key-12345',
-            true
-        ));
-        $this->assertSame(
-            $trueSignature,
-            $signatureEncoded,
-            'an HS512 header must carry an HMAC-SHA512 signature — the auth-030 lie'
+    public function testForeignAlgorithmTokenIsRefusedAtTheLabelPin(): void
+    {
+        // The surviving half of the retired auth-030 HS512 proof: an
+        // honestly HMAC-SHA512-signed token under an HS512 label — exactly
+        // the bytes the old HS512 arm minted — is FOREIGN to this handler.
+        // It dies at the shared kernel's alg pin (validateToken → null),
+        // never as a variant of this server.
+        $secret = 'test-secret-key-12345-32bytes-min!!';
+        $headerEncoded = $this->base64Url(json_encode(['alg' => 'HS512', 'typ' => 'JWT'], JSON_THROW_ON_ERROR));
+        $payload = [
+            'iss' => 'phlix',
+            'aud' => JwtClaims::AUD_SERVER,
+            'sub' => 'user-123',
+            'iat' => time(),
+            'exp' => time() + 3600,
+            'type' => 'access',
+        ];
+        $payloadEncoded = $this->base64Url(json_encode($payload, JSON_THROW_ON_ERROR));
+        $token = "{$headerEncoded}.{$payloadEncoded}." . $this->base64Url(
+            hash_hmac('sha512', "{$headerEncoded}.{$payloadEncoded}", $secret, true)
         );
 
-        // The minting handler accepts it...
-        $this->assertNotNull($handler->validateToken($token));
-
-        // ...and the HS256 handler refuses the same bytes at the label pin:
-        // cross-algorithm tokens are foreign, never a variant of this server.
         $this->assertNull($this->jwtHandler->validateToken($token));
     }
 
-    public function testHs384HeaderActuallySignsWithSha384(): void
+    public function testSubFloorSecretConstructsButTheKernelRefusesToMint(): void
     {
-        $handler = new JwtHandler('test-secret-key-12345', 'HS384', 3600, 604800);
-        $token = $handler->createAccessToken('user-123');
-        [$headerEncoded, $payloadEncoded, $signatureEncoded] = explode('.', $token);
+        // Measured divergence #1 (documented, not papered): the old self-hash
+        // kernel signed with an ANY-length secret — the L-4 length policy
+        // lived only in the boot guard, deliberately, so the container's
+        // sentinel/test paths keep constructing. The shared kernel carries
+        // the 32-byte HS256 floor IN the primitive. Post-flip the
+        // constructor STILL does not validate (L-4 preserved), but the first
+        // mint trips the kernel's floor with the hub's exact message.
+        // Production is unmoved: every boot carrier guards >= 32 outside dev
+        // (AuthServicesProvider tier 4); the dev-tier relaxation now bites at
+        // first mint instead of signing forgeable bytes — disclosed in the
+        // S-shared-019 landing commit body.
+        $handler = new JwtHandler('short-secret', 'HS256', 3600, 604800);
 
-        $trueSignature = $this->base64Url(hash_hmac(
-            'sha384',
-            "{$headerEncoded}.{$payloadEncoded}",
-            'test-secret-key-12345',
-            true
-        ));
-        $this->assertSame($trueSignature, $signatureEncoded);
-        $this->assertNotNull($handler->validateToken($token));
+        try {
+            $handler->createAccessToken('user-123');
+            $this->fail('the shared kernel must refuse a sub-32-byte secret at mint');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertSame('JWT secret must be at least 32 bytes for HS256.', $e->getMessage());
+        }
+
+        // Validation refuses under a sub-floor secret too — validateToken
+        // collapses the kernel throw to its null verdict, the same shape the
+        // retired kernel's InvalidArgumentException sites produced.
+        $this->assertNull($handler->validateToken($this->jwtHandler->createAccessToken('user-123')));
     }
 
-    public function testHs256WireBytesAreUnmovedByTheAlgorithmMap(): void
+    public function testMalleableBase64urlSegmentIsRefusedByTheKernel(): void
+    {
+        // Measured divergence #2 (tightening-only): the retired decode used
+        // the lax Base64Url::decode for segments, so a byte-distinct
+        // equivalent spelling (padded base64 of the same bytes) still reached
+        // the signature comparison — where it died as `Invalid signature`,
+        // because the recomputation runs over the PRESENTED bytes. The shared
+        // kernel refuses the non-canonical spelling as `malformed` up front
+        // (phlix-shared-007). Observable on both sides of the flip: refused.
+        // No token either kernel ever MINTED rides this shape (both encode
+        // canonical unpadded), so no live credential is affected.
+        // The header carries a `kid` so its JSON length is not a multiple of
+        // 3 — the bare 24-byte estate header base64s to exactly 32 chars and
+        // has no padded spelling to test.
+        $secret = 'test-secret-key-12345-32bytes-min!!';
+        $canonicalHeader = $this->base64Url(json_encode(
+            ['alg' => 'HS256', 'typ' => 'JWT', 'kid' => 'v1'],
+            JSON_THROW_ON_ERROR
+        ));
+        $paddedHeader = base64_encode(base64_decode(strtr($canonicalHeader, '-_', '+/'), true));
+
+        $this->assertNotSame($canonicalHeader, $paddedHeader, 'the padded spelling must differ from the canonical one');
+
+        $payload = [
+            'iss' => 'phlix',
+            'aud' => JwtClaims::AUD_SERVER,
+            'sub' => 'user-123',
+            'iat' => time(),
+            'exp' => time() + 3600,
+            'type' => 'access',
+        ];
+        $payloadEncoded = $this->base64Url(json_encode($payload, JSON_THROW_ON_ERROR));
+        $signature = $this->base64Url(hash_hmac('sha256', "{$canonicalHeader}.{$payloadEncoded}", $secret, true));
+
+        // Honest signature over the CANONICAL bytes; only the header spelling
+        // is malleated. Refused on both sides of the flip.
+        $this->assertNull($this->jwtHandler->validateToken("{$paddedHeader}.{$payloadEncoded}.{$signature}"));
+    }
+
+    public function testHs256WireBytesAreUnmovedByTheKernelFlip(): void
     {
         // Cross-repo wire fence: the hub validates the same HS256 header
         // shape, so the default handler's header bytes must stay exactly the
-        // legacy literal now that a map resolves the hash.
+        // legacy literal now that the shared kernel mints them.
         $token = $this->jwtHandler->createAccessToken('user-123');
         $headerEncoded = explode('.', $token)[0];
 
@@ -318,20 +386,6 @@ class JwtHandlerTest extends TestCase
             '{"alg":"HS256","typ":"JWT"}',
             base64_decode(strtr($headerEncoded, '-_', '+/'), true)
         );
-    }
-
-    public function testConstructorRejectsAlgorithmsOutsideTheHmacMap(): void
-    {
-        // Fail-loud at the boundary (code-philosophy Law 4): an alg the
-        // handler cannot actually sign with must never be constructed with.
-        foreach (['HS256x', 'none', 'RS256', 'hs256', ''] as $lie) {
-            try {
-                new JwtHandler('test-secret-key-12345', $lie);
-                $this->fail("algorithm label '{$lie}' must fail loud at the constructor");
-            } catch (\InvalidArgumentException $e) {
-                $this->assertStringContainsString('Unsupported JWT algorithm', $e->getMessage());
-            }
-        }
     }
 
     // -----------------------------------------------------------------
@@ -378,7 +432,7 @@ class JwtHandlerTest extends TestCase
     {
         // Injected posture seam: the ctor's final ?bool overrides the env
         // read exactly as PHLIX_JWT_REQUIRE_AUD would at deploy time.
-        $strict = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800, null, true);
+        $strict = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800, null, true);
 
         $legacy = $this->decodePayload($this->jwtHandler->createAccessToken('user-123'));
         unset($legacy['aud']);
@@ -404,7 +458,7 @@ class JwtHandlerTest extends TestCase
         // one: a hub/client token arriving on a shared PHLIX_JWT_SECRET is
         // the auth-049 misconfig vector, and the allowlist closes it on
         // both postures.
-        $strict = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800, null, true);
+        $strict = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800, null, true);
 
         foreach ([JwtClaims::AUD_HUB, 'client', 'phlix-server', ['server'], ''] as $alien) {
             $payload = $this->decodePayload($this->jwtHandler->createAccessToken('user-123'));
@@ -440,7 +494,12 @@ class JwtHandlerTest extends TestCase
         ];
         $headerEncoded = $this->base64Url(json_encode($header, JSON_THROW_ON_ERROR));
         $payloadEncoded = $this->base64Url(json_encode($payload, JSON_THROW_ON_ERROR));
-        $signature = hash_hmac('sha256', "{$headerEncoded}.{$payloadEncoded}", 'test-secret-key-12345', true);
+        $signature = hash_hmac(
+            'sha256',
+            "{$headerEncoded}.{$payloadEncoded}",
+            'test-secret-key-12345-32bytes-min!!',
+            true
+        );
 
         return "{$headerEncoded}.{$payloadEncoded}." . $this->base64Url($signature);
     }
@@ -473,7 +532,12 @@ class JwtHandlerTest extends TestCase
         $header = ['alg' => 'HS256', 'typ' => 'JWT'];
         $headerEncoded = rtrim(strtr(base64_encode(json_encode($header, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
         $payloadEncoded = rtrim(strtr(base64_encode(json_encode($payload, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
-        $signature = hash_hmac('sha256', "{$headerEncoded}.{$payloadEncoded}", 'test-secret-key-12345', true);
+        $signature = hash_hmac(
+            'sha256',
+            "{$headerEncoded}.{$payloadEncoded}",
+            'test-secret-key-12345-32bytes-min!!',
+            true
+        );
         $signatureEncoded = rtrim(strtr(base64_encode($signature), '+/', '-_'), '=');
 
         return "{$headerEncoded}.{$payloadEncoded}.{$signatureEncoded}";

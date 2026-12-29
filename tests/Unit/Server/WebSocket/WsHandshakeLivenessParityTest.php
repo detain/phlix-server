@@ -49,7 +49,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class WsHandshakeLivenessParityTest extends TestCase
 {
-    private const SECRET = 'm35-liveness-parity-secret';
+    private const SECRET = 'm35-liveness-parity-secret-32bytes!!';
 
     /** @var array<int, \Workerman\Worker> */
     private array $savedWorkers = [];

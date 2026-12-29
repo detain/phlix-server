@@ -59,7 +59,7 @@ final class RefreshRotationGraceTest extends TestCase
 
     private function jwt(): JwtHandler
     {
-        return new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        return new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
     }
 
     /**

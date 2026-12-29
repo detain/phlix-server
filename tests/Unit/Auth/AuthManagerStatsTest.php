@@ -92,7 +92,7 @@ final class AuthManagerStatsTest extends TestCase
 
         $manager = new AuthManager(
             $this->userRepoForLogin(),
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger(),
             null,
@@ -113,7 +113,7 @@ final class AuthManagerStatsTest extends TestCase
 
         $manager = new AuthManager(
             $this->createMock(UserRepository::class),
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger(),
             null,
@@ -129,7 +129,7 @@ final class AuthManagerStatsTest extends TestCase
     {
         $manager = new AuthManager(
             $this->userRepoForLogin(),
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger(),
         );

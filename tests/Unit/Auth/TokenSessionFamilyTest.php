@@ -105,7 +105,7 @@ final class TokenSessionFamilyTest extends TestCase
      */
     private function harness(): void
     {
-        $this->jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $this->jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $this->users = $this->createMock(UserRepository::class);
         $this->users->method('getStatus')->willReturn('active'); // mint-seam status consult (S-server-auth-04)
         $this->users->method('getAuthState')->willReturnCallback(
@@ -545,7 +545,7 @@ final class TokenSessionFamilyTest extends TestCase
         $head = $b64(json_encode(['alg' => 'HS256', 'typ' => 'JWT'], JSON_THROW_ON_ERROR));
         $body = $b64(json_encode($payload, JSON_THROW_ON_ERROR));
         $forged = $head . '.' . $body . '.'
-            . $b64(hash_hmac('sha256', $head . '.' . $body, 'test-secret-key-12345', true));
+            . $b64(hash_hmac('sha256', $head . '.' . $body, 'test-secret-key-12345-32bytes-min!!', true));
 
         $decoded = $this->jwt->validateToken($forged);
         $this->assertIsArray($decoded, 'premise: the forged token must pass signature+shape validation');

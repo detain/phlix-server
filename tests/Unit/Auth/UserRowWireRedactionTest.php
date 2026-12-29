@@ -526,7 +526,7 @@ final class UserRowWireRedactionTest extends TestCase
 
     public function test_refresh_envelope_carries_no_credential_columns(): void
     {
-        $jwtHandler = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwtHandler = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $refreshToken = $jwtHandler->createRefreshToken('user-42');
 
         $repo = $this->createMock(UserRepository::class);
@@ -683,7 +683,7 @@ final class UserRowWireRedactionTest extends TestCase
     ): AuthManager {
         return new AuthManager(
             $repo,
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger(),
             null,

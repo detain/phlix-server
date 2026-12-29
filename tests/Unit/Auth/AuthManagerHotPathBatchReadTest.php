@@ -261,7 +261,7 @@ final class AuthManagerHotPathBatchReadTest extends TestCase
      */
     private function harness(): void
     {
-        $this->jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $this->jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $this->users = $this->createMock(UserRepository::class);
         $this->users->method('getStatus')->willReturn('active');
         $this->users->method('getAuthState')->willReturnCallback(

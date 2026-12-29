@@ -211,7 +211,7 @@ final class AdminPasswordHandoffRealDbTest extends TestCase
 
         return new AuthManager(
             new UserRepository($db),
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger($this->logDir()),
             null,

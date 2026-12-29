@@ -41,7 +41,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class JwtClaimsServerHalfTest extends TestCase
 {
-    private const SECRET = 'test-secret-key-12345';
+    private const SECRET = 'test-secret-key-12345-32bytes-min!!';
 
     private JwtHandler $jwtHandler;
 

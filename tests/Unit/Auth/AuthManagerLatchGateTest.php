@@ -66,7 +66,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class AuthManagerLatchGateTest extends TestCase
 {
-    private const SECRET = 'test-secret-key-12345';
+    private const SECRET = 'test-secret-key-12345-32bytes-min!!';
 
     /** @var list<string> log files minted by silentLogger(), removed in tearDown(). */
     private array $mintedLogPaths = [];

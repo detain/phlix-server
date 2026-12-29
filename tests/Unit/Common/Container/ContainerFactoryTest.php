@@ -190,13 +190,15 @@ final class ContainerFactoryTest extends TestCase
 
     public function test_resolves_jwt_handler_with_env_secret(): void
     {
-        putenv('JWT_SECRET=xyz-secret-from-env');
+        // 32+ bytes: the S-shared-019 kernel flip enforces the HS256 floor at
+        // sign/verify, and the sibling tests mint through the resolved handler.
+        putenv('JWT_SECRET=xyz-secret-from-env-32-bytes-min!!!');
 
         $container = ContainerFactory::create($this->baseConfig());
 
         /** @var JwtHandler $handler */
         $handler = $container->get(JwtHandler::class);
-        $this->assertSame('xyz-secret-from-env', $this->readPrivate($handler, 'secretKey'));
+        $this->assertSame('xyz-secret-from-env-32-bytes-min!!!', $this->readPrivate($handler, 'secretKey'));
     }
 
     public function test_resolves_jwt_handler_with_default_secret_when_env_missing(): void

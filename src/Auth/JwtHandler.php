@@ -15,14 +15,29 @@ use Phlix\Common\Env\EnvConfig;
 use Phlix\Common\Token;
 use Phlix\Shared\Auth\JwtClaims;
 use Phlix\Shared\Auth\SessionFamily;
-use Phlix\Shared\Security\Base64Url;
+use Phlix\Shared\Security\Jwt;
 
 /**
  * JWT token handler for creating and validating JSON Web Tokens.
  *
+ * ## Single-kernel law (S-shared-019)
+ *
+ * The signing/verification kernel is the shared {@see \Phlix\Shared\Security\Jwt}
+ * codec — the same one `phlix-hub`'s `Auth\JwtHandler` has delegated to since
+ * wave S2. This class used to keep its own `hash_hmac()` encode/decode pair
+ * (the estate's second signing kernel, finding shared-026); that kernel is
+ * removed, and with it the HS384/HS512 arms of the old algorithm map: shared
+ * `Jwt` is the estate's SINGLE algorithm pin (HS256), so this handler now
+ * mints and accepts HS256 only. The claim pipeline layered on top of the
+ * kernel (L-2 exp law, `iss`/`aud` gates, the `PHLIX_JWT_REQUIRE_AUD` grace
+ * posture, the {@see self::validateClaims()} DTO view) is UNMOVED — the
+ * cutover was pinned by a dual-mint/verify parity proof before the flip
+ * (`tests/Unit/Auth/JwtKernelParityTest.php`) and the three measured
+ * divergences it exposed are documented at their tests in
+ * `tests/Unit/Auth/JwtHandlerTest.php`.
+ *
  * This class provides secure JWT token generation and validation services
- * with support for access tokens and refresh tokens with configurable
- * TTLs and algorithms.
+ * with support for access tokens and refresh tokens with configurable TTLs.
  *
  * @author Phlix Team
  * @version 1.0.0
@@ -107,34 +122,8 @@ class JwtHandler
      */
     public const CLAIM_SESSION_ID = SessionFamily::CLAIM_SESSION_ID;
 
-    /**
-     * The HMAC algorithms this handler will actually sign with.
-     *
-     * Header label and `hash_hmac()` call share ONE source: the signed
-     * `alg` name is looked up here and the resolved hash is what both
-     * {@see self::encode()} and {@see self::decode()} use. Before
-     * S-server-auth-03 the label came from the constructor parameter while
-     * the signature came from a hardcoded 'sha256', so a handler built for
-     * HS512 minted tokens whose header LIED (phlix-server-auth-030: the
-     * signature was HMAC-SHA256 under an HS512 label). An algorithm outside
-     * this map is a configuration error and the constructor refuses it
-     * loudly rather than minting a dishonest token or accepting a lazy one.
-     * Every production construction resolves to HS256 (config-only, never
-     * exposed as a setting — see AuthServicesProvider), so the shipped wire
-     * bytes are unmoved by this map.
-     *
-     * @var array<string, string> JWT alg label => hash_hmac() algorithm
-     */
-    private const HMAC_ALGORITHMS = ['HS256' => 'sha256', 'HS384' => 'sha384', 'HS512' => 'sha512'];
-
     /** @var string Secret key for HMAC signature */
     private string $secretKey;
-
-    /** @var string JWT algorithm label the header carries (ctor-parsed against HMAC_ALGORITHMS) */
-    private string $algorithm;
-
-    /** @var string The hash_hmac() algorithm the label above resolves to — the signature's truth */
-    private string $hashAlgorithm;
 
     /** @var int Fallback access token TTL used when no policy is wired */
     private int $ttl;
@@ -178,11 +167,14 @@ class JwtHandler
     /**
      * Create a new JwtHandler instance.
      *
-     * @param string $secretKey Secret key for HMAC signature (min 32 bytes recommended)
-     * @param string $algorithm JWT algorithm for signing (default: 'HS256';
-     *                          must be a key of HMAC_ALGORITHMS — the label
-     *                          is parsed HERE and the resolved hash is what
-     *                          actually signs, so the header can never lie)
+     * @param string $secretKey Secret key for HMAC signature (min 32 bytes
+     *                          enforced by the shared kernel at sign/verify —
+     *                          see the L-4 note below)
+     * @param string $algorithm JWT algorithm label; must be the literal
+     *                          'HS256' — the shared kernel's single
+     *                          algorithm pin (S-shared-019 retired the old
+     *                          HS384/HS512 arms, which never had a mint
+     *                          path outside tests)
      * @param int $ttl Access token time-to-live in seconds (default: 3600)
      * @param int $refreshTtl Refresh token time-to-live in seconds (default: 604800)
      * @param TokenTtlPolicy|null $ttlPolicy Effective-lifetime policy (see the
@@ -192,9 +184,10 @@ class JwtHandler
      *                              (default off); an explicit bool is the test
      *                              seam, mirroring how $ttlPolicy injects policy.
      *
-     * @throws \InvalidArgumentException If $algorithm is outside HMAC_ALGORITHMS
-     *         (fail-loud at the boundary — an un-honorable label must never
-     *         reach minting; every shipped construction passes HS256).
+     * @throws \InvalidArgumentException If $algorithm is not the shared
+     *         kernel's HS256 pin (fail-loud at the boundary — an
+     *         un-honorable label must never reach minting; every shipped
+     *         construction passes HS256).
      *
      * NOTE (L-4, security audit 2026-09-29): this constructor does NOT validate
      * secret strength and never did — the `@throws If secret key is too short`
@@ -202,7 +195,11 @@ class JwtHandler
      * guard {@see \Phlix\Common\Container\Providers\AuthServicesProvider::assertSecretConfigured()},
      * which refuses empty, placeholder, and sub-32-byte secrets outside dev.
      * Length policy belongs at the composition root so existing (test) handlers
-     * with short secrets keep constructing.
+     * with short secrets keep constructing. Since S-shared-019 the mint/verify
+     * kernel is the shared {@see Jwt} codec, which enforces the same 32-byte
+     * HS256 floor at every sign/verify call — a sub-floor secret now explodes
+     * at first USE (one notch later than the hub's ctor-time check, with the
+     * same message) instead of signing forgeable bytes.
      *
      * @example
      * ```php
@@ -222,17 +219,17 @@ class JwtHandler
         ?TokenTtlPolicy $ttlPolicy = null,
         ?bool $requireAud = null
     ) {
-        if (!isset(self::HMAC_ALGORITHMS[$algorithm])) {
+        if ($algorithm !== Jwt::ALGORITHM) {
             throw new \InvalidArgumentException(
                 "Unsupported JWT algorithm: {$algorithm} (this handler signs with "
-                . implode('/', array_keys(self::HMAC_ALGORITHMS))
-                . '; the header label and the hash_hmac() call share one map, so a label outside it cannot be honored)'
+                . Jwt::ALGORITHM
+                . ' only — the estate single-kernel law of S-shared-019: the mint/verify'
+                . ' kernel is the shared \\Phlix\\Shared\\Security\\Jwt codec, whose header'
+                . ' label and HMAC call share one algorithm pin, so any other label cannot be honored)'
             );
         }
 
         $this->secretKey = $secretKey;
-        $this->algorithm = $algorithm;
-        $this->hashAlgorithm = self::HMAC_ALGORITHMS[$algorithm];
         $this->ttl = $ttl;
         $this->refreshTtl = $refreshTtl;
         $this->ttlPolicy = $ttlPolicy;
@@ -642,12 +639,16 @@ class JwtHandler
     /**
      * Encode payload to JWT token format.
      *
-     * Creates a signed JWT token with the given payload using the configured
-     * HMAC algorithm (the hash HMAC_ALGORITHMS resolves the header's `alg`
-     * label to). The token consists of base64url-encoded header, payload,
-     * and signature joined by dots.
+     * Delegates to the shared {@see Jwt::create()} kernel (S-shared-019):
+     * the mint header is the fixed `{"alg":"HS256","typ":"JWT"}` pair in
+     * that key order, serialized exactly as this method's retired hand-rolled
+     * body did, so minted tokens are byte-identical to the pre-delegation
+     * shape — the equivalence is pinned by `JwtKernelParityTest`.
      *
-     * @param array<string, mixed> $payload Token claims to encode
+     * @param array<string, mixed> $payload Token claims to encode (never empty:
+     *                                      both public mint paths stamp the
+     *                                      reserved claims before arriving here,
+     *                                      and the kernel refuses an empty set)
      *
      * @return string Encoded JWT token
      *
@@ -658,50 +659,42 @@ class JwtHandler
      */
     private function encode(array $payload): string
     {
-        $header = ['alg' => $this->algorithm, 'typ' => 'JWT'];
-        $headerEncoded = $this->base64UrlEncode(json_encode($header, JSON_THROW_ON_ERROR));
-        $payloadEncoded = $this->base64UrlEncode(json_encode($payload, JSON_THROW_ON_ERROR));
-
-        $signature = hash_hmac(
-            $this->hashAlgorithm,
-            "{$headerEncoded}.{$payloadEncoded}",
-            $this->secretKey,
-            true
-        );
-        $signatureEncoded = $this->base64UrlEncode($signature);
-
-        return "{$headerEncoded}.{$payloadEncoded}.{$signatureEncoded}";
+        return Jwt::create($payload, $this->secretKey);
     }
 
     /**
      * Decode and validate JWT token.
      *
-     * Parses the JWT token format, pins the header (alg/typ) BEFORE any
-     * signature work, verifies the signature using the configured HMAC
-     * algorithm (the same resolution {@see self::encode()} signed with), and
-     * returns the decoded payload. Throws exception if the header lies or
-     * signature verification fails.
+     * Delegates to the shared {@see Jwt::verify()} kernel — the canonical
+     * decode order (segment count → header JSON with `JSON_THROW_ON_ERROR`
+     * and canonical-unpadded base64url → alg/typ pin BEFORE any signature
+     * work → `hash_equals` HMAC check → payload object, string keys only)
+     * now lives there once for the whole estate, shared verbatim with
+     * phlix-hub. Rejections arrive as
+     * {@see \Phlix\Shared\Security\JwtException} (reasons `malformed`,
+     * `alg-unexpected`, `signature-mismatch`); the only caller,
+     * {@see self::validateToken()}, catches `\Exception` and maps every
+     * rejection to null exactly as it did for the retired kernel's
+     * `\InvalidArgumentException` sites, so the observable validation
+     * behavior is unmoved.
      *
-     * The header pin is the server half of the B-01/G-08 alg-confusion
-     * divergence: the hub's decode (phlix-hub src/Auth/JwtHandler.php
-     * :461-472) has always rejected a token whose header declares a
-     * different algorithm (or a contradictory typ) outright; this decoder
-     * used to decode the header and `unset()` it unexamined, so a token
-     * labeled `alg:none`/`HS384`/junk-typ still validated whenever its HMAC
-     * happened to be correct. Per-side shape difference kept on purpose
-     * (same family as the measured-reasons note on {@see self::validateClaims()}):
-     * the pin compares against THIS handler's configured algorithm — the
-     * label `encode()` stamps — rather than the hub's `self::ALGORITHM`
-     * constant, because the ctor exposes an algorithm parameter the hub does
-     * not; every production construction resolves to HS256.
+     * The kernel is stricter than the retired self-hash body on two axes,
+     * both tightening-only and both pinned by `JwtHandlerTest`:
+     *  - non-canonical segment spellings (`=`, `+`, `/` malleable
+     *    equivalents — phlix-shared-007) are refused instead of decoded;
+     *  - list-shaped and empty `{}`/`[]` header/payload segments are refused
+     *    as `malformed` (phlix-shared-031) instead of dying at the claim
+     *    gates downstream.
+     * No token this server or the hub ever MINTED rides either shape
+     * (both always encode canonical unpadded base64url objects), so live
+     * credentials are unaffected — verified by the pre-flip parity proof.
      *
      * @param string $token JWT token string to decode
      *
      * @return array<string, mixed> Decoded token payload
      *
-     * @throws \InvalidArgumentException If token format is invalid, the header
-     *                                   lies about alg/typ, or the signature
-     *                                   mismatch
+     * @throws \Phlix\Shared\Security\JwtException When the token is malformed,
+     *         the header lies about alg/typ, or the signature does not verify
      *
      * @example
      * ```php
@@ -710,93 +703,6 @@ class JwtHandler
      */
     private function decode(string $token): array
     {
-        $parts = explode('.', $token);
-        if (count($parts) !== 3) {
-            throw new \InvalidArgumentException('Invalid token format');
-        }
-
-        [$headerEncoded, $payloadEncoded, $signature] = $parts;
-
-        // Alg-confusion pin (hub-parity posture): verify what the header
-        // CLAIMS before spending any work on whether the signature proves
-        // it. hash_equals keeps the label comparison itself constant-time.
-        $header = json_decode($this->base64UrlDecode($headerEncoded), true);
-        if (!is_array($header)) {
-            throw new \InvalidArgumentException('Invalid token header');
-        }
-        $alg = $header['alg'] ?? null;
-        if (!is_string($alg) || !hash_equals($this->algorithm, $alg)) {
-            throw new \InvalidArgumentException('Unexpected JWT alg');
-        }
-        if (isset($header['typ'])) {
-            $typ = $header['typ'];
-            if (!is_string($typ) || !hash_equals('JWT', $typ)) {
-                throw new \InvalidArgumentException('Unexpected JWT typ');
-            }
-        }
-
-        // Verify signature
-        $expectedSignature = $this->base64UrlEncode(
-            hash_hmac($this->hashAlgorithm, "{$headerEncoded}.{$payloadEncoded}", $this->secretKey, true)
-        );
-
-        if (!hash_equals($expectedSignature, $signature)) {
-            throw new \InvalidArgumentException('Invalid signature');
-        }
-
-        $payload = json_decode($this->base64UrlDecode($payloadEncoded), true);
-
-        if (!is_array($payload)) {
-            throw new \InvalidArgumentException('Invalid token payload');
-        }
-
-        $out = [];
-        foreach ($payload as $key => $value) {
-            if (is_string($key)) {
-                $out[$key] = $value;
-            }
-        }
-        return $out;
-    }
-
-    /**
-     * Base64 URL-safe encoding.
-     *
-     * Encodes data using base64 with URL-safe characters (+/-) instead
-     * of standard base64 (+//) and strips padding (=).
-     *
-     * @param string $data Raw binary data to encode
-     *
-     * @return string Base64 URL-safe encoded string
-     *
-     * @example
-     * ```php
-     * $encoded = $this->base64UrlEncode('Hello World');
-     * // Returns: 'SGVsbG8gV29ybGQ'
-     * ```
-     */
-    private function base64UrlEncode(string $data): string
-    {
-        return Base64Url::encode($data);
-    }
-
-    /**
-     * Base64 URL-safe decoding.
-     *
-     * Decodes base64 URL-safe encoded strings back to raw binary data.
-     *
-     * @param string $data Base64 URL-safe encoded string
-     *
-     * @return string Decoded raw binary data
-     *
-     * @example
-     * ```php
-     * $decoded = $this->base64UrlDecode('SGVsbG8gV29ybGQ');
-     * // Returns: 'Hello World'
-     * ```
-     */
-    private function base64UrlDecode(string $data): string
-    {
-        return Base64Url::decode($data);
+        return Jwt::verify($token, $this->secretKey)->payload;
     }
 }

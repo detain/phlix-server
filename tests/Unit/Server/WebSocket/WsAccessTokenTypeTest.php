@@ -37,7 +37,7 @@ use Workerman\Connection\TcpConnection;
  */
 final class WsAccessTokenTypeTest extends TestCase
 {
-    private const SECRET = 'r17-02-test-secret';
+    private const SECRET = 'r17-02-test-secret-32-bytes-minimum!!';
 
     /** @var array<int, \Workerman\Worker> */
     private array $savedWorkers = [];

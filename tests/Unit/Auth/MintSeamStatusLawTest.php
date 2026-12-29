@@ -56,7 +56,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class MintSeamStatusLawTest extends TestCase
 {
-    private const SECRET = 'test-secret-key-12345';
+    private const SECRET = 'test-secret-key-12345-32bytes-min!!';
     private const DISABLED_COPY = 'Your account has been disabled. Please contact an administrator.';
     private const PENDING_COPY = 'Your account is awaiting administrator approval.';
 

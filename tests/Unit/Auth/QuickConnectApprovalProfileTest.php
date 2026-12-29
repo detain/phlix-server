@@ -57,7 +57,7 @@ final class QuickConnectApprovalProfileTest extends TestCase
 
         return new AuthManager(
             $repo,
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             new StructuredLogger('test', ['handlers' => ['sink' => ['type' => 'stream', 'path' => 'php://memory', 'level' => 'debug']]]),
             profileManager: $profiles,

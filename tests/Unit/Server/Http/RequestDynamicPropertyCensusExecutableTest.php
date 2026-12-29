@@ -1788,8 +1788,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // same commit. +1 S-metadata-030: tests/Unit/Media/Metadata/
     // MetadataHttpClientConnectTimeoutTest.php, the option-shape guard for
     // finding phlix-server-metadata-033; rotated from the measured red (2328
-    // pinned against 2329 counted) in the same commit.
-    private const EXPECTED_PHP_FILES = 2331;
+    // pinned against 2329 counted) in the same commit. +1 S-shared-019:
+    // tests/Unit/Auth/JwtKernelParityTest.php — the dual-mint/verify parity
+    // proof pinned before the server's self-hash kernel collapsed onto the
+    // shared Security\Jwt codec.
+    private const EXPECTED_PHP_FILES = 2332;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

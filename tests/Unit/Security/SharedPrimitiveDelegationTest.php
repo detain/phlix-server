@@ -85,13 +85,17 @@ final class SharedPrimitiveDelegationTest extends TestCase
     #[DataProvider('provideByteCorpus')]
     public function testJwtHandlerWireFormatIsLegacyIdentical(string $secret): void
     {
-        $handler = new JwtHandler('pin-' . $secret, 'HS256', 3600, 604800);
+        // S-shared-019: the corpus byte rides a 32+ byte fixed prefix — the
+        // shared kernel enforces the HS256 secret floor at sign/verify, and
+        // the arm under test is the WIRE shape, not the secret length.
+        $signingSecret = 'pin-wire-format-corpus-secret-32b-' . $secret;
+        $handler = new JwtHandler($signingSecret, 'HS256', 3600, 604800);
         $token = $handler->createAccessToken('user-' . strlen($secret));
 
         [$headerB64, $payloadB64, $signatureB64] = explode('.', $token);
         $this->assertSame('{"alg":"HS256","typ":"JWT"}', self::legacyDecode($headerB64));
         $this->assertSame(
-            self::legacyEncode(hash_hmac('sha256', $headerB64 . '.' . $payloadB64, 'pin-' . $secret, true)),
+            self::legacyEncode(hash_hmac('sha256', $headerB64 . '.' . $payloadB64, $signingSecret, true)),
             $signatureB64,
             'minted signature must match the legacy HMAC/base64url chain'
         );

@@ -115,7 +115,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
         return new AuthManager(
             $repo,
-            $jwt ?? new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            $jwt ?? new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger(),
             null,
@@ -292,7 +292,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
         $manager = new AuthManager(
             $repo,
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $this->silentLogger(),
             null,
@@ -415,7 +415,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_refresh_token_succeeds_for_active_user(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $refreshToken = $jwt->createRefreshToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -433,7 +433,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_refresh_token_rejects_disabled_user(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $refreshToken = $jwt->createRefreshToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -448,7 +448,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_refresh_token_rejects_pending_user(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $refreshToken = $jwt->createRefreshToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -469,7 +469,7 @@ final class AuthManagerSignupGateTest extends TestCase
      */
     public function test_refresh_token_rejects_deleted_user_missing_row(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $refreshToken = $jwt->createRefreshToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -489,7 +489,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_validate_access_token_returns_info_for_active_user(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $accessToken = $jwt->createAccessToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -505,7 +505,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_validate_access_token_returns_null_for_disabled_user(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $accessToken = $jwt->createAccessToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -519,7 +519,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_validate_access_token_returns_null_for_pending_user(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $accessToken = $jwt->createAccessToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -535,7 +535,7 @@ final class AuthManagerSignupGateTest extends TestCase
      */
     public function test_validate_access_token_rejects_deleted_user_missing_row(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $accessToken = $jwt->createAccessToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -550,7 +550,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_validate_access_token_rejects_token_issued_before_watermark(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $accessToken = $jwt->createAccessToken('user-9'); // iat = now
 
         $repo = $this->createMock(UserRepository::class);
@@ -564,7 +564,7 @@ final class AuthManagerSignupGateTest extends TestCase
 
     public function test_refresh_token_rejects_pair_issued_before_watermark(): void
     {
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $refreshToken = $jwt->createRefreshToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -582,7 +582,7 @@ final class AuthManagerSignupGateTest extends TestCase
         // The denylist is a LINEAGE cut, not a kill-switch: an account whose
         // watermark sits in the past (revoked then re-logged-in) must pass —
         // iat strictly AFTER the watermark is alive.
-        $jwt = new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800);
+        $jwt = new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800);
         $accessToken = $jwt->createAccessToken('user-9');
 
         $repo = $this->createMock(UserRepository::class);
@@ -1005,7 +1005,7 @@ final class AuthManagerSignupGateTest extends TestCase
         $manager = $this->providerJitManager(
             $repo,
             'open',
-            new JwtHandler('test-secret-key-12345', 'HS256', 3600, 604800),
+            new JwtHandler('test-secret-key-12345-32bytes-min!!', 'HS256', 3600, 604800),
             $this->createMock(AuditLogger::class),
             $profiles
         );

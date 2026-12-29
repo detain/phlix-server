@@ -68,6 +68,7 @@ use RecursiveIteratorIterator;
 final class SharedDelegationCensusTest extends TestCase
 {
     private const F_BASE64URL = 'Phlix\Shared\Security\Base64Url';
+    private const F_SECURITY_JWT = 'Phlix\Shared\Security\Jwt';
     private const F_ED25519_PEM = 'Phlix\Shared\Security\Ed25519Pem';
     private const F_HMAC = 'Phlix\Shared\Security\Hmac';
     private const F_CREDENTIAL_DIGEST = 'Phlix\Shared\Security\CredentialDigest';
@@ -291,7 +292,16 @@ final class SharedDelegationCensusTest extends TestCase
         // Media/Metadata/TvdbProvider.php JWT-expiry parser delegated its strtr copy onto
         // the kernel (E-17); WriteResult 26 -> 27 - DbRateLimiter::hit() adopted
         // WriteResult::wroteNothing for the failure arm in this lane.
-        self::F_BASE64URL => 10,
+        // S-shared-019 rotation (measured-from-red, adjudicated swap): Base64Url
+        // 10 -> 8 - Auth/JwtHandler.php's two private base64UrlEncode/Decode
+        // helpers retired WITH the self-hash kernel (the mint/verify arms now
+        // ride the shared Jwt codec below, which owns its segment codec
+        // internally); F_SECURITY_JWT 0 -> 4 gains the same file: the ctor
+        // reads Jwt::ALGORITHM twice (pin comparison + message) and encode/
+        // decode forward create/verify. Census totals are UNMOVED by the flip
+        // — one family retired from the file, one adopted into it.
+        self::F_BASE64URL => 8,
+        self::F_SECURITY_JWT => 4,
         self::F_ED25519_PEM => 4,
         self::F_HMAC => 4,
         self::F_CREDENTIAL_DIGEST => 5,
@@ -345,7 +355,6 @@ final class SharedDelegationCensusTest extends TestCase
      */
     private const FAMILY_CARRIER_MEMBERS = [
         self::F_BASE64URL => [
-            'Auth/JwtHandler.php' => ['encode', 'decode'],
             'Auth/SignedUrl.php' => ['encode'],
             // V059 row 7: the decode seam rides the strict PADDING arm — the
             // ratified ee9f1c4c body landed verbatim in shared at v0.59.0.
@@ -386,6 +395,14 @@ final class SharedDelegationCensusTest extends TestCase
         ],
         self::F_SESSION_FAMILY => [
             'Auth/JwtHandler.php' => ['CLAIM_PROFILE_ID', 'CLAIM_SESSION_ID'],
+        ],
+        // S-shared-019: the server's last self-hash kernel collapsed onto the
+        // estate's single signing codec (hub already delegated since wave S2).
+        // ALGORITHM counts twice — the ctor's pin comparison and its refusal
+        // message both read the constant, so no literal 'HS256' survives in
+        // the file's signing path.
+        self::F_SECURITY_JWT => [
+            'Auth/JwtHandler.php' => ['ALGORITHM', 'ALGORITHM', 'create', 'verify'],
         ],
         self::F_AUTH_GRANT_CONSUME => [
             'Auth/TokenSessionRepository.php' => ['fromWriteVerdict'],

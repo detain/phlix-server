@@ -170,6 +170,24 @@ class CastApiClientTest extends TestCase
         $this->assertSame('http://192.168.1.50:8009/apps/CC1AD845', $client->sent[0]['url']);
     }
 
+    /**
+     * devices-022: the appId is rawurlencoded at the client boundary, so a
+     * caller-supplied '/', '?' or '&' can never steer the /apps/{id} path.
+     * The constant-shaped ids in use today pass through byte-identical.
+     */
+    public function testLaunchAppPercentEncodesTheAppIdSegment(): void
+    {
+        $client = $this->double();
+
+        $client->launchApp('a/b?c&d');
+
+        $this->assertSame('http://192.168.1.50:8009/apps/a%2Fb%3Fc%26d', $client->sent[0]['url']);
+
+        $innocent = $this->double();
+        $innocent->launchApp(CastApiClient::APP_ID_DEFAULT);
+        $this->assertSame('http://192.168.1.50:8009/apps/CC1AD845', $innocent->sent[0]['url']);
+    }
+
     public function testGetAppSessionsReadsAppsPath(): void
     {
         $client = $this->double([

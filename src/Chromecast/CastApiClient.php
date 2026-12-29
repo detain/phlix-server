@@ -93,7 +93,11 @@ class CastApiClient
      */
     public function launchApp(string $appId): array
     {
-        return $this->sendHttpRequest('/apps/' . $appId, []);
+        // devices-022: encode the caller-supplied segment at the client
+        // boundary. The sole caller passes the constant APP_ID_DEFAULT today,
+        // but the raw splice was a path-traversal primitive waiting for the
+        // next caller.
+        return $this->sendHttpRequest('/apps/' . rawurlencode($appId), []);
     }
 
     /**

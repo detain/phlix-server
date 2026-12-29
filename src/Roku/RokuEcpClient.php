@@ -84,7 +84,11 @@ class RokuEcpClient
      */
     public function launchChannel(string $channelId): array
     {
-        return $this->post('/launch/' . $channelId, '');
+        // devices-022: encode at the client boundary. Today every caller
+        // funnels through the controller's ctype_digit guard, but the raw
+        // splice was a path-traversal primitive waiting for the next caller;
+        // the controller guard stays as defence-in-depth.
+        return $this->post('/launch/' . rawurlencode($channelId), '');
     }
 
     /**
@@ -264,7 +268,11 @@ class RokuEcpClient
      */
     public function sendKeypress(string $key): array
     {
-        return $this->post('/input', 'key=' . $key);
+        // devices-022: the key lands in the urlencoded form body, so encode it
+        // at the client boundary — a raw splice let a caller carrying '=' or
+        // '&' forge extra form fields. The controller's key allowlist stays as
+        // defence-in-depth.
+        return $this->post('/input', 'key=' . rawurlencode($key));
     }
 
     /**

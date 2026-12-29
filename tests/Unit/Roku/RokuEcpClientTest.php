@@ -87,6 +87,45 @@ class RokuEcpClientTest extends TestCase
         $this->assertSame('http://192.168.1.200:8060/input', $client->requests[0]['url']);
     }
 
+    /**
+     * devices-022: the channelId is rawurlencoded at the client boundary, so a
+     * caller-supplied '/', '?' or '&' can never steer the ECP request path.
+     * Safe ids (digits) pass through byte-identical.
+     */
+    public function testLaunchChannelPercentEncodesTheChannelIdSegment(): void
+    {
+        $client = $this->double();
+
+        $client->launchChannel('a/b?c&d');
+
+        $this->assertCount(1, $client->requests);
+        $this->assertSame(
+            'http://192.168.1.100:8060/launch/a%2Fb%3Fc%26d',
+            $client->requests[0]['url']
+        );
+
+        $innocent = $this->double();
+        $innocent->launchChannel('6585');
+        $this->assertSame('http://192.168.1.100:8060/launch/6585', $innocent->requests[0]['url']);
+    }
+
+    /**
+     * devices-022: the key is rawurlencoded into the form body, so '=' or '&'
+     * in a key name cannot forge extra POST fields on the wire.
+     */
+    public function testSendKeypressPercentEncodesTheKey(): void
+    {
+        $client = $this->double();
+
+        $client->sendKeypress('a/b?c&d');
+
+        $this->assertSame('key=a%2Fb%3Fc%26d', $client->requests[0]['body']);
+
+        $innocent = $this->double();
+        $innocent->sendKeypress('Select');
+        $this->assertSame('key=Select', $innocent->requests[0]['body']);
+    }
+
     public function testGetDeviceInfoParsesTheDeviceXml(): void
     {
         $client = $this->double([

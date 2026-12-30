@@ -561,6 +561,145 @@ SCRIPT
         // 5 seconds at a 0.1s tick is exactly 50 ticks with the fake clock.
         $this->assertGreaterThanOrEqual(50, $runner->graceTicks());
     }
+
+    /**
+     * S-stream-033 / finding phlix-server-stream-035 (freshness): a stale .edl
+     * left by a PREVIOUS run must never be mistaken for this run's output.
+     *
+     * The success check after the process exits is a bare file_exists(), so a
+     * pre-seeded sentinel .edl turned a comskip that wrote nothing into a
+     * "successful" run returning the stale file. The cure is an @unlink of the
+     * .edl immediately before the process starts, so any file present after it
+     * is genuinely this run's.
+     *
+     * The order itself is pinned behaviorally, not just by the outcome: the
+     * stub checks at its own start whether the sentinel still exists and drops
+     * a marker if it does. An unlink that ran too late (after the spawn) — or
+     * never ran — is convicted by the marker even in a world where some later
+     * cleanup would still hide the stale file from the return value.
+     */
+    public function testStaleSentinelEdlIsUnlinkedBeforeComskipStartsAndRunFails(): void
+    {
+        $this->requireExecutableFixtures();
+
+        $recordingPath = $this->makeRecording();
+        $edlPath = substr($recordingPath, 0, -3) . '.edl';
+        $markerPath = $this->tempDir . '/sentinel_seen_at_start';
+
+        // The artifact from a hypothetical earlier run.
+        file_put_contents($edlPath, "999.0\t1000.0\t3\n");
+
+        // A comskip that writes NOTHING and exits clean: the only .edl around is
+        // the stale sentinel, and this run must not return it.
+        $script = str_replace(
+            ['__EDL__', '__MARKER__'],
+            [$edlPath, $markerPath],
+            <<<'SCRIPT'
+#!/bin/bash
+if [ -f '__EDL__' ]; then
+    touch '__MARKER__'
+fi
+exit 0
+SCRIPT
+        );
+        $tempScript = $this->writeScript('comskip_noop_stale_sentinel', $script);
+
+        // Fake clock so the 5s EDL-grace loop runs in ticks, not wall time —
+        // same seam the deadline test above uses.
+        $runner = new FakeClockComskipRunner($tempScript, null, 10);
+
+        try {
+            $returned = $runner->run($recordingPath);
+            $this->fail(
+                'Expected a RuntimeException: a stale sentinel .edl must not be '
+                . 'read as this run\'s output, but run() returned ' . $returned
+            );
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Comskip completed but EDL file not found', $e->getMessage());
+        }
+
+        // The sentinel is gone by the time the (no-op) run finishes...
+        $this->assertFileDoesNotExist($edlPath, 'the pre-existing stale .edl must be unlinked');
+        // ...and the stub never saw it, proving the unlink ran BEFORE proc_open.
+        $this->assertFileDoesNotExist($markerPath, 'comskip observed the stale .edl still on disk at its start');
+    }
+
+    /**
+     * S-stream-033: a comskip SIGKILLed at the timeout must leave no .edl on disk.
+     *
+     * The killed process had already written its partial output; without the
+     * failure-path cleanup the next run's freshness check would read that
+     * half-written file as a complete result. Driven with a 1-second timeout
+     * override, exactly like the wedge test above — no real 300s wait.
+     */
+    public function testTimeoutKillLeavesNoEdlOnDisk(): void
+    {
+        $this->requireExecutableFixtures();
+
+        $recordingPath = $this->makeRecording();
+        $edlPath = substr($recordingPath, 0, -3) . '.edl';
+
+        // Writes a partial .edl, then wedges holding its pipes open past the timeout.
+        $script = str_replace('__EDL__', $edlPath, <<<'SCRIPT'
+#!/bin/bash
+printf '0.0\t10.0\t3\n' > '__EDL__'
+sleep 30
+SCRIPT
+        );
+        $tempScript = $this->writeScript('comskip_partial_wedged', $script);
+
+        $runner = new ComskipRunner($tempScript, null, 1);
+
+        $start = hrtime(true);
+        try {
+            $runner->run($recordingPath);
+            $this->fail('Expected a RuntimeException: the fake comskip never exits.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Comskip timed out after 1 seconds', $e->getMessage());
+        } finally {
+            $this->assertLessThan(10.0, (hrtime(true) - $start) / 1_000_000_000.0);
+        }
+
+        $this->assertFileDoesNotExist($edlPath, 'the SIGKILLed run left its partial .edl behind');
+    }
+
+    /**
+     * S-stream-033: the throw path must clean up too — an exception after a
+     * partial write leaves no .edl on disk.
+     *
+     * A comskip that writes half its output and exits non-zero throws from
+     * inside the run; if the cleanup sat on the normal return path (or in a
+     * catch arm for one exception class only), this throw would skip it and
+     * the partial file would survive to poison the next run's freshness
+     * check. The finally arm in run() is what this pins.
+     */
+    public function testNonZeroExitThrowAfterPartialWriteLeavesNoEdl(): void
+    {
+        $this->requireExecutableFixtures();
+
+        $recordingPath = $this->makeRecording();
+        $edlPath = substr($recordingPath, 0, -3) . '.edl';
+
+        $script = str_replace('__EDL__', $edlPath, <<<'SCRIPT'
+#!/bin/bash
+printf '0.0\t10.0\t3\n' > '__EDL__'
+echo 'fatal: decode error' >&2
+exit 1
+SCRIPT
+        );
+        $tempScript = $this->writeScript('comskip_partial_fail', $script);
+
+        $runner = new ComskipRunner($tempScript, null, 10);
+
+        try {
+            $runner->run($recordingPath);
+            $this->fail('Expected a RuntimeException: the fake comskip exits 1.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Comskip failed with exit code 1', $e->getMessage());
+        }
+
+        $this->assertFileDoesNotExist($edlPath, 'the throwing run left its partial .edl behind');
+    }
 }
 
 /**

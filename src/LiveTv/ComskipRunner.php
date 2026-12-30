@@ -139,6 +139,60 @@ class ComskipRunner
             'edl_output' => $edlPath,
         ]);
 
+        // Freshness (S-stream-033): drop any .edl left by a previous run BEFORE
+        // the process starts. The post-run success check is a bare file_exists(),
+        // so a stale — or partial — artifact from an earlier run was mistaken for
+        // this run's output and returned as success. Unlinking here means any .edl
+        // present after this point was written by this run. The is_file() guard
+        // keeps the common no-artifact case a true no-op: unlink of an absent file
+        // still routes its (here suppressed) ENOENT warning through the error
+        // handler, which PHPUnit's event system cannot attribute to a test from
+        // inside a Swoole coroutine — and this class is exercised under one
+        // (ComskipRunnerCoroutineForkTest).
+        if (is_file($edlPath)) {
+            @unlink($edlPath);
+        }
+
+        $runSucceeded = false;
+        try {
+            $edlPath = $this->executeAndAwaitEdl($recordingPath, $edlPath);
+            $runSucceeded = true;
+
+            return $edlPath;
+        } finally {
+            // Same is_file() guard as the freshness unlink above: the absent case
+            // must not raise (even a suppressed) warning from inside a coroutine.
+            if (!$runSucceeded && is_file($edlPath)) {
+                // A failed run — timeout, non-zero exit or a throw from anywhere
+                // below — leaves no .edl behind: a comskip SIGKILLed or crashed
+                // mid-write can leave a partial file, and the next run must not
+                // read it as a complete result.
+                @unlink($edlPath);
+            }
+        }
+    }
+
+    /**
+     * Spawn comskip, pump its output and await the EDL file it must produce.
+     *
+     * The whole process lifecycle of {@see self::run()}, extracted so run() can
+     * wrap it in a try/finally: every exit from here that is not the clean
+     * return — a timeout throw, a non-zero exit, any failure at all — unwinds
+     * through run()'s finally, which removes any partial .edl this attempt
+     * left on disk. Reads no state beyond its arguments; returns the same
+     * $edlPath it was handed, once the file exists.
+     *
+     * @param string $recordingPath Absolute path to the recorded video file
+     * @param string $edlPath Expected EDL path (already unlinked by run())
+     *
+     * @return string Absolute path to the freshly generated .edl file
+     *
+     * @throws \RuntimeException If the process fails, times out or produces no EDL
+     *
+     * @since S-stream-033
+     */
+    private function executeAndAwaitEdl(string $recordingPath, string $edlPath): string
+    {
         // The binary path is quoted as a single shell argument. escapeshellcmd()
         // escapes metacharacters but leaves spaces intact, so a path containing
         // whitespace was handed to the shell as several words — the first

@@ -1201,6 +1201,10 @@ class BackupManager
      * `<name>.php.new` (0600) and take effect at the next restart, once a consumer
      * leg adopts them. The adoption leg is a documented follow-up row, so the door
      * that WAS the defect is now provably inert instead of half-alive.
+     *
+     * platform-026 adds the link posture: an archive member that is a symlink is
+     * skipped, never dereferenced, so a crafted member cannot smuggle its target's
+     * contents into the live config dir.
      */
     private function restoreConfigs(string $extractDir): void
     {
@@ -1225,6 +1229,21 @@ class BackupManager
         }
 
         foreach (self::configFilesUnder($backupConfigDir) as $relative => $file) {
+            // platform-026 (the link-walk half): never read THROUGH a member. tar
+            // lands a symlink member as the link itself — inert inside the 0700
+            // extraction dir — but configFilesUnder() reports a link-to-file as a
+            // file because stat() follows it, so without this guard the copy()
+            // below would follow a crafted `link.php -> /etc/shadow` member and
+            // stage the TARGET's contents as .php.new in the live config dir.
+            // Real members restore unchanged; this mirrors onto the restore leg
+            // the posture copyDirectory() has held since platform-012.
+            if (is_link($file)) {
+                $this->getLogger()?->warning('Skipped symlink config member during restore', [
+                    'entry' => $relative,
+                ]);
+                continue;
+            }
+
             $target = $configDir . '/' . $relative . '.new';
 
             // Containment check. A restore writes files out of an archive, so a
@@ -1305,11 +1324,32 @@ class BackupManager
     /**
      * Argument vector for the extract leg (same shell-less law as the create leg).
      *
+     * platform-026: the two hardening flags pin what tar does with the OWNER and
+     * the MODE of every member it lands. Run as root, tar's own defaults are
+     * `--same-owner` and mode-preserving, so a crafted archive could land members
+     * owned by any uid on the host, or carrying any mode, setuid bits included,
+     * inside the 0700 extraction dir. The input is strong-trusted (the S3 object
+     * is bound to the row's sha256 before this leg runs), so exploitation needs a
+     * compounding row + bucket-write breach — which is exactly why the cheap flag
+     * belongs on argv anyway: it makes the leg behave identically whoever runs it.
+     * Verified against the tar this box ships (GNU tar 1.35 accepts both
+     * spellings and exits 0 on a symlink-member extract). The sibling guard in
+     * restoreConfigs() closes the other half of the finding: the restore walk must
+     * never read THROUGH a symlink member either.
+     *
      * @return list<string>
      */
     private static function tarExtractCommand(string $archivePath, string $extractDir): array
     {
-        return ['tar', '-xzf', $archivePath, '-C', $extractDir];
+        return [
+            'tar',
+            '-xzf',
+            $archivePath,
+            '-C',
+            $extractDir,
+            '--no-same-owner',
+            '--no-same-permissions',
+        ];
     }
 
     /**

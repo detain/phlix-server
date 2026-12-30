@@ -712,16 +712,136 @@ class BackupManagerTest extends TestCase
     }
 
     /**
-     * platform-004: same law for the extract leg.
+     * platform-004: same law for the extract leg. platform-026 appends the two
+     * hardening flags after the -C target; the positional law is unchanged.
      */
     public function testTarExtractCommandIsArgvPositioned(): void
     {
         $build = new \ReflectionMethod(BackupManager::class, 'tarExtractCommand');
 
         $this->assertSame(
-            ['tar', '-xzf', '/sink/backup.tar.gz', '-C', '/tmp/x/extract'],
+            [
+                'tar',
+                '-xzf',
+                '/sink/backup.tar.gz',
+                '-C',
+                '/tmp/x/extract',
+                '--no-same-owner',
+                '--no-same-permissions',
+            ],
             $build->invoke(null, '/sink/backup.tar.gz', '/tmp/x/extract')
         );
+    }
+
+    /**
+     * platform-026 (acceptance half 1): the extract argv is CONTENT-PINNED with the
+     * two hardening flags, mirroring how the platform-037 pin guards
+     * DUMP_CAPABILITY_FLAGS on the dump leg. tar's own defaults when it runs as
+     * root are --same-owner and mode-preserving, so a crafted archive could land
+     * members owned by any uid on the host, or carrying any mode (setuid bits
+     * included), inside the 0700 extraction dir. Removing either flag from
+     * tarExtractCommand reddens this case instead of a restore.
+     */
+    public function testTarExtractCommandCarriesHardeningFlags(): void
+    {
+        $build = new \ReflectionMethod(BackupManager::class, 'tarExtractCommand');
+        /** @var list<string> $argv */
+        $argv = $build->invoke(null, '/sink/backup.tar.gz', '/tmp/x/extract');
+
+        $this->assertContains(
+            '--no-same-owner',
+            $argv,
+            'the extract leg must never preserve archive member ownership'
+        );
+        $this->assertContains(
+            '--no-same-permissions',
+            $argv,
+            'the extract leg must never preserve archive member modes (setuid included)'
+        );
+
+        // The platform-004 positional law still holds around the new flags.
+        $this->assertSame('tar', $argv[0]);
+        $this->assertSame('-xzf', $argv[1]);
+        $this->assertSame('/sink/backup.tar.gz', $argv[2]);
+        $this->assertSame('-C', $argv[3]);
+        $this->assertSame('/tmp/x/extract', $argv[4]);
+    }
+
+    /**
+     * platform-026 (acceptance half 2): the link-walk half of the finding, owned
+     * HERE because the S-platform-005 sibling test it was written to pair with is
+     * still pending — this case stands alone. It drives the REAL tar binary
+     * through the class's own create + extract legs on an archive that carries a
+     * symlink member, then runs the real restore walk.
+     *
+     * Proven: (a) the extract lands the symlink INERT (still a link naming its
+     * target — tar stored the link, not the target's bytes) inside a dir that
+     * grants nothing to group or other; (b) restoreConfigs() NEVER reads through
+     * it — the crafted link member produces no staged .php.new and its target's
+     * contents appear nowhere in the live config dir, while a real sibling member
+     * still restores (so the walk is not vacuously skipping everything).
+     */
+    #[Group('integration')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testRestoreLandsSymlinkMemberInertAndNeverReadsThroughIt(): void
+    {
+        self::assertFalse(defined('PHLIX_CONFIG_DIR'), 'the isolated process must start with the constant free');
+
+        $liveDir = $this->scratchDir('p26_live_');
+        define('PHLIX_CONFIG_DIR', $liveDir);
+
+        // Staging tree the archive is built from: a real member plus a symlink
+        // member aimed at a secret OUTSIDE the tree. Both under config/ so the
+        // restore walk considers them.
+        $srcDir = $this->scratchDir('p26_src_');
+        mkdir($srcDir . '/config', 0755, true);
+        file_put_contents($srcDir . '/config/good.php', "<?php\nreturn ['ok' => true];\n");
+
+        $outsideDir = $this->scratchDir('p26_out_');
+        $secretPath = $outsideDir . '/secret.txt';
+        file_put_contents($secretPath, 'S26-SMUGGLED-SECRET-CONTENT');
+        symlink($secretPath, $srcDir . '/config/link.php');
+
+        // Build a real archive (tar stores the symlink AS a link by default), then
+        // extract it back through the class's own legs — the extract leg now
+        // carries the platform-026 hardening flags.
+        $archivePath = $this->scratchDir('p26_arch_') . '/backup.tar.gz';
+        $create = new \ReflectionMethod(BackupManager::class, 'createTarArchive');
+        $create->invoke($this->backupManager, $srcDir, $archivePath);
+        $this->assertFileExists($archivePath);
+
+        $extractDir = $this->scratchDir('p26_ext_') . '/staged';
+        $extract = new \ReflectionMethod(BackupManager::class, 'extractTarArchive');
+        $extract->invoke($this->backupManager, $archivePath, $extractDir);
+
+        // (a) the link landed INERT inside a dir that grants nothing to group/other
+        // — the 0700 posture platform-005 pins. (mkdir mode is umask-masked, so the
+        // invariant is "no group/other bits", not a literal octal match.)
+        $dirMode = ((int) (fileperms($extractDir) ?: 0)) & 0777;
+        $this->assertSame(0, $dirMode & 0077, 'the extraction dir must grant no group/other access (0700 posture)');
+        $landedLink = $extractDir . '/config/link.php';
+        $this->assertTrue(is_link($landedLink), 'the symlink member must land as a link, inert');
+        $this->assertSame($secretPath, readlink($landedLink), 'the landed link still names its target');
+
+        // (b) run the real restore walk and prove it never reads through the link.
+        $restore = new \ReflectionMethod(BackupManager::class, 'restoreConfigs');
+        $restore->invoke($this->backupManager, $extractDir);
+
+        $this->assertFileExists($liveDir . '/good.php.new', 'a real member must still restore (walk is not vacuous)');
+        $this->assertFileDoesNotExist($liveDir . '/link.php.new', 'the restore walk must never stage a link member');
+
+        // Strongest proof: the secret's bytes appear nowhere under the live dir.
+        foreach (scandir($liveDir) ?: [] as $item) {
+            if ($item === '.' || $item === '..' || !is_file($liveDir . '/' . $item)) {
+                continue;
+            }
+            $this->assertStringNotContainsString(
+                'S26-SMUGGLED-SECRET-CONTENT',
+                (string) file_get_contents($liveDir . '/' . $item),
+                'no staged file may carry the symlink target contents'
+            );
+        }
     }
 
     /**

@@ -1794,8 +1794,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // shared Security\Jwt codec. +1 phlix-server__http::S-http-005:
     // tests/Unit/Server/Core/ApplicationAccessScheduleGateFailClosedTest.php — the
     // fail-closed construction guard for finding phlix-server-http-005; rotated from
-    // the measured red (2333) in the same commit.
-    private const EXPECTED_PHP_FILES = 2333;
+    // the measured red (2333) in the same commit. +1 phlix-server__http::S-http-043:
+    // tests/Unit/Server/Http/FastPath/ArtworkByteResponderTest.php — the unit
+    // contract for the session/signed-URL cache-tag split (finding
+    // phlix-server-http-061). Rotated from the measured red (2334) in the same
+    // commit.
+    private const EXPECTED_PHP_FILES = 2334;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2031,7 +2035,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // array_key_exists checks for `limit` and `offset`) — declared-token
     // reads this staircase has carried since its first re-pin. Rotated from
     // the phpunit red (552), not predicted.
-    private const EXPECTED_DECLARED_READS = 552;
+    // +1 is phlix-server__http::S-http-043: the `$userId = $request->userId`
+    // read in src/Server/Http/FastPath/ArtworkByteResponder.php::serve() that
+    // decides the cache-tag arm (finding phlix-server-http-061). It is the
+    // same discriminator rejectUnlessSigned() already accepts on, snapshotted
+    // once so the responder adds exactly one declared-member read. Rotated
+    // from the phpunit red (553), not predicted.
+    private const EXPECTED_DECLARED_READS = 553;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2546,7 +2556,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Controllers/Admin/AdminUserControllerTest.php — declared-token seeds,
     // the idiom this staircase has carried since its first re-pin. Rotated
     // from the phpunit red (1464), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1464;
+    // +5 are phlix-server__http::S-http-043: the `$request->method`/`->path`/
+    // `->userId` fixture seeds of the new ArtworkByteResponderTest request
+    // helper and the two `$request->headers = ["If-None-Match" => ...]` seeds
+    // of its 304 arms — declared-token seeds, the idiom this staircase has
+    // carried since its first re-pin. Rotated from the phpunit red (1469),
+    // not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1469;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

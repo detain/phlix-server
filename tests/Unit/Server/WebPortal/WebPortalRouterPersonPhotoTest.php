@@ -244,6 +244,12 @@ final class WebPortalRouterPersonPhotoTest extends TestCase
     // 4. cache semantics on the NEW route (shared responder)
     // -----------------------------------------------------------------
 
+    /**
+     * The SESSION arm (the `request()` helper's default userId 'u1'): validators
+     * and the private cache scope. S-http-043 split the tag by auth arm — a
+     * shared intermediary must not hold session-gated posters for a year
+     * without re-reaching the rail gates.
+     */
     public function testValidatorsAreEmittedAndIfNoneMatchYields304(): void
     {
         $stat = stat($this->jpegPath);
@@ -255,7 +261,7 @@ final class WebPortalRouterPersonPhotoTest extends TestCase
         );
         self::assertSame(200, $fresh->statusCode);
         self::assertSame($etag, $fresh->headers['ETag'] ?? null);
-        self::assertSame('public, max-age=31536000, immutable', $fresh->headers['Cache-Control'] ?? null);
+        self::assertSame('private, max-age=31536000, immutable', $fresh->headers['Cache-Control'] ?? null);
         self::assertNotFalse(strtotime((string) ($fresh->headers['Last-Modified'] ?? false)));
 
         $conditional = $this->router($this->storageWithVariant())->dispatch(
@@ -271,6 +277,37 @@ final class WebPortalRouterPersonPhotoTest extends TestCase
         self::assertSame('', (string) $conditional->body);
         // Validators are echoed on 304s too.
         self::assertSame($etag, $conditional->headers['ETag'] ?? null);
+        self::assertSame('private, max-age=31536000, immutable', $conditional->headers['Cache-Control'] ?? null);
+    }
+
+    /**
+     * The SIGNED-URL arm (no session; a valid minted token): `public` survives
+     * unchanged on both 200 and 304, because the minted token is itself the
+     * capability an intermediary caches against. Pinned beside the session arm
+     * above so the two scopes cannot drift into each other.
+     */
+    public function testSignedUrlArmKeepsThePublicImmutableTag(): void
+    {
+        $stat = stat($this->jpegPath);
+        self::assertNotFalse($stat);
+        $etag = sprintf('"%x-%x"', $stat['size'], $stat['mtime']);
+
+        [$path, $query] = $this->signed('/api/v1/people/77/photo?w=185');
+        $fresh = $this->router($this->storageWithVariant())->dispatch(
+            $this->request($path, $query, null),
+        );
+        self::assertSame(200, $fresh->statusCode);
+        self::assertSame('public, max-age=31536000, immutable', $fresh->headers['Cache-Control'] ?? null);
+
+        $signedConditional = $this->signed('/api/v1/people/77/photo?w=185');
+        $conditional = $this->router($this->storageWithVariant())->dispatch(
+            (function (Request $r) use ($etag): Request {
+                $r->headers = ['If-None-Match' => $etag];
+
+                return $r;
+            })($this->request($signedConditional[0], $signedConditional[1], null)),
+        );
+        self::assertSame(304, $conditional->statusCode);
         self::assertSame('public, max-age=31536000, immutable', $conditional->headers['Cache-Control'] ?? null);
     }
 

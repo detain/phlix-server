@@ -40,8 +40,16 @@ use function strtotime;
  *   no ETag was sent.
  * - 304 carries the validators and NO body; 200 attaches the file via
  *   {@see Response::withFile()} (event-loop sendfile, never buffered).
- * - `Cache-Control: public, max-age=31536000, immutable` on both, because the
- *   variant file's identity is (key, size) and it is only ever rewritten whole.
+ * - Cache-Control keeps the 1-year immutable freshness on BOTH auth arms but
+ *   scopes them differently (S-http-043, finding phlix-server-http-061): a
+ *   resolved session gets `private, max-age=31536000, immutable` — a shared
+ *   cache must not hold session-gated posters for a year without re-reaching
+ *   the rail gates — while a verified signed URL keeps
+ *   `public, max-age=31536000, immutable`, because the minted token is itself
+ *   the capability an intermediary caches against. The arm discriminator is
+ *   the same one {@see self::rejectUnlessSigned()} uses: a non-empty userId
+ *   is a session. The variant file's identity is (key, size) and it is only
+ *   ever rewritten whole — that is what makes `immutable` sound on either arm.
  *
  * @package Phlix\Server\Http\FastPath
  */
@@ -129,6 +137,19 @@ final class ArtworkByteResponder
      */
     public static function serve(Request $request, string $artworkPath, string $size): Response
     {
+        // S-http-043 (finding phlix-server-http-061): the auth arm decides the
+        // cache scope. The discriminator is the same one rejectUnlessSigned()
+        // accepts on — a non-empty userId is the resolved session, and a
+        // shared intermediary must not hold session-gated posters for a year
+        // without re-reaching the rail gates, so that arm is `private`. A
+        // request that reaches the byte-serve with no session carries a
+        // verified signed URL, whose minted token is itself the capability an
+        // intermediary caches against, so it keeps `public`.
+        $userId = $request->userId;
+        $cacheControl = $userId !== null && $userId !== ''
+            ? 'private, max-age=31536000, immutable'
+            : 'public, max-age=31536000, immutable';
+
         // Compute the validators for conditional caching (SV-2.5 pattern).
         // ETag is the existing "<size>-<mtime>" hex tag (immutable-cache is kept);
         // Last-Modified is derived from the same stat so both stay consistent.
@@ -159,7 +180,7 @@ final class ArtworkByteResponder
             // return mtime 0 (epoch), yielding the empty tag.
             $notModifiedResponse = (new Response())
                 ->status(304)
-                ->header('Cache-Control', 'public, max-age=31536000, immutable')
+                ->header('Cache-Control', $cacheControl)
                 ->header('ETag', $etag);
             if ($lastModified !== '') {
                 $notModifiedResponse->header('Last-Modified', $lastModified);
@@ -173,7 +194,7 @@ final class ArtworkByteResponder
             // The title logo (`size=logo`) is a transparency-preserving PNG; the
             // poster variants are JPEG.
             ->header('Content-Type', $size === ArtworkStorage::LOGO_SIZE ? 'image/png' : 'image/jpeg')
-            ->header('Cache-Control', 'public, max-age=31536000, immutable');
+            ->header('Cache-Control', $cacheControl);
         if ($etag !== '') {
             $response->header('ETag', $etag);
         }

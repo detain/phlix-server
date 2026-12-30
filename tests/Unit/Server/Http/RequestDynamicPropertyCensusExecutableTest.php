@@ -1791,8 +1791,11 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // pinned against 2329 counted) in the same commit. +1 S-shared-019:
     // tests/Unit/Auth/JwtKernelParityTest.php — the dual-mint/verify parity
     // proof pinned before the server's self-hash kernel collapsed onto the
-    // shared Security\Jwt codec.
-    private const EXPECTED_PHP_FILES = 2332;
+    // shared Security\Jwt codec. +1 phlix-server__http::S-http-005:
+    // tests/Unit/Server/Core/ApplicationAccessScheduleGateFailClosedTest.php — the
+    // fail-closed construction guard for finding phlix-server-http-005; rotated from
+    // the measured red (2333) in the same commit.
+    private const EXPECTED_PHP_FILES = 2333;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

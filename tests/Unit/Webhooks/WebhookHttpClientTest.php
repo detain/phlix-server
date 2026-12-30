@@ -532,6 +532,154 @@ PHP);
         }
     }
 
+    // ------------------------------------------------------------------
+    // S-plugins-034 (phlix-server-plugins-040).
+    //
+    // The blocking cURL leg used to lean on PHP >= 8.1 shipping
+    // CURLOPT_SSL_VERIFYPEER/VERIFYHOST on and on cURL's FOLLOWLOCATION=0 —
+    // load-bearing DEFAULTS. This step pins the three as explicit options
+    // (curlSecurityOptions()). Three complementary convictions, because each
+    // mutation class is invisible to the others:
+    //   - map-identity (assertSame on the whole array) reddens a VALUE FLIP
+    //     (VERIFYPEER->false, VERIFYHOST->0, FOLLOWLOCATION->true) or a
+    //     dropped key;
+    //   - source-form reddens DELETING the setopt loop, which is otherwise
+    //     behavior-identical at the runtime defaults (the S-shell-017 trap:
+    //     the loop's removal falls back to the very defaults it replaced);
+    //   - the loopback behavioral test proves the pinned FOLLOWLOCATION=false
+    //     has real on-wire effect — a flip to true redds it.
+    // ------------------------------------------------------------------
+
+    public function testCurlSecurityOptionsPinTlsVerificationAndForbidRedirects(): void
+    {
+        $client = new WebhookHttpClient();
+
+        $this->assertSame(
+            [
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
+                CURLOPT_FOLLOWLOCATION => false,
+            ],
+            $client->curlSecurityOptions(),
+            'S-plugins-034: the blocking cURL leg pins peer + hostname verification and forbids '
+                . 'redirects as EXPLICIT options. A value flip or a dropped key must redden this '
+                . 'pin — the strict posture is load-bearing, never a runtime default.',
+        );
+    }
+
+    public function testPostCurlAppliesTheSecurityOptionsToTheHandle(): void
+    {
+        $source = (string) file_get_contents(
+            (new ReflectionMethod(WebhookHttpClient::class, 'postCurl'))->getFileName(),
+        );
+
+        // The seam returning the right map is not enough: postCurl must apply
+        // it. Deleting this loop would silently fall back to the defaults the
+        // step exists to stop relying on — behavior-identical at runtime, so
+        // only a source pin catches it.
+        $this->assertMatchesRegularExpression(
+            '/foreach \(\$this->curlSecurityOptions\(\) as \$option => \$value\) \{\s*curl_setopt\(\$ch, \$option, \$value\);/s',
+            $source,
+            'postCurl must feed curlSecurityOptions() into the handle.',
+        );
+    }
+
+    public function testPostCurlRefusesToFollowARedirectorOnTheWire(): void
+    {
+        if (! \function_exists('proc_open')) {
+            self::markTestSkipped('proc_open required for the loopback fixture server.');
+        }
+
+        $root = sys_get_temp_dir() . '/phlix_webhook_redirect_' . uniqid('', true);
+        mkdir($root . '/server', 0775, true);
+        // /redirect answers 302 -> /landed; /landed is the target a FOLLOWED
+        // redirect would reach. /ok is the readiness probe.
+        file_put_contents($root . '/server/router.php', <<<'PHP'
+<?php
+$uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?? '';
+if ($uri === '/redirect') {
+    header('Location: /landed', true, 302);
+    exit;
+}
+if ($uri === '/ok') {
+    echo 'PAYLOAD-OK';
+    exit;
+}
+echo 'FOLLOWED';
+PHP);
+
+        $proc = null;
+        try {
+            $port = $this->fixtureFreePort();
+            $cmd = 'exec ' . implode(' ', array_map('escapeshellarg', [
+                PHP_BINARY,
+                '-S',
+                "127.0.0.1:{$port}",
+                $root . '/server/router.php',
+            ]));
+            $proc = proc_open(
+                $cmd,
+                [
+                    0 => ['file', '/dev/null', 'r'],
+                    1 => ['file', $root . '/server.out', 'w'],
+                    2 => ['file', $root . '/server.out', 'a'],
+                ],
+                $pipes,
+            );
+            $this->assertIsResource($proc, 'proc_open() refused to start the webhook fixture server');
+
+            $deadline = microtime(true) + 10.0;
+            $ready = false;
+            $context = stream_context_create(['http' => ['timeout' => 1.0, 'ignore_errors' => true]]);
+            while (microtime(true) < $deadline) {
+                if (proc_get_status($proc)['running'] === false) {
+                    break;
+                }
+                if (@file_get_contents("http://127.0.0.1:{$port}/ok", false, $context) === 'PAYLOAD-OK') {
+                    $ready = true;
+                    break;
+                }
+                usleep(100_000);
+            }
+            $this->assertTrue($ready, 'the webhook fixture server never became ready.');
+
+            $http = new WebhookHttpClient(timeout: 5, connectTimeout: 5);
+            $postCurl = new ReflectionMethod(WebhookHttpClient::class, 'postCurl');
+
+            $result = $postCurl->invoke(
+                $http,
+                "http://127.0.0.1:{$port}/redirect",
+                ['Accept' => 'application/json'],
+                '{}',
+            );
+
+            // The 302 is the FINAL response: the client never re-dials /landed,
+            // so success is false (not 2xx) and the followed target's body never
+            // reaches storage. Flip FOLLOWLOCATION to true and the client lands
+            // on /landed -> 200/'FOLLOWED' -> this pin reddens.
+            $this->assertFalse($result['success'], 'a webhook POST must never treat a 3xx as success.');
+            $this->assertSame(302, $result['response_code'], 'the 302 must be reported, not silently followed.');
+            $this->assertNotSame('FOLLOWED', $result['response_body'], 'the redirect target body must never be reached.');
+        } finally {
+            if (is_resource($proc)) {
+                $status = proc_get_status($proc);
+                if ($status['running'] === true) {
+                    proc_terminate($proc, SIGTERM);
+                    $stop = microtime(true) + 5.0;
+                    while (microtime(true) < $stop && proc_get_status($proc)['running'] === true) {
+                        usleep(50_000);
+                    }
+                    if (proc_get_status($proc)['running'] === true) {
+                        proc_terminate($proc, SIGKILL);
+                        usleep(200_000);
+                    }
+                }
+                proc_close($proc);
+            }
+            RecursiveDelete::remove($root);
+        }
+    }
+
     private function fixtureFreePort(): int
     {
         $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);

@@ -34,11 +34,12 @@ use Workerman\Http\Client;
  * {@see asyncTlsContext()} widens the strict context with `ssl.cafile` —
  * each only when the configured path names an existing file, so a missing
  * bundle falls back to the system trust store and never to relaxed
- * verification. The blocking cURL leg relies on PHP >= 8.1 shipping
- * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on by default — guaranteed
- * here because the estate floor is PHP 8.3 (composer.json requires
- * php >= 8.3, platform-pinned 8.3.0), comfortably above the 8.1 flip, so
- * those defaults are load-bearing.
+ * verification. The blocking cURL leg no longer leans on PHP >= 8.1 shipping
+ * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on by default, nor on cURL's
+ * own FOLLOWLOCATION=0: {@see curlSecurityOptions()} pins peer + hostname
+ * verification and forbids redirects as explicit options on the handle
+ * (S-plugins-034 / phlix-server-plugins-040), so the strict posture is a
+ * property of this code rather than of a runtime default that could drift.
  *
  * Response-body bound (S-plugins-03 / phlix-server-plugins-013, -014): a
  * receiver answering a webhook with a gigabyte body used to be fully
@@ -143,6 +144,37 @@ class WebhookHttpClient
         }
 
         return [];
+    }
+
+    /**
+     * TLS/redirect posture for the blocking cURL leg, spelled explicitly
+     * rather than inherited from a runtime default (S-plugins-034 /
+     * phlix-server-plugins-040).
+     *
+     * Before this step the leg relied on PHP >= 8.1 shipping
+     * CURLOPT_SSL_VERIFYPEER/CURLOPT_SSL_VERIFYHOST on, and on cURL's
+     * FOLLOWLOCATION=0, to keep it verifying and redirect-free. Those were
+     * load-bearing DEFAULTS: a shipped-default change, a global option drift,
+     * or a refactor that dropped the reliance would turn this arm into the
+     * unverified / redirect-following arm the async leg works to avoid (see
+     * postAsync()'s allow_redirects=['max' => 0]). Pinning the three here
+     * makes the posture a property of THIS code, matching the estate egress
+     * law already spelled in Trakt\HttpClient, MetadataHttpClient and
+     * PluginCatalogService.
+     *
+     * FOLLOWLOCATION is pinned FALSE, so no redirect is ever followed and a
+     * CURLOPT_MAXREDIRS budget is deliberately NOT set — with the follow off
+     * there is no hop chain to bound.
+     *
+     * @return array<int, bool|int>
+     */
+    public function curlSecurityOptions(): array
+    {
+        return [
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_FOLLOWLOCATION => false,
+        ];
     }
 
     /**
@@ -272,8 +304,9 @@ class WebhookHttpClient
         // delivery (success requires 2xx) with the 3xx body only ever read
         // from the originally-guarded host. Shallow array_merge in
         // Request::setOptions() means this top-level key cleanly replaces the
-        // vendor default. The cURL fallback path is already safe (no
-        // CURLOPT_FOLLOWLOCATION is ever set).
+        // vendor default. The cURL fallback path is safe by the same pin, not
+        // by cURL's default: curlSecurityOptions() sets CURLOPT_FOLLOWLOCATION
+        // false explicitly (S-plugins-034).
         $options = [
             'method' => 'POST',
             'headers' => $headers,
@@ -419,6 +452,12 @@ class WebhookHttpClient
         // this handle. Empty when the bundle names no existing file — cURL
         // then verifies against the system trust store, never less.
         foreach ($this->tlsCurlOptions() as $option => $value) {
+            curl_setopt($ch, $option, $value);
+        }
+        // S-plugins-034 (phlix-server-plugins-040): pin the TLS/redirect
+        // posture explicitly instead of leaning on cURL/PHP defaults — see
+        // curlSecurityOptions().
+        foreach ($this->curlSecurityOptions() as $option => $value) {
             curl_setopt($ch, $option, $value);
         }
 

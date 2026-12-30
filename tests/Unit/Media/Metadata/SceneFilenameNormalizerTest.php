@@ -1443,4 +1443,165 @@ final class SceneFilenameNormalizerTest extends TestCase
             'no bracket'       => ['Plain Title', 'Plain Title'],
         ];
     }
+
+    // --- S-metadata-019: pathological-name length cap ------------------------
+
+    /**
+     * Finding phlix-server-metadata-022 (FUZZ-06): the parse is super-linear in
+     * the candidate-name length — stacked trailing noise phrases make
+     * {@see TitleSuffixStripper::strip()} re-scan the whole shrinking title once
+     * per peel — so an unbounded, filesystem-sourced name turns normalization
+     * into a hot stall (the finding measured 431 ms at 64 KB; this exact
+     * stacked-noise shape measured ~6.5 s per call at the lane's parent).
+     *
+     * The seat's acceptance pin: a 64 KB name must return on the fast path in
+     * under 5 ms. Timed with hrtime(true) nanoseconds — the repo's
+     * monotonic-clock law (S-metadata-007), never microtime for intervals.
+     * Three iterations, the MAX asserted, so one scheduler hiccup cannot
+     * false-red; the exact duration is deliberately not pinned. The
+     * discriminator is ~10^6 (the capped path costs microseconds, the
+     * uncapped parse of this input costs thousands of ms), so the 5 ms margin
+     * is not a wall-clock race.
+     */
+    public function testNormalizeReturnsFastPathForPathologicalOverlongName(): void
+    {
+        $name = substr(str_repeat('Extended.Uncut.Yify.DC.', 3000), 0, 65536);
+        $this->assertSame(
+            65536,
+            strlen($name),
+            'the pin input must be 64 KB — the length the finding measured'
+        );
+
+        $worstMs = 0.0;
+        for ($iteration = 0; $iteration < 3; $iteration++) {
+            $start = hrtime(true);
+            SceneFilenameNormalizer::normalize($name);
+            $worstMs = max($worstMs, (hrtime(true) - $start) / 1_000_000.0);
+        }
+
+        $this->assertLessThan(
+            5.0,
+            $worstMs,
+            sprintf(
+                'S-metadata-019: a 64 KB name must hit the length-cap fast path; slowest of 3 '
+                . 'iterations measured %.1f ms (pre-cap this input measures thousands of ms)',
+                $worstMs
+            )
+        );
+
+        // Same SHAPE as the normal path's not-a-scene-name return — the empty
+        // title every caller already treats as "fall back to the raw name"
+        // (testNormalizeEmptyStringReturnsEmptyTitleAndNullYear is the precedent).
+        $this->assertSame(
+            ['title' => '', 'year' => null, 'raw' => $name],
+            SceneFilenameNormalizer::normalize($name),
+            'an over-cap name must return the no-scene-info shape with the untouched raw'
+        );
+    }
+
+    /**
+     * Behavior is unchanged for every name AT or UNDER the cap, and the cap
+     * bites at exactly one byte past it. The cap is read via reflection so the
+     * test never hardcodes a byte-identical equivalent of the source constant:
+     * raising the cap above 64 KB or dropping the guard reddens the over-side
+     * assertion, moving it below the at-cap name reddens the parse-side one,
+     * and a `>=` off-by-one reddens the exactly-at-cap assertion.
+     */
+    public function testNormalizeParsesNamesUpToTheCapAndBailsJustBeyondIt(): void
+    {
+        $cap = (new \ReflectionClass(SceneFilenameNormalizer::class))->getConstant('MAX_FILENAME_LENGTH');
+        $this->assertIsInt($cap, 'MAX_FILENAME_LENGTH must exist — the behavioral pins read it by reflection');
+        $cap = (int) $cap;
+
+        $suffix = '.2024.1080p.x264';
+        $title = str_repeat('a', $cap - strlen($suffix));
+        $atCap = $title . $suffix;
+        $this->assertSame($cap, strlen($atCap));
+
+        $result = SceneFilenameNormalizer::normalize($atCap);
+        $this->assertSame(
+            2024,
+            $result['year'],
+            'a name exactly at the cap must still take the full parse — a >= comparison reddens this'
+        );
+        $this->assertSame($title, $result['title']);
+
+        $over = 'b' . $atCap;
+        $this->assertSame($cap + 1, strlen($over));
+        $this->assertSame(
+            ['title' => '', 'year' => null, 'raw' => $over],
+            SceneFilenameNormalizer::normalize($over),
+            'one byte past the cap must return the no-scene-info shape — a raised cap or a '
+            . 'dropped guard reddens this'
+        );
+    }
+
+    /**
+     * Minimal source-form pin (shell-017 law): the behavioral pins above cannot
+     * see a hardcoded byte-identical guard — `strlen($filename) > 1024` passes
+     * them all while un-naming the cap owner. So: in COMMENT-STRIPPED code
+     * (house style, HttpRequestSizeCeilingGuardTest — a prose mention cannot
+     * satisfy these), the guard must reference the named constant, the
+     * constant must be declared exactly once with the documented value, and a
+     * docblock must name that value (the seat's "cap value documented"
+     * acceptance).
+     */
+    public function testTheLengthCapIsAnchoredToTheDocumentedConstantNotALiteral(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 4) . '/src/Media/Metadata/SceneFilenameNormalizer.php');
+        $this->assertIsString($source);
+
+        $code = '';
+        $docblocks = [];
+        foreach (token_get_all($source) as $token) {
+            if (is_array($token)) {
+                if ($token[0] === T_DOC_COMMENT) {
+                    $docblocks[] = $token[1];
+                    continue;
+                }
+                if ($token[0] === T_COMMENT) {
+                    continue;
+                }
+                $code .= $token[1];
+                continue;
+            }
+            $code .= $token;
+        }
+
+        // Positive control on the stripper: a token that exists only in prose
+        // must be gone from $code — a guard that never strips cannot pass this.
+        $this->assertStringContainsString('FUZZ-06', $source);
+        $this->assertStringNotContainsString('FUZZ-06', $code);
+
+        $this->assertMatchesRegularExpression(
+            '/if\s*\(\s*strlen\(\s*\$filename\s*\)\s*>\s*self::MAX_FILENAME_LENGTH\s*\)\s*\{/',
+            $code,
+            'normalize() must gate on strlen($filename) > self::MAX_FILENAME_LENGTH — an early '
+            . 'return that hardcodes the literal (or skips the length test) is behaviorally '
+            . 'invisible to the pins above and is convicted here'
+        );
+
+        $this->assertSame(
+            1,
+            preg_match_all('/MAX_FILENAME_LENGTH\s*=\s*([0-9][0-9_]*)/', $code, $decl),
+            'MAX_FILENAME_LENGTH must have exactly one code declaration'
+        );
+        $this->assertSame(
+            1024,
+            (int) $decl[1][0],
+            'the cap is 1024 bytes; moving it means updating the docblock and this pin together'
+        );
+
+        $documented = false;
+        foreach ($docblocks as $doc) {
+            if (str_contains($doc, '1024')) {
+                $documented = true;
+                break;
+            }
+        }
+        $this->assertTrue(
+            $documented,
+            'the seat acceptance: the cap VALUE (1024) must be documented in a docblock'
+        );
+    }
 }

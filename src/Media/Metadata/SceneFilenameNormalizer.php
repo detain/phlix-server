@@ -111,6 +111,37 @@ final class SceneFilenameNormalizer
     ];
 
     /**
+     * Hard length cap (bytes) on a candidate filename: {@see MAX_FILENAME_LENGTH}
+     * = 1024. A name longer than this returns the no-scene-info shape
+     * (`['title' => '', 'year' => null, 'raw' => $filename]`) without parsing.
+     *
+     * Why the cap exists: the parse is super-linear in the name's length —
+     * stacked trailing noise phrases make {@see TitleSuffixStripper::strip()}
+     * re-scan the whole shrinking title once per peel, and every regex pass
+     * re-copies the full string (finding phlix-server-metadata-022, FUZZ-06,
+     * measured 431 ms at 64 KB; this lane measured ~6.4 s for a single 64 KB
+     * stacked-noise name). Filesystem-sourced names are unbounded input to a
+     * hot scan path, so an over-long name stalls normalization quadratically.
+     *
+     * Why 1024 specifically: Linux's NAME_MAX is 255 BYTES, so no real path
+     * component is longer than that; 1024 is 4x it, which also covers the
+     * longest legal 255-CHARACTER component on a filesystem that counts the
+     * limit in characters (255 x 4 bytes = 1020). Real scene names sit far
+     * under a few hundred bytes — the longest name in this class's own test
+     * corpus is 80 bytes — so the cap is unreachable by any legitimate input
+     * while bounding the worst parse to a fixed 1 KB.
+     *
+     * Why the early return is behavior-safe: a pathological name carries no
+     * parseable scene info anyway, and the returned shape is exactly what the
+     * normal path already produces for a name it cannot parse — an empty
+     * title with the untouched `raw`. Every caller
+     * (`\Phlix\Media\Library\MediaScanner::parseNaming()`,
+     * {@see LibraryMetadataMatcher}) treats an empty title as "fall back to
+     * the raw name", so no realistic filename changes behavior.
+     */
+    public const MAX_FILENAME_LENGTH = 1024;
+
+    /**
      * Normalize a dirty release filename.
      *
      * KNOWN LIMIT — the "the returned title always has balanced brackets"
@@ -151,6 +182,14 @@ final class SceneFilenameNormalizer
      */
     public static function normalize(string $filename, ?array $noiseSuffixes = null): array
     {
+        if (strlen($filename) > self::MAX_FILENAME_LENGTH) {
+            // Length cap — see the {@see MAX_FILENAME_LENGTH} docblock for the
+            // value and its reasoning (finding phlix-server-metadata-022).
+            // Return the normal path's not-a-scene-name shape, byte-identical
+            // to what an empty name produces; callers fall back to the raw name.
+            return ['title' => '', 'year' => null, 'raw' => $filename];
+        }
+
         $raw = $filename;
         $lower = mb_strtolower($filename, 'UTF-8');
 

@@ -260,6 +260,24 @@ final class MusicScanPrefetcher
             $pipes = [];
             $proc = @proc_open([PHP_BINARY, $script], $descriptors, $pipes);
             if (!is_resource($proc) || !isset($pipes[0]) || !is_resource($pipes[0])) {
+                // The spawn half-succeeded (a child with no pipe) or half-failed (a pipe
+                // with no child) — either way this guard owns whatever proc_open() handed
+                // back, and a resident scan worker that continues past it without cleaning
+                // up accumulates one orphan + zombie + fd per refused reader per scan.
+                // Refusing the reader is correct; forgetting the mess it left behind is not.
+                // Nothing recovers this later: close() walks $this->procs, and the refused
+                // spawn was deliberately never added to it.
+                foreach ($pipes as $pipe) {
+                    if (is_resource($pipe)) {
+                        @fclose($pipe);
+                    }
+                }
+
+                if (is_resource($proc)) {
+                    @proc_terminate($proc);
+                    @proc_close($proc);
+                }
+
                 $this->logger->warning('Music scan read-ahead pool could not start a reader', [
                     'index' => $i,
                 ]);

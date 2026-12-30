@@ -444,6 +444,99 @@ final class ContainerFactoryTest extends TestCase
     }
 
     /**
+     * S-platform-033 acceptance (1): the compiled-container cache dir is
+     * created at mode 0750. The pin runs under a decoy 0077 umask, which is
+     * what makes it bite: `mkdir($dir, 0750)` alone yields 0750 & ~umask =
+     * 0700 there, so only the explicit chmod after creation can land 0750.
+     * (0700 remains a legitimate hand-tightening for single-user deploys —
+     * see the class docblock — but the code guarantees 0750.)
+     */
+    public function test_compile_dir_is_created_at_0750_despite_umask(): void
+    {
+        $compileDir = $this->tempDir . '/compiled-0750';
+        putenv('PHLIX_CONTAINER_COMPILE=1');
+
+        $previousUmask = umask(0077);
+        try {
+            try {
+                ContainerFactory::create([
+                    'logger_config_path' => $this->loggerConfigPath,
+                    'compile_dir' => $compileDir,
+                ]);
+            } catch (\Throwable $e) {
+                // PHP-DI 7 may still choke on the closure-based provider
+                // factories (same allowance as the sibling test); this pin
+                // is about the directory's mode, not the compiler.
+                $this->assertStringContainsString('compile', strtolower($e->getMessage()));
+            }
+
+            $this->assertDirectoryExists($compileDir);
+            clearstatcache(true, $compileDir);
+            $this->assertSame(
+                0750,
+                fileperms($compileDir) & 0777,
+                'The factory must pin the created cache dir at 0750 via an explicit chmod —'
+                . ' a bare mkdir(0750) under this test\'s 0077 umask would have yielded 0700.'
+            );
+        } finally {
+            umask($previousUmask);
+            clearstatcache(true, $compileDir);
+            @chmod($compileDir, 0755);
+            putenv('PHLIX_CONTAINER_COMPILE');
+        }
+    }
+
+    /**
+     * S-platform-033 acceptance (2)+(3): when PHLIX_CONTAINER_COMPILE is set
+     * but the cache dir is unusable (here: pre-created and unwritable),
+     * EXACTLY ONE warning lands in the log and it names BOTH the setting and
+     * the path. The count is the teeth: the common defect shape is a
+     * double-log — one warning when mkdir fails and a second from the
+     * is_dir/is_writable verdict. The container must still build (uncompiled).
+     */
+    public function test_unusable_compile_dir_logs_exactly_one_warning_naming_setting_and_path(): void
+    {
+        $compileDir = $this->tempDir . '/unwritable-compiled';
+        mkdir($compileDir, 0755, true);
+        chmod($compileDir, 0555);
+        clearstatcache(true, $compileDir);
+        $this->assertFalse(is_writable($compileDir), 'fixture must be unwritable for this pin to mean anything');
+
+        putenv('PHLIX_CONTAINER_COMPILE=1');
+        // The disclosure fires inside create() BEFORE the provider stack
+        // registers (which is where the factory would otherwise init the
+        // logger), so route the factory at the temp log up front.
+        LoggerFactory::reset();
+        LoggerFactory::init($this->loggerConfigPath);
+
+        $logPath = $this->tempDir . '/app.log';
+        try {
+            $container = ContainerFactory::create([
+                'logger_config_path' => $this->loggerConfigPath,
+                'compile_dir' => $compileDir,
+            ]);
+            $this->assertInstanceOf(ContainerInterface::class, $container);
+
+            $this->assertFileExists($logPath, 'the unusable-dir disclosure must reach the log');
+            $log = (string) file_get_contents($logPath);
+
+            // ONE warning for the whole condition — count, not presence.
+            $this->assertSame(
+                1,
+                substr_count($log, 'WARNING'),
+                'exactly one warning may be logged for an unusable compile dir; the double-log'
+                . ' shape (mkdir-fails warning + is_dir/permission warning) is the defect:\n' . $log
+            );
+            // ...and it names BOTH the setting and the path.
+            $this->assertStringContainsString('PHLIX_CONTAINER_COMPILE', $log);
+            $this->assertStringContainsString($compileDir, $log);
+        } finally {
+            chmod($compileDir, 0755);
+            putenv('PHLIX_CONTAINER_COMPILE');
+        }
+    }
+
+    /**
      * SV-1.10: the DB-backed login rate-limit store must be DI-injected into
      * the production AuthManager. PHP-DI silently skips optional defaulted ctor
      * params unless named, so a missing `->constructorParameter('loginRateLimitStore', …)`

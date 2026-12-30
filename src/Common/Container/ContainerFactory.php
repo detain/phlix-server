@@ -29,6 +29,8 @@ use Phlix\Common\Container\Providers\ThemingServicesProvider;
 use Phlix\Common\Container\Providers\TranscodeServicesProvider;
 use Phlix\Common\Container\Providers\WebPortalServicesProvider;
 use Phlix\Common\Env\EnvConfig;
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
 use Psr\Container\ContainerInterface;
 
 /**
@@ -40,11 +42,21 @@ use Psr\Container\ContainerInterface;
  * a fresh PHP-DI {@see ContainerBuilder} with autowiring and PHP 8
  * attribute parsing enabled, then returns the compiled container.
  *
- * Caching: when the `PHLIX_CONTAINER_COMPILE` env var is truthy
- * ("1", "true", "yes"), the factory writes compiled definitions to
- * `var/cache/container/` for production deployments. Compilation is
- * disabled by default so that local development picks up new
- * definitions without manual cache clears.
+ * Caching: when the `PHLIX_CONTAINER_COMPILE` env var holds a true word
+ * ({@see EnvConfig::bool}), the factory writes compiled definitions to
+ * `var/cache/container/` for production deployments. The directory is
+ * created at mode 0750 — group-readable, world-blind — and the mode is
+ * pinned with an explicit chmod after creation, because `mkdir()`'s mode
+ * argument is masked by the process umask (`0750 & ~umask`) and the
+ * umask is not part of the deploy contract. A single-user deploy may
+ * tighten the created directory to 0700 by hand; nothing outside the
+ * web group needs to read compiled PHP. When compilation is requested
+ * but the directory cannot be made usable, EXACTLY ONE warning naming
+ * both the setting and the path is logged and the container still
+ * builds, uncompiled — the misconfiguration is loud, never silent
+ * (phlix-server__platform::S-platform-033). Compilation is disabled by
+ * default so that local development picks up new definitions without
+ * manual cache clears.
  *
  * @package Phlix\Common\Container
  * @since 0.10.0
@@ -94,11 +106,33 @@ final class ContainerFactory
             /** @var mixed $compileDirRaw */
             $compileDirRaw = $appConfig['compile_dir'] ?? self::DEFAULT_COMPILE_DIR;
             $compileDir = is_string($compileDirRaw) ? $compileDirRaw : self::DEFAULT_COMPILE_DIR;
-            if ($compileDir !== '' && !is_dir($compileDir)) {
-                @mkdir($compileDir, 0775, true);
+            if ($compileDir !== '' && !is_dir($compileDir) && @mkdir($compileDir, 0750, true)) {
+                // mkdir()'s mode argument is masked by the process umask —
+                // it yields 0750 & ~umask, not 0750 — so the directory this
+                // call created is chmodded to pin the contract
+                // independently of the umask the boot runs under. A
+                // pre-existing directory is never re-modeled behind its
+                // owner's back, so the chmod rides mkdir's return.
+                @chmod($compileDir, 0750);
             }
             if ($compileDir !== '' && is_dir($compileDir) && is_writable($compileDir)) {
                 $builder->enableCompilation($compileDir);
+            } else {
+                // S-platform-033: compilation was requested and the dir is
+                // unusable (empty, missing-and-uncreatable, or unwritable).
+                // ONE disclosure for the whole condition — the mkdir failure
+                // and the usability verdict are folded into this single
+                // branch, so the double-log shape (a mkdir-fails warning
+                // plus a second is_dir/permission warning) cannot happen.
+                // The warning names BOTH the setting and the path; the
+                // container still builds, uncompiled.
+                LoggerFactory::get(LogChannels::APPLICATION)->warning(
+                    'PHLIX_CONTAINER_COMPILE is set but the compiled-container cache directory is'
+                    . ' unusable (missing or not writable, and could not be created): '
+                    . $compileDir
+                    . ' — building an uncompiled container',
+                    ['setting' => 'PHLIX_CONTAINER_COMPILE', 'compile_dir' => $compileDir]
+                );
             }
         }
 

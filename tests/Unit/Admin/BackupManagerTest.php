@@ -628,6 +628,54 @@ class BackupManagerTest extends TestCase
     }
 
     /**
+     * platform-037: the documented capability list is CONTENT-PINNED. mysqldump's
+     * default is table data only, so a dropped entry here is a silently short
+     * backup — the dump exits 0, carries its completion marker and restores a
+     * database missing every routine and event the operator had written. Editing
+     * DUMP_CAPABILITY_FLAGS to remove a flag reddens this case, and the doctrine
+     * (the why, and the privilege cost) lives on the constant itself.
+     */
+    public function testMysqldumpCapabilityListContentIsPinned(): void
+    {
+        $flags = (new \ReflectionClass(BackupManager::class))->getConstant('DUMP_CAPABILITY_FLAGS');
+
+        $this->assertIsArray($flags, 'DUMP_CAPABILITY_FLAGS must be an array of argv flags');
+        $this->assertSame(
+            ['--routines', '--events'],
+            $flags,
+            'the dump capability list is content-pinned: adding a capability means '
+            . 'appending it here AND to the constant AND to its docblock'
+        );
+    }
+
+    /**
+     * platform-037: every documented capability flag must actually ride the argv —
+     * the list and the builder cannot drift. This is the arm that reddens when a
+     * flag survives in the constant but stops being merged into the command.
+     */
+    public function testMysqldumpCommandCarriesEveryDocumentedCapabilityFlag(): void
+    {
+        $config = new DbConnectionConfig('h.db.example', 3307, 'u.name', 's3cr3t-pwd', 'db.name');
+
+        $build = new \ReflectionMethod(BackupManager::class, 'mysqldumpCommand');
+        /** @var list<string> $argv */
+        $argv = $build->invoke(null, $config);
+
+        /** @var list<string> $capabilities */
+        $capabilities = (new \ReflectionClass(BackupManager::class))->getConstant('DUMP_CAPABILITY_FLAGS');
+
+        foreach ($capabilities as $flag) {
+            $this->assertContains($flag, $argv, "capability flag {$flag} must ride the mysqldump argv");
+        }
+
+        // The charset-flag positions asserted by the platform-036 pin must stay put
+        // when the capability flags are merged in after the transaction block.
+        $this->assertSame('mysqldump', $argv[0]);
+        $this->assertSame('--no-defaults', $argv[1]);
+        $this->assertSame('--default-character-set=utf8mb4', $argv[2]);
+    }
+
+    /**
      * platform-036: the restore leg carries the same charset law — an import that
      * negotiates from the server default can re-interpret the dump bytes wrongly.
      */

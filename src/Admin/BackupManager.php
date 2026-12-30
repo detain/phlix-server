@@ -60,6 +60,35 @@ class BackupManager
     private const MAX_RETENTION_DAYS = 3650;
 
     /**
+     * platform-037: the schema objects a dump must carry beyond table data.
+     *
+     * mysqldump's default is TABLES ONLY — stored procedures, functions and EVENT
+     * scheduler definitions are absent from the archive unless each is asked for by
+     * name. A restore of such a dump exits 0, carries the completion marker and
+     * rebuilds a database that cannot run what the operator had written into it:
+     * a silently short backup, the same class of loss as a truncated dump, and
+     * discovered at restore time rather than at backup time.
+     *
+     *  - `--routines` — stored procedure and function bodies ride the dump.
+     *  - `--events`   — EVENT scheduler definitions ride the dump.
+     *
+     * This is the ONE capability list. {@see self::mysqldumpCommand()} merges it
+     * verbatim, and tests/Unit/Admin/BackupManagerTest.php pins both its CONTENT and
+     * its presence in the argv, so dropping an entry reddens a test instead of a
+     * restore.
+     *
+     * Cost, disclosed rather than assumed: each flag needs a privilege the dump
+     * user may not hold on every host (`--routines` needs SHOW_ROUTINE or global
+     * SELECT, `--events` needs the EVENT privilege on the schema). Where one is
+     * missing, mysqldump errors and exits non-zero, and createDatabaseDump() turns
+     * that into a thrown failure — which is the honest outcome. A short dump must
+     * never be able to pass as a full one.
+     *
+     * @var list<string>
+     */
+    private const DUMP_CAPABILITY_FLAGS = ['--routines', '--events'];
+
+    /**
      * The one literal rejection sentence for unusable labels. The inline executor
      * throws it and the queued door (BackupController, platform-003) answers with
      * it, so HTTP and manager arms cannot drift into two different refusals of the
@@ -967,6 +996,10 @@ class BackupManager
      * It rides directly after `--no-defaults` so option-file precedence cannot
      * override it. The password is deliberately absent (MYSQL_PWD env only).
      *
+     * platform-037: {@see self::DUMP_CAPABILITY_FLAGS} is spread in after the
+     * transaction/locking block and before the connection coordinates, so the
+     * charset-flag positions the platform-036 pin asserts are untouched.
+     *
      * @return list<string>
      */
     private static function mysqldumpCommand(DbConnectionConfig $dbConfig): array
@@ -978,6 +1011,7 @@ class BackupManager
             '--single-transaction',
             '--quick',
             '--lock-tables=false',
+            ...self::DUMP_CAPABILITY_FLAGS,
             '-h', $dbConfig->host,
             '-P', (string) $dbConfig->port,
             '-u', $dbConfig->username,

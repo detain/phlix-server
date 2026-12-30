@@ -8,7 +8,7 @@
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%209-brightgreen)](https://phpstan.org/)
 [![Code style](https://img.shields.io/badge/code%20style-PSR--12-blueviolet)](https://www.php-fig.org/psr/psr-12/)
 
-Phlix is your own streaming service for the media you already own: it organizes your movies, shows, music, books and photos and plays them on every TV, phone and computer in the house — with watch parties for friends, kid-safe profiles, and cast-to-TV, all on hardware you control.
+Phlix is your own streaming service for the media you already own: it organizes your movies, shows, music, books, audiobooks and photos and plays them on every TV, phone and computer in the house — with watch parties for friends, kid-safe profiles, and cast-to-TV, all on hardware you control.
 
 Under the hood it is a comprehensive media server platform built with PHP 8.3+, featuring real-time WebSocket communication, HTTP REST APIs, a first-class web portal (the `/app` SPA, served on the HTTP port at `http://<host>:8096/app`), and native clients for Roku, Samsung Tizen, Windows, iOS/Android mobile and a terminal console.
 

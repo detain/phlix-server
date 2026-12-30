@@ -112,6 +112,26 @@ Two unrelated families share a noun:
   "Part of a Collection" (e.g. "The Lord of the Rings Films"). No user owns
   them.
 
+## Content-type scope: podcasts are out of scope (decided 2026-12-30)
+
+`media_items.type` ships thirteen members — `movie`, `series`,
+`season`, `episode`, `track`, `music`, `album`, `artist`, `video`,
+`audio`, `book`, `photo`, `audiobook` — created by `001` and amended
+by `011` (adds `track`) and `034` (appends `audiobook`). There is no
+`podcast` member and none is planned: **podcasts are out of scope for
+Phlix as a deliberate product decision, not an omission**
+(finding phlix-server-once-085, decision step phlix-server::S-once-022,
+2026-12-30). `audiobook` names audiobooks only — a narrated book
+scanned by `AudiobookLibraryManager` from an `audiobook` library — and
+does not stand in for serial audio of any other kind. The alternative
+the review named (a `podcast` ENUM increment reusing the audiobook
+machinery) is a separately funded step: it needs a migration appending
+the member at the END of the ENUM (never mid-list — MySQL stores ENUM
+as the 1-based index, so inserting would silently renumber stored
+rows), and it must rotate `MediaItemType::ALL` and every consumer map
+pinned against it by `tests/Unit/Media/MediaItemTypeDriftTest.php` in
+the same commit.
+
 ## Catalog
 
 | Table | Created by | Purpose |

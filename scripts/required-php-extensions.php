@@ -130,9 +130,11 @@ return [
     ],
     'json' => [
         'symbol' => 'json_encode(',
-        'source' => 'src/Auth/JwtHandler.php',
-        'why' => 'JWT header/claims encoding, every API request and response body, and '
-            . 'metadata_json hydration. 79 call sites across 40 files.',
+        'source' => 'src/Server/Http/Response.php',
+        'why' => 'Every API request and response body and metadata_json hydration. The JWT '
+            . 'header/claims encoding this entry used to cite (src/Auth/JwtHandler.php) moved '
+            . 'into the shared Security\\Jwt kernel at S-shared-019; the server-side call site '
+            . 'is now the HTTP response envelope, one json_encode per served response.',
     ],
     'ldap' => [
         'symbol' => 'ldap_escape(',

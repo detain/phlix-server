@@ -229,7 +229,12 @@ final class MediaItemsYearSortMigration121RealDbTest extends TestCase
      * Run ONE real migration file through the production runner over a
      * single-file fixDir (the 106/112 tests' scratch-DB isolation pattern).
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function runMigrationFile(string $basename): array
     {

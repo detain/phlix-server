@@ -441,7 +441,12 @@ final class UserItemDataProfileMigrationTest extends TestCase
     }
 
     /**
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function runMigration100(): array
     {
@@ -449,14 +454,26 @@ final class UserItemDataProfileMigrationTest extends TestCase
     }
 
     /**
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function runMigrationDir(string $dir): array
     {
         $db = $this->conn();
         $runner = new MigrationRunner(static fn(): Connection => $db, $dir);
 
-        /** @var array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int} $result */
+        /**
+         * @var array{
+         *     applied: list<string>,
+         *     notes: list<array{message: string, statement: string|null}>,
+         *     errors: list<string>,
+         *     skipped_count: int
+         *} $result
+         */
         $result = $runner->run();
 
         return $result;

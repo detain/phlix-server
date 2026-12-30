@@ -83,10 +83,11 @@ final class MysqlOnlyIndexDialectGateTest extends TestCase
         $this->assertNotEmpty($result['applied'], 'a scratch DB must actually apply the chain');
 
         // MySQL 8 satisfies both directive minimums — nothing may report a skip.
+        // S-platform-018: notes carry ['message' => …, 'statement' => …].
         foreach ($result['notes'] as $note) {
             $this->assertStringNotContainsString(
                 '@phlix-require-mysql',
-                $note,
+                $note['message'],
                 'a dialect-gated statement must not skip on MySQL 8'
             );
         }

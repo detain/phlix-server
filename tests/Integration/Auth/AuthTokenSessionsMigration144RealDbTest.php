@@ -159,7 +159,12 @@ final class AuthTokenSessionsMigration144RealDbTest extends TestCase
     }
 
     /**
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function runMigrationFile(string $basename): array
     {

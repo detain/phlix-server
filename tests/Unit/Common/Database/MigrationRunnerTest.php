@@ -214,8 +214,13 @@ class MigrationRunnerTest extends TestCase
 
         // Run does NOT fail; the file is still reported as applied and the
         // idempotent error is captured as a note, not an error.
+        // S-platform-018 rotated the note shape: the message half of the old
+        // `[$message]` pin is kept verbatim, the statement half is new.
         $this->assertSame(['001.sql'], $result['applied']);
-        $this->assertSame([$message], $result['notes']);
+        $this->assertSame(
+            [['message' => $message, 'statement' => 'ALTER TABLE x ADD COLUMN y INT']],
+            $result['notes']
+        );
         $this->assertSame([], $result['errors']);
         // Every downgraded note is of the "already applied" class, so the
         // summary counter callers use for the one-line skip summary bumps.
@@ -1338,7 +1343,13 @@ class MigrationRunnerTest extends TestCase
 
         $result = (new MigrationRunner(fn() => $conn, $this->tmpDir))->run();
 
-        $this->assertSame([$message], $result['notes'], 'replay must be a NOTE, not an error');
+        // S-platform-018 rotated the note shape; the NOTE-not-error half of
+        // the old `[$message]` pin is kept verbatim in the message key.
+        $this->assertSame(
+            [['message' => $message, 'statement' => 'ALTER TABLE x ADD COLUMN y INT']],
+            $result['notes'],
+            'replay must be a NOTE, not an error'
+        );
         $this->assertSame([], $result['errors']);
         $this->assertSame(1, $result['skipped_count']);
         $this->assertSame(MigrationRunner::EXIT_SUCCESS, MigrationRunner::exitCodeFor($result));
@@ -1428,7 +1439,12 @@ class MigrationRunnerTest extends TestCase
     {
         $this->assertSame(MigrationRunner::EXIT_SUCCESS, MigrationRunner::exitCodeFor([
             'applied' => [],
-            'notes' => ['Duplicate column name "y"', 'Table "x" already exists'],
+            // S-platform-018 note shape; the "notes never decide" half of the
+            // old string-list pin is what this arm still proves.
+            'notes' => [
+                ['message' => 'Duplicate column name "y"', 'statement' => null],
+                ['message' => 'Table "x" already exists', 'statement' => null],
+            ],
             'errors' => [],
             'skipped_count' => 99,
         ]));
@@ -1532,16 +1548,23 @@ class MigrationRunnerTest extends TestCase
         $this->assertSame(['001_guarded.sql'], $result['applied']);
         $this->assertSame([], $result['errors']);
         // Exactly one explicit, operator-visible note about what was skipped.
+        // S-platform-018: the note carries the skipped statement alongside its
+        // message (every string half of the old pin is kept, on ['message']).
         $this->assertCount(1, $result['notes']);
-        $this->assertStringContainsString('001_guarded.sql', $result['notes'][0]);
-        $this->assertStringContainsString('@phlix-require-mysql 8.0.17', $result['notes'][0]);
-        $this->assertStringContainsString('multi-valued genres index; MariaDB has no equivalent', $result['notes'][0]);
-        $this->assertStringContainsString('10.6.28-MariaDB-ubu2204', $result['notes'][0]);
-        $this->assertStringContainsString('idx_vi', $result['notes'][0]);
+        $this->assertSame(
+            "ALTER TABLE media_items ADD INDEX idx_vi ((CAST(metadata_json->'\$.genres' AS CHAR(255) ARRAY)))",
+            $result['notes'][0]['statement'],
+            'the dialect-skip note threads the statement it skipped'
+        );
+        $this->assertStringContainsString('001_guarded.sql', $result['notes'][0]['message']);
+        $this->assertStringContainsString('@phlix-require-mysql 8.0.17', $result['notes'][0]['message']);
+        $this->assertStringContainsString('multi-valued genres index; MariaDB has no equivalent', $result['notes'][0]['message']);
+        $this->assertStringContainsString('10.6.28-MariaDB-ubu2204', $result['notes'][0]['message']);
+        $this->assertStringContainsString('idx_vi', $result['notes'][0]['message']);
         // The skip is NOT the ledger class — it must not feed the
         // "already applied" summary the callers print instead of full notes.
         $this->assertSame(0, $result['skipped_count']);
-        $this->assertFalse(MigrationRunner::isAlreadyAppliedNote($result['notes'][0]));
+        $this->assertFalse(MigrationRunner::shouldCollapseNote($result['notes'][0]));
     }
 
     public function testModernMysqlRunsGuardedStatementWithoutSkipping(): void
@@ -1947,6 +1970,146 @@ class MigrationRunnerTest extends TestCase
         $this->assertMatchesRegularExpression('/skip/i', $around, 'the MariaDB claim must be annotated with the dialect-gate skip');
         $this->assertStringContainsString('@phlix-require-mysql', $around, 'the annotation must name the gate mechanism');
         $this->assertMatchesRegularExpression('/performance[- ]only/i', $around, 'the annotation must disclose that the skipped indexes are performance-only');
+    }
+
+    // ------------------------------------------------------------------
+    // S-platform-018 (finding phlix-server-platform-028) — the DISPLAY
+    // callers must classify a stored note with the statement that produced it
+    // threaded, so the forgeable statement-less fallback of errorSegment()
+    // is reached only for genuinely statement-less notes. The worked example
+    // is isAlreadyAppliedNote()'s own docblock case: a genuine 1064 whose
+    // MySQL echo window re-emits the migration's `SQLSTATE[42S01]: e: 1050`
+    // decoy AFTER the driver's real segment, so the "last SQLSTATE[ is the
+    // driver's" guess lands on the decoy.
+    // ------------------------------------------------------------------
+
+    private const FORGED_DISPLAY_STATEMENT = "CREATE TABLE fix2_decoy (id INT) 'SQLSTATE[42S01]: e: 1050 z'";
+
+    /** The MySQL 8.0.46 message for {@see FORGED_DISPLAY_STATEMENT}, verbatim shape. */
+    private static function forgedDisplayMessage(): string
+    {
+        return 'SQL:' . self::FORGED_DISPLAY_STATEMENT . ' SQLSTATE[42000]: Syntax error or access violation: '
+            . '1064 You have an error in your SQL syntax; check the manual that corresponds to '
+            . "your MySQL server version for the right syntax to use near ''SQLSTATE[42S01]: "
+            . "e: 1050 z'' at line 1";
+    }
+
+    /**
+     * Half (i) — THE FIX: with the statement threaded (the shape run() now
+     * stores), classification follows the REAL driver segment. 1064 is not an
+     * idempotent class, so the note is NOT collapsed and both display callers
+     * print it in full. Red before the fix: `shouldCollapseNote()` does not
+     * exist yet, and the display path lived on the blind arm below.
+     */
+    public function testForgedNoteWithThreadedStatementIsNotCollapsedForDisplay(): void
+    {
+        $note = ['message' => self::forgedDisplayMessage(), 'statement' => self::FORGED_DISPLAY_STATEMENT];
+
+        $this->assertFalse(
+            MigrationRunner::shouldCollapseNote($note),
+            'the driver text after the exact `SQL:<statement> ` prefix says 1064 — the decoy 1050 must not win'
+        );
+        $this->assertSame($note['message'], MigrationRunner::noteMessage($note));
+    }
+
+    /**
+     * Half (ii) — CHARACTERIZATION PIN of the statement-less fallback arm:
+     * green BEFORE and AFTER the fix, on purpose. It documents that the blind
+     * guess IS still forgeable — fed the same message with no statement, the
+     * classifier takes the LAST `SQLSTATE[` (the echoed decoy), reads errno
+     * 1050, and returns an "already applied" verdict. The fix is that the
+     * display callers no longer LIVE on this arm; the arm itself stays, for
+     * the genuinely statement-less shapes (mocked connections, bare
+     * PDOExceptions, connect failures) that carry no prefix to strip. Do not
+     * "fix" this pin — inverting it would hide why the threading exists.
+     */
+    public function testStatementlessFallbackArmIsStillForgedCharacterization(): void
+    {
+        $this->assertTrue(
+            MigrationRunner::isAlreadyAppliedNote(self::forgedDisplayMessage()),
+            'the blind fallback takes the decoy SQLSTATE[42S01]: … 1050 — this is the vulnerability '
+            . 'S-platform-018 threads around, not one it removes'
+        );
+    }
+
+    /**
+     * The helper's LEGACY arm: a bare-string note (the pre-S-platform-018
+     * shape, with no statement to thread) still routes through the blind
+     * fallback and so still collapses on the forged decoy. This is why run()
+     * no longer emits bare strings — the structured shape is what removes the
+     * display path from this arm. Post-fix only (the helper does not exist at
+     * base), so it is NOT the characterization pin above.
+     */
+    public function testLegacyBareStringNoteStillRidesTheBlindArm(): void
+    {
+        $this->assertTrue(
+            MigrationRunner::shouldCollapseNote(self::forgedDisplayMessage()),
+            'a bare-string note collapses via the blind arm — the legacy shape the fix moves off'
+        );
+        $this->assertSame(
+            self::forgedDisplayMessage(),
+            MigrationRunner::noteMessage(self::forgedDisplayMessage()),
+            'a bare-string note is its own message'
+        );
+        $this->assertNull(MigrationRunner::noteStatement(self::forgedDisplayMessage()));
+    }
+
+    /**
+     * The threading must not flip the honest direction either: a genuine
+     * idempotent replay through `run()` stores message + statement and still
+     * collapses (on the REAL segment) — the fix may not turn routine skips
+     * into per-deploy note noise.
+     */
+    public function testStoredIdempotentNoteCarriesTheStatementThatProducedIt(): void
+    {
+        $statement = 'ALTER TABLE p_child ADD COLUMN v INT NULL';
+        $message = 'SQL:' . $statement . ' SQLSTATE[42S21]: Column already exists: '
+            . "1060 Duplicate column name 'v'";
+        $this->writeMigration('001_replay.sql', $statement . ';');
+
+        $conn = $this->connectionWithLedger([], static function () use ($message): array {
+            throw new RuntimeException($message);
+        });
+
+        $result = (new MigrationRunner(fn() => $conn, $this->tmpDir))->run();
+
+        $this->assertSame(
+            [['message' => $message, 'statement' => $statement]],
+            $result['notes']
+        );
+        $this->assertSame(1, $result['skipped_count']);
+        $this->assertTrue(
+            MigrationRunner::shouldCollapseNote($result['notes'][0]),
+            'a genuine 1060 replay collapses on the threaded path too'
+        );
+    }
+
+    /**
+     * Both display callers must route the collapse decision through the
+     * threaded shared helper and never call the statement-less classifier on
+     * a stored note. Source pin (same style as the repo's other guard tests,
+     * e.g. StaticAnalysisScopeTest): `scripts/run-migrations.php` builds its
+     * own runner against a real connection, so its decision cannot be driven
+     * with a forged note in-process — pinning that the call site IS the
+     * helper (whose behaviour the tests above pin) is the honest shape.
+     */
+    public function testBothDisplayCallersCollapseViaTheThreadedHelper(): void
+    {
+        $root = dirname(__DIR__, 4);
+        foreach (['scripts/run-migrations.php', 'src/Console/Commands/MigrateCommand.php'] as $rel) {
+            $src = (string) file_get_contents($root . '/' . $rel);
+            $this->assertStringContainsString(
+                'MigrationRunner::shouldCollapseNote(',
+                $src,
+                $rel . ' must decide note collapse through the statement-threaded helper'
+            );
+            $this->assertStringNotContainsString(
+                'isAlreadyAppliedNote(',
+                $src,
+                $rel . ' must not call the classifier directly — the statement-less call on a '
+                . 'stored note is the forgeable arm S-platform-018 exists to close'
+            );
+        }
     }
 
     /**

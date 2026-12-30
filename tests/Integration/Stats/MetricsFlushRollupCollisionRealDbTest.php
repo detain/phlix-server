@@ -135,7 +135,14 @@ SQL;
         $dir = $this->scratchFixDir('fix', [self::MIGRATION_046]);
         $runner = new MigrationRunner(static fn(): Connection => $scratch, $dir);
 
-        /** @var array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int} $result */
+        /**
+         * @var array{
+         *     applied: list<string>,
+         *     notes: list<array{message: string, statement: string|null}>,
+         *     errors: list<string>,
+         *     skipped_count: int
+         *} $result
+         */
         $result = $runner->run();
 
         $this->assertSame([], $result['errors'], 'migration 046 must apply clean into the scratch db');

@@ -117,7 +117,12 @@ final class TokenSessionFamilyMigration127RealDbTest extends TestCase
      * Apply the REAL migration file (copied into an isolated fixDir, 112
      * idiom) and return the runner report.
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function apply127(): array
     {
@@ -139,7 +144,12 @@ final class TokenSessionFamilyMigration127RealDbTest extends TestCase
      * Apply the REAL migration-128 file (same isolated-fixDir idiom) and
      * return the runner report.
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function apply128(): array
     {

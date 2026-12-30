@@ -88,9 +88,13 @@ foreach ($result['applied'] as $file) {
 // are collapsed into ONE summary line — replaying every migration on every
 // deploy legitimately raises dozens of them, and echoing each one reads like
 // the deploy is broken. Any note outside that class is still printed in full.
+// S-platform-018: the decision goes through shouldCollapseNote() so the
+// note's own statement is threaded into the classification — a bare
+// statement-less classifier call would fall to the forgeable
+// last-`SQLSTATE[` guess (finding phlix-server-platform-028).
 foreach ($result['notes'] as $note) {
-    if (!MigrationRunner::isAlreadyAppliedNote($note)) {
-        echo "  note: " . $note . "\n";
+    if (!MigrationRunner::shouldCollapseNote($note)) {
+        echo "  note: " . MigrationRunner::noteMessage($note) . "\n";
     }
 }
 

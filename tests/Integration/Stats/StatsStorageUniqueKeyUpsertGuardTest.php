@@ -716,13 +716,27 @@ final class StatsStorageUniqueKeyUpsertGuardTest extends TestCase
         return (string) $checksum->invoke(null, $sql);
     }
 
-    /** @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int} */
+    /**
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
+     */
     private function runDir(string $dir): array
     {
         $db = $this->db();
         $runner = new MigrationRunner(static fn(): Connection => $db, $dir);
 
-        /** @var array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int} $result */
+        /**
+         * @var array{
+         *     applied: list<string>,
+         *     notes: list<array{message: string, statement: string|null}>,
+         *     errors: list<string>,
+         *     skipped_count: int
+         *} $result
+         */
         $result = $runner->run();
 
         return $result;

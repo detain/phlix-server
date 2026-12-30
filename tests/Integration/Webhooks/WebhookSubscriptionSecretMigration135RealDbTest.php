@@ -45,7 +45,12 @@ final class WebhookSubscriptionSecretMigration135RealDbTest extends TestCase
     private int $migrationRuns = 0;
 
     /**
-     * @var list<array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}>
+     * @var list<array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}>
      */
     private array $migrationResults = [];
 
@@ -219,7 +224,12 @@ final class WebhookSubscriptionSecretMigration135RealDbTest extends TestCase
      * Run ONE real migration file through the production runner over a
      * single-file fixDir (mirrors the plugins-10 batch-id guard).
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function runMigrationFile(string $basename): array
     {

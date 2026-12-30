@@ -357,11 +357,17 @@ final class MigrationRunner
      *     EXECUTED this run (one entry per file, in execution order). A file
      *     skipped because the ledger already records it with a matching
      *     checksum is NOT listed here — see `skipped_count`/`notes`.
-     *   - `notes`:   human-readable messages for idempotent errors that were
-     *     downgraded (e.g. "duplicate column" on a replay). A file that the
-     *     ledger already records with a matching checksum is skipped SILENTLY
-     *     (no per-file note — only `skipped_count` is bumped) so the steady-state
-     *     deploy log stays quiet; see `skipped_count`.
+     *   - `notes`:   idempotent errors that were downgraded (e.g. "duplicate
+     *     column" on a replay), each as `['message' => …, 'statement' => …]`:
+     *     the human-readable message PLUS the statement that produced it, so a
+     *     display caller can classify the note with the exact-prefix strip
+     *     instead of the forgeable last-`SQLSTATE[` guess (S-platform-018,
+     *     finding phlix-server-platform-028). Render with
+     *     {@see noteMessage()}, decide collapse with
+     *     {@see shouldCollapseNote()}. A file that the ledger already records
+     *     with a matching checksum is skipped SILENTLY (no per-file note —
+     *     only `skipped_count` is bumped) so the steady-state deploy log stays
+     *     quiet; see `skipped_count`.
      *   - `errors`:  human-readable messages for genuine, non-idempotent
      *     statement failures. A non-empty list signals a failure to the
      *     caller, but — exactly like the original script — does NOT abort the
@@ -387,7 +393,12 @@ final class MigrationRunner
      * untouched, and exitCodeFor() maps the run to EXIT_FAILURE on both
      * operator paths. The empty-directory no-work case never opens the lock.
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     * }
      */
     public function run(): array
     {
@@ -454,7 +465,12 @@ final class MigrationRunner
      *
      * @param  list<string>  $files  discovered migration file paths (non-empty)
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     * }
      */
     private function applyMigrations(Connection $connection, array $files): array
     {
@@ -535,12 +551,18 @@ final class MigrationRunner
                     // driver would raise a class-(b) 1064 and leave the file
                     // un-recorded forever. Skip it with a visible note instead
                     // (M-SERVER-06; see the class docblock).
-                    $notes[] = self::dialectSkipNote(
-                        $name,
-                        $statement,
-                        $requirement,
-                        (string) $this->dialectServerVersion
-                    );
+                    $notes[] = [
+                        'message' => self::dialectSkipNote(
+                            $name,
+                            $statement,
+                            $requirement,
+                            (string) $this->dialectServerVersion
+                        ),
+                        // S-platform-018: the note carries its statement so
+                        // display-side classification never falls to the
+                        // forgeable statement-less guess.
+                        'statement' => $statement,
+                    ];
                     $this->logger?->info('Migration statement skipped (dialect gate)', [
                         'file' => $name,
                         'min_version' => $requirement['min_version'],
@@ -559,7 +581,17 @@ final class MigrationRunner
                     // `SQLSTATE[` — a guess a migration's own text can forge
                     // (see errorSegment()).
                     if (self::isExpectedIdempotentError($e, $statement)) {
-                        $notes[] = $e->getMessage();
+                        // S-platform-018 (finding phlix-server-platform-028):
+                        // the STORED note keeps the statement alongside the
+                        // message. The internal verdict below is already
+                        // statement-aware; before this, the two DISPLAY
+                        // callers re-classified the bare message with no
+                        // statement — living on the forgeable last-`SQLSTATE[`
+                        // fallback arm errorSegment() documents, so the same
+                        // note could classify differently at print time than
+                        // it did at counter time. The stored shape is
+                        // ['message' => …, 'statement' => …].
+                        $notes[] = ['message' => $e->getMessage(), 'statement' => $statement];
                         if (self::isAlreadyAppliedNote($e->getMessage(), $statement)) {
                             $skippedCount++;
                         }
@@ -684,7 +716,12 @@ final class MigrationRunner
      *   - `applied` being empty does NOT fail the run: on a fully-migrated box
      *     the ledger skips every file, which is the healthy steady state.
      *
-     * @param array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int} $result
+     * @param array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     * } $result
      *        A {@see run()} result.
      *
      * @return int {@see EXIT_SUCCESS} or {@see EXIT_FAILURE}.
@@ -723,7 +760,12 @@ final class MigrationRunner
      * method states only what it can verify and then tells the operator how to
      * tell the two situations apart, rather than picking one for them.
      *
-     * @param array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int} $result
+     * @param array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     * } $result
      *        A {@see run()} result for which {@see exitCodeFor()} returned
      *        {@see EXIT_FAILURE}.
      */
@@ -896,12 +938,16 @@ final class MigrationRunner
      * a genuine error rather than guessed at.
      *
      * @param string $message An exception message, as stored in the `notes` /
-     *        `errors` lists returned by {@see run()}.
+     *        `errors` lists returned by {@see run()} (a note's message half —
+     *        read it with {@see noteMessage()}).
      * @param string|null $statement The statement that produced `$message`, if
-     *        known. {@see run()} always knows it. The two display-only callers
+     *        known. {@see run()} always knows it, and since S-platform-018 it
+     *        stores it with the note, so the two display-only callers
      *        (`scripts/run-migrations.php` and
-     *        {@see \Phlix\Console\Commands\MigrateCommand}) re-classify a
-     *        stored note only to decide whether to echo it in full, and do not.
+     *        {@see \Phlix\Console\Commands\MigrateCommand}) classify through
+     *        {@see shouldCollapseNote()} WITH it. Call this directly only for
+     *        genuinely statement-less messages — the null arm is the guess
+     *        documented above as forgeable.
      */
     public static function isAlreadyAppliedNote(string $message, ?string $statement = null): bool
     {
@@ -919,6 +965,54 @@ final class MigrationRunner
             || str_contains($segment, 'Duplicate key name')
             || str_contains($segment, 'check that column/key exists')
             || str_contains($segment, 'already exists');
+    }
+
+    /**
+     * The message half of a stored note — what a display caller prints.
+     *
+     * Accepts the structured `['message' => …, 'statement' => …]` shape
+     * {@see run()} stores since S-platform-018, and a bare legacy string (its
+     * own message), so a caller written against either shape keeps working.
+     *
+     * @param array{message: string, statement: string|null}|string $note
+     */
+    public static function noteMessage(array|string $note): string
+    {
+        return is_array($note) ? $note['message'] : $note;
+    }
+
+    /**
+     * The statement half of a stored note, when it has one — the argument
+     * that keeps classification off the forgeable statement-less guess.
+     *
+     * @param array{message: string, statement: string|null}|string $note
+     */
+    public static function noteStatement(array|string $note): ?string
+    {
+        return is_array($note) ? $note['statement'] : null;
+    }
+
+    /**
+     * Whether a stored note collapses into the "N statements skipped
+     * (already applied)" summary instead of being echoed in full — THE shared
+     * display decision, so both operator paths (`scripts/run-migrations.php`
+     * and {@see \Phlix\Console\Commands\MigrateCommand}) make it identically
+     * and make it with the note's statement threaded (S-platform-018,
+     * finding phlix-server-platform-028).
+     *
+     * This is the one place a display caller is allowed to reach
+     * {@see isAlreadyAppliedNote()}: it always passes
+     * {@see noteStatement()}, so the statement-less fallback arm is entered
+     * only for a genuinely statement-less note (a bare legacy string, or a
+     * structured note whose statement is null) — never for a note the runner
+     * knows the statement of, where the arm's last-`SQLSTATE[` guess is
+     * forgeable by the migration's own echoed text.
+     *
+     * @param array{message: string, statement: string|null}|string $note
+     */
+    public static function shouldCollapseNote(array|string $note): bool
+    {
+        return self::isAlreadyAppliedNote(self::noteMessage($note), self::noteStatement($note));
     }
 
     /**

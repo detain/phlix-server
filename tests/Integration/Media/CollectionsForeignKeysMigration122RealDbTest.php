@@ -274,7 +274,12 @@ final class CollectionsForeignKeysMigration122RealDbTest extends TestCase
      * counter keeps replay calls' labels distinct, matching the old
      * fresh-random-dir-per-call semantics.
      *
-     * @return array{applied: list<string>, notes: list<string>, errors: list<string>, skipped_count: int}
+     * @return array{
+     *     applied: list<string>,
+     *     notes: list<array{message: string, statement: string|null}>,
+     *     errors: list<string>,
+     *     skipped_count: int
+     *}
      */
     private function runMigrationFile(string $basename): array
     {

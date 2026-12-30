@@ -298,4 +298,52 @@ class MigrateCommandTest extends TestCase
         $this->assertStringContainsString('Migrations FAILED', $output);
         $this->assertStringNotContainsString('skipped (already applied)', $output);
     }
+
+    /**
+     * S-platform-018 (finding phlix-server-platform-028) — the DISPLAY half,
+     * end to end through the command. A stored note whose driver's REAL
+     * segment is idempotent (1060, at the start) but which carries a decoy
+     * `SQLSTATE[ … : 1064 …]` LATER: the threaded exact-prefix strip reads
+     * 1060 and collapses it (matching the runner's own statement-aware
+     * verdict), while the blind last-`SQLSTATE[` guess reads the 1064 decoy,
+     * calls it non-idempotent, and would echo the note in full. The command
+     * must make the threaded decision — that is the whole point of threading
+     * the note's statement out to the display callers.
+     */
+    public function testForgedNoteCollapsesWhenTheCommandThreadsTheStatement(): void
+    {
+        $statement = 'ALTER TABLE t ADD COLUMN c INT';
+        $message = 'SQL:' . $statement . " SQLSTATE[42S21]: Column already exists: 1060 "
+            . "Duplicate column name 'c' near 'SQLSTATE[42000]: x: 1064 y' at line 1";
+
+        $this->writeMigration('001.sql', $statement . ';');
+
+        $conn = $this->createMock(Connection::class);
+        $conn->method('query')->willReturnCallback(
+            static function (string $sql) use ($message): array {
+                $lock = self::advisoryLockResponse($sql);
+                if ($lock !== null) {
+                    return $lock;
+                }
+
+                if (str_contains($sql, 'schema_migrations')) {
+                    return [];
+                }
+
+                throw new RuntimeException($message);
+            }
+        );
+
+        $tester = $this->tester(new MigrationRunner(fn() => $conn, $this->tmpDir));
+        $exit = $tester->execute([]);
+
+        $this->assertSame(Command::SUCCESS, $exit);
+        $output = $tester->getDisplay();
+        $this->assertStringContainsString('1 statement(s) skipped (already applied)', $output);
+        $this->assertStringNotContainsString(
+            'note:',
+            $output,
+            'the threaded verdict collapses it; the blind arm would print the 1064 decoy'
+        );
+    }
 }

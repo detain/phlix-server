@@ -1804,8 +1804,16 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // for finding phlix-server-metadata-007 (a behavior-identical clock swap is
     // invisible to the happy-path runner tests, so the law is pinned
     // structurally). Rotated from the measured red (2334 pinned against 2335
-    // counted) in the same commit.
-    private const EXPECTED_PHP_FILES = 2335;
+    // counted) in the same commit. +1 phlix-server__plugins::S-plugins-043:
+    // tests/Unit/Common/Container/Providers/
+    // PluginCatalogServiceSingletonWiringTest.php — the production-binding
+    // wiring pin for the PluginCatalogService container-shared factory entry
+    // (finding phlix-server-plugins-050; PHP-DI 7 get()-caches factories, so
+    // the pin guards the contract, not a v6 singleton swap). The rotation
+    // belongs to that commit by law but was MISSED there; this forward-fix
+    // carries it, rotated from the measured red (2335 pinned against 2336
+    // counted), disclosed in the landing.
+    private const EXPECTED_PHP_FILES = 2336;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

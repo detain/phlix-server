@@ -1798,8 +1798,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // tests/Unit/Server/Http/FastPath/ArtworkByteResponderTest.php — the unit
     // contract for the session/signed-URL cache-tag split (finding
     // phlix-server-http-061). Rotated from the measured red (2334) in the same
-    // commit.
-    private const EXPECTED_PHP_FILES = 2334;
+    // commit. +1 phlix-server__metadata::S-metadata-007: tests/Unit/Media/
+    // Metadata/Writer/ExecExternalCommandRunnerMonotonicClockTest.php — the
+    // comment-stripped source-form guard pinning the monotonic-clock extinction
+    // for finding phlix-server-metadata-007 (a behavior-identical clock swap is
+    // invisible to the happy-path runner tests, so the law is pinned
+    // structurally). Rotated from the measured red (2334 pinned against 2335
+    // counted) in the same commit.
+    private const EXPECTED_PHP_FILES = 2335;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

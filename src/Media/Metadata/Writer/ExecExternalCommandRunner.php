@@ -65,6 +65,17 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
      */
     public const DRAIN_STOP_MARGIN_SECONDS = 2.0;
 
+    /**
+     * Nanoseconds in one second — the only scale this class crosses. `hrtime(true)`
+     * stamps instants in integer nanoseconds on the monotonic axis (AGENTS.md
+     * "Monotonic Time"), while every quantity the deadline logic reasons about is
+     * SECONDS: the caller's `$timeoutSeconds`, {@see self::KILL_GRACE_SECONDS},
+     * {@see self::DRAIN_STOP_MARGIN_SECONDS}, the elapsed value handed to
+     * classify() and the stream_select() budget. Every crossing is an explicit
+     * multiply or divide by this constant, so no comparison in the file mixes axes.
+     */
+    private const NANOS_PER_SECOND = 1_000_000_000.0;
+
     /** coreutils `timeout` status when the command was terminated at its deadline. */
     private const EXIT_TIMEDOUT = 124;
 
@@ -96,7 +107,9 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
             2 => ['pipe', 'w'],
         ];
         $pipes = [];
-        $startedAt = microtime(true);
+        // Monotonic instant in integer nanoseconds: an NTP step taken mid-remux
+        // must not move the deadline this call is bounded by.
+        $startedAtNs = hrtime(true);
         $process = @proc_open($supervised, $descriptors, $pipes, null, null, ['blocking_pipes' => false]);
         if (!is_resource($process)) {
             // No child at all; a negative synthetic code is the documented
@@ -119,13 +132,20 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
         // daemonized outside the timeout group and kept the write-ends open:
         // past the grace window the group is dead, so a still-open pipe can
         // only be held by an escaped survivor — abandon the drain, never it.
-        $stopAt = $deadlineSeconds > 0
-            ? $startedAt + $deadlineSeconds + self::KILL_GRACE_SECONDS + self::DRAIN_STOP_MARGIN_SECONDS
-            : 0.0;
+        // The budget is summed in SECONDS (all three terms are seconds) and scaled
+        // once into nanoseconds, so $stopAtNs stays on $startedAtNs's axis.
+        $stopAtNs = $deadlineSeconds > 0
+            ? $startedAtNs + (int) round(
+                ($deadlineSeconds + self::KILL_GRACE_SECONDS + self::DRAIN_STOP_MARGIN_SECONDS)
+                * self::NANOS_PER_SECOND
+            )
+            : 0;
 
-        [$stdout, $stderr] = $this->drainCapped($pipes[1], $pipes[2], $stopAt);
+        [$stdout, $stderr] = $this->drainCapped($pipes[1], $pipes[2], $stopAtNs);
         $exitCode = proc_close($process);
-        $elapsed = microtime(true) - $startedAt;
+        // Converted back to SECONDS on the way out, because that is the domain
+        // classify() reads: it compares $elapsed against $deadlineSeconds.
+        $elapsed = (hrtime(true) - $startedAtNs) / self::NANOS_PER_SECOND;
 
         return [
             'exitCode' => $exitCode,
@@ -140,26 +160,27 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
      * per-channel cap are consumed and discarded so a loud command finishes
      * instead of stalling on a full pipe buffer.
      *
-     * When a deadline was armed, `$stopAt` is the wall-clock instant past
-     * which the drain abandons waiting for EOF — the only shape that can keep
-     * EOF from arriving after the group kill is an escaped daemon holding the
-     * write-ends, and waiting it forever is exactly the wedge the deadline
-     * exists to prevent. `$stopAt = 0.0` means "no deadline, drain to EOF"
-     * (the documented no-deadline shape).
+     * When a deadline was armed, `$stopAtNs` is the monotonic instant past which
+     * the drain abandons waiting for EOF — an `hrtime(true)` stamp in integer
+     * nanoseconds, on the same axis as the instant it is compared with. The only
+     * shape that can keep EOF from arriving after the group kill is an escaped
+     * daemon holding the write-ends, and waiting it forever is exactly the wedge
+     * the deadline exists to prevent. `$stopAtNs = 0` means "no deadline, drain
+     * to EOF" (the documented no-deadline shape).
      *
      * @param resource $stdoutPipe
      * @param resource $stderrPipe
      *
      * @return array{0: string, 1: string}
      */
-    private function drainCapped($stdoutPipe, $stderrPipe, float $stopAt = 0.0): array
+    private function drainCapped($stdoutPipe, $stderrPipe, int $stopAtNs = 0): array
     {
         $stdout = '';
         $stderr = '';
         $readers = [$stdoutPipe, $stderrPipe];
 
         while ($readers !== []) {
-            if ($stopAt > 0.0 && microtime(true) >= $stopAt) {
+            if ($stopAtNs > 0 && hrtime(true) >= $stopAtNs) {
                 // EOF never arrived because an escaped daemon (outside the
                 // timeout group) still holds the write-ends; the supervised
                 // command's own fate is already sealed. Stop waiting, close
@@ -175,8 +196,12 @@ final class ExecExternalCommandRunner implements ExternalCommandRunnerInterface
             $writing = $except = null;
             $selectSeconds = 5;
             $selectMicros = 0;
-            if ($stopAt > 0.0) {
-                $remaining = $stopAt - microtime(true);
+            if ($stopAtNs > 0) {
+                // Nanoseconds → SECONDS: $remaining keeps the seconds meaning it
+                // always had, so the whole-second / microsecond split below is
+                // untouched — its 1000000 is the seconds→µs step stream_select()
+                // asks for, not a clock-scale conversion.
+                $remaining = ($stopAtNs - hrtime(true)) / self::NANOS_PER_SECOND;
                 if ($remaining < $selectSeconds) {
                     $selectSeconds = max(0, (int) floor($remaining));
                     $selectMicros = (int) ((min($remaining, $selectSeconds + 1.0) - $selectSeconds) * 1000000);

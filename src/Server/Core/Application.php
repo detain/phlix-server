@@ -138,10 +138,18 @@ class Application
         // was removed rather than left inert — see ThemeSourceRegistry for
         // the replacement, a validated token-map capability registry.
 
-        // Register the global access-schedule gate from the container if available.
-        // It runs before routing, on the identity the request already carries
+        // Register the global access-schedule gate from the container. It runs
+        // before routing, on the identity the request already carries
         // (userId/profileId, set by RequestAuthenticator), not on RequestContext:
         // route-level AuthMiddleware has not run yet at this point. See scheduleGateFor().
+        //
+        // phlix-server-http-005: this used to be `if (has()) { register }` with
+        // no else arm, so a container that could not supply the middleware
+        // silently served with the whole parental schedule gate disabled — a
+        // misconfiguration degrading a fail-closed law to fail-open. Same drift
+        // class as the S282/S323 admin-gate cures below ("the guard was live
+        // but always true"): a boot that cannot enforce schedules must name
+        // itself on the error log and refuse to start, not serve ungated.
         if ($container->has(\Phlix\Server\Http\Middleware\AccessScheduleMiddleware::class)) {
             /** @var \Phlix\Server\Http\Middleware\AccessScheduleMiddleware */
             $accessScheduleMiddleware = $container->get(\Phlix\Server\Http\Middleware\AccessScheduleMiddleware::class);
@@ -156,6 +164,13 @@ class Application
                 }
                 return $next($request);
             });
+        } else {
+            $message = 'FATAL: the container cannot supply '
+                . \Phlix\Server\Http\Middleware\AccessScheduleMiddleware::class
+                . '; refusing to start with the access-schedule (parental) gate disabled'
+                . ' (phlix-server-http-005).';
+            error_log($message);
+            throw new \RuntimeException($message);
         }
 
         self::$instance = $this;

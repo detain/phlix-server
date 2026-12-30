@@ -423,4 +423,287 @@ NFO;
         $this->assertSame('tt0137523', $result['external_ids']['imdb']);
         $this->assertSame('78901', $result['external_ids']['tvdb']);
     }
+
+    // ---- genre pipe-split element cap (finding phlix-server-metadata-021) ----
+
+    public function testPipeSeparatedGenresInOneElementStillSplitNormally(): void
+    {
+        // The ordinary path is untouched: a small pipe-separated line keeps
+        // every genre and rejects nothing.
+        $nfoFile = $this->testDir . '/movie.nfo';
+        file_put_contents(
+            $nfoFile,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<movie>\n<title>Piped</title>"
+            . "<genre>Action| Adventure |Drama</genre>\n</movie>\n"
+        );
+
+        $result = $this->provider->parseMovieNfo($nfoFile);
+
+        $this->assertSame(['Action', 'Adventure', 'Drama'], array_values($result['genres']));
+        $this->assertSame(0, $this->provider->getLastGenreRejections());
+    }
+
+    public function testPipeHeavyGenreLineIsCappedAndTheExcessIsCounted(): void
+    {
+        // FUZZ-05 shape: one <genre> line sized to the whole read bound. The
+        // 2 MiB cap on the READ bounds bytes only — the split turned those
+        // bytes into ~2.8e5 elements, so the bounded read no longer implied a
+        // bounded work set. The element cap holds the work set at the cap and
+        // accounts for every element it refused.
+        $segments = self::worstCaseGenreElementCount();
+        // Anti-vacuity: the fixture must genuinely dwarf the cap, or a cap of
+        // "everything" would pass this test.
+        $this->assertGreaterThan(1000 * LocalNfoProvider::MAX_GENRE_ELEMENTS, $segments);
+
+        $nfoFile = $this->testDir . '/movie.nfo';
+        self::writePipeGenreNfo($nfoFile, $segments);
+
+        $result = $this->provider->parseMovieNfo($nfoFile);
+
+        $raw = $result['genres'] ?? null;
+        $this->assertIsArray($raw);
+        $genres = array_values($raw);
+        $this->assertLessThanOrEqual(
+            LocalNfoProvider::MAX_GENRE_ELEMENTS,
+            count($genres),
+            'the pipe-split must never materialise more elements than the cap'
+        );
+        $this->assertCount(LocalNfoProvider::MAX_GENRE_ELEMENTS, $genres);
+        // The cap keeps the head of the list, in source order.
+        $this->assertSame('g0', $genres[0]);
+        $this->assertSame(
+            'g' . (LocalNfoProvider::MAX_GENRE_ELEMENTS - 1),
+            $genres[LocalNfoProvider::MAX_GENRE_ELEMENTS - 1]
+        );
+
+        // Counted rejection, exactly: nothing was silently dropped.
+        $this->assertSame(
+            $segments - LocalNfoProvider::MAX_GENRE_ELEMENTS,
+            $this->provider->getLastGenreRejections()
+        );
+    }
+
+    public function testGenreSegmentCountIsBoundedByTheCapNotByInputLength(): void
+    {
+        // Allocation-boundedness, stated as scaling invariance: grow the input
+        // 1x / 8x / 400x and the materialised element count never moves off the
+        // cap, while the counted rejections track the extra length exactly.
+        $previousBytes = 0;
+
+        foreach ([1, 8, 400] as $multiplier) {
+            $segments = $multiplier * LocalNfoProvider::MAX_GENRE_ELEMENTS;
+            $nfoFile = $this->testDir . '/movie-' . $multiplier . '.nfo';
+            $bytes = self::writePipeGenreNfo($nfoFile, $segments);
+
+            $provider = new LocalNfoProvider('');
+            $result = $provider->parseMovieNfo($nfoFile);
+
+            $this->assertCount(
+                LocalNfoProvider::MAX_GENRE_ELEMENTS,
+                array_values($result['genres']),
+                "input of {$segments} elements must yield exactly the cap"
+            );
+            $this->assertSame(
+                $segments - LocalNfoProvider::MAX_GENRE_ELEMENTS,
+                $provider->getLastGenreRejections(),
+                "input of {$segments} elements must account for every refusal"
+            );
+            $this->assertGreaterThan($previousBytes, $bytes, 'each case must be strictly larger');
+            $previousBytes = $bytes;
+        }
+    }
+
+    public function testGenreCapBoundsAllocationRatherThanTruncatingAfterwards(): void
+    {
+        // The cap has to bound the ALLOCATION, not just the returned list.
+        // A slice applied after an unbounded explode would satisfy the count
+        // assertions above and still pay the full per-element cost here:
+        // measured against this fixture, the pre-fix split peaked ~58 MiB over
+        // the warm baseline for a 2 MiB input (lane memprobe, 2026-12-30).
+        // Bounded by the cap, one parse may cost at most a small multiple of
+        // the bytes it was allowed to read.
+        $segments = self::worstCaseGenreElementCount();
+        $nfoFile = $this->testDir . '/movie.nfo';
+        $bytes = self::writePipeGenreNfo($nfoFile, $segments);
+
+        $provider = new LocalNfoProvider('');
+        $provider->parseMovieNfo($nfoFile); // warm: lazy loads are not the parse's cost
+
+        $base = memory_get_usage();
+        memory_reset_peak_usage();
+        $result = $provider->parseMovieNfo($nfoFile);
+        $peak = memory_get_peak_usage() - $base;
+
+        $this->assertCount(LocalNfoProvider::MAX_GENRE_ELEMENTS, array_values($result['genres']));
+        $this->assertLessThan(
+            LocalNfoProvider::MAX_NFO_BYTES * 4,
+            $peak,
+            sprintf(
+                'a %d-byte read bound must not cost %d bytes of heap (%d genre elements)',
+                $bytes,
+                $peak,
+                $segments
+            )
+        );
+    }
+
+    public function testGenreElementBudgetIsSharedAcrossGenreElements(): void
+    {
+        // The budget is per extraction, not per <genre> element: three elements
+        // of 60 each are 180 exploded elements, so 100 are taken and 80 refused
+        // — 20 from the second element and the whole third element. A cap reset
+        // per element would let 50,000 <genre> tags through the same line.
+        $nfoFile = $this->testDir . '/movie.nfo';
+        $elements = '';
+        for ($i = 0; $i < 3; $i++) {
+            $parts = [];
+            for ($j = 0; $j < 60; $j++) {
+                $parts[] = 'e' . $i . 'g' . $j;
+            }
+            $elements .= '<genre>' . implode('|', $parts) . "</genre>\n";
+        }
+        file_put_contents(
+            $nfoFile,
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<movie>\n<title>Shared budget</title>\n"
+            . $elements . "</movie>\n"
+        );
+
+        $result = $this->provider->parseMovieNfo($nfoFile);
+
+        $this->assertCount(LocalNfoProvider::MAX_GENRE_ELEMENTS, array_values($result['genres']));
+        $this->assertSame(80, $this->provider->getLastGenreRejections());
+    }
+
+    public function testGenreCapGuardIsInSourceNotAHardcodedEquivalent(): void
+    {
+        // Source-form pin (shell-017 law): a behaviour-identical rewrite that
+        // drops the guard, or a byte-identical hardcoded duplicate of the cap,
+        // is invisible to the behavioural tests above — so the shape of the
+        // guard is asserted against comment-stripped executable code.
+        $source = file_get_contents(__DIR__ . '/../../../../src/Media/Metadata/LocalNfoProvider.php');
+        $this->assertIsString($source);
+
+        $code = self::stripPhpComments($source);
+        $genre = self::genreRegionOf($code);
+
+        // The budget derives from the constant and is threaded through the
+        // scan — never a literal 100 — and the guard runs before an element is
+        // appended, so nothing beyond the cap is ever allocated.
+        $this->assertMatchesRegularExpression(
+            '/\$budget\s*=\s*self::MAX_GENRE_ELEMENTS\s*-\s*count\(\s*\$genres\s*\)/',
+            $genre,
+            'the per-parse budget must derive from the constant and the work list'
+        );
+        $this->assertMatchesRegularExpression(
+            '/if\s*\(\s*\$budget\s*<=\s*0\s*\)/',
+            $genre,
+            'a spent budget must short-circuit before any further split'
+        );
+        $this->assertMatchesRegularExpression(
+            '/if\s*\(\s*\$kept\s*>=\s*\$budget\s*\)/',
+            $genre,
+            'the guard must be a pre-append budget check, not a post-hoc trim'
+        );
+        // Refusals are counted at both sites (whole line skipped, and a line
+        // cut short mid-way) — a silent-drop cap would have neither.
+        $this->assertSame(
+            2,
+            preg_match_all('/\$this->lastGenreRejections\s*\+=\s*substr_count\(/', $genre),
+            'every refused element must be counted where it is refused'
+        );
+        // The unbounded form is gone from executable code (comments stripped
+        // above, so a comment merely naming the old call cannot satisfy this
+        // pin) — including the same call rewritten to name the delimiter by
+        // constant, which is behaviourally identical and equally unbounded.
+        $this->assertStringNotContainsString("explode('|'", $genre);
+        $this->assertStringNotContainsString('explode(self::GENRE_DELIMITER', $genre);
+        // No byte-identical hardcoded equivalent of the cap in the region:
+        // neither a literal comparison nor a slice applied after the fact.
+        $this->assertDoesNotMatchRegularExpression('/(>=|<=|>|<|===|!==)\s*100\b/', $genre);
+        $this->assertStringNotContainsString('array_slice(', $genre);
+        // The cap is declared exactly once, in the constant.
+        $this->assertSame(1, preg_match_all('/MAX_GENRE_ELEMENTS\s*=\s*100\b/', $code));
+    }
+
+    /**
+     * Largest count of unique pipe-separated genre names whose line still fits
+     * under the NFO read bound: the worst case the split can legitimately be
+     * handed (anything larger is refused by the bounded reader, not parsed).
+     */
+    private static function worstCaseGenreElementCount(): int
+    {
+        $limit = LocalNfoProvider::MAX_NFO_BYTES - 4096;
+        $bytes = 0;
+        $segments = 0;
+
+        while ($bytes + strlen('g' . $segments) + 1 <= $limit) {
+            $bytes += strlen('g' . $segments) + 1;
+            $segments++;
+        }
+
+        return $segments;
+    }
+
+    /**
+     * Write a movie NFO whose single genre line is $segments unique names.
+     *
+     * @return int The size of the file written, in bytes.
+     */
+    private static function writePipeGenreNfo(string $path, int $segments): int
+    {
+        $parts = [];
+        for ($i = 0; $i < $segments; $i++) {
+            $parts[] = 'g' . $i;
+        }
+
+        $nfo = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<movie>\n<title>Pipe heavy</title>\n<genre>"
+            . implode('|', $parts) . "</genre>\n</movie>\n";
+
+        // The fixture must stay under the read bound, or this test would be
+        // proving the oversized-refusal path instead of the element cap.
+        self::assertLessThanOrEqual(LocalNfoProvider::MAX_NFO_BYTES, strlen($nfo));
+        self::assertGreaterThan(0, file_put_contents($path, $nfo));
+
+        return strlen($nfo);
+    }
+
+    /**
+     * Executable PHP with every comment token removed, so a comment naming a
+     * guard can never stand in for the guard in a source-form assertion.
+     */
+    private static function stripPhpComments(string $source): string
+    {
+        $code = '';
+
+        foreach (token_get_all($source) as $token) {
+            if (is_array($token)) {
+                if ($token[0] === T_COMMENT || $token[0] === T_DOC_COMMENT) {
+                    continue;
+                }
+                $code .= $token[1];
+                continue;
+            }
+
+            $code .= $token;
+        }
+
+        return $code;
+    }
+
+    /**
+     * The executable text of the genre extractors only (extractGenres plus the
+     * split helper that follows it), so file-wide unrelated code — e.g. the
+     * diagnostic `array_slice($diagnostics, 0, 3)` — cannot collide with the
+     * shape bans above.
+     */
+    private static function genreRegionOf(string $code): string
+    {
+        $start = strpos($code, 'private function extractGenres');
+        $end = strpos($code, 'private function extractStudios');
+        self::assertIsInt($start);
+        self::assertIsInt($end);
+        self::assertGreaterThan($start, $end);
+
+        return substr($code, $start, $end - $start);
+    }
 }

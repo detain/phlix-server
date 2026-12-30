@@ -66,6 +66,32 @@ class LocalNfoProvider implements MetadataProviderInterface
     public const MAX_NFO_BYTES = 2 * 1024 * 1024;
 
     /**
+     * Hard ceiling on the genre elements one extraction may materialise
+     * (finding metadata-021, FUZZ-05). MAX_NFO_BYTES bounds the READ, but a
+     * single pipe-heavy <genre> line turned those bytes into ~2.8e5 separate
+     * strings, so a bounded read no longer implied a bounded work set. The
+     * cap is enforced while splitting — never by slicing an already-exploded
+     * list — so the allocation itself stays bounded.
+     */
+    public const MAX_GENRE_ELEMENTS = 100;
+
+    /**
+     * The separator a single <genre> element may use to carry several genres.
+     * Named so the bounded scan below (and the refusal counter) can refer to it
+     * without repeating the literal, and so no call site can quietly swap the
+     * scan back for an unbounded split.
+     */
+    private const GENRE_DELIMITER = '|';
+
+    /**
+     * Genre elements the most recent parse refused because the element cap was
+     * already spent (reset by parseContent()). Per-instance state, same
+     * posture as the diagnostics below: a single provider object is not shared
+     * across concurrent parses.
+     */
+    private int $lastGenreRejections = 0;
+
+    /**
      * libxml diagnostics captured by the most recent parseXmlNfo() attempt.
      * Per-instance state — a single provider object is not shared across
      * concurrent parses, matching the posture of every other stateful
@@ -202,6 +228,19 @@ class LocalNfoProvider implements MetadataProviderInterface
     public function getLastXmlDiagnostics(): array
     {
         return $this->lastXmlDiagnostics ?? [];
+    }
+
+    /**
+     * Genre elements refused by the element cap during the most recent parse
+     * attempt.
+     *
+     * The cap is only honest if it is observable: a split that silently
+     * discarded the excess would be indistinguishable from a genre line that
+     * genuinely held that many names. Zero means the cap was never reached.
+     */
+    public function getLastGenreRejections(): int
+    {
+        return $this->lastGenreRejections;
     }
 
     /**
@@ -442,6 +481,10 @@ class LocalNfoProvider implements MetadataProviderInterface
      */
     private function parseContent(string $content, string $type): array
     {
+        // Per-parse, not per-extraction: the refusal count describes the whole
+        // most recent parse, including one that found no genres at all.
+        $this->lastGenreRejections = 0;
+
         if (str_contains($content, '<?xml')) {
             return $this->parseXmlNfo($content, $type);
         }
@@ -615,6 +658,15 @@ class LocalNfoProvider implements MetadataProviderInterface
      * Genres can be either multiple <genre> elements or pipe-separated within
      * a single genre element.
      *
+     * The split is bounded WHILE it walks the string (finding metadata-021,
+     * FUZZ-05): MAX_GENRE_ELEMENTS names may be taken across the whole
+     * extraction and every further element is counted as a refusal. The old
+     * shape exploded the entire element first, so one <genre> line sized to
+     * the read bound allocated ~2.8e5 strings — MAX_NFO_BYTES bounded the
+     * bytes read, but not the work set those bytes turned into. Scanning by
+     * offset instead of splitting is what makes the refusal cheap: the bytes
+     * past the cap are counted, never copied.
+     *
      * @param SimpleXMLElement $xml Parsed XML element
      * @return array<int, string> Array of unique, non-empty genre names
      */
@@ -625,10 +677,46 @@ class LocalNfoProvider implements MetadataProviderInterface
         if (isset($xml->genre)) {
             foreach ($xml->genre as $genre) {
                 $genreStr = trim((string) $genre);
-                if (!empty($genreStr)) {
-                    // Genres can be pipe-separated or multiple elements
-                    $parts = array_filter(array_map('trim', explode('|', $genreStr)));
-                    $genres = array_merge($genres, $parts);
+                if ($genreStr === '') {
+                    continue;
+                }
+
+                $budget = self::MAX_GENRE_ELEMENTS - count($genres);
+                if ($budget <= 0) {
+                    // Cap already spent by earlier <genre> elements: count this
+                    // whole line as refused without looking inside it.
+                    $this->lastGenreRejections += substr_count($genreStr, self::GENRE_DELIMITER) + 1;
+                    continue;
+                }
+
+                $kept = 0;
+                $offset = 0;
+                $length = strlen($genreStr);
+
+                while ($offset <= $length) {
+                    $next = strpos($genreStr, self::GENRE_DELIMITER, $offset);
+                    $part = trim($next === false
+                        ? substr($genreStr, $offset)
+                        : substr($genreStr, $offset, $next - $offset));
+
+                    if ($part !== '') {
+                        $genres[] = $part;
+                        $kept++;
+                    }
+
+                    if ($next === false) {
+                        break;
+                    }
+
+                    $offset = $next + 1;
+
+                    if ($kept >= $budget) {
+                        // Refuse the rest of this line: counted, and never
+                        // allocated. The delimiter count past $offset plus the
+                        // span it closes is what this element still held.
+                        $this->lastGenreRejections += substr_count($genreStr, self::GENRE_DELIMITER, $offset) + 1;
+                        break;
+                    }
                 }
             }
         }

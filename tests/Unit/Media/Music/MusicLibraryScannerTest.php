@@ -208,6 +208,26 @@ final class MusicLibraryScannerTest extends TestCase
         return $path;
     }
 
+    /**
+     * The records a {@see RecordingLogger} captured at PSR-3 level `$level` whose
+     * message is EXACTLY `$message`.
+     *
+     * `RecordingLogger::contextOf()` answers "which context went with that line",
+     * which is not the question a degrade barrier asks: its contract is the LEVEL as
+     * much as the text, so a `debug` → `error` edit must redden a test rather than
+     * keep it green. Hence level AND exact message, and the caller asserts on the
+     * returned entries (their contexts) instead of on a bare count.
+     *
+     * @return list<array{level: string, message: string, context: array<string, mixed>}>
+     */
+    private static function recordsAt(RecordingLogger $logger, string $level, string $message): array
+    {
+        return array_values(array_filter(
+            $logger->records,
+            static fn (array $record): bool => $record['level'] === $level && $record['message'] === $message,
+        ));
+    }
+
     // -- The core fix: valid ENUM types + progress + indexing -----------------
 
     public function testScanIndexesAlbumWithValidEnumTypesAndStreamsProgress(): void
@@ -697,6 +717,86 @@ final class MusicLibraryScannerTest extends TestCase
         }
         $this->assertNotNull($trackInsert);
         $this->assertSame('Right Title', $trackInsert['params'][3]);
+    }
+
+    /**
+     * S-library-039 (finding phlix-server-library-037): the `catch (\Throwable)` in
+     * {@see \Phlix\Media\Music\MusicLibraryScanner::probeViaGetId3()} is the ONLY
+     * barrier between one throwing getID3 read and a whole-scan abort. The walk call
+     * site (`MusicLibraryScanner.php:899`) has NO per-file try, so if that catch is
+     * removed (or narrowed) a single corrupt-tag file unwinds the entire directory
+     * scan out through `scanDirectory()`'s `finally`.
+     *
+     * Every pre-existing reader fake returned arrays, so deleting the catch kept the
+     * suite green — this test is the exercise the finding asked for. It drives a
+     * TWO-FILE walk where the getID3 reader THROWS on exactly one file:
+     *
+     *  1. the scan COMPLETES both files (the walk continues past the thrower — the
+     *     END STATE is asserted: `$db->tracks` holds the survivor AND the thrower,
+     *     not just a call sequence);
+     *  2. the offending file's getID3 result is null and a `debug` line lands for it
+     *     via the RecordingLogger seam (the recorded entry, with its path context, is
+     *     asserted — not a bare count).
+     *
+     * The survivor's real title can ONLY arrive through the getID3 reader here: the
+     * ffprobe mock returns null for every file, so a null getID3 result (the
+     * thrower) falls all the way to the filename fallback and never carries a tagged
+     * title. That makes "the barrier let the thrower degrade but the walk kept
+     * reading" and "the whole scan aborted" mutually exclusive — there is no path
+     * where the throw escapes to PHPUnit and this test still passes, because the
+     * assertions run AFTER `scanDirectory()` returns and an uncaught throw means
+     * they never execute.
+     */
+    public function testThrowingGetId3ReaderDegradesOneFileWithoutAbortingTheWalk(): void
+    {
+        $dir = $this->tempDir();
+        $thrower = $this->touchFile($dir, 'thrower.mp3');
+        $this->touchFile($dir, 'survivor.mp3');
+
+        // ffprobe returns null for EVERY file, so the only source of a real tag is
+        // the getID3 reader. The thrower therefore degrades to the filename fallback
+        // (title 'thrower'); only the survivor's reader result can yield a tagged
+        // title. This is what makes the end-state below a genuine discriminator.
+        $db = new MusicSchemaConnection();
+        $logger = new RecordingLogger();
+
+        $scanner = new ThrowingReaderScanner($db, $this->ffmpegReturning([]), $logger);
+        $scanner->throwOnPath = $thrower;
+        $scanner->fakeComments = [
+            'artist' => ['Survivor Artist'],
+            'album' => ['Survivor Album'],
+            'title' => ['Survivor Title'],
+            'track_number' => ['1'],
+        ];
+
+        // If the catch were gone this call throws UnexpectedValueException out of
+        // scanDirectory() (the walk has no per-file try) and PHPUnit errors the test
+        // BEFORE any assertion below runs — the mandated mutation failure mode.
+        $result = $scanner->scanDirectory($dir, null, 'lib-s039');
+
+        // (1) END STATE: the walk completed BOTH files. The survivor carries its
+        // getID3-only title and the thrower is still present (degraded to filename
+        // metadata) — the scan continued past the thrower rather than aborting.
+        $titles = [];
+        foreach ($db->tracks as $track) {
+            $titles[] = $track['title'];
+        }
+        sort($titles);
+        $this->assertSame(
+            ['Survivor Title', 'thrower'],
+            $titles,
+            'the thrower must degrade to the filename fallback and the survivor must still be read '
+            . 'with its getID3 tags — a whole-scan abort would leave this list short of both',
+        );
+        $this->assertSame(2, $result->scanned, 'both files were walked');
+        $this->assertSame(0, $result->failed, 'a caught getID3 throw is a degrade, not a failed file');
+
+        // (2) The offending file's getID3 read logged null + debug: assert the
+        // recorded entry and its path context, not just that something was logged.
+        $degrades = self::recordsAt($logger, 'debug', 'getID3 read failed, will try ffprobe');
+        $this->assertCount(1, $degrades, 'exactly the thrower degrades; the survivor never reaches the catch');
+        $this->assertSame($thrower, $degrades[0]['context']['path']);
+        $this->assertStringContainsString('corrupt getID3 read', $degrades[0]['context']['error']);
     }
 
     // -- Review fixes: idempotency, MediaItemAdded, library_id, ignore_patterns
@@ -5280,6 +5380,57 @@ final class FakeGetId3Scanner extends MusicLibraryScanner
             public function analyze($filename, $filesize = null, $original_filename = '', $fp = null): array
             {
                 unset($filename, $filesize, $original_filename, $fp);
+                return ['comments' => $this->comments, 'playtime_seconds' => 123.0];
+            }
+        };
+    }
+}
+
+/**
+ * A scanner whose getID3 reader THROWS for one named file and returns
+ * caller-controlled comments for every other file.
+ *
+ * This is the {@see FakeGetId3Scanner} shape with a throwing arm added, and the
+ * throw is the whole point: it is the only way to drive the `catch (\Throwable)`
+ * barrier inside `MusicLibraryScanner::probeViaGetId3()` (`MusicLibraryScanner.php:
+ * 1770-1793`) from a real walk. Every other reader fake returns arrays, so the
+ * catch never fires and removing it keeps the suite green — the finding
+ * phlix-server-library-037 is exactly that gap.
+ *
+ * The reader throws a real `UnexpectedValueException` (a plausible corrupt-tag
+ * outcome) rather than a bespoke type, so the barrier is exercised through the
+ * same `\Throwable` arm production relies on.
+ */
+final class ThrowingReaderScanner extends MusicLibraryScanner
+{
+    /** Absolute path whose analyze() throws; every other path returns comments. */
+    public string $throwOnPath = '';
+
+    /** @var array<string, mixed> */
+    public array $fakeComments = [];
+
+    #[\Override]
+    protected function getId3Reader(): \getID3
+    {
+        $comments = $this->fakeComments;
+        $throwOnPath = $this->throwOnPath;
+        return new class ($comments, $throwOnPath) extends \getID3 {
+            /** @param array<string, mixed> $comments */
+            public function __construct(private array $comments, private string $throwOnPath)
+            {
+            }
+
+            /**
+             * @param string $filename
+             * @return array<string, mixed>
+             */
+            #[\Override]
+            public function analyze($filename, $filesize = null, $original_filename = '', $fp = null): array
+            {
+                unset($filesize, $original_filename, $fp);
+                if ($filename === $this->throwOnPath) {
+                    throw new \UnexpectedValueException('corrupt getID3 read of ' . basename($filename));
+                }
                 return ['comments' => $this->comments, 'playtime_seconds' => 123.0];
             }
         };

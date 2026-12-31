@@ -22,6 +22,26 @@ use Phlix\Media\Markers\ChapterMarker;
  * - Persist chapter markers to media_items.metadata_json
  * - Retrieve chapter markers for a media item
  *
+ * Domain: LIVE-TV RECORDING post-processing — the Comskip pipeline's EDL
+ * segments turned into chapters and persisted via `ItemRepository` (it shares
+ * the `Phlix\Media\Markers\ChapterMarker` DTO, not a base class, with the
+ * Media-side twin).
+ *
+ * Consumers: `ComskipIntegration` alone, wired in `LiveTvServicesProvider`
+ * (factory; the service is injected into the integration).
+ *
+ * ## Naming twin — read before importing
+ *
+ * `ChapterMarkerService` is declared twice in this repo, in unrelated domains.
+ * This is the recording/EDL one. The other is
+ * `Phlix\Media\Markers\ChapterMarkerService`
+ * (`src/Media/Markers/ChapterMarkerService.php`), which extracts chapters from
+ * a container file via ffprobe and returns DTOs without persisting anything.
+ * The two take different constructors (`ItemRepository` here, `FfmpegRunner`
+ * there) and share no method signatures, so a wrong import is not a static
+ * error and surfaces only at runtime. Renames are the owner-elected follow-up
+ * wave; this header is the stopgap (phlix-server-library-047).
+ *
  * @since 0.12.0
  */
 class ChapterMarkerService

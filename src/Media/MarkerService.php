@@ -11,6 +11,37 @@ namespace Phlix\Media;
 
 use Phlix\Shared\Database\UpsertSyntax;
 
+/**
+ * Row-level CRUD over the `media_markers` table for a single media item.
+ *
+ * Domain: PERSISTED MARKER ROWS — `findByMediaItem()`, the identity-tuple
+ * `upsert()` against the unique key migration 137 added, and `delete()`,
+ * returning `Marker` DTOs typed by `MarkerType`. Its only collaborator is a
+ * raw `Workerman\MySQL\Connection`; it knows nothing about marker candidates,
+ * detection or `metadata_json`.
+ *
+ * Consumers: `Phlix\Server\Http\Controllers\MediaMarkerController` (the user
+ * marker create/delete routes), `Phlix\Server\Http\Controllers\MediaItemController`
+ * (which imports this class under the ALIAS `ChapterMarkerService` to read
+ * chapter thumbnail rows), `Phlix\Media\MediaAsset\MediaAssetGenerationJob`
+ * (writes the chapter rows it generates), and the `Application` fallbacks that
+ * construct it directly — no DI provider binds this class.
+ *
+ * ## Naming twin — read before importing
+ *
+ * `MarkerService` is declared twice in this repo, in unrelated domains. This
+ * is the marker-ROWS one. The other is `Phlix\Media\Markers\MarkerService`
+ * (`src/Media/Markers/MarkerService.php`), the read path over the formal marker
+ * columns plus `metadata_json` candidates, bound by `MediaServicesProvider`.
+ * `MediaItemController` holds both at once, and the alias it gives this class —
+ * `ChapterMarkerService` — is itself a doubled name
+ * (`Phlix\Media\Markers\ChapterMarkerService` and
+ * `Phlix\LiveTv\Recording\ChapterMarkerService`), so across the repo that
+ * identifier resolves to three different classes. No pair here shares a
+ * constructor or a return type, so a wrong import is not a static error and
+ * surfaces only at runtime. Renames are the owner-elected follow-up wave; this
+ * header is the stopgap (phlix-server-library-047).
+ */
 final class MarkerService
 {
     /**

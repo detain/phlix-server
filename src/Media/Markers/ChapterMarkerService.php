@@ -30,6 +30,27 @@ use Phlix\Media\Transcoding\FfmpegRunner;
  * The extracted chapters are returned as {@see ChapterMarker} DTOs and can
  * be stored via {@see MarkerService::storeChapters()}.
  *
+ * Domain: CONTAINER CHAPTER EXTRACTION — ffprobe `-show_chapters` against an
+ * MKV/MP4/WebM file. Pure file-to-DTO: it never touches the database.
+ *
+ * Consumers: `Phlix\Media\MediaAsset\MediaAssetGenerationJob::extractChapters()`
+ * (whose own docblock already disambiguates this pair, the precedent for these
+ * headers) and `scripts/backfill-chapters.php`.
+ *
+ * ## Naming twin — read before importing
+ *
+ * `ChapterMarkerService` is declared twice in this repo, in unrelated domains.
+ * This is the container-extraction one. The other is
+ * `Phlix\LiveTv\Recording\ChapterMarkerService`
+ * (`src/LiveTv/Recording/ChapterMarkerService.php`), which converts Comskip EDL
+ * segments of a recording into HLS chapters and persists them through
+ * `ItemRepository`. A third carrier of the same short name exists as an ALIAS:
+ * `MediaItemController` imports `Phlix\Media\MarkerService` (the row-CRUD
+ * class) `as ChapterMarkerService`. The twins share no constructor and no
+ * return type, so a wrong import is not a static error and surfaces only at
+ * runtime. Renames are the owner-elected follow-up wave; this header is the
+ * stopgap (phlix-server-library-047).
+ *
  * @since 0.13.0
  */
 class ChapterMarkerService

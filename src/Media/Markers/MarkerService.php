@@ -18,8 +18,27 @@ use Phlix\Media\Markers\Detection\StoredMarkers;
 /**
  * Service for managing marker data on media items.
  *
- * Reads markers from the formal marker columns (populated by promoteCandidates)
- * and falls back to metadata_json candidates when formal columns are empty.
+ * Domain: DETECTED MARKERS — reads markers from the formal marker columns
+ * (populated by promoteCandidates) and falls back to metadata_json candidates
+ * when formal columns are empty; also stores chapters and show-level markers.
+ *
+ * Consumers: MediaItemController, MarkerController and SessionController
+ * (HTTP/WS read paths), WebPortalRouter via WebPortalServicesProvider,
+ * PlaybackMarkerService (composed as its `marker_service`), and
+ * scripts/backfill-chapters.php. Bound by `autowire()` in MediaServicesProvider.
+ *
+ * ## Naming twin — read before importing
+ *
+ * `MarkerService` is declared twice in this repo, in unrelated domains. This is
+ * the detection/candidates one. The other is `Phlix\Media\MarkerService`
+ * (`src/Media/MarkerService.php`), plain row CRUD over the `media_markers`
+ * table (it takes a raw `Workerman\MySQL\Connection`, not the two repositories
+ * this class takes). `MediaItemController` imports BOTH — the row-CRUD twin
+ * under the alias `ChapterMarkerService` — so the two must never be confused at
+ * a constructor call site. The twins share no constructor and no return type,
+ * so a wrong import is not a static error and surfaces only at runtime.
+ * Renames are the owner-elected follow-up wave; this header is the stopgap
+ * (phlix-server-library-047).
  *
  * @since 0.12.0
  */

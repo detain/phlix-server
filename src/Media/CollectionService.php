@@ -60,6 +60,26 @@ use Workerman\MySQL\Connection;
  * single `poster_url` either (it keeps the stored width and derives a separate
  * `poster_srcset`), and this service emits no srcset field.
  *
+ * ## Naming twin — read before importing
+ *
+ * This is the TMDB BOX-SET domain: external, TMDB-owned groupings keyed by an
+ * int TMDB collection id, synced into `media_collections` /
+ * `media_collection_members` (migration 064). The USER-collections domain
+ * lives in `src/Collections/`
+ * (`Phlix\Collections\CollectionManager` and its repositories): user-created
+ * and smart collections keyed by a UUID, in `collections` / `collection_items`
+ * (migration 005), served by `CollectionController` under
+ * `/api/v1/collections`. No second class is literally named
+ * `CollectionService`, but the two domains answer to the same word, and the
+ * collision already shows in test placement:
+ * `tests/Unit/Collections/CollectionServiceTest.php` tests THIS class
+ * (`Phlix\Media\CollectionService`), not the `src/Collections/` domain its
+ * directory names.
+ *
+ * Consumers: `WebPortalRouter` (box-set reads on the portal), `CollectionWorker`
+ * (the queue drainer; both wired in `MediaServicesProvider`),
+ * `scripts/backfill-collections.php` and `scripts/run-collection-worker.php`.
+ *
  * @author Phlix Development Team
  * @version 1.0.0
  * @description Syncs TMDB box-set collections to local database

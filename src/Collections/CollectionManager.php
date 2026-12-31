@@ -30,6 +30,23 @@ use Workerman\MySQL\Connection;
  * SAME cached Workerman\MySQL\Connection instance, and the Application
  * fallback mints one $db for all — identity law (minors M-SERVER-19).
  *
+ * Domain: USER COLLECTIONS — the `src/Collections/` orchestrator for
+ * user-created and smart collections keyed by a UUID. Consumers:
+ * `CollectionController` (the `/api/v1/collections` routes, resolved from the
+ * container by `Application::getCollectionController()`) and
+ * `Phlix\Playlists\SmartPlaylistRefreshHandler` (bound in
+ * `MediaServicesProvider`).
+ *
+ * ## Naming twin — read before importing
+ *
+ * The other "collections" service in this repo is
+ * `Phlix\Media\CollectionService` (`src/Media/CollectionService.php`): TMDB
+ * box-set sync keyed by an int TMDB id, writing `media_collections` /
+ * `media_collection_members` while this domain owns `collections` /
+ * `collection_items`. The two share no interface, so a wrong import is not a
+ * static error and surfaces only at runtime. Renames are the owner-elected
+ * follow-up wave; this header is the stopgap (phlix-server-library-047).
+ *
  * @since 0.14.0
  */
 class CollectionManager

@@ -1812,8 +1812,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // the pin guards the contract, not a v6 singleton swap). The rotation
     // belongs to that commit by law but was MISSED there; this forward-fix
     // carries it, rotated from the measured red (2335 pinned against 2336
-    // counted), disclosed in the landing.
-    private const EXPECTED_PHP_FILES = 2336;
+    // counted), disclosed in the landing. +1 phlix-server__stream::S-stream-041:
+    // tests/Unit/LiveTv/RecorderPostRollStorageGuardTest.php — the post-roll
+    // storage-window refusal pin and the padding-default consolidation pins
+    // for finding phlix-server-stream-044. Reads/writes no Request property.
+    // Rotated from the measured red (2336 pinned against 2337 counted) in
+    // the same commit.
+    private const EXPECTED_PHP_FILES = 2337;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

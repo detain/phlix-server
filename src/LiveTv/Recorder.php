@@ -263,6 +263,22 @@ class Recorder
     private const TERMINATE_GRACE_SECONDS = 5;
 
     /**
+     * Shared default for pre- and post-recording padding, in seconds.
+     *
+     * phlix-server-stream-044 (S-stream-041): the storage guard sizes a
+     * recording over [start - pre, end + post] while the timed-stop side
+     * (endRecording() / getRecordingsDueToStop()) ends the capture at
+     * end + post. With the defaults hardcoded per side, drift between them
+     * made the guard budget a span the stop logic would cut short (or
+     * refuse a span it would capture). Every padding default in this class
+     * now reads this single constant, so guard and stop-side agree by
+     * construction; pinned by RecorderPostRollStorageGuardTest.
+     *
+     * @var int
+     */
+    public const DEFAULT_PADDING_SECONDS = 60;
+
+    /**
      * Creates a new Recorder instance.
      *
      * @param Connection $db Database connection
@@ -426,8 +442,8 @@ class Recorder
                 $this->getRecordingPath($recordingId),
                 self::STATUS_SCHEDULED,
                 $data['series_rule_id'] ?? null,
-                $data['pre_padding_seconds'] ?? 60,
-                $data['post_padding_seconds'] ?? 60,
+                $data['pre_padding_seconds'] ?? self::DEFAULT_PADDING_SECONDS,
+                $data['post_padding_seconds'] ?? self::DEFAULT_PADDING_SECONDS,
                 $userId,
             ]
         );
@@ -436,8 +452,8 @@ class Recorder
             'recording_id' => $recordingId,
             'title' => $title,
             'start_time' => date('Y-m-d H:i', $startTime),
-            'pre_padding' => $data['pre_padding_seconds'] ?? 60,
-            'post_padding' => $data['post_padding_seconds'] ?? 60,
+            'pre_padding' => $data['pre_padding_seconds'] ?? self::DEFAULT_PADDING_SECONDS,
+            'post_padding' => $data['post_padding_seconds'] ?? self::DEFAULT_PADDING_SECONDS,
         ]);
 
         $recording = $this->getRecording($recordingId);
@@ -627,7 +643,9 @@ class Recorder
         // Calculate effective start time with pre-padding.
         // mapRecording() returns ints for start_time/end_time/pre_padding_seconds,
         // but the array<string, mixed> shape of $recording loses that — re-narrow.
-        $prePadding = is_int($recording['pre_padding_seconds'] ?? null) ? $recording['pre_padding_seconds'] : 60;
+        $prePadding = is_int($recording['pre_padding_seconds'] ?? null)
+            ? $recording['pre_padding_seconds']
+            : self::DEFAULT_PADDING_SECONDS;
         $startTime = is_int($recording['start_time'] ?? null) ? $recording['start_time'] : 0;
         $endTime = is_int($recording['end_time'] ?? null) ? $recording['end_time'] : 0;
         $channelId = is_string($recording['channel_id'] ?? null) ? $recording['channel_id'] : '';
@@ -636,13 +654,27 @@ class Recorder
         // effectiveEndTime() applies post-padding exactly like the timed-stop
         // authority (endRecording()), so the timeout wrapper can never kill a
         // capture that the scheduler still considers live.
-        $postPadding = is_int($recording['post_padding_seconds'] ?? null) ? $recording['post_padding_seconds'] : 60;
+        $postPadding = is_int($recording['post_padding_seconds'] ?? null)
+            ? $recording['post_padding_seconds']
+            : self::DEFAULT_PADDING_SECONDS;
         $scheduledEnd = $endTime > 0 ? $this->effectiveEndTime($endTime, $postPadding) : 0;
 
         $effectiveStart = $startTime - $prePadding;
 
-        // Check available storage (real disk check)
-        if (!$this->hasStorageSpace($effectiveStart, $endTime + $prePadding)) {
+        // Check available storage (real disk check).
+        // phlix-server-stream-044: the window must span the FULL recorded
+        // capture — effectiveStart through the effective end the stop side
+        // will actually stop at, end + post_padding — not the nominal
+        // programme. The old `$endTime + $prePadding` window sized the
+        // post-roll with the PRE-padding: with symmetric paddings it agreed
+        // with the stop-side span by coincidence, but any asymmetry (e.g.
+        // pre=0, post=600) left the post-roll unbudgeted, so a recording
+        // whose bytes only overran the cap during the post-roll slipped
+        // past the guard and filled the disk past it. effectiveEndTime() is
+        // the same authoritative formula endRecording() and the timeout
+        // wrapper use, so guard and stop side now size the identical span
+        // by construction.
+        if (!$this->hasStorageSpace($effectiveStart, $this->effectiveEndTime($endTime, $postPadding))) {
             $this->updateRecordingStatus($recordingId, self::STATUS_FAILED, 'Insufficient storage space');
             return false;
         }
@@ -1178,7 +1210,7 @@ class Recorder
         $endTime = is_int($recording['end_time'] ?? null) ? $recording['end_time'] : 0;
         $postPadding = is_int($recording['post_padding_seconds'] ?? null)
             ? $recording['post_padding_seconds']
-            : 60;
+            : self::DEFAULT_PADDING_SECONDS;
         $effectiveEnd = $this->effectiveEndTime($endTime, $postPadding);
 
         $this->logger->info('Ending recording at effective end (end_time + post_padding)', [
@@ -1289,7 +1321,7 @@ class Recorder
         $result = $this->db->query(
             "SELECT recording_id FROM livetv_recordings
              WHERE status = ?
-               AND (end_time + GREATEST(0, COALESCE(post_padding_seconds, 60))) <= ?
+               AND (end_time + GREATEST(0, COALESCE(post_padding_seconds, " . self::DEFAULT_PADDING_SECONDS . "))) <= ?
              ORDER BY end_time ASC",
             [self::STATUS_RECORDING, $now]
         );
@@ -2714,8 +2746,8 @@ class Recorder
             'error_message' => RowAccess::stringOrNull($row, 'error_message'),
             'series_rule_id' => RowAccess::stringOrNull($row, 'series_rule_id'),
             'duplicate_group' => RowAccess::stringOrNull($row, 'duplicate_group'),
-            'pre_padding_seconds' => RowAccess::int($row, 'pre_padding_seconds', 60),
-            'post_padding_seconds' => RowAccess::int($row, 'post_padding_seconds', 60),
+            'pre_padding_seconds' => RowAccess::int($row, 'pre_padding_seconds', self::DEFAULT_PADDING_SECONDS),
+            'post_padding_seconds' => RowAccess::int($row, 'post_padding_seconds', self::DEFAULT_PADDING_SECONDS),
             'created_at' => RowAccess::stringOrNull($row, 'created_at'),
             'updated_at' => RowAccess::stringOrNull($row, 'updated_at'),
         ];

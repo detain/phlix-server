@@ -148,9 +148,23 @@ class ComskipRunner
         // still routes its (here suppressed) ENOENT warning through the error
         // handler, which PHPUnit's event system cannot attribute to a test from
         // inside a Swoole coroutine — and this class is exercised under one
-        // (ComskipRunnerCoroutineForkTest).
+        // (ComskipRunnerCoroutineForkTest). The result is checked for the other
+        // half of that story: an unlink that FAILS (read-only mount, immutable
+        // bit, EACCES on the containing directory) is exactly what is_file()
+        // cannot see, and with the artifact still on disk the post-run
+        // file_exists() reads it as this run's output again — the stale-success
+        // this block exists to kill, restored quietly behind the @. Refusing to
+        // spawn over it costs nothing here: nothing has been thrown yet, so the
+        // throw replaces no other error. The file_exists() re-check after the
+        // failed unlink keeps an external delete inside that window a success —
+        // the promise is "no .edl this run did not write", and a file that is
+        // gone after all keeps it.
         if (is_file($edlPath)) {
-            @unlink($edlPath);
+            if (@unlink($edlPath) === false && file_exists($edlPath)) {
+                throw new \RuntimeException(
+                    "Could not remove stale Comskip EDL file before spawning comskip: {$edlPath}"
+                );
+            }
         }
 
         $runSucceeded = false;
@@ -166,8 +180,17 @@ class ComskipRunner
                 // A failed run — timeout, non-zero exit or a throw from anywhere
                 // below — leaves no .edl behind: a comskip SIGKILLed or crashed
                 // mid-write can leave a partial file, and the next run must not
-                // read it as a complete result.
-                @unlink($edlPath);
+                // read it as a complete result. A FAILED unlink here is reported,
+                // not thrown: this arm is already unwinding an exception (the
+                // timeout or non-zero exit), and throwing from a finally would
+                // REPLACE it — the operator loses the real cause to a cleanup
+                // diagnostic. The next run's pre-spawn freshness check is the
+                // place that can refuse to proceed, and it now does.
+                if (@unlink($edlPath) === false && file_exists($edlPath)) {
+                    $this->logger->warning('Could not remove partial Comskip EDL file after a failed run', [
+                        'edl' => $edlPath,
+                    ]);
+                }
             }
         }
     }

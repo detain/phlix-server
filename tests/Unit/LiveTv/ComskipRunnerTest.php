@@ -61,6 +61,11 @@ class ComskipRunnerTest extends TestCase
             return;
         }
 
+        // The failed-unlink pins below make the directory unwritable to provoke
+        // EACCES; restore writability first so a mid-test failure cannot leak a
+        // directory this class can no longer empty.
+        @chmod($this->tempDir, 0700);
+
         $entries = scandir($this->tempDir);
         foreach ($entries === false ? [] : $entries as $entry) {
             if ($entry === '.' || $entry === '..') {
@@ -572,11 +577,16 @@ SCRIPT
      * .edl immediately before the process starts, so any file present after it
      * is genuinely this run's.
      *
-     * The order itself is pinned behaviorally, not just by the outcome: the
-     * stub checks at its own start whether the sentinel still exists and drops
-     * a marker if it does. An unlink that ran too late (after the spawn) — or
-     * never ran — is convicted by the marker even in a world where some later
-     * cleanup would still hide the stale file from the return value.
+     * The stub checks at its own start whether the sentinel still exists and
+     * drops a marker if it does, so an unlink that ran MATERIALLY late — one
+     * that leaves the sentinel on disk long enough for the child process to
+     * observe it (e.g. moved into the EDL-grace wait) — or never ran at all is
+     * convicted by the marker. What the marker CANNOT convict is an unlink
+     * moved to the statement immediately after proc_open(): the parent's next
+     * statement always wins the fork race against the child exec'ing bash and
+     * evaluating its own `[ -f ]`, so the child never sees the sentinel there
+     * either way. That exact placement is pinned against the source text by
+     * {@see self::testFreshnessUnlinkSitsStrictlyBeforeTheProcOpenCall()}.
      */
     public function testStaleSentinelEdlIsUnlinkedBeforeComskipStartsAndRunFails(): void
     {
@@ -620,7 +630,10 @@ SCRIPT
 
         // The sentinel is gone by the time the (no-op) run finishes...
         $this->assertFileDoesNotExist($edlPath, 'the pre-existing stale .edl must be unlinked');
-        // ...and the stub never saw it, proving the unlink ran BEFORE proc_open.
+        // ...and the stub never saw it while it was still around — which
+        // convicts an unlink late enough for the child to observe it (see the
+        // docblock: the immediately-after-proc_open slide is out of this
+        // arm's sight and is pinned structurally instead).
         $this->assertFileDoesNotExist($markerPath, 'comskip observed the stale .edl still on disk at its start');
     }
 
@@ -699,6 +712,163 @@ SCRIPT
         }
 
         $this->assertFileDoesNotExist($edlPath, 'the throwing run left its partial .edl behind');
+    }
+
+    /**
+     * S-stream-033 fix round (r1 major): the unlink-before-proc_open ORDER is
+     * pinned against the source text, deliberately.
+     *
+     * Why this arm is source-structural rather than behavioral: no stub can
+     * observe the distinction between "unlink immediately before proc_open"
+     * and "unlink immediately after it". The parent's statement following
+     * proc_open() runs at about the same instant the child is forked, and the
+     * child must exec bash and evaluate its own `[ -f ]` before it can drop
+     * the sentinel marker — the parent wins that fork race every time, so the
+     * behavioral marker above goes green for both placements. The seat's
+     * third bullet ("@unlink immediately before proc_open") is therefore
+     * pinned here, against the offsets in the file itself, and this comment —
+     * not a pretend behavioral claim — is the record of why.
+     *
+     * Mutation law: deleting the pre-spawn block and re-inserting it directly
+     * after the proc_open() call (the exact mutation the r1 verdict executed
+     * as M2, under which the whole behavioral scope stayed green) reddens
+     * this pin by name.
+     */
+    public function testFreshnessUnlinkSitsStrictlyBeforeTheProcOpenCall(): void
+    {
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 3) . '/src/LiveTv/ComskipRunner.php'
+        );
+
+        // Anchors are the statements themselves, not prose: each is the first
+        // occurrence of its needle, so a slide of the pre-spawn block past the
+        // spawn makes the FIRST @unlink the finally's (which is legitimately
+        // after the spawn) and the guard's first occurrence likewise, either
+        // of which reddens. An anchor that stops matching says so by name
+        // instead of silently going blind.
+        $guard = strpos($source, 'if (is_file($edlPath)) {');
+        $unlink = strpos($source, '@unlink($edlPath)');
+        $spawn = strpos($source, '$process = proc_open($command');
+
+        $this->assertIsInt($guard, 'the pre-spawn freshness guard moved or changed shape — re-anchor this pin');
+        $this->assertIsInt($unlink, 'the freshness @unlink statement moved or changed shape — re-anchor this pin');
+        $this->assertIsInt($spawn, 'the proc_open() call site moved or changed shape — re-anchor this pin');
+
+        $this->assertLessThan(
+            $spawn,
+            $guard,
+            'the freshness guard must sit strictly before the proc_open() call — '
+            . 'unlinking after the spawn lets comskip write its .edl inside the window'
+        );
+        $this->assertLessThan(
+            $spawn,
+            $unlink,
+            'the FIRST @unlink($edlPath) must be the pre-spawn freshness one, not the finally\'s'
+        );
+    }
+
+    /**
+     * S-stream-033 fix round (r1 info): a stale .edl that CANNOT be unlinked
+     * (read-only directory, immutable bit) must refuse the spawn, not silently
+     * proceed and read the surviving artifact back as this run's output — the
+     * exact stale-success the step exists to kill, which the discarded @unlink
+     * return used to restore quietly.
+     */
+    public function testStaleEdlThatCannotBeUnlinkedRefusesTheSpawn(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped(
+                'root bypasses directory write permissions, so a failed unlink cannot be provoked here'
+            );
+        }
+
+        $recordingPath = $this->makeRecording();
+        $edlPath = substr($recordingPath, 0, -3) . '.edl';
+        file_put_contents($edlPath, "999.0\t1000.0\t3\n");
+
+        // A comskip that would succeed if it ever spawned: the ONLY reason this
+        // run must fail is the un-removable sentinel in front of it.
+        $tempScript = $this->writeScript('comskip_never_reached', "#!/bin/bash\nexit 0\n");
+
+        // Strip write permission from the containing directory: unlink(2)
+        // needs it, so the freshness unlink must fail with EACCES.
+        chmod($this->tempDir, 0500);
+
+        $runner = new ComskipRunner($tempScript, null, 10);
+
+        try {
+            $returned = $runner->run($recordingPath);
+            $this->fail(
+                'Expected a RuntimeException: a stale .edl that survives the unlink must not be '
+                . 'spawned over, but run() returned ' . $returned
+            );
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Could not remove stale Comskip EDL file', $e->getMessage());
+        } finally {
+            chmod($this->tempDir, 0700);
+        }
+
+        // And nothing was returned as success while the artifact still sits there.
+        $this->assertFileExists($edlPath, 'the provably-undeleted sentinel should still be on disk');
+    }
+
+    /**
+     * S-stream-033 fix round (r1 info): a FAILED cleanup unlink on the
+     * failure path is LOGGED, never thrown — the finally must not replace the
+     * run's real error (timeout / non-zero exit) with a cleanup diagnostic.
+     *
+     * The fake comskip writes its partial .edl, then strips write permission
+     * from the containing directory and exits 1: the parent's finally finds
+     * the file, its @unlink fails, and the original exit-code exception must
+     * still be what reaches the caller, with a warning naming the path.
+     */
+    public function testFailedPartialEdlCleanupIsLoggedAndNeverMasksTheRunError(): void
+    {
+        $this->requireExecutableFixtures();
+
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped(
+                'root bypasses directory write permissions, so a failed unlink cannot be provoked here'
+            );
+        }
+
+        $recordingPath = $this->makeRecording();
+        $edlPath = substr($recordingPath, 0, -3) . '.edl';
+
+        $script = str_replace(
+            ['__EDL__', '__DIR__'],
+            [$edlPath, $this->tempDir],
+            <<<'SCRIPT'
+#!/bin/bash
+printf '0.0\t10.0\t3\n' > '__EDL__'
+chmod 0500 '__DIR__'
+echo 'fatal: decode error' >&2
+exit 1
+SCRIPT
+        );
+        $tempScript = $this->writeScript('comskip_partial_then_lockdir', $script);
+
+        $logger = new RecordingComskipLogger();
+        $runner = new ComskipRunner($tempScript, $logger, 10);
+
+        try {
+            $runner->run($recordingPath);
+            $this->fail('Expected a RuntimeException: the fake comskip exits 1.');
+        } catch (\RuntimeException $e) {
+            // The REAL error survives — this is the no-masking half.
+            $this->assertStringContainsString('Comskip failed with exit code 1', $e->getMessage());
+        } finally {
+            chmod($this->tempDir, 0700);
+        }
+
+        $warnings = $logger->matching('Could not remove partial Comskip EDL file');
+        $this->assertCount(1, $warnings, 'the failed cleanup unlink must be reported exactly once');
+        $this->assertSame('warning', $warnings[0]['level']);
+        $this->assertSame($edlPath, $warnings[0]['context']['edl']);
+        $this->assertFileExists(
+            $edlPath,
+            'the cleanup failed by construction; the file it could not remove should still be there'
+        );
     }
 }
 

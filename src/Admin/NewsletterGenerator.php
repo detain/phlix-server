@@ -72,7 +72,12 @@ class NewsletterGenerator
             'active_user_days' => 30,
             'top_media_limit' => 5,
             'subject_template' => self::DEFAULT_SUBJECT,
-            'from_email' => 'phlix@example.com',
+            // No placeholder default (phlix-server-once-106): this key was
+            // never read on this side — a sender address is resolved solely by
+            // NewsletterSender::configuredFromEmail(), which refuses an unset
+            // one (platform-051). Mirroring that null default here so no
+            // address nobody controls survives in src/.
+            'from_email' => null,
             'from_name' => 'Phlix Media Server',
             'base_url' => '',
         ], $config);

@@ -245,6 +245,106 @@ final class PluginCatalogServiceTest extends TestCase
         self::assertSame([self::DEFAULT_SOURCE], $service->removeSource(self::DEFAULT_SOURCE));
     }
 
+    /**
+     * S-plugins-044 round-trip, direction 1: a source stored NORMALIZED (the
+     * canonical raw plugins.json URL) is removed by a RAW pasted repo form.
+     * Both sides of the comparison go through the single normalizeSource()
+     * point addSource() already dedups with.
+     */
+    public function test_remove_source_drops_a_normalized_stored_source_from_a_raw_paste(): void
+    {
+        $canonical = 'https://raw.githubusercontent.com/acme/phlix-plugins/HEAD/plugins.json';
+        $store = [
+            PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE,
+            PluginCatalogService::KEY_SOURCES => [$canonical, 'https://example.com/keep.json'],
+        ];
+        $service = $this->service($this->settings($store));
+
+        $result = $service->removeSource('https://github.com/acme/phlix-plugins.git');
+
+        // END STATE: the canonical entry is gone from the persisted list...
+        self::assertSame(['https://example.com/keep.json'], $store[PluginCatalogService::KEY_SOURCES]);
+        // ...and the returned survivor list reflects it.
+        self::assertSame([self::DEFAULT_SOURCE, 'https://example.com/keep.json'], $result);
+    }
+
+    /**
+     * S-plugins-044 round-trip, direction 2: a source stored RAW (what
+     * addSource() persists — the trimmed paste, not the canonical URL) is
+     * removed by a differently-spelled raw paste.
+     */
+    #[DataProvider('rawRepoSpellings')]
+    public function test_remove_source_drops_a_raw_stored_source_from_another_raw_spelling(string $paste): void
+    {
+        $store = [PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE];
+        $service = $this->service($this->settings($store));
+        $service->addSource('https://github.com/acme/phlix-plugins');
+        self::assertSame(
+            ['https://github.com/acme/phlix-plugins'],
+            $store[PluginCatalogService::KEY_SOURCES],
+        );
+
+        $result = $service->removeSource($paste);
+
+        self::assertSame([], $store[PluginCatalogService::KEY_SOURCES]);
+        self::assertSame([self::DEFAULT_SOURCE], $result);
+    }
+
+    /**
+     * Spellings of the SAME source that differ only in details the catalog
+     * normalizer folds: `.git` suffix, trailing slash, the SSH form, and
+     * surrounding whitespace.
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function rawRepoSpellings(): array
+    {
+        return [
+            'git suffix' => ['https://github.com/acme/phlix-plugins.git'],
+            'trailing slash' => ['https://github.com/acme/phlix-plugins/'],
+            'ssh form' => ['git@github.com:acme/phlix-plugins.git'],
+            'padded paste' => ["\t https://github.com/acme/phlix-plugins \n"],
+        ];
+    }
+
+    /**
+     * S-plugins-044 negative: a near-miss removes nothing and the return
+     * value says so honestly — the survivor list still carries the source.
+     * A ref variant is a DISTINCT entry (channel/ref variants are separate
+     * catalog sources), so it must survive too.
+     */
+    #[DataProvider('nearMissSpellings')]
+    public function test_remove_source_leaves_a_different_source_and_reports_no_removal(string $paste): void
+    {
+        $store = [
+            PluginCatalogService::KEY_DEFAULT_SOURCE => self::DEFAULT_SOURCE,
+            PluginCatalogService::KEY_SOURCES => ['https://github.com/acme/phlix-plugins'],
+        ];
+        $service = $this->service($this->settings($store));
+
+        $result = $service->removeSource($paste);
+
+        // END STATE: the survivor is still persisted...
+        self::assertSame(
+            ['https://github.com/acme/phlix-plugins'],
+            $store[PluginCatalogService::KEY_SOURCES],
+        );
+        // ...and the returned list honestly shows nothing was removed.
+        self::assertSame([self::DEFAULT_SOURCE, 'https://github.com/acme/phlix-plugins'], $result);
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function nearMissSpellings(): array
+    {
+        return [
+            'different repo' => ['https://github.com/acme/other-plugins'],
+            'different owner' => ['https://github.com/othercorp/phlix-plugins'],
+            'ref variant' => ['https://github.com/acme/phlix-plugins/tree/dev'],
+        ];
+    }
+
     public function test_fetch_catalog_parses_plugins(): void
     {
         // SV-S2b: the official catalog resolves to the PINNED ref, not HEAD.

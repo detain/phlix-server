@@ -427,18 +427,28 @@ final class PluginCatalogService
      * Remove an extra catalog source. The default source cannot be removed
      * (the call is a no-op for it).
      *
-     * @param string $url The source URL to remove.
+     * Compares CANONICAL fetch URLs on BOTH sides — the same single
+     * {@see normalizeSource()} point `addSource()` dedups with — so a raw
+     * pasted form removes a source stored normalized and vice versa. A raw
+     * string comparison silently removed nothing whenever the paste differed
+     * from the stored spelling by a detail the normalizer folds (`.git`
+     * suffix, trailing slash, repo URL vs its raw `plugins.json` URL).
      *
-     * @return list<string> The full source list after the remove.
+     * @param string $url The source URL to remove (any spelling that
+     *                    normalizes to the stored source's canonical URL).
+     *
+     * @return list<string> The full source list after the remove. The list IS
+     *         the honest report: a removal that matched nothing leaves the
+     *         survivor in it rather than claiming success.
      *
      * @since 0.33.0
      */
     public function removeSource(string $url): array
     {
-        $clean = trim($url);
+        $normalized = $this->normalizeSource($url);
         $extras = array_values(array_filter(
             $this->extraSources(),
-            static fn (string $s): bool => $s !== $clean,
+            fn (string $s): bool => $this->normalizeSource($s) !== $normalized,
         ));
         $this->settings->set(self::KEY_SOURCES, $extras, 'json');
 

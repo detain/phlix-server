@@ -54,8 +54,14 @@ final class AssertionCensusGuardTest extends TestCase
         ],
     ];
 
-    /** Closure-assertion sites the prober enumerates — re-measure with `--probe`. */
-    private const EXPECTED_PROBER_SITES = 93;
+    /**
+     * Closure-assertion sites the prober enumerates — re-measure with `--probe`.
+     * 93 -> 94 (plugins-069, 2026-12-31): the message-law closure inside
+     * HttpInstallerBoundedDownloadTest::testForeignPhlixPluginResidueFromAnotherProcessCannotRedTheCensus;
+     * decided GATES by `--probe --only=66` on this box (PHP 8.3.38), so no
+     * probe-baseline.json entry is owed.
+     */
+    private const EXPECTED_PROBER_SITES = 94;
 
     public function testMarkedCensusEqualsThePinnedRegistry(): void
     {

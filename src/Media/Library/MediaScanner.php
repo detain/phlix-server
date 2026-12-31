@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Library;
 
+use Phlix\Common\Env\EnvConfig;
 use Phlix\Common\Util\RowMap;
 use Phlix\Shared\Events\Library\LibraryScanCompleted;
 use Phlix\Shared\Events\Library\LibraryScanStarted;
@@ -141,6 +142,18 @@ class MediaScanner
     private bool $progressTickFailed = false;
 
     /**
+     * S-library-054: one-scan latch for the null-store similarity warning —
+     * the skip branch logs the FIRST skipped item of a scan and stays quiet
+     * for the rest of it, so a missing job store is one operator-visible
+     * line instead of one per file. Reset at the top of every {@see scan()}
+     * alongside {@see $progressTickFailed} — same one-scan-latch rationale:
+     * Workerman keeps ONE scanner resident for the life of the worker, so a
+     * never-reset latch would silence every later job's warning after the
+     * first scan logged one.
+     */
+    private bool $similarityNullStoreWarned = false;
+
+    /**
      * Optional ffprobe runner used to read each time-based file's total
      * duration during the scan, so the player's scrubber knows the full
      * length immediately (rather than growing as an in-progress transcode
@@ -239,6 +252,19 @@ class MediaScanner
      * `max_concurrent_scan_probes` default.
      */
     private const DEFAULT_MAX_CONCURRENT_SCAN_PROBES = 4;
+
+    /**
+     * S-library-054 (finding phlix-server-library-076): opt-in operator dial
+     * that restores the legacy INLINE similarity computation when no
+     * similarity job store is wired. Unset or a false word (the E-04 bool
+     * grammar — same shape as the `*_ENABLED` knobs in
+     * config/port-forward.php and config/updates.php) means SKIP the inline
+     * arm and warn once per scan; the SV-2.9 SimilarityJobStore +
+     * SimilarityWorker are the supported path. Read through
+     * {@see EnvConfig::bool()} so an explicit "0" survives as FALSE instead
+     * of being swallowed by `?:`.
+     */
+    public const SIMILARITY_LEGACY_INLINE_ENV = 'PHLIX_SIMILARITY_LEGACY_INLINE_ENABLED';
 
     /**
      * S8 batch size for {@see scanFlat()}'s two-phase (collect-then-process)
@@ -519,6 +545,12 @@ class MediaScanner
      *                           is called (best-effort) after each newly scanned
      *                           item is indexed so its similarity scores are
      *                           populated without an explicit backfill run.
+     *                           S-library-054: this inline call now happens ONLY
+     *                           when no job store is wired AND the operator opts
+     *                           in via PHLIX_SIMILARITY_LEGACY_INLINE_ENABLED;
+     *                           with a store wired the store wins, without the
+     *                           flag the scan skips inline computation and warns
+     *                           once (the inline arm is O(N²) per scan).
      * @param CollectionJobStore|null $collectionJobStore P4-S3/S215: optional job
      *                           store for TMDB box-set collection sync. When
      *                           supplied, a {@see CollectionJob} is ENQUEUED
@@ -539,8 +571,12 @@ class MediaScanner
      * @param SimilarityJobStore|null $similarityJobStore SV-2.9: optional job store
      *                           for deferred similarity computation. When supplied,
      *                           similarity computation is enqueued as a background
-     *                           job instead of running inline. Null = inline
-     *                           computation (legacy mode).
+     *                           job instead of running inline. S-library-054:
+     *                           null NO LONGER means inline — the legacy inline
+     *                           arm is opt-in only via
+     *                           PHLIX_SIMILARITY_LEGACY_INLINE_ENABLED; the
+     *                           default on a null store is a skip plus ONE
+     *                           warning per scan.
      * @param ScanIgnorePatterns|null $ignorePatterns Effective
      *                           `scanner.ignore_patterns` list consulted by
      *                           {@see shouldSkipFile()}. Null (legacy
@@ -842,6 +878,9 @@ class MediaScanner
         // that never reset would silence every later job's progress failures
         // after the first scan ever logged one.
         $this->progressTickFailed = false;
+        // S-library-054: re-latch the null-store similarity warning, same
+        // one-scan-latch discipline as the progress-tick warning above.
+        $this->similarityNullStoreWarned = false;
         // S33: latch the per-library auto-collections toggle for this scan so the
         // per-item collection-sync gate (see processFile) can read it without
         // threading the flag through the whole scan call chain.
@@ -1961,8 +2000,9 @@ class MediaScanner
         // SV-2.9: best-effort similarity computation after a new item is indexed.
         // When $similarityJobStore is wired, the computation is deferred to a
         // background job to avoid O(N²) scan-path behavior. When only
-        // $similarityService is wired (legacy), the inline call is retained for
-        // backward compatibility. Failures must never abort the scan.
+        // $similarityService is wired, the inline call now runs ONLY under the
+        // S-library-054 opt-in flag; the default is skip + one warning per
+        // scan. Failures must never abort the scan.
         if ($this->similarityJobStore !== null) {
             // S-library-041: the store enqueue was the one side-enqueue NOT
             // wrapped like its siblings — JsonJobStore::writeJob() throws
@@ -1981,14 +2021,34 @@ class MediaScanner
                 ]);
             }
         } elseif ($this->similarityService !== null) {
-            try {
-                $this->similarityService->computeSimilarForItem((string) $itemId, (string) $libraryId);
-            } catch (\Throwable $e) {
-                $this->sideEnqueueFailures++;
-                $this->logger->warning('Similarity computation failed for item', [
-                    'item_id' => $itemId,
-                    'error' => $e->getMessage(),
-                ]);
+            // S-library-054 (finding phlix-server-library-076): this arm was the
+            // silent O(N²) trap — with NO job store wired, every newly indexed
+            // item ran computeSimilarForItem(), each pulling
+            // fetchItemsWithCompleteMetadata() + a whole-library metadata_json
+            // re-parse. A DI wiring slip showed up only as wall-clock collapse
+            // on big libraries. The arm is now OPT-IN ONLY: the default on a
+            // null store is to skip and warn EXACTLY ONCE per scan (the latch,
+            // not a per-item record); an operator who knowingly wants the
+            // legacy inline behaviour sets PHLIX_SIMILARITY_LEGACY_INLINE_ENABLED.
+            if (!EnvConfig::bool(self::SIMILARITY_LEGACY_INLINE_ENV, false)) {
+                if (!$this->similarityNullStoreWarned) {
+                    $this->similarityNullStoreWarned = true;
+                    $this->logger->warning('Similarity job store not wired — skipping inline similarity computation', [
+                        'item_id' => $itemId,
+                        'hint' => 'Wire SimilarityJobStore (SV-2.9); the legacy inline O(N²) path is'
+                            . ' opt-in via ' . self::SIMILARITY_LEGACY_INLINE_ENV . '.',
+                    ]);
+                }
+            } else {
+                try {
+                    $this->similarityService->computeSimilarForItem((string) $itemId, (string) $libraryId);
+                } catch (\Throwable $e) {
+                    $this->sideEnqueueFailures++;
+                    $this->logger->warning('Similarity computation failed for item', [
+                        'item_id' => $itemId,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
             }
         }
 

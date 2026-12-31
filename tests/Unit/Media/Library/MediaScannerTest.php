@@ -3562,6 +3562,209 @@ class MediaScannerTest extends TestCase
         }
     }
 
+    /**
+     * Build a SimilarityService whose every computeSimilarForItem() call is
+     * recorded (S-library-054). The REAL final service is constructed over a
+     * mocked ItemRepository whose findById() increments the counter and
+     * returns null — findById is the FIRST statement of computeSimilarForItem
+     * and is called exactly once per invocation, so the counter IS the call
+     * count (a null source item makes the method return before any DB work,
+     * keeping the spy cheap and the count unambiguous).
+     *
+     * @param int $computeCalls counted by reference
+     */
+    private function makeRecordingSimilarityService(int &$computeCalls): \Phlix\Media\SimilarityService
+    {
+        $serviceRepo = $this->createMock(ItemRepository::class);
+        $serviceRepo->method('findById')->willReturnCallback(
+            function (string $id) use (&$computeCalls): ?array {
+                $computeCalls++;
+                return null;
+            }
+        );
+
+        return new \Phlix\Media\SimilarityService(
+            $this->createMock(Connection::class),
+            $serviceRepo
+        );
+    }
+
+    /**
+     * S-library-054 (finding phlix-server-library-076), the headline pin:
+     * similarityService wired but NO job store, flag UNSET (the default) —
+     * a two-item scan must invoke computeSimilarForItem() ZERO times (the
+     * old shape invoked it once per item, each an O(N) whole-library
+     * fetchItemsWithCompleteMetadata() re-parse) and log the skip warning
+     * EXACTLY ONCE for the scan, not once per item.
+     */
+    public function testNullSimilarityStoreSkipsInlineComputationAndWarnsOnce(): void
+    {
+        putenv(MediaScanner::SIMILARITY_LEGACY_INLINE_ENV); // explicit unset — default OFF
+
+        $computeCalls = 0;
+        $service = $this->makeRecordingSimilarityService($computeCalls);
+
+        /** @var list<string> $warnings */
+        $warnings = [];
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('warning')->willReturnCallback(
+            static function (string|\Stringable $message, array $context = []) use (&$warnings): void {
+                $warnings[] = (string) $message;
+            }
+        );
+
+        $scanner = new MediaScanner(
+            $this->createMock(Connection::class),
+            $this->makeFakeRepo(),
+            $logger,
+            null,               // eventDispatcher
+            null,               // trailerFinder
+            $this->createMock(FfmpegRunner::class),
+            null,               // noiseSuffixes
+            null,               // maxConcurrentScanProbes
+            $service,           // similarityService wired
+            null,               // collectionJobStore
+            null,               // mediaAssetJobStore
+            null                // similarityJobStore NULL — the trap shape
+        );
+
+        $this->tmpDir = $this->makeTempDirWith(['A (2020).mkv', 'B (2021).mkv']);
+
+        try {
+            $added = $scanner->scan('lib-1', $this->tmpDir, 'movie');
+            $this->assertSame(2, $added, 'both items must still be indexed');
+
+            $this->assertSame(
+                0,
+                $computeCalls,
+                'With a null job store the inline computeSimilarForItem() arm '
+                . 'must NOT run per item — the SV-2.9 job worker exists to kill '
+                . 'this O(N²) path (zero invocations expected, got ' . $computeCalls . ').'
+            );
+
+            $skipWarnings = array_values(array_filter(
+                $warnings,
+                static fn (string $m): bool => str_contains($m, 'Similarity job store not wired')
+            ));
+            $this->assertCount(
+                1,
+                $skipWarnings,
+                'The skip must be operator-visible EXACTLY ONCE per scan '
+                . '(warn-once latch), not once per item — got ' . count($skipWarnings) . '.'
+            );
+        } finally {
+            putenv(MediaScanner::SIMILARITY_LEGACY_INLINE_ENV);
+        }
+    }
+
+    /**
+     * S-library-054, the opt-in leg: with the flag ON ("1" — a true word in
+     * the E-04 EnvConfig bool grammar) the legacy inline path still runs,
+     * once per newly indexed item, and the skip warning never fires. Pins
+     * that the dial actually restores behaviour, i.e. the skip is a gate and
+     * not a deletion.
+     */
+    public function testLegacyInlineOptInFlagRestoresPerItemComputation(): void
+    {
+        putenv(MediaScanner::SIMILARITY_LEGACY_INLINE_ENV . '=1');
+
+        $computeCalls = 0;
+        $service = $this->makeRecordingSimilarityService($computeCalls);
+
+        /** @var list<string> $warnings */
+        $warnings = [];
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('warning')->willReturnCallback(
+            static function (string|\Stringable $message, array $context = []) use (&$warnings): void {
+                $warnings[] = (string) $message;
+            }
+        );
+
+        $scanner = new MediaScanner(
+            $this->createMock(Connection::class),
+            $this->makeFakeRepo(),
+            $logger,
+            null,
+            null,
+            $this->createMock(FfmpegRunner::class),
+            null,
+            null,
+            $service,
+            null,
+            null,
+            null                // similarityJobStore NULL
+        );
+
+        $this->tmpDir = $this->makeTempDirWith(['A (2020).mkv', 'B (2021).mkv']);
+
+        try {
+            $added = $scanner->scan('lib-1', $this->tmpDir, 'movie');
+            $this->assertSame(2, $added);
+
+            $this->assertSame(
+                2,
+                $computeCalls,
+                'Flag ON must restore the legacy per-item inline computation '
+                . '(one computeSimilarForItem per new item).'
+            );
+
+            $skipWarnings = array_values(array_filter(
+                $warnings,
+                static fn (string $m): bool => str_contains($m, 'Similarity job store not wired')
+            ));
+            $this->assertCount(
+                0,
+                $skipWarnings,
+                'The opt-in path must not emit the skip warning.'
+            );
+        } finally {
+            putenv(MediaScanner::SIMILARITY_LEGACY_INLINE_ENV);
+        }
+    }
+
+    /**
+     * S-library-054, the explicit-false leg: "0" is an EXPLICIT value under
+     * the EnvConfig grammar (the old `getenv() ?: default` idiom would have
+     * swallowed it into the default) and must still SKIP. A junk value also
+     * falls back to the OFF default. Pins the knob to the E-04 bool law.
+     */
+    public function testLegacyInlineFlagExplicitZeroStillSkips(): void
+    {
+        putenv(MediaScanner::SIMILARITY_LEGACY_INLINE_ENV . '=0');
+
+        $computeCalls = 0;
+        $service = $this->makeRecordingSimilarityService($computeCalls);
+
+        $scanner = new MediaScanner(
+            $this->createMock(Connection::class),
+            $this->makeFakeRepo(),
+            null,               // default logger: warnings go to the shared channel
+            null,
+            null,
+            $this->createMock(FfmpegRunner::class),
+            null,
+            null,
+            $service,
+            null,
+            null,
+            null
+        );
+
+        $this->tmpDir = $this->makeTempDirWith(['A (2020).mkv', 'B (2021).mkv']);
+
+        try {
+            $added = $scanner->scan('lib-1', $this->tmpDir, 'movie');
+            $this->assertSame(2, $added);
+            $this->assertSame(
+                0,
+                $computeCalls,
+                'PHLIX_SIMILARITY_LEGACY_INLINE_ENABLED=0 is an explicit false '
+                . 'word and must skip the inline arm, not fall through to it.'
+            );
+        } finally {
+            putenv(MediaScanner::SIMILARITY_LEGACY_INLINE_ENV);
+        }
+    }
 
     public function testAdoptRecordedPathOldPathLegsAreByteIdenticalToLegacyAcrossVectors(): void
     {

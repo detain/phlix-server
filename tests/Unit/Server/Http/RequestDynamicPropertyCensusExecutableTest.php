@@ -1822,8 +1822,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // request pattern census pinning the couldHandle-returns-the-arm cure for
     // finding phlix-server-http-068. Reads/writes no Request property.
     // Rotated from the measured red (2337 pinned against 2338 counted) in
+    // the same commit. +1 phlix-server__http::S-http-044: tests/Unit/Server/
+    // Workerman/HttpHandlerDebugGateTest.php — the hybrid spy + source-shape
+    // pin for the isDebug()-gated debug summaries (finding
+    // phlix-server-http-062). Reads/writes no Request property.
+    // Rotated from the measured red (2338 pinned against 2339 counted) in
     // the same commit.
-    private const EXPECTED_PHP_FILES = 2338;
+    private const EXPECTED_PHP_FILES = 2339;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

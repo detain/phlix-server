@@ -221,12 +221,28 @@ final class HttpHandler
         Context::set(StructuredLogger::CONTEXT_REQUEST_ID, $requestUid);
         Context::set(StructuredLogger::CONTEXT_USER_ID, null);
         $httpLogger = LoggerFactory::get(LogChannels::HTTP);
-        $httpLogger->debug("HttpHandler.__invoke START {$wr->method()} {$wr->path()} [uid={$requestUid}]");
+        // phlix-server-http-062 (S-http-044): every debug summary string in
+        // this handler is now built ONLY when a DEBUG record can actually land
+        // on this channel ($httpLogger->isDebug()). Before this, the
+        // concatenations ran on every request and Monolog's per-handler level
+        // filter dropped the result — the shipped app.log floor is INFO
+        // (S130), so production paid the build cost for zero output. The
+        // emitted text when debug IS on is byte-identical: the same calls with
+        // the same strings, just behind the gate. The same gate wraps every
+        // later debug site in this method.
+        if ($httpLogger->isDebug()) {
+            $httpLogger->debug("HttpHandler.__invoke START {$wr->method()} {$wr->path()} [uid={$requestUid}]");
+        }
 
         try {
             $request = Request::fromWorkerman($wr, $connection);
 
-            $httpLogger->debug("HttpHandler.__invoke Request parsed [uid={$requestUid}] [userId={$request->userId}]");
+            if ($httpLogger->isDebug()) {
+                $httpLogger->debug(
+                    "HttpHandler.__invoke Request parsed"
+                    . " [uid={$requestUid}] [userId={$request->userId}]"
+                );
+            }
 
             // CORS: answer a credentialed preflight for an allowlisted origin
             // before any dispatch (the pre-S171 CGI front controller shared
@@ -242,7 +258,9 @@ final class HttpHandler
                 // this it was the one undecorated raw send left.
                 $preflight = $securityHeaders->decorate($preflight);
                 $responseStatus = $preflight->statusCode;
-                $httpLogger->debug("HttpHandler.__invoke CORS preflight [uid={$requestUid}]");
+                if ($httpLogger->isDebug()) {
+                    $httpLogger->debug("HttpHandler.__invoke CORS preflight [uid={$requestUid}]");
+                }
                 $connection->send($preflight->toWorkermanResponse());
                 return;
             }
@@ -250,7 +268,9 @@ final class HttpHandler
             $static = $this->serveStatic($wr);
             if ($static !== null) {
                 $responseStatus = $static->getStatusCode();
-                $httpLogger->debug("HttpHandler.__invoke Static file served [uid={$requestUid}]");
+                if ($httpLogger->isDebug()) {
+                    $httpLogger->debug("HttpHandler.__invoke Static file served [uid={$requestUid}]");
+                }
                 // minors M-SERVER-50: a reply built outside the app's Response
                 // still gets the SAME security-header + CORS set as a
                 // dispatched one — through the identical value generators
@@ -359,13 +379,17 @@ final class HttpHandler
             //    owns every /api/*, /health, /system/info, /.well-known,
             //    /hls/, /dash/, /stream/, /opds/, and the browser-form
             //    auth aliases (/auth/login, /auth/register, /auth/refresh).
-            $httpLogger->debug("HttpHandler.__invoke Application::dispatch [uid={$requestUid}]");
+            if ($httpLogger->isDebug()) {
+                $httpLogger->debug("HttpHandler.__invoke Application::dispatch [uid={$requestUid}]");
+            }
             $appResponse = $this->application->dispatch($request);
             $appStatus = $appResponse->statusCode;
-            $httpLogger->debug(
-                "HttpHandler.__invoke Application::dispatch done"
-                . " [uid={$requestUid}] [status={$appStatus}]"
-            );
+            if ($httpLogger->isDebug()) {
+                $httpLogger->debug(
+                    "HttpHandler.__invoke Application::dispatch done"
+                    . " [uid={$requestUid}] [status={$appStatus}]"
+                );
+            }
             // M-SERVER-52: the router answers an existing path hit with the wrong
             // method with 405 instead of 404. The portal table (1b) and the page
             // routes (2) are SEPARATE route spaces, so a 405 from THIS table must
@@ -417,12 +441,16 @@ final class HttpHandler
             if (str_starts_with($request->path, '/api/')) {
                 /** @var WebPortalRouter $webPortalRouter */
                 $webPortalRouter = $this->container->get(WebPortalRouter::class);
-                $httpLogger->debug("HttpHandler.__invoke WebPortalRouter::dispatch [uid={$requestUid}]");
+                if ($httpLogger->isDebug()) {
+                    $httpLogger->debug("HttpHandler.__invoke WebPortalRouter::dispatch [uid={$requestUid}]");
+                }
                 $apiResponse = $webPortalRouter->dispatch($request);
-                $httpLogger->debug(
-                    "HttpHandler.__invoke WebPortalRouter::dispatch done"
-                    . " [uid={$requestUid}] [status={$apiResponse->statusCode}]"
-                );
+                if ($httpLogger->isDebug()) {
+                    $httpLogger->debug(
+                        "HttpHandler.__invoke WebPortalRouter::dispatch done"
+                        . " [uid={$requestUid}] [status={$apiResponse->statusCode}]"
+                    );
+                }
                 if ($appStatus === 405 && ($apiResponse->statusCode === 404 || $apiResponse->statusCode === 405)) {
                     // Both tables miss this method; the Application table has
                     // PROVEN the path exists, and its Allow header lists what it
@@ -449,7 +477,9 @@ final class HttpHandler
             //    those since the Smarty page renderer was deleted, so the
             //    wrapper was a no-op on every response; it was removed with
             //    the middleware rather than left running.
-            $httpLogger->debug("HttpHandler.__invoke page rendering [uid={$requestUid}]");
+            if ($httpLogger->isDebug()) {
+                $httpLogger->debug("HttpHandler.__invoke page rendering [uid={$requestUid}]");
+            }
             $response = $this->dispatch($request);
             if ($appStatus === 405 && $response->statusCode === 404) {
                 // The page routes did not claim this path either (they answer
@@ -458,9 +488,11 @@ final class HttpHandler
                 // and the generic `<h1>404</h1>` would erase that fact.
                 $response = $appResponse;
             }
-            $httpLogger->debug(
-                "HttpHandler.__invoke page rendering done [uid={$requestUid}] [status={$response->statusCode}]"
-            );
+            if ($httpLogger->isDebug()) {
+                $httpLogger->debug(
+                    "HttpHandler.__invoke page rendering done [uid={$requestUid}] [status={$response->statusCode}]"
+                );
+            }
             $responseStatus = $response->statusCode;
             $decorated = $cors->decorate($request, $response);
             $decorated = $securityHeaders->decorate($decorated);
@@ -567,13 +599,20 @@ final class HttpHandler
             // pipelined sibling request's live hook is never clobbered.
             $this->disarmDirectCancelHook($connection, $armedOnClose);
 
-            // [DEBUG] Log request completion with duration
-            $durationMs = (hrtime(true) - $startTime) / 1_000_000.0;
-            $httpLogger->debug(
-                "HttpHandler.__invoke END {$wr->method()} {$wr->path()}"
-                . " [uid={$requestUid}] [status={$responseStatus}]"
-                . " [duration=" . round($durationMs, 2) . "ms]"
-            );
+            // [DEBUG] Log request completion with duration. The duration is
+            // measured (hrtime) AND formatted (round) only inside the gate —
+            // $durationMs has no other reader in this scope (the metrics
+            // recording below re-derives elapsed time from $startTime
+            // itself), so an off-request pays neither the hrtime call nor the
+            // string build. phlix-server-http-062.
+            if ($httpLogger->isDebug()) {
+                $durationMs = (hrtime(true) - $startTime) / 1_000_000.0;
+                $httpLogger->debug(
+                    "HttpHandler.__invoke END {$wr->method()} {$wr->path()}"
+                    . " [uid={$requestUid}] [status={$responseStatus}]"
+                    . " [duration=" . round($durationMs, 2) . "ms]"
+                );
+            }
 
             // Record on EVERY path — success, early return, or exception. Uses the
             // always-defined Workerman request ($wr) for method/route so a throw in

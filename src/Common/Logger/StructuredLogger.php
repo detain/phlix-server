@@ -123,6 +123,18 @@ class StructuredLogger implements LoggerInterface
     private array $config;
 
     /**
+     * Latched answer of {@see self::isDebug()}. Null until first asked.
+     *
+     * Safe to memoise: the handler set is frozen at construction —
+     * setupHandlers() runs in the ctor (including the once-014 zero-handler
+     * fallback sink) and the inner Monolog logger is private with no
+     * push/pop surface — and the PHLIX_LOG_LEVEL floor is by contract a
+     * construction-time read (R3-08: "changing it is a process-restart
+     * operation").
+     */
+    private ?bool $debugCapable = null;
+
+    /**
      * @param array<string, mixed> $config Logger config — see class docblock for shape.
      */
     public function __construct(string $channel, array $config)
@@ -570,6 +582,31 @@ class StructuredLogger implements LoggerInterface
     public function debug(string|Stringable $message, array $context = []): void
     {
         $this->log(Level::Debug, $message, $context);
+    }
+
+    /**
+     * Whether a DEBUG record emitted on this channel would reach a handler.
+     *
+     * The gate for CALL-SITE debug-summary building (phlix-server-http-062):
+     * a message string concatenated/sprintf'd eagerly and then dropped by
+     * Monolog's per-handler level filter still paid its build cost on every
+     * request. Wrap the build in `if ($logger->isDebug()) { ... }` and the
+     * cost is paid only when the record can actually land.
+     *
+     * Delegates to Monolog's own isHandling() over the attached (already
+     * channel- and env-routed, level-resolved) handler set, so it agrees
+     * with what debug() would really do — including the once-014 zero-handler
+     * stderr fallback, which is attached at construction and therefore
+     * included in the answer. The result is latched per instance (see
+     * {@see $debugCapable} for why that is safe).
+     */
+    public function isDebug(): bool
+    {
+        if ($this->debugCapable === null) {
+            $this->debugCapable = $this->logger->isHandling(Level::Debug);
+        }
+
+        return $this->debugCapable;
     }
 
     /**

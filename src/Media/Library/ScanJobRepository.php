@@ -842,7 +842,7 @@ class ScanJobRepository
 
         if ($currentPath !== null) {
             $assignments[] = 'current_path = ?';
-            $params[]      = $currentPath;
+            $params[]      = self::clampProgressHint($currentPath);
         }
 
         if ($assignments === []) {
@@ -855,6 +855,35 @@ class ScanJobRepository
             'UPDATE library_scan_jobs SET ' . implode(', ', $assignments) . ' WHERE id = ?',
             $params,
         );
+    }
+
+    /**
+     * Character budget of `library_scan_jobs.current_path` — the
+     * `VARCHAR(1024)` utf8mb4 column of migration 027. The column counts
+     * CHARACTERS, not bytes, which is why the clamp below is `mb_*` and a
+     * byte-wise `substr` would be wrong twice over: it would under-fill the
+     * budget on ASCII-free paths and split a multibyte sequence at the cut.
+     */
+    private const CURRENT_PATH_CHAR_BUDGET = 1024;
+
+    /**
+     * S-library-020 (finding phlix-server-library-015): fit a progress hint
+     * into {@see self::CURRENT_PATH_CHAR_BUDGET} before it reaches the bind.
+     *
+     * The column is a human-readable progress hint, but a deep NAS tree
+     * happily overflows it, and the raw bind died mid-batch with strict-mode
+     * 1406 'Data too long' — a cosmetic percentage-badge write aborting an
+     * entire scan job. Scrub stray non-UTF-8 bytes FIRST (an invalid
+     * sequence would just trade 1406 for 1366 'Incorrect string value' with
+     * the same blast radius — same `mb_convert_encoding` idiom as
+     * {@see \Phlix\Media\Transcoding\TranscodeManager::readFailureReason()}),
+     * then cut on the character budget.
+     */
+    private static function clampProgressHint(string $path): string
+    {
+        $valid = (string) mb_convert_encoding($path, 'UTF-8', 'UTF-8');
+
+        return mb_substr($valid, 0, self::CURRENT_PATH_CHAR_BUDGET, 'UTF-8');
     }
 
     /**

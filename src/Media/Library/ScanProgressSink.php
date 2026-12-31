@@ -11,6 +11,11 @@ declare(strict_types=1);
 
 namespace Phlix\Media\Library;
 
+use Phlix\Common\Logger\LogChannels;
+use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Logger\StructuredLogger;
+use Throwable;
+
 /**
  * The ONE definition of a `scan`/`rescan` progress sink.
  *
@@ -78,17 +83,26 @@ final class ScanProgressSink
      *                                      files. Values < 1 are clamped to 1 so a
      *                                      misconfiguration cannot divide by zero or
      *                                      suppress every write.
+     * @param StructuredLogger|null $logger Channel for the swallowed-failure
+     *                                      warning; null (both production callers)
+     *                                      uses the shared MEDIA channel — the same
+     *                                      logger the scan itself reports on.
      *
-     * @return callable(int, int, string, array<string, int>): void
-     *         `(processed, total, currentPath, counts)`.
+     * @return callable(int, int, string, array<string, int>=): void
+     *         `(processed, total, currentPath, counts?)` — the 4th parameter has
+     *         a `[]` default in the closure, so a 3-argument tick is legal; the
+     *         trailing `=` keeps the shape honest under phpstan-tests.
      */
     public static function for(
         ScanJobRepository $jobs,
         string $jobId,
-        int $writeEvery = self::WRITE_EVERY
+        int $writeEvery = self::WRITE_EVERY,
+        ?StructuredLogger $logger = null
     ): callable {
         $lastWrite = 0;
+        $warned = false;
         $every = $writeEvery > 0 ? $writeEvery : 1;
+        $logger ??= LoggerFactory::get(LogChannels::MEDIA);
 
         return function (
             int $processed,
@@ -99,7 +113,9 @@ final class ScanProgressSink
             $jobs,
             $jobId,
             $every,
-            &$lastWrite
+            $logger,
+            &$lastWrite,
+            &$warned
         ): void {
             if ($processed !== $total && $processed - $lastWrite < $every) {
                 return;
@@ -114,7 +130,27 @@ final class ScanProgressSink
                 $payload['items_failed'] = (int) $counts['failed'];
             }
 
-            $jobs->updateProgress($jobId, $payload, $currentPath);
+            // S-library-020 (finding phlix-server-library-015): a progress-hint
+            // write is the LEAST important thing a scan does, but before this
+            // catch any throw out of updateProgress() — the real shape was the
+            // strict-mode 1406 'Data too long' on a >1024-char path, though a
+            // transient DB blip is equally fatal — escaped the sink mid-batch
+            // and aborted the ENTIRE job (the same blast radius the per-file
+            // catch around processFile() exists to prevent). Swallow it: warn
+            // ONCE per job (the throttle already bounds the attempts; a dead
+            // DB must not bury the operator in 61k identical lines) and keep
+            // ticking — the next write may well succeed.
+            try {
+                $jobs->updateProgress($jobId, $payload, $currentPath);
+            } catch (Throwable $e) {
+                if (!$warned) {
+                    $warned = true;
+                    $logger->warning('Scan progress write failed; continuing scan', [
+                        'job_id' => $jobId,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
         };
     }
 }

@@ -12,6 +12,7 @@ use Phlix\Media\SimilarityJobStore;
 use Phlix\Media\CollectionJobStore;
 use Phlix\Media\Metadata\Writer\MetadataWriteJobStore;
 use Phlix\Common\Logger\LoggerFactory;
+use Phlix\Common\Logger\StructuredLogger;
 use Phlix\Shared\Events\Library\MediaItemAdded;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Workerman\MySQL\Connection;
@@ -3867,6 +3868,95 @@ class MediaScannerTest extends TestCase
             1,
             $scanner->countWalks,
             'scan() re-seeded the denominator from its primary walk — counting again must not re-walk.'
+        );
+    }
+
+    /**
+     * S-library-020 (finding phlix-server-library-015): a progress-callback
+     * failure must never abort the scan.
+     *
+     * The $onFile tick sits OUTSIDE any guard: before this step one throwing
+     * progress write (the real shape: the sink's library_scan_jobs UPDATE
+     * dying on strict-mode 'Data too long' for a >1024-char path, or any
+     * transient DB blip on the progress statement) escaped processScanBatch()
+     * and killed the whole job mid-batch — the file just indexed stays, the
+     * rest of the library is never attempted. The wrap makes the hint write
+     * fail-soft: warn once, keep walking.
+     */
+    public function testThrowingProgressCallbackCompletesScanAndWarnsOnce(): void
+    {
+        $repo = $this->makeFakeRepo();
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->expects($this->once())
+            ->method('warning')
+            ->with(
+                $this->stringContains('progress'),
+                $this->arrayHasKey('path'),
+            );
+        $scanner = new MediaScanner(
+            $this->createMock(Connection::class),
+            $repo,
+            $logger
+        );
+
+        $this->tmpDir = $this->makeTempDirWith([
+            'A (2020).mkv',
+            'B (2021).mkv',
+            'C (2022).mkv',
+        ]);
+
+        $seen = [];
+        $scanner->scan('lib-1', $this->tmpDir, 'movie', false, function (string $path) use (&$seen): void {
+            $seen[] = basename($path);
+            throw new \RuntimeException("simulated progress-sink failure on $path");
+        });
+
+        // Every file still ticked AND still indexed — the throws were
+        // swallowed at the call site, not propagated out of scan().
+        sort($seen);
+        $this->assertSame(['A (2020).mkv', 'B (2021).mkv', 'C (2022).mkv'], $seen);
+        $this->assertCount(3, $repo->items(), 'a throwing progress hint must not cost the scan its files');
+    }
+
+    /**
+     * S-library-020: the one-warning-per-scan latch must RE-LATCH per scan.
+     * Workerman workers keep one scanner resident for the life of the
+     * process, so a latch that never reset would silence every later job's
+     * progress failures after the first scan ever logged one — the operator
+     * would see a permanently quiet log and a permanently stale progress
+     * badge. Two scans, each with every tick throwing: exactly two warnings.
+     */
+    public function testProgressFailureWarnsOncePerScanAndRelatchesOnTheNextScan(): void
+    {
+        $repo = $this->makeFakeRepo();
+        $warnings = 0;
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->method('warning')
+            ->willReturnCallback(
+                static function (string $message) use (&$warnings): void {
+                    if (str_contains($message, 'progress')) {
+                        $warnings++;
+                    }
+                },
+            );
+        $scanner = new MediaScanner(
+            $this->createMock(Connection::class),
+            $repo,
+            $logger
+        );
+
+        $this->tmpDir = $this->makeTempDirWith(['A (2020).mkv', 'B (2021).mkv']);
+        $throwing = static function (): void {
+            throw new \RuntimeException('progress sink down');
+        };
+
+        $scanner->scan('lib-1', $this->tmpDir, 'movie', false, $throwing);
+        $scanner->scan('lib-1', $this->tmpDir, 'movie', false, $throwing);
+
+        $this->assertSame(
+            2,
+            $warnings,
+            'one progress warning per scan — never one per file, and never silent on the next job'
         );
     }
 }

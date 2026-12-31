@@ -131,6 +131,16 @@ class MediaScanner
     private int $sideEnqueueFailures = 0;
 
     /**
+     * S-library-020: one-scan latch for the progress-callback warning —
+     * {@see tickProgress()} logs the FIRST failing $onFile tick of a scan and
+     * stays quiet for the rest of it, so a dead progress sink warns once
+     * instead of once per file. Reset at the top of every {@see scan()}
+     * alongside {@see $sideEnqueueFailures}; per-scan mutable instance state,
+     * never shared across concurrent scans.
+     */
+    private bool $progressTickFailed = false;
+
+    /**
      * Optional ffprobe runner used to read each time-based file's total
      * duration during the scan, so the player's scrubber knows the full
      * length immediately (rather than growing as an in-progress transcode
@@ -827,6 +837,11 @@ class MediaScanner
         // S-library-041: fresh tally of swallowed post-insert enqueue failures
         // for this scan; reported as one aggregate warning at the end below.
         $this->sideEnqueueFailures = 0;
+        // S-library-020: re-latch the progress-callback warning — Workerman
+        // keeps ONE scanner resident for the life of the worker, so a latch
+        // that never reset would silence every later job's progress failures
+        // after the first scan ever logged one.
+        $this->progressTickFailed = false;
         // S33: latch the per-library auto-collections toggle for this scan so the
         // per-item collection-sync gate (see processFile) can read it without
         // threading the flag through the whole scan call chain.
@@ -1186,12 +1201,49 @@ class MediaScanner
                 }
             }
 
-            if ($onFile !== null) {
-                $onFile($path);
-            }
+            $this->tickProgress($onFile, $path);
         }
 
         return $added;
+    }
+
+    /**
+     * S-library-020 (finding phlix-server-library-015): invoke the per-file
+     * progress callback, fail-soft.
+     *
+     * The $onFile tick is a progress HINT: it streams
+     * library_scan_jobs.current_path (the VARCHAR(1024) human-readable badge
+     * of migration 027) and the throttled counters through
+     * {@see ScanProgressSink}. Before this seam the call sat OUTSIDE the
+     * per-file guard around processFile(), so one throwing hint write — the
+     * real shape was the strict-mode 1406 'Data too long' on a >1024-char
+     * deep-NAS path, though any transient DB blip on the progress statement
+     * is equally fatal — escaped processScanBatch() and aborted the ENTIRE
+     * scan job mid-batch: the file just indexed stays, the rest of the
+     * library is never attempted. A lost progress badge is not worth a dead
+     * scan, so the tick is swallowed: warn ONCE per scan (a dead DB must not
+     * bury the operator in one line per file) and keep walking.
+     *
+     * @param (callable(string): void)|null $onFile
+     * @param string $path The processed file's path, for the tick and the warning.
+     */
+    private function tickProgress(?callable $onFile, string $path): void
+    {
+        if ($onFile === null) {
+            return;
+        }
+
+        try {
+            $onFile($path);
+        } catch (\Throwable $e) {
+            if (!$this->progressTickFailed) {
+                $this->progressTickFailed = true;
+                $this->logger->warning('Scan progress callback failed; continuing scan', [
+                    'path' => $path,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
     }
 
     /**
@@ -1437,9 +1489,7 @@ class MediaScanner
                 if ($this->processFile($libraryId, $file, $type, null)) {
                     $added++;
                 }
-                if ($onFile !== null) {
-                    $onFile($entry->getPathname());
-                }
+                $this->tickProgress($onFile, $entry->getPathname());
             }
         }
 
@@ -1583,9 +1633,7 @@ class MediaScanner
                 if ($this->processFile($libraryId, $file, $type, $forcedSeries)) {
                     $added++;
                 }
-                if ($onFile !== null) {
-                    $onFile($entry->getPathname());
-                }
+                $this->tickProgress($onFile, $entry->getPathname());
             }
         }
 

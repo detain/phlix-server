@@ -237,6 +237,93 @@ final class ScanJobRoundTripTest extends TestCase
     }
 
     /**
+     * S-library-020 (finding phlix-server-library-015): the strict-mode
+     * 'Data too long' failure mode reproduced against the REAL VARCHAR(1024)
+     * utf8mb4 column (migration 027) — and the clamp that cures it.
+     *
+     * This is the leg a mocked Connection cannot play: a mock accepts any
+     * string, so every clamp test written against one would also pass with
+     * the clamp deleted. Here the column itself enforces, under the server's
+     * STRICT_TRANS_TABLES. The vacuity guard runs FIRST and is an assertion,
+     * not a skip: a MySQL that accepts the 2000-char write without complaint
+     * would make the clamp leg below prove nothing, and that environment is a
+     * broken test database, not a passing suite.
+     */
+    public function testLongCurrentPathIsClampedIntoTheRealColumnWithoutAbortingTheWrite(): void
+    {
+        $this->assertNotNull($this->db);
+        $repo = new ScanJobRepository($this->db);
+
+        $jobId = $repo->enqueue($this->libraryId, 'scan');
+        $this->assertIsArray($repo->claimNext());
+
+        // 2000 characters / 3000 bytes — deep NAS tree shape, multibyte so the
+        // character-vs-byte distinction is live.
+        $longPath = str_repeat('/é', 1000);
+
+        // Vacuity guard: the RAW write must be rejected by the column, or the
+        // pin below is decorative.
+        $rawRejected = false;
+        $rawError = '';
+        try {
+            $this->db->query(
+                'UPDATE library_scan_jobs SET current_path = ? WHERE id = ?',
+                [$longPath, $jobId],
+            );
+        } catch (\Throwable $e) {
+            $rawRejected = true;
+            $rawError = $e->getMessage();
+        }
+        $this->assertTrue(
+            $rawRejected,
+            'this MySQL accepted a 2000-char write into the VARCHAR(1024) current_path column — '
+            . 'strict mode is off or the schema drifted, so the clamp leg below would prove nothing',
+        );
+        $this->assertStringContainsString('current_path', $rawError);
+
+        // The cured path: updateProgress with the same hint must NOT throw and
+        // must land the first 1024 CHARACTERS (not bytes) of it.
+        $repo->updateProgress($jobId, ['items_found' => 2, 'items_updated' => 1], $longPath);
+
+        $row = $repo->findById($jobId);
+        $this->assertIsArray($row);
+        $stored = $row['current_path'];
+        $this->assertIsString($stored);
+        $this->assertSame(
+            1024,
+            mb_strlen($stored, 'UTF-8'),
+            'the stored hint must sit exactly on the character budget'
+        );
+        $this->assertGreaterThan(1024, strlen($stored), '...i.e. more than 1024 BYTES — a mb-safe clamp');
+        $this->assertSame(mb_substr($longPath, 0, 1024, 'UTF-8'), $stored);
+    }
+
+    /**
+     * S-library-020: the job row SURVIVES the long-path progress write —
+     * the whole point of the cure is that a cosmetic hint failure never
+     * strands the job. Enqueue → claim → long-hint progress → a second
+     * progress tick → markCompleted, all against the real schema, with the
+     * final row read back clean.
+     */
+    public function testScanJobCompletesAfterALongPathProgressWrite(): void
+    {
+        $this->assertNotNull($this->db);
+        $repo = new ScanJobRepository($this->db);
+
+        $jobId = $repo->enqueue($this->libraryId, 'scan');
+        $this->assertIsArray($repo->claimNext());
+
+        $repo->updateProgress($jobId, ['items_found' => 3, 'items_updated' => 1], str_repeat('/x', 1000));
+        $repo->updateProgress($jobId, ['items_found' => 3, 'items_updated' => 3], '/tmp/phlix-scanjob-test/final.mkv');
+        $repo->markCompleted($jobId, ['items_found' => 3, 'items_updated' => 3]);
+
+        $done = $repo->findById($jobId);
+        $this->assertIsArray($done);
+        $this->assertSame('completed', $done['status']);
+        $this->assertSame('/tmp/phlix-scanjob-test/final.mkv', $done['current_path']);
+    }
+
+    /**
      * S443 — delegates to the CSPRNG-backed {@see Uuid::v4()}. This copy used
      * to re-implement the old `sprintf(mt_rand(...))` format LOCALLY, which
      * kept its minted CHAR(36) primary keys steerable by PHPUnit's

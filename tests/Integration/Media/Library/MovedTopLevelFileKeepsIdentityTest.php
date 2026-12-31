@@ -13,8 +13,10 @@ use Phlix\Media\Library\MediaScanner;
 use Phlix\Media\Music\MusicLibraryScanner;
 use Phlix\Media\Music\MusicLibraryService;
 use Phlix\Media\Transcoding\FfmpegRunner;
+use Phlix\Shared\Events\Library\LibraryScanCompleted;
 use Phlix\Tests\Support\Database\RequiresRealDatabase;
 use PHPUnit\Framework\TestCase;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use Workerman\MySQL\Connection;
 
 /**
@@ -1018,14 +1020,38 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
      * run, the candidate would still be sitting in the map and the NEXT
      * standalone `pruneLibrary()` — an op that never scans and must therefore
      * never adopt — would silently re-point the row instead of deleting it.
+     *
+     * S-library-020 moved the thrower: the progress sink used to be this
+     * file's mid-scan abort seam, and the sink is fail-soft by law now (one
+     * throwing hint write must never kill a job). The seam here is instead
+     * the scan-completed PSR-14 dispatch inside `MediaScanner::scan()` — the
+     * SAME window (after the walk has recorded the adoption candidate,
+     * before `rescanLibrary()` reaches its prune), and a listener throw is
+     * still a legitimate job-killer: swallowing it was never the progress
+     * hint's job to begin with.
      */
     public function testTheAdoptionWindowIsClosedWhenTheScanThrows(): void
     {
         $from = $this->writeFile('Movies/Solaris (1972).mkv');
         $this->writeFile('Movies/Companion (2001).mkv');
 
+        $dispatcher = new class implements EventDispatcherInterface {
+            /** Armed by the test after the indexing pass; only then does the scan-completed dispatch abort. */
+            public bool $armed = false;
+
+            #[\Override]
+            public function dispatch(object $event): object
+            {
+                if ($this->armed && $event instanceof LibraryScanCompleted) {
+                    throw new \RuntimeException('boom mid-scan');
+                }
+
+                return $event;
+            }
+        };
+
         $libraryId = $this->createLibrary('movie');
-        $manager = $this->manager();
+        $manager = $this->manager(eventDispatcher: $dispatcher);
         $manager->rescanLibrary($libraryId);
 
         $originalId = $this->itemIdAtPath($libraryId, $from);
@@ -1034,10 +1060,9 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
         $this->movePath($from, 'Archive/Solaris (1972).mkv');
 
         $thrown = null;
+        $dispatcher->armed = true;
         try {
-            $manager->rescanLibrary($libraryId, [], $this->onLastFile(static function (): void {
-                throw new \RuntimeException('boom mid-scan');
-            }));
+            $manager->rescanLibrary($libraryId);
         } catch (\Throwable $e) {
             $thrown = $e;
         }
@@ -1540,6 +1565,10 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
      * @param ItemRepository|null $itemRepository Substitute a repository that
      *        fails a specific write, to reach the guarded failure branches. The
      *        DATABASE stays real — only the one method under study misbehaves.
+     * @param EventDispatcherInterface|null $eventDispatcher Wire a PSR-14
+     *        dispatcher, for the case whose abort seam is an event listener.
+     *        S-library-020 added this arm: the progress sink used to be this
+     *        file's mid-scan thrower and is now fail-soft by law.
      */
     private function manager(
         ?FfmpegRunner $ffmpeg = null,
@@ -1547,13 +1576,14 @@ final class MovedTopLevelFileKeepsIdentityTest extends TestCase
         ?int $maxAdoptionCandidates = null,
         ?int $maxAdoptionProbes = null,
         ?ItemRepository $itemRepository = null,
+        ?EventDispatcherInterface $eventDispatcher = null,
     ): LibraryManager {
         $itemRepository ??= new ItemRepository($this->db());
         $scanner = new MediaScanner(
             $this->db(),
             $itemRepository,
             $logger,
-            null,
+            $eventDispatcher,
             null,
             $ffmpeg,
             null,

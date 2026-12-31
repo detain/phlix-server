@@ -1827,8 +1827,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // pin for the isDebug()-gated debug summaries (finding
     // phlix-server-http-062). Reads/writes no Request property.
     // Rotated from the measured red (2338 pinned against 2339 counted) in
+    // the same commit. +1 phlix-server__library::S-library-020: tests/Unit/
+    // Media/Library/ScanProgressSinkTest.php — the fail-soft sink-boundary
+    // pins for finding phlix-server-library-015 (a throwing progress write
+    // must warn once, not abort the scan). Reads/writes no Request property.
+    // Rotated from the measured red (2339 pinned against 2340 counted) in
     // the same commit.
-    private const EXPECTED_PHP_FILES = 2339;
+    private const EXPECTED_PHP_FILES = 2340;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

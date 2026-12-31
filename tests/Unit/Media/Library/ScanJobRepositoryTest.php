@@ -1038,4 +1038,116 @@ final class ScanJobRepositoryTest extends TestCase
             $this->assertSame($legacy($row), $decoded, $name);
         }
     }
+
+    /**
+     * S-library-020 (finding phlix-server-library-015): `current_path` is a
+     * VARCHAR(1024) progress hint — deep NAS trees exceed it, and the raw
+     * bind died mid-batch with strict-mode 'Data too long' (1406), aborting
+     * the whole scan job for one cosmetic write. updateProgress now clamps
+     * CHARACTER-wise before binding.
+     *
+     * The path here is deliberately MULTIBYTE (two characters, three bytes per
+     * segment): the column budget counts CHARACTERS under utf8mb4, so a
+     * byte-wise substr would leave a 1024-byte string holding only ~512
+     * characters — legal but wrong — or, cut at exactly 1024 bytes, split an é
+     * mid-sequence and trade 1406 for 'Incorrect string value' (1366).
+     * mb_strlen() === 1024 while strlen() > 1024 is the pin. (The real-DB
+     * enforcement half lives in ScanJobRoundTripTest, where the column itself
+     * rejects the unclamped write — a mock accepts anything.)
+     */
+    public function testUpdateProgressClampsMultibyteCurrentPathToThe1024CharacterBudget(): void
+    {
+        $captured = ['sql' => '', 'params' => []];
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->willReturnCallback(
+                static function (string $sql, ?array $params = null) use (&$captured) {
+                    $captured = ['sql' => $sql, 'params' => $params ?? []];
+                    return 1;
+                },
+            );
+
+        // 2000 characters / 3000 bytes.
+        $longPath = str_repeat('/é', 1000);
+        $this->assertSame(2000, mb_strlen($longPath, 'UTF-8'));
+
+        $repo = new ScanJobRepository($db);
+        $repo->updateProgress('job-1', [], $longPath);
+
+        $bound = $captured['params'][0];
+        $this->assertIsString($bound);
+        $this->assertSame(
+            1024,
+            mb_strlen($bound, 'UTF-8'),
+            'the bound hint must sit exactly on the 1024-CHARACTER column budget'
+        );
+        $this->assertGreaterThan(
+            1024,
+            strlen($bound),
+            '...and must still exceed 1024 BYTES — proving the clamp counted characters, not bytes'
+        );
+        $this->assertSame(mb_substr($longPath, 0, 1024, 'UTF-8'), $bound);
+    }
+
+    /**
+     * S-library-020: the clamp is a ceiling, not a rewrite — a hint at
+     * exactly the budget passes through untouched (short paths are pinned by
+     * testUpdateProgressWritesOnlyKnownCountersAndPath above; this is the
+     * boundary case).
+     */
+    public function testUpdateProgressLeavesAPathAtExactlyTheBudgetUntouched(): void
+    {
+        $captured = ['sql' => '', 'params' => []];
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->willReturnCallback(
+                static function (string $sql, ?array $params = null) use (&$captured) {
+                    $captured = ['sql' => $sql, 'params' => $params ?? []];
+                    return 1;
+                },
+            );
+
+        $boundaryPath = str_repeat('/a', 512);
+        $this->assertSame(1024, mb_strlen($boundaryPath, 'UTF-8'));
+
+        $repo = new ScanJobRepository($db);
+        $repo->updateProgress('job-1', [], $boundaryPath);
+
+        $this->assertSame($boundaryPath, $captured['params'][0]);
+    }
+
+    /**
+     * S-library-020: a filesystem path can carry stray non-UTF-8 bytes (the
+     * Windows-1252 class MediaScannerTest pins for item names). The column is
+     * utf8mb4, so an invalid sequence would trade 'Data too long' for
+     * 'Incorrect string value' (1366) with the same abort-the-job blast
+     * radius — the hint is scrubbed to valid UTF-8 before it is clamped.
+     */
+    public function testUpdateProgressScrubbsNonUtf8BytesFromTheHint(): void
+    {
+        $captured = ['sql' => '', 'params' => []];
+        $db = $this->createMock(Connection::class);
+        $db->expects($this->once())
+            ->method('query')
+            ->willReturnCallback(
+                static function (string $sql, ?array $params = null) use (&$captured) {
+                    $captured = ['sql' => $sql, 'params' => $params ?? []];
+                    return 1;
+                },
+            );
+
+        // 2001 characters with a raw 0x9C byte (œ in Windows-1252) mid-stream.
+        $badPath = str_repeat('/a', 500) . "\x9C" . str_repeat('/b', 500);
+        $this->assertFalse(mb_check_encoding($badPath, 'UTF-8'));
+
+        $repo = new ScanJobRepository($db);
+        $repo->updateProgress('job-1', [], $badPath);
+
+        $bound = $captured['params'][0];
+        $this->assertIsString($bound);
+        $this->assertTrue(mb_check_encoding($bound, 'UTF-8'), 'what reaches the utf8mb4 column must be valid UTF-8');
+        $this->assertLessThanOrEqual(1024, mb_strlen($bound, 'UTF-8'));
+    }
 }

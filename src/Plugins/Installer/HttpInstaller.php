@@ -45,8 +45,10 @@ use Phlix\Plugins\Util\RecursiveDelete;
  * install never reaches the local schemes at all (plugins-036).
  *
  * Two bounds close the remaining fetch-chain holes (plugins-001, plugins-002,
- * plugins-003). Every leg — the entry URL and each `*.json` stub target it
- * recurses into — is re-run through {@see SsrfGuard::assertPublicUrl()}
+ * plugins-003). Every leg — the entry URL, each `*.json` stub target it
+ * recurses into, and the vetted GitHub archive→codeload hop
+ * ({@see self::assertHopUrlPublic()}) — is re-run through
+ * {@see SsrfGuard::assertPublicUrl()}
  * before a single byte is requested, so a catalog entry pointing at a
  * link-local address (the cloud metadata endpoint) is refused with no socket
  * opened; scheme policy alone is not the boundary. And the stub recursion is
@@ -91,6 +93,19 @@ class HttpInstaller
      * php.ini happens to say. Byte-pinned by HttpInstallerBoundedDownloadTest.
      */
     private const FETCH_TIMEOUT_SECONDS = 30;
+
+    /**
+     * The User-Agent every fetch leg this class issues sends
+     * (phlix-server-plugins-007). GitHub requires a UA and treats the
+     * default SDK-less one variably; attribution/unblockability demands
+     * the leg name itself, mirroring the catalog leg's
+     * `Phlix-PluginCatalog` posture. SINGLE SOURCE: streamFetchOptions()
+     * reads this constant and no other site in this file spells the UA
+     * string inline (pinned by HttpInstallerBoundedDownloadTest), so the
+     * entry leg and the vetted codeload hop — both fed by the same
+     * context — can never diverge.
+     */
+    private const string USER_AGENT = 'Phlix-PluginInstaller';
 
     /**
      * Upper bound on stub-indirection hops inside one fetch chain
@@ -893,6 +908,12 @@ class HttpInstaller
             if ($mayHop) {
                 $hopUrl = $this->vettedGitHubArtifactRedirect($http_response_header, $fetchUrl);
                 if ($hopUrl !== null) {
+                    // phlix-server-plugins-003: shape-vetting the hop is not
+                    // a substitute for re-running the SSRF guard ON it — the
+                    // hop URL is a URL we fetch, so it passes
+                    // SsrfGuard::assertPublicUrl() before the re-entered leg
+                    // opens a single byte of socket.
+                    $this->assertHopUrlPublic($hopUrl);
                     // Vetted hop: release THIS response handle, reset the
                     // chain ledger, and re-enter the same fetch sequence
                     // against the vetted target. No tempnam release here —
@@ -1116,6 +1137,34 @@ class HttpInstaller
     }
 
     /**
+     * phlix-server-plugins-003: the vetted GitHub archive→codeload hop is a
+     * SECOND request this class issues itself, and R20-02's law is that EVERY
+     * URL we fetch passes {@see SsrfGuard::assertPublicUrl()} — the entry leg
+     * gets that re-check through {@see self::assertFetchable()} at the top of
+     * fetchInto(), and the hop leg must not be the one leg that skips it.
+     * Shape-vetting (https, pinned host literals, same owner/repo/kind)
+     * narrows the target space but convicts nothing: a host that resolves
+     * into internal space AT HOP TIME would otherwise be fetched with no
+     * guard ever seeing the hop URL. Same refusal shape as
+     * assertFetchable(): a typed installer exception naming the refused URL,
+     * raised before the re-entered leg opens a socket.
+     *
+     * @throws PluginInstallException
+     */
+    private function assertHopUrlPublic(string $hopUrl): void
+    {
+        try {
+            SsrfGuard::assertPublicUrl($hopUrl);
+        } catch (\InvalidArgumentException $e) {
+            throw new PluginInstallException(sprintf(
+                'Refusing to fetch plugin source %s: %s',
+                $hopUrl,
+                $e->getMessage(),
+            ), [], 0, $e);
+        }
+    }
+
+    /**
      * Stream options for a remote artifact fetch, single-sourced so the shape
      * is pinnable without a live socket.
      *
@@ -1132,7 +1181,9 @@ class HttpInstaller
      * weaken the guarantee. The one lawful departure is NOT this option
      * loosening: the vetted GitHub archive→codeload hop
      * ({@see self::vettedGitHubArtifactRedirect()}) is a SECOND request this
-     * class issues itself to a fully vetted destination — the wrapper still
+     * class issues itself to a fully vetted destination that is ALSO re-run
+     * through the SSRF guard ({@see self::assertHopUrlPublic()}) before the
+     * re-entered leg opens a socket — the wrapper still
      * never follows anything. The 'http' section is inert for file:// and the
      * other schemes guardScheme() admits, so local installs are untouched.
      * M-SRV-38 adds the named 'timeout' ({@see self::FETCH_TIMEOUT_SECONDS}).
@@ -1143,7 +1194,7 @@ class HttpInstaller
      * legs this provider feeds (entry fetch and the vetted codeload hop) can
      * never dial on permissive context defaults.
      *
-     * @return array{http: array{max_redirects: int, ignore_errors: bool, timeout: int},
+     * @return array{http: array{max_redirects: int, ignore_errors: bool, timeout: int, header: string},
      *                ssl: array<string, bool|string>}
      */
     private static function streamFetchOptions(): array
@@ -1153,6 +1204,10 @@ class HttpInstaller
                 'max_redirects' => 1,
                 'ignore_errors' => true,
                 'timeout' => self::FETCH_TIMEOUT_SECONDS,
+                // phlix-server-plugins-007: the UA rides the ONE context both
+                // legs share (entry fetch and the vetted codeload hop), read
+                // from the single-source constant — never spelled inline.
+                'header' => 'User-Agent: ' . self::USER_AGENT . "\r\n",
             ],
         ] + \Phlix\Common\Http\TlsStreamContext::verified();
     }

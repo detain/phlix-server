@@ -338,6 +338,46 @@ PHP;
         $this->assertTrue($options['http']['ignore_errors']);
     }
 
+    public function testStreamFetchOptionsCarryThePhlixUserAgent(): void
+    {
+        // phlix-server-plugins-007: GitHub requires a User-Agent and treats
+        // the default SDK-less one variably; the installer leg must name
+        // itself. The shape test asserts the header is IN the one context
+        // both fetch legs (entry + vetted codeload hop) share, so dropping
+        // the 'header' key reddens here.
+        $method = new \ReflectionMethod(HttpInstaller::class, 'streamFetchOptions');
+        /** @var array<string, array<string, mixed>> $options */
+        $options = $method->invoke(null);
+
+        $this->assertArrayHasKey('header', $options['http'], "plugins-007: the fetch context must send a User-Agent");
+        $this->assertSame(
+            "User-Agent: Phlix-PluginInstaller\r\n",
+            $options['http']['header'],
+            'the UA header must be the byte-exact Phlix-PluginInstaller spelling on a CRLF-terminated stream header',
+        );
+    }
+
+    public function testUserAgentIsSingleSourcedInHttpInstaller(): void
+    {
+        // plugins-007's actual point is SINGLE SOURCE: the UA string may be
+        // spelled literally exactly once in HttpInstaller.php — the
+        // USER_AGENT constant — and every other site must read the constant.
+        // A second inline literal (or replacing the constant's use with one)
+        // is the divergence this pin kills. Source-equality is the house
+        // shape for facts no behavioral leg can observe.
+        $source = (string) file_get_contents(
+            (string) (new \ReflectionMethod(HttpInstaller::class, 'streamFetchOptions'))->getFileName(),
+        );
+
+        $this->assertSame(
+            1,
+            substr_count($source, 'Phlix-PluginInstaller'),
+            'the UA literal must appear exactly once (the USER_AGENT constant); streamFetchOptions() reads the constant',
+        );
+        $this->assertStringContainsString("private const string USER_AGENT = 'Phlix-PluginInstaller';", $source);
+        $this->assertStringContainsString("'header' => 'User-Agent: ' . self::USER_AGENT . \"\\r\\n\"", $source);
+    }
+
     public function testPumpArgumentIsOneBytePastThePackageCap(): void
     {
         // Source-equality pin (house shape: the S440 guard's run-line pin, the

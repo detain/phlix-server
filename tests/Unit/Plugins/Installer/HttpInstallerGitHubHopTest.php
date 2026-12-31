@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Plugins\Installer;
 
+use Phlix\Common\Net\SsrfGuard;
+use Phlix\Plugins\Exception\PluginInstallException;
 use Phlix\Plugins\Installer\HttpInstaller;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -269,5 +271,109 @@ final class HttpInstallerGitHubHopTest extends TestCase
     public function testUnvettedShapesNeverHop(array $headers, string $entryUrl): void
     {
         $this->assertNull($this->hop($headers, $entryUrl));
+    }
+
+    /**
+     * phlix-server-plugins-003 leg 1 — the hop re-check seam, asserted on the
+     * URL ARGUMENT (estate end-state law: "a guard exists" is not enough).
+     *
+     * A recording resolver pinned via SsrfGuard::setResolver() captures WHICH
+     * host SsrfGuard::assertPublicUrl() was actually run on, and the refusal
+     * message names the full hop URL byte-for-byte. The recorded host is
+     * codeload's, never the entry's: the guard sees the HOP.
+     */
+    public function testHopGuardReceivesTheExactCodeloadHopUrl(): void
+    {
+        $hopUrl = self::codeload('detain', 'phlix-plugin-phantom-violet-theme', 'tar.gz', self::GITHUB_SHA);
+
+        /** @var list<string> $recordedHosts */
+        $recordedHosts = [];
+        SsrfGuard::setResolver(static function (string $host) use (&$recordedHosts): array {
+            $recordedHosts[] = $host;
+
+            return ['169.254.169.254'];
+        });
+
+        try {
+            $installer = new HttpInstaller(sys_get_temp_dir() . '/phlix_hop_guard_' . uniqid('', true));
+            $method = new \ReflectionMethod(HttpInstaller::class, 'assertHopUrlPublic');
+
+            try {
+                $method->invoke($installer, $hopUrl);
+                $this->fail('a hop URL resolving to link-local space must be convicted by the re-check');
+            } catch (PluginInstallException $e) {
+                // The refusal names the HOP URL as its subject — the guard
+                // ran on the redirect target, not merely somewhere.
+                $this->assertStringStartsWith(
+                    'Refusing to fetch plugin source ' . $hopUrl . ':',
+                    $e->getMessage(),
+                );
+                $this->assertStringContainsString('non-public address (169.254.169.254)', $e->getMessage());
+            }
+        } finally {
+            SsrfGuard::reset();
+        }
+
+        $this->assertSame(
+            ['codeload.github.com'],
+            $recordedHosts,
+            'the SSRF re-check must resolve the HOP host — the entry host is gated separately by assertFetchable()',
+        );
+    }
+
+    /**
+     * Vacuity control for the seam above: a public hop resolves cleanly and
+     * the re-check lets it through, so the conviction test's red is the
+     * refusal, not a blanket throw.
+     */
+    public function testHopGuardClearsAPubliclyResolvingHop(): void
+    {
+        $hopUrl = self::codeload('detain', 'phlix-plugin-phantom-violet-theme', 'tar.gz', self::GITHUB_SHA);
+
+        SsrfGuard::setResolver(static fn (): array => ['140.82.112.22']);
+
+        try {
+            $installer = new HttpInstaller(sys_get_temp_dir() . '/phlix_hop_guard_' . uniqid('', true));
+            $method = new \ReflectionMethod(HttpInstaller::class, 'assertHopUrlPublic');
+
+            $method->invoke($installer, $hopUrl);
+            $this->addToAssertionCount(1);
+        } finally {
+            SsrfGuard::reset();
+        }
+    }
+
+    /**
+     * phlix-server-plugins-003 leg 1 — the WIRING pin. The seam tests prove
+     * the guard method convicts the exact hop URL; this proves downloadToTemp
+     * actually calls it between vetting the hop and re-entering the fetch
+     * loop against it, so the re-check cannot be dead code. Source-equality
+     * is the house shape for facts no offline leg can observe (the
+     * MAX_PACKAGE_BYTES + 1 pump pin in HttpInstallerBoundedDownloadTest is
+     * the precedent, and the same github.com-entry-host constraint that keeps
+     * this suite off the live network keeps a real hop unfakeable here).
+     * Mutation tooth: deleting the guard call — or moving it after the
+     * re-entry — reddens this by name.
+     */
+    public function testHopRecheckIsWiredBetweenTheVettingAndTheReentry(): void
+    {
+        $source = (string) file_get_contents(
+            (string) (new \ReflectionMethod(HttpInstaller::class, 'downloadToTemp'))->getFileName(),
+        );
+        $start = strpos($source, 'private function downloadToTemp(');
+        $end = strpos($source, 'private function vettedGitHubArtifactRedirect(');
+        $this->assertIsInt($start);
+        $this->assertIsInt($end);
+        $body = substr($source, $start, $end - $start);
+
+        $vetPos = strpos($body, '$this->vettedGitHubArtifactRedirect($http_response_header, $fetchUrl)');
+        $guardPos = strpos($body, '$this->assertHopUrlPublic($hopUrl)');
+        $reentryPos = strpos($body, '$fetchUrl = $hopUrl;');
+
+        $this->assertIsInt($vetPos, 'the hop predicate call vanished from downloadToTemp');
+        $this->assertIsInt($guardPos, 'phlix-server-plugins-003: the SSRF re-check is not wired into the hop branch');
+        $this->assertIsInt($reentryPos, 'the hop re-entry vanished from downloadToTemp');
+        $this->assertLessThan($guardPos, $vetPos, 'the re-check must run on the vetted target');
+        $this->assertLessThan($reentryPos, $guardPos, 'the re-check must convict BEFORE the hop leg is fetched');
     }
 }

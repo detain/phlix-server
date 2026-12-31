@@ -11,6 +11,35 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class SdApiClientTest extends TestCase
 {
+    #[\Override]
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // S-stream-001: BASE_URL now names the LIVE official SD endpoint, so
+        // the suite must never dial it — a real login POST would carry SD
+        // account credentials over the network. Every test in this class runs
+        // behind the fake https transport below: refusing by default (the
+        // failure-path contract the older tests assert), with a canned
+        // success body armed per-test for the request-URI pins.
+        SdFakeTransport::reset();
+        $unregistered = stream_wrapper_unregister('https');
+        $registered = stream_wrapper_register('https', SdFakeTransport::class);
+
+        if (!$unregistered || !$registered) {
+            stream_wrapper_restore('https');
+            self::fail('Could not install the fake https transport — refusing to run SD client tests against the network.');
+        }
+    }
+
+    #[\Override]
+    protected function tearDown(): void
+    {
+        stream_wrapper_restore('https');
+        SdFakeTransport::reset();
+        parent::tearDown();
+    }
+
     public function test_validate_token_returns_bool(): void
     {
         // Test that validateToken returns a boolean
@@ -151,9 +180,10 @@ class SdApiClientTest extends TestCase
 
     public function test_fetch_token_failure_log_never_carries_the_raw_username(): void
     {
-        // The SD host is unreachable in the suite, so fetchToken() reaches its
-        // `response === null` failure branch and logs — this drives the real
-        // logging path, not a stub.
+        // The fake https transport refuses every open unless a body is armed
+        // (setUp), so fetchToken() reaches its `response === null` failure
+        // branch and logs — this drives the real logging path, not a stub,
+        // and without dialing the live SD host the constant now names.
         $username = 'sd-account-must-not-appear@example.invalid';
         $entries = [];
 
@@ -179,5 +209,171 @@ class SdApiClientTest extends TestCase
             $blob,
             'SH-020: SD token-failure logging must not carry the raw account username'
         );
+    }
+
+    // ---- S-stream-001: official-host tripwire + request-URI pins ----
+
+    public function test_base_url_constant_is_pinned_to_the_official_sd_host(): void
+    {
+        // The login POST carries SD account credentials (HTTP Basic) and every
+        // later call carries the bearer token, so the transport host is a
+        // security boundary, not a preference: the retired
+        // api.schedulesdirect.tmsglobal.com sat under a publicly registrable
+        // domain, so a squatter received all of it. This pins the EXACT string
+        // of the production constant request() concatenates onto — any other
+        // host, the squattable one included, reddens this by name.
+        $this->assertSame(
+            'https://json.schedulesdirect.org/2014-12-01',
+            SdApiClient::BASE_URL,
+            'S-stream-001: SdApiClient::BASE_URL drifted off the official versioned SD endpoint.'
+        );
+    }
+
+    public function test_login_request_is_built_on_the_official_host_with_credentials(): void
+    {
+        SdFakeTransport::$body = '{"token":"SDTOKEN-fake"}';
+
+        $client = new SdApiClient('');
+        $this->assertSame('SDTOKEN-fake', $client->fetchToken('sd-user', 'sd-pass'));
+
+        $this->assertCount(1, SdFakeTransport::$requests);
+        $request = SdFakeTransport::$requests[0];
+
+        // Pinned against the literal official URL, NOT against BASE_URL: a
+        // call site that hardcodes some other host convicts here even while
+        // the constant itself stays correct.
+        $this->assertSame('https://json.schedulesdirect.org/2014-12-01/token', $request['url']);
+        $this->assertSame('json.schedulesdirect.org', parse_url($request['url'], PHP_URL_HOST));
+        $this->assertSame('POST', $request['method']);
+        $this->assertStringContainsString(
+            'Authorization: Basic ' . base64_encode('sd-user:sd-pass'),
+            $request['header'],
+            'S-stream-001: the credential-bearing login POST must ride on the pinned official host'
+        );
+    }
+
+    public function test_every_versioned_path_call_is_built_on_the_official_host(): void
+    {
+        $client = new SdApiClient('tok');
+
+        SdFakeTransport::$body = '{"token":true}';
+        $this->assertTrue($client->validateToken());
+
+        SdFakeTransport::$body = '{"stations":[]}';
+        $this->assertSame(['stations' => []], $client->getStations('USA-OTA-00000'));
+
+        SdFakeTransport::$body = '{"data":[]}';
+        $this->assertSame(['data' => []], $client->getScheduleMd5(['STATION1']));
+
+        SdFakeTransport::$body = '{"schedules":[]}';
+        $this->assertSame(['schedules' => []], $client->getSchedules(['STATION1'], 1767225600, 1767312000));
+
+        SdFakeTransport::$body = '{"list":[]}';
+        $this->assertSame(['list' => []], $client->getPrograms(['32828']));
+
+        SdFakeTransport::$body = '{"lineups":[]}';
+        $this->assertSame(['lineups' => []], $client->getAvailableLineups());
+
+        // The full ordered request-URI set, pinned against literals: token
+        // validate/refresh, headend stations, schedule MD5s, schedules,
+        // programs, lineups. Any call site that ignores the constant (or drops
+        // the version prefix) convicts by name in the diff.
+        $this->assertSame(
+            [
+                'https://json.schedulesdirect.org/2014-12-01/token',
+                'https://json.schedulesdirect.org/2014-12-01/headend/USA-OTA-00000/station',
+                'https://json.schedulesdirect.org/2014-12-01/schedules/md5',
+                'https://json.schedulesdirect.org/2014-12-01/schedules',
+                'https://json.schedulesdirect.org/2014-12-01/programs',
+                'https://json.schedulesdirect.org/2014-12-01/lineups',
+            ],
+            array_column(SdFakeTransport::$requests, 'url'),
+            'S-stream-001: a versioned-path request URI left the official SD endpoint'
+        );
+
+        foreach (SdFakeTransport::$requests as $request) {
+            $this->assertSame('json.schedulesdirect.org', parse_url($request['url'], PHP_URL_HOST));
+            $this->assertStringContainsString('/2014-12-01/', $request['url']);
+        }
+    }
+}
+
+/**
+ * Fake https transport for SdApiClient (S-stream-001).
+ *
+ * The client speaks through fopen() with a stream context, so the seam is
+ * the https stream wrapper itself: every open records its URL, method and
+ * headers, and with no canned body armed the open REFUSES — the client then
+ * takes its real fopen-false failure branch. No test in this class can dial
+ * the live official host the constant now names.
+ *
+ * Co-located double, house precedent (AdminHubUnreadableFileWrapper);
+ * phpcs-tests.xml allows multiple classes per test file.
+ */
+final class SdFakeTransport
+{
+    /** @var resource|null Stream context handed over by the engine */
+    public $context;
+
+    /** @var list<array{url:string,method:string,header:string}> Recorded opens, in call order */
+    public static array $requests = [];
+
+    /** Canned response body; null makes every open refuse (client failure branch) */
+    public static ?string $body = null;
+
+    /** @var int Read cursor into the canned body */
+    private int $pos = 0;
+
+    public static function reset(): void
+    {
+        self::$requests = [];
+        self::$body = null;
+    }
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened_path): bool
+    {
+        $contextOptions = is_resource($this->context) ? stream_context_get_options($this->context) : [];
+        /** @var array<string, mixed> $http */
+        $http = is_array($contextOptions) && isset($contextOptions['http']) && is_array($contextOptions['http'])
+            ? $contextOptions['http']
+            : [];
+
+        self::$requests[] = [
+            'url' => $path,
+            'method' => (string) ($http['method'] ?? 'GET'),
+            'header' => (string) ($http['header'] ?? ''),
+        ];
+
+        return self::$body !== null;
+    }
+
+    public function stream_read(int $count): string
+    {
+        $chunk = substr((string) self::$body, $this->pos, $count);
+        $this->pos += strlen($chunk);
+
+        return $chunk;
+    }
+
+    public function stream_eof(): bool
+    {
+        return $this->pos >= strlen((string) self::$body);
+    }
+
+    /**
+     * stream_get_contents($handle, $maxLen) stats the stream to size its
+     * read; report the canned body so the bounded read stays warning-free.
+     *
+     * @return array<string|int, int>
+     */
+    public function stream_stat(): array
+    {
+        $size = strlen((string) self::$body);
+
+        return ['size' => $size] + range(0, 12);
+    }
+
+    public function stream_close(): void
+    {
     }
 }

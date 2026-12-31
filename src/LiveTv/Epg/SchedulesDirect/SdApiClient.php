@@ -18,7 +18,7 @@ use Psr\Log\LoggerInterface;
 /**
  * HTTP JSON client for Schedules Direct API.
  *
- * Communicates with the SD API at https://api.schedulesdirect.tmsglobal.com
+ * Communicates with the SD API at https://json.schedulesdirect.org/2014-12-01
  * using token-based authentication. Tokens are passed via Authorization header.
  *
  * @since 0.12.0
@@ -26,9 +26,20 @@ use Psr\Log\LoggerInterface;
 class SdApiClient
 {
     /**
-     * Base URL for the Schedules Direct API.
+     * Base URL for the Schedules Direct API — the official endpoint, with
+     * the API version path folded in (every request below is BASE_URL plus
+     * a bare versioned path).
+     *
+     * This host is a security boundary, not a preference: the retired value
+     * (api.schedulesdirect.tmsglobal.com) sat on a subdomain of a publicly
+     * registrable domain, so a squatter could take it and receive the
+     * login POST's Basic credentials plus every token-authenticated call.
+     * The exact string is pinned by
+     * {@see \Phlix\Tests\Unit\LiveTv\Epg\SchedulesDirect\SdApiClientTest::test_base_url_constant_is_pinned_to_the_official_sd_host()}
+     * and the per-endpoint request URIs by the fake-transport pins in the
+     * same file — changing this constant reddens them by name. (S-stream-001)
      */
-    public const BASE_URL = 'https://api.schedulesdirect.tmsglobal.com';
+    public const BASE_URL = 'https://json.schedulesdirect.org/2014-12-01';
 
     /**
      * Default HTTP request timeout in seconds.

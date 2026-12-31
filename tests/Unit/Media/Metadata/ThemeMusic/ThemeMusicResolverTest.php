@@ -436,9 +436,9 @@ PHP;
 
     private function waitForByteReady(): bool
     {
-        $deadline = microtime(true) + 10.0;
+        $deadline = hrtime(true) + 10_000_000_000;
         $context = stream_context_create(['http' => ['timeout' => 1.0, 'ignore_errors' => true]]);
-        while (microtime(true) < $deadline) {
+        while (hrtime(true) < $deadline) {
             if ($this->byteServerProc !== null && proc_get_status($this->byteServerProc)['running'] === false) {
                 return false;
             }
@@ -458,8 +458,8 @@ PHP;
             $status = proc_get_status($this->byteServerProc);
             if ($status['running'] === true) {
                 proc_terminate($this->byteServerProc, SIGTERM);
-                $deadline = microtime(true) + 5.0;
-                while (microtime(true) < $deadline && proc_get_status($this->byteServerProc)['running'] === true) {
+                $deadline = hrtime(true) + 5_000_000_000;
+                while (hrtime(true) < $deadline && proc_get_status($this->byteServerProc)['running'] === true) {
                     usleep(50_000);
                 }
                 if (proc_get_status($this->byteServerProc)['running'] === true) {

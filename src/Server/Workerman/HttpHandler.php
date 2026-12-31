@@ -315,9 +315,13 @@ final class HttpHandler
             // container) are resolved only for a request that IS one of these —
             // the deleted private methods resolved theirs inside the matched
             // branch, and every other HttpHandler caller must stay free of a
-            // dependency on them.
-            if (PreRouterFastPaths::couldHandle($request)) {
-                $fastResp = $this->fastPaths()->dispatch($request);
+            // dependency on them. S-http-031: couldHandle now RETURNS the matched
+            // arm, and the arm rides into dispatch() so the route pattern that
+            // gated this request is never preg_match'd a second time for it
+            // (finding phlix-server-http-068).
+            $fastArm = PreRouterFastPaths::couldHandle($request);
+            if ($fastArm !== null) {
+                $fastResp = $this->fastPaths()->dispatch($request, $fastArm);
                 if ($fastResp !== null) {
                     $responseStatus = $fastResp->statusCode;
                     // minors M-SERVER-50: these are app Responses — decorated

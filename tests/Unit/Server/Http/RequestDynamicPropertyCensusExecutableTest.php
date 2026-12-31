@@ -1817,8 +1817,13 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // storage-window refusal pin and the padding-default consolidation pins
     // for finding phlix-server-stream-044. Reads/writes no Request property.
     // Rotated from the measured red (2336 pinned against 2337 counted) in
+    // the same commit. +1 phlix-server__http::S-http-031: tests/Unit/Server/
+    // Http/FastPath/PreRouterFastPathsOncePerRequestTest.php — the once-per-
+    // request pattern census pinning the couldHandle-returns-the-arm cure for
+    // finding phlix-server-http-068. Reads/writes no Request property.
+    // Rotated from the measured red (2337 pinned against 2338 counted) in
     // the same commit.
-    private const EXPECTED_PHP_FILES = 2337;
+    private const EXPECTED_PHP_FILES = 2338;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

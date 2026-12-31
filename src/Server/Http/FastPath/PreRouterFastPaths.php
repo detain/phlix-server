@@ -209,26 +209,50 @@ final class PreRouterFastPaths
     /**
      * Serve `$request` if it is one of the pre-router byte-serving endpoints.
      *
-     * @param Request $request The request, with `$request->userId` already
-     *                         resolved by the transport (the authenticator on the
-     *                         HTTP daemon, the hub-validated relay user on the
-     *                         tunnel).
+     * @param Request     $request The request, with `$request->userId` already
+     *                             resolved by the transport (the authenticator on the
+     *                             HTTP daemon, the hub-validated relay user on the
+     *                             tunnel).
+     * @param array{arm: string, matches: array<int|string, string>}|null $arm
+     *                             The arm {@see self::couldHandle()} matched for this
+     *                             request (S-http-031, finding phlix-server-http-068).
+     *                             When given, the serve methods consume its captures
+     *                             and NEVER re-run their route pattern; when null
+     *                             (standalone callers, e.g. the relay dispatcher) each
+     *                             arm matches its own pattern exactly once, as before.
      *
      * @return Response|null The response, or null when the caller should fall
      *                       through to its route table.
      *
      * @since 0.10.0
      */
-    public function dispatch(Request $request): ?Response
+    public function dispatch(Request $request, ?array $arm = null): ?Response
     {
+        if ($arm !== null) {
+            // The three route patterns are anchored and mutually exclusive, so
+            // the arm couldHandle matched is the only one that can serve this
+            // path — route on it and hand the captures straight through.
+            return match ($arm['arm']) {
+                'avatar' => $this->serveUserAvatar($request, $arm['matches']),
+                'artwork' => $this->serveArtwork($request, $arm['matches']),
+                'stream' => $this->serveMediaStream($request, $arm['matches']),
+                default => null,
+            };
+        }
+
         return $this->serveUserAvatar($request)
             ?? $this->serveArtwork($request)
             ?? $this->serveMediaStream($request);
     }
 
     /**
-     * Whether `$request` is one of these endpoints AT ALL — decided from the same
-     * patterns {@see dispatch()} uses, so the two can never disagree.
+     * Which of these endpoints `$request` is — decided from the same
+     * patterns {@see dispatch()} uses, so the two can never disagree. S-http-031
+     * (finding phlix-server-http-068) widened the verdict from bool to the
+     * matched arm itself: the captures are the very ones the serve methods
+     * would otherwise re-derive, so passing the arm into {@see dispatch()}
+     * makes each route pattern run exactly ONCE per request. Callers that
+     * ignore the arm (truthiness checks) still work unchanged.
      *
      * ⚠ Not redundant with {@see dispatch()}, and not a "simplification" to
      * delete. It exists so {@see \Phlix\Server\Workerman\HttpHandler} can decide
@@ -245,17 +269,32 @@ final class PreRouterFastPaths
      *
      * @param Request $request The request to classify.
      *
+     * @return array{arm: string, matches: array<int|string, string>}|null The
+     *         matched arm (`avatar` | `artwork` | `stream`) with its
+     *         {@see preg_match()} captures, or null when this is not one of
+     *         these endpoints at all.
+     *
      * @since 0.10.0
      */
-    public static function couldHandle(Request $request): bool
+    public static function couldHandle(Request $request): ?array
     {
         if ($request->method !== 'GET' && $request->method !== 'HEAD') {
-            return false;
+            return null;
         }
 
-        return preg_match(self::AVATAR_PATTERN, $request->path) === 1
-            || preg_match(self::ARTWORK_PATTERN, $request->path) === 1
-            || preg_match(self::STREAM_PATTERN, $request->path) === 1;
+        if (preg_match(self::AVATAR_PATTERN, $request->path, $m) === 1) {
+            return ['arm' => 'avatar', 'matches' => $m];
+        }
+
+        if (preg_match(self::ARTWORK_PATTERN, $request->path, $m) === 1) {
+            return ['arm' => 'artwork', 'matches' => $m];
+        }
+
+        if (preg_match(self::STREAM_PATTERN, $request->path, $m) === 1) {
+            return ['arm' => 'stream', 'matches' => $m];
+        }
+
+        return null;
     }
 
     /**
@@ -273,22 +312,30 @@ final class PreRouterFastPaths
      * minted without a profile binding ({@see AvatarStorage}), so there is no window to
      * test on that path.
      *
-     * @param Request $request The request to match and serve.
+     * @param Request                              $request  The request to match and serve.
+     * @param array<int|string, string>|null       $matches  Captures from
+     *                                                       {@see self::couldHandle()};
+     *                                                       null re-derives them
+     *                                                       here (once).
      *
      * @return Response|null Null when this is not an avatar request.
      */
-    private function serveUserAvatar(Request $request): ?Response
+    private function serveUserAvatar(Request $request, ?array $matches = null): ?Response
     {
         if ($request->method !== 'GET') {
             return null;
         }
 
-        // Match /api/v1/users/{id}/avatar — captures the userId
-        if (preg_match(self::AVATAR_PATTERN, $request->path, $m) !== 1) {
-            return null;
+        // Match /api/v1/users/{id}/avatar — captures the userId. Only when no
+        // arm was handed in: the couldHandle verdict already matched (S-http-031).
+        if ($matches === null) {
+            if (preg_match(self::AVATAR_PATTERN, $request->path, $m) !== 1) {
+                return null;
+            }
+            $matches = $m;
         }
 
-        $targetUserId = $m[1];
+        $targetUserId = $matches[1];
 
         // Authorise: resolved session OR valid signed-URL token.
         // A missing/invalid/expired token → 401 so the browser shows a broken image
@@ -351,22 +398,30 @@ final class PreRouterFastPaths
      * user) OR a valid signed-URL token, minted by {@see ArtworkStorage::url()}
      * via {@see \Phlix\Auth\SignedUrl::mint()}.
      *
-     * @param Request $request The request to match and serve.
+     * @param Request                              $request  The request to match and serve.
+     * @param array<int|string, string>|null       $matches  Captures from
+     *                                                       {@see self::couldHandle()};
+     *                                                       null re-derives them
+     *                                                       here (once).
      *
      * @return Response|null Null when this is not an artwork request.
      */
-    private function serveArtwork(Request $request): ?Response
+    private function serveArtwork(Request $request, ?array $matches = null): ?Response
     {
         if ($request->method !== 'GET') {
             return null;
         }
 
-        // Match /api/v1/artwork/{itemId} — captures the itemId
-        if (preg_match(self::ARTWORK_PATTERN, $request->path, $m) !== 1) {
-            return null;
+        // Match /api/v1/artwork/{itemId} — captures the itemId. Only when no
+        // arm was handed in (S-http-031).
+        if ($matches === null) {
+            if (preg_match(self::ARTWORK_PATTERN, $request->path, $m) !== 1) {
+                return null;
+            }
+            $matches = $m;
         }
 
-        $itemId = $m[1];
+        $itemId = $matches[1];
 
         // Get size parameter (default to 'original')
         $rawSize = $request->query['size'] ?? null;
@@ -564,11 +619,17 @@ final class PreRouterFastPaths
      * every request, and the access schedule and stream-limit checks above run on every
      * request and are not memoised.
      *
-     * @param Request $request The request to match and serve.
+     * @param Request                              $request  The request to match and serve.
+     * @param array<int|string, string>|null       $matches  Captures from
+     *                                                       {@see self::couldHandle()};
+     *                                                       null re-derives them
+     *                                                       here (once). The stream
+     *                                                       arm carries the named
+     *                                                       `id` capture.
      *
      * @return Response|null Null when this is not a media-stream request.
      */
-    private function serveMediaStream(Request $request): ?Response
+    private function serveMediaStream(Request $request, ?array $matches = null): ?Response
     {
         $method = $request->method;
         // Accept both GET and HEAD — HEAD is used by clients to check media
@@ -578,8 +639,12 @@ final class PreRouterFastPaths
         }
         $isHead = $method === 'HEAD';
 
-        if (preg_match(self::STREAM_PATTERN, $request->path, $m) !== 1) {
-            return null;
+        // Only when no arm was handed in (S-http-031).
+        if ($matches === null) {
+            if (preg_match(self::STREAM_PATTERN, $request->path, $m) !== 1) {
+                return null;
+            }
+            $matches = $m;
         }
 
         // Authorise before touching the filesystem: a resolved session
@@ -633,12 +698,12 @@ final class PreRouterFastPaths
         // the rating gate evaluate. With none resolved, nothing is memoised.
         $accessKey = $streamProfileId === null
             ? null
-            : $m['id'] . "\0" . $streamProfileId . "\0" . ($userId ?? '');
+            : $matches['id'] . "\0" . $streamProfileId . "\0" . ($userId ?? '');
         $path = $accessKey === null ? '' : ($this->memoisedStreamPath($accessKey) ?? '');
         if ($path === '') {
             /** @var ItemRepository $repo */
             $repo = $this->container()->get(ItemRepository::class);
-            $item = $repo->findById($m['id']);
+            $item = $repo->findById($matches['id']);
 
             // Only a resolved item whose access check actually ran may be memoised.
             $cacheable = $accessKey !== null && is_array($item);
@@ -659,7 +724,7 @@ final class PreRouterFastPaths
                     // shape as a policy denial and provably equivalent to denying
                     // under RatingGate::denyAll() (see ratingGate()'s verdict law).
                     // Audited best-effort, never memoised, re-checked per request.
-                    $this->auditParentalGateDenial($userId, $m['id']);
+                    $this->auditParentalGateDenial($userId, $matches['id']);
 
                     return (new Response())
                         ->status(404)

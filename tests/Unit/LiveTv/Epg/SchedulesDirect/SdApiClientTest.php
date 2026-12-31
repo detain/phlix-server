@@ -334,7 +334,7 @@ final class SdFakeTransport
     {
         $contextOptions = is_resource($this->context) ? stream_context_get_options($this->context) : [];
         /** @var array<string, mixed> $http */
-        $http = is_array($contextOptions) && isset($contextOptions['http']) && is_array($contextOptions['http'])
+        $http = isset($contextOptions['http']) && is_array($contextOptions['http'])
             ? $contextOptions['http']
             : [];
 

@@ -327,6 +327,85 @@ final class ComposerRunnerTest extends TestCase
         $this->assertArrayNotHasKey('no-api', $data['repositories'][1]);
     }
 
+    public function test_install_warns_loudly_on_malformed_composer_json(): void
+    {
+        // S-plugins-006 (phlix-server-plugins-010): the no-api hardening pass
+        // used to silent-return on json_decode failure, so a plugin shipped
+        // with a malformed composer.json lost its hardening with no trace
+        // anywhere. It must now log a WARNING naming the offending plugin
+        // file — and must NOT dump the malformed body into the log.
+        $canary = 'SECRET-MALFORMED-BODY-CANARY';
+        file_put_contents(
+            $this->pluginDir . '/composer.json',
+            '{"name":"phlix/test","repositories":[' . $canary,
+        );
+
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->expects($this->once())
+            ->method('warning')
+            ->with(
+                'composer: composer.json is malformed — skipping no-api hardening',
+                $this->callback(static function ($ctx) use ($canary): bool {
+                    if (!is_array($ctx)) {
+                        return false;
+                    }
+                    // Identifies the offending plugin by its composer.json path...
+                    $path = $ctx['composer_json'] ?? null;
+                    if (!is_string($path) || !str_contains($path, 'composer.json')) {
+                        return false;
+                    }
+                    // ...and carries the decode error as the reason...
+                    $err = $ctx['json_error'] ?? null;
+                    if (!is_string($err) || $err === '') {
+                        return false;
+                    }
+                    // ...but never dumps the malformed body itself.
+                    foreach ($ctx as $value) {
+                        if (is_string($value) && str_contains($value, $canary)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                })
+            );
+
+        $runner = new ComposerRunner(30, $this->okComposer(), $logger);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->pluginDir));
+
+        // Defensive-skip semantics unchanged: the file is left untouched.
+        $this->assertStringContainsString(
+            $canary,
+            (string) file_get_contents($this->pluginDir . '/composer.json'),
+        );
+    }
+
+    public function test_install_does_not_warn_on_valid_composer_json(): void
+    {
+        // Positive control for S-plugins-006: the warning is a malformed-json
+        // signal only — a VALID composer.json (here one carrying a github vcs
+        // repo the pass rewrites) must produce no warning record at all.
+        file_put_contents(
+            $this->pluginDir . '/composer.json',
+            (string) json_encode([
+                'name' => 'phlix/test',
+                'repositories' => [
+                    ['type' => 'vcs', 'url' => 'https://github.com/detain/phlix-shared.git'],
+                ],
+            ], JSON_PRETTY_PRINT),
+        );
+
+        $logger = $this->createMock(StructuredLogger::class);
+        $logger->expects($this->never())->method('warning');
+
+        $runner = new ComposerRunner(30, $this->okComposer(), $logger);
+        InstallExecutionSeat::runBlocking(fn () => $runner->install($this->pluginDir));
+
+        // The hardening pass still did its job (not merely "no warning").
+        /** @var array{repositories: array<int, array<string, mixed>>} $data */
+        $data = json_decode((string) file_get_contents($this->pluginDir . '/composer.json'), true);
+        $this->assertTrue($data['repositories'][0]['no-api']);
+    }
+
     public function test_install_seeds_github_https_protocol_config(): void
     {
         file_put_contents($this->pluginDir . '/composer.json', '{}');

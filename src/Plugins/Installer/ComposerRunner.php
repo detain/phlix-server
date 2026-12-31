@@ -238,8 +238,11 @@ class ComposerRunner
      * GitHub API and falling back to an SSH clone the daemon user cannot do.
      *
      * Idempotent and defensive: malformed JSON, a missing `repositories` key,
-     * non-array/non-vcs entries, and non-GitHub urls are all left untouched.
-     * Only writes the file when something actually changed.
+     * non-array/non-vcs entries, and non-GitHub urls are all left untouched —
+     * malformed JSON additionally logs a WARNING naming the offending file
+     * (phlix-server-plugins-010) so the skipped hardening pass is visible in
+     * plugins.log instead of silent. Only writes the file when something
+     * actually changed.
      *
      * @param string $composerJsonPath Absolute path to the plugin composer.json.
      */
@@ -253,6 +256,15 @@ class ComposerRunner
         /** @var mixed $data */
         $data = json_decode($raw, true);
         if (!is_array($data)) {
+            // S-plugins-006 (phlix-server-plugins-010): this branch used to
+            // silent-return, so a plugin shipped with malformed composer.json
+            // lost its no-api hardening with no trace anywhere. Warn loudly:
+            // the path identifies the offending plugin (var/plugins/<name>/
+            // composer.json); the raw body is deliberately NOT dumped.
+            $this->logger()->warning('composer: composer.json is malformed — skipping no-api hardening', [
+                'composer_json' => $composerJsonPath,
+                'json_error' => json_last_error_msg(),
+            ]);
             return;
         }
         $repositories = $data['repositories'] ?? null;

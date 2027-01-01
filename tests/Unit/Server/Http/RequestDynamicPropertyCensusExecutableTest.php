@@ -2104,7 +2104,18 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // same discriminator rejectUnlessSigned() already accepts on, snapshotted
     // once so the responder adds exactly one declared-member read. Rotated
     // from the phpunit red (553), not predicted.
-    private const EXPECTED_DECLARED_READS = 553;
+    // +2 are phlix-server__http::S-http-023: the verb-case normalisation —
+    // `$request->method = strtoupper($request->method)` in Router::dispatch()
+    // (its own right-hand side is the read; the canonical verb is written BACK
+    // onto the request because markHeadOnly(), the 405 envelope and the HEAD/PUT
+    // handler arms all read $request->method, so a normalisation kept in a local
+    // would route a lowercase `head` to the HEAD map and then ship its body) plus
+    // the pin in RouterTest that asserts that write-back happened. Both are
+    // declared-token sites, the idiom this staircase has carried since its first
+    // re-pin. The census file is not named by the seat's Files list (the standing
+    // seat-path drift class); the rotation belongs to this commit by law. Rotated
+    // from the measured red (555), not predicted.
+    private const EXPECTED_DECLARED_READS = 555;
 
     /**
      * Census number 5 — property WRITES (name directly assigned) on Request
@@ -2644,7 +2655,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Server/Http/Middleware/StreamLimitProfileMemoTest.php — declared-token
     // seeds, the idiom this staircase has carried since its first re-pin.
     // Rotated from the measured red (1478), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1478;
+    // +1 is phlix-server__http::S-http-023: the `$request->method =
+    // strtoupper($request->method)` write-back in Router::dispatch() (finding
+    // phlix-server-http-030) — a write to a DECLARED member on a Request root,
+    // the same shape every http-030 sibling site in this staircase is. It is a
+    // write and not merely a local because markHeadOnly(), the 405 envelope and
+    // the HEAD/PUT handler arms all read $request->method downstream. Rotated
+    // from the measured red (1479), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1479;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

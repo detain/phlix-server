@@ -197,6 +197,14 @@ class Router
      */
     private function addRoute(string $method, string $path, callable|array $handler): self
     {
+        // S-http-023 (finding http-030): ONE canonical verb for both maps, at the
+        // one seam every registrar funnels through. The static arm already keyed on
+        // strtoupper($method) while the parametric arm stored the verb verbatim, so
+        // a mixed-case registration was invisible to exactly one of the two maps —
+        // and the strtoupper() inside match() was the only thing hiding that from
+        // every shipped caller. Normalising here means no future registrar can
+        // reintroduce the split.
+        $method = strtoupper($method);
         $fullPath = $this->groupPrefix ? $this->groupPrefix . $path : $path;
 
         // SV-4.8: detect static paths (no {param} placeholders) for O(1) lookup.
@@ -208,16 +216,77 @@ class Router
         ];
 
         if ($isStatic) {
-            // O(1) map: $staticRoutes[$method][$path]
-            $this->staticRoutes[strtoupper($method)][$fullPath] = $routeEntry;
+            // O(1) map: $staticRoutes[$method][$path] — a plain array key, so no
+            // quoting is needed or wanted: the literal path IS the key.
+            $this->staticRoutes[$method][$fullPath] = $routeEntry;
         } else {
-            // Parametric path: convert to named regex capture groups
-            $pattern = preg_replace('/\{([a-zA-Z_]+)\}/', '(?P<$1>[^/]+)', $fullPath);
-            $pattern = '#^' . $pattern . '$#';
+            // Parametric path: named regex capture groups, with every literal run
+            // between them quoted — see compilePathPattern().
+            $pattern = '#^' . $this->compilePathPattern($fullPath) . '$#';
             $this->routes[$method][$pattern] = $routeEntry;
         }
 
         return $this;
+    }
+
+    /**
+     * Compiles a parametric path into the BODY of its matching regex (the caller
+     * wraps it in `#^` … `$#`), which is where the two halves of finding
+     * phlix-server-http-029 live.
+     *
+     * ## The defect
+     *
+     * The path used to be turned into a pattern by one `preg_replace()` that
+     * substituted the `{param}` placeholders and left everything else
+     * concatenated RAW into the regex. So every literal segment of a parametric
+     * route was interpreted as pattern syntax rather than as text, and the dot in
+     * a shipped route was the live instance of it: `/scpd/{service}.xml`
+     * (`Application::loadCdsRoutes()`) and `/trickplay/{jobId}/sprite.jpg`,
+     * `…/thumbs.bif`, `…/timeline.json` (`Application::loadTrickplayRoutes()`).
+     * Unescaped, `.` matches ANY character including `/`, so
+     * `/scpd/ContentDirectoryXxml` and `/trickplay/job-1/sprite/jpg` both reached
+     * handlers that never registered those paths — a routing miss answering as a
+     * hit, and the extra-segment form is a traversal-shaped path arriving at a
+     * file-serving handler.
+     *
+     * ## The fix, and its boundary
+     *
+     * Split the path on placeholders and quote the literal runs with
+     * `preg_quote($run, '#')` — the delimiter is passed so the quote is correct for
+     * THIS pattern, and PHP 8 escapes only that delimiter, never the `/` of a path.
+     * Only the literal runs are quoted: the capture group is emitted from the
+     * placeholder name, so a `{name}` can never be quoted into inertness.
+     *
+     * A brace run that is NOT a well-formed placeholder (`\{[a-zA-Z_]+\}`) is a
+     * literal too, and is now quoted rather than concatenated — previously
+     * `/foo/{123}` compiled to a quantifier on the preceding character. Nothing
+     * shipped registers such a path; it is quoted here because "not a placeholder"
+     * and "not pattern syntax" are the same statement.
+     *
+     * Static (placeholder-free) paths never reach this method: `addRoute()` keeps
+     * them in the O(1) `$staticRoutes` map, keyed by the literal path.
+     */
+    private function compilePathPattern(string $path): string
+    {
+        // Exactly ONE capturing group, so the result alternates
+        // literal, placeholder, literal, placeholder, … and the odd offsets are the
+        // placeholders and nothing else.
+        $parts = preg_split('/(\{[a-zA-Z_]+\})/', $path, -1, PREG_SPLIT_DELIM_CAPTURE);
+
+        // preg_split() returns false|null only on an invalid pattern or an engine
+        // error, and this pattern is a constant; fall back to treating the whole path
+        // as one literal run rather than emitting a pattern that matches nothing.
+        $regex = '';
+        foreach ((is_array($parts) ? $parts : [$path]) as $offset => $part) {
+            if ($offset % 2 === 1) {
+                // $part is "{name}": strip the braces, which are syntax, not the name.
+                $regex .= '(?P<' . substr($part, 1, -1) . '>[^/]+)';
+            } else {
+                $regex .= preg_quote($part, '#');
+            }
+        }
+
+        return $regex;
     }
 
     /**
@@ -310,6 +379,20 @@ class Router
      */
     public function dispatch(Request $request): Response
     {
+        // S-http-023 (finding http-030): the lookup seam is normalised exactly like
+        // the registration seam, so the two can never disagree on verb case again.
+        // The canonical verb is written BACK onto the request rather than kept in a
+        // local, because everything downstream of the lookup reads it:
+        // markHeadOnly(), notFoundOrMethodNotAllowed()'s message, and the handlers
+        // themselves (DlnaStreamController's HEAD arm, PluginCatalogController's PUT
+        // arms, Request::isGet()/isPost()). Normalising only the key would route a
+        // lowercase `head` to the HEAD map and then ship its body, since the
+        // head-only flag is set from $request->method.
+        //
+        // RFC 9110 §9 makes the method token case-sensitive and upper-case by
+        // definition, so this is a no-op for every conformant request: it only ever
+        // rescues a non-conformant lower-cased verb that would otherwise 404.
+        $request->method = strtoupper($request->method);
         $method = $request->method;
         $path = $request->path;
 
@@ -1125,6 +1208,12 @@ class Router
      */
     public function hasRouteFor(string $method, string $path): bool
     {
+        // S-http-023: same normalisation as dispatch() — this predicate answers the
+        // registration question for the SAME keys dispatch() looks up, and a
+        // disagreement here would send HttpHandler down the portal-fallthrough
+        // branch for a route it can in fact dispatch.
+        $method = strtoupper($method);
+
         if (isset($this->staticRoutes[$method][$path])) {
             return true;
         }

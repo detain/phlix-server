@@ -843,4 +843,200 @@ class RouterTest extends TestCase
         );
         $this->assertSame($outerGate, $routes['GET']['/outer/c']['middleware'][0]);
     }
+
+    /**
+     * S-http-023 / finding phlix-server-http-029: a literal character in a
+     * PARAMETRIC path used to be concatenated into the compiled regex unescaped,
+     * so every metacharacter in a registered path silently meant what regex syntax
+     * says rather than what the path says.
+     *
+     * ## The live shape, not a hypothetical one
+     *
+     * `Application::loadCdsRoutes()` registers `/scpd/{service}.xml` and
+     * `loadTrickplayRoutes()` registers `/trickplay/{jobId}/sprite.jpg`,
+     * `…/thumbs.bif`, `…/timeline.json`. Compiled unescaped, `/scpd/{service}.xml`
+     * became `#^/scpd/(?P<service>[^/]+).xml$#`, where the `.` is "any character
+     * including `/`". Two consequences, both asserted below:
+     *  - `X` stands in for the dot, so `/scpd/ContentDirectoryXxml` reached the
+     *    descriptor handler for a path nobody registered;
+     *  - worse, `[^/]+` is not bounded by the dot, so an EXTRA SEGMENT
+     *    (`/trickplay/job-1/sprite/jpg`) reached a file-serving handler with
+     *    `jobId = "job-1/sprite"` — a traversal-shaped path arriving at a handler
+     *    that then interpolates that value into a filesystem lookup.
+     *
+     * The fix quotes each literal run with `preg_quote($run, '#')` (the delimiter is
+     * passed, so the quote is correct for this pattern). Note the pin below on
+     * `job-1`: `preg_quote()` escapes `-` as well, which is why the assertion is
+     * made on a hyphenated id — quoting must not only make the metacharacters
+     * honest, it must not break the literals that were already fine.
+     */
+    public function testALiteralDotInAParametricPathIsQuotedAtCompileTime(): void
+    {
+        $this->router->get('/scpd/{service}.xml', function ($req, $params) {
+            return (new Response())->status(200)->json(['service' => $params['service']]);
+        });
+
+        // The structural half: the compiled key quotes the dot. Asserted on the exact
+        // string (house precedent: ThemeEndpointsReachabilityTest pins its pattern
+        // key verbatim) so a regression in the compile step names itself.
+        $pattern = (string) array_key_first($this->router->getRoutes()['GET']);
+        $this->assertSame('#^/scpd/(?P<service>[^/]+)\.xml$#', $pattern);
+
+        // The behavioural half, in this order: the property that matters is that the
+        // bogus path no longer hits.
+        $exact = $this->router->dispatch($this->makeRequest('GET', '/scpd/ContentDirectory.xml'));
+        $this->assertSame(200, $exact->statusCode);
+        $exactBody = json_decode((string) $exact->body, true);
+        $this->assertSame('ContentDirectory', is_array($exactBody) ? $exactBody['service'] : null);
+
+        $this->assertSame(
+            404,
+            $this->router->dispatch($this->makeRequest('GET', '/scpd/ContentDirectoryXxml'))->statusCode,
+            'a dot in a registered path must not match an arbitrary character',
+        );
+    }
+
+    /**
+     * The second shipped dotted route, and the half the first test cannot reach:
+     * because the unescaped dot let `[^/]+` run on, an extra path segment matched a
+     * two-segment-tail route and was handed to the handler as ONE captured value
+     * containing a `/`. Post-fix that request is a miss, and the capture of a real
+     * id stays a single segment.
+     */
+    public function testAQuotedParametricRouteRefusesAnExtraSegmentInsideItsCapture(): void
+    {
+        $this->router->get('/trickplay/{jobId}/sprite.jpg', function ($req, $params) {
+            return (new Response())->status(200)->json(['jobId' => $params['jobId']]);
+        });
+
+        $real = $this->router->dispatch($this->makeRequest('GET', '/trickplay/job-1/sprite.jpg'));
+        $this->assertSame(200, $real->statusCode);
+        $body = json_decode((string) $real->body, true);
+        $this->assertSame(
+            'job-1',
+            is_array($body) ? $body['jobId'] : null,
+            'a hyphen is a literal, not a range: quoting must not break an id that was always legal',
+        );
+
+        $this->assertSame(
+            404,
+            $this->router->dispatch($this->makeRequest('GET', '/trickplay/job-1/sprite/jpg'))->statusCode,
+            'an extra segment must not be swallowed into the {jobId} capture through an unescaped dot',
+        );
+        $this->assertSame(
+            404,
+            $this->router->dispatch($this->makeRequest('GET', '/trickplay/job-1/spriteXjpg'))->statusCode,
+            'the dot must not match an arbitrary character',
+        );
+    }
+
+    /**
+     * The compile boundary stated in `Router::compilePathPattern()`'s docblock: a
+     * brace run that is NOT a well-formed `{name}` placeholder is a literal, and is
+     * quoted rather than concatenated. Nothing shipped registers such a path, so
+     * this pins the statement rather than a production incident — but the pin is
+     * discriminating: pre-fix the run went into the pattern raw, where `{123}` is
+     * regex syntax rather than text, and the registered path `/weird/{123}` did NOT
+     * match itself (measured against the old compile: `preg_match` on
+     * `#^/weird/{123}$#` against `/weird/{123}` returns 0).
+     */
+    public function testABraceRunThatIsNotAPlaceholderIsTreatedAsALiteral(): void
+    {
+        $this->router->get('/weird/{123}', fn($req, $params) => (new Response())->status(200));
+
+        $pattern = (string) array_key_first($this->router->getRoutes()['GET']);
+        $this->assertSame('#^/weird/\{123\}$#', $pattern, 'the braces must be quoted, not left as pattern syntax');
+        $this->assertSame(
+            200,
+            $this->router->dispatch($this->makeRequest('GET', '/weird/{123}'))->statusCode,
+            'a registered path must match itself, brace run and all',
+        );
+    }
+
+    /**
+     * S-http-023 / finding phlix-server-http-030: the two route maps disagreed about
+     * verb case. `addRoute()` keyed the STATIC map on `strtoupper($method)` but the
+     * PARAMETRIC map on `$method` verbatim, and `dispatch()` looked both up with
+     * `$request->method` unnormalised — three seams, none of them agreeing. A
+     * lowercase registration therefore existed in one map and not the other, which
+     * is the kind of bug that survives because every shipped caller uses
+     * `get()`/`post()` (which pass upper-case literals) or `match()` (whose own
+     * `strtoupper()` hid the split).
+     *
+     * The fix normalises at both seams. These are the four combinations that
+     * discriminate it: the two maps crossed with the two directions of disagreement.
+     * A router that normalised only registration would fail the `get`-lookup
+     * assertions; one that normalised only the lookup would fail the `getRoutes()`
+     * key assertion and would still miss the parametric route registered lowercase.
+     */
+    public function testVerbCaseIsNormalisedAtBothTheRegistrationAndTheLookupSeam(): void
+    {
+        // LOWER-CASE registration, UPPER-CASE lookup — on both maps.
+        $this->router->match(['post'], '/verb/static', fn($req, $params) => (new Response())->status(200));
+        $this->router->match(['put'], '/verb/{id}', fn($req, $params) => (new Response())->status(200));
+
+        $this->assertSame(
+            200,
+            $this->router->dispatch($this->makeRequest('POST', '/verb/static'))->statusCode,
+            'a lower-case-registered STATIC route must answer an upper-case lookup',
+        );
+        $this->assertSame(
+            200,
+            $this->router->dispatch($this->makeRequest('PUT', '/verb/7'))->statusCode,
+            'a lower-case-registered PARAMETRIC route must answer an upper-case lookup',
+        );
+
+        // The registration seam, observable without a lookup: the stored key is the
+        // canonical verb, so no later consumer re-introduces the split.
+        $routes = $this->router->getRoutes();
+        $this->assertArrayHasKey('POST', $routes, 'registration must store the canonical upper-case verb');
+        $this->assertArrayHasKey('PUT', $routes);
+        $this->assertArrayNotHasKey('post', $routes);
+        $this->assertArrayNotHasKey('put', $routes);
+
+        // UPPER-CASE registration, LOWER-CASE lookup — the reverse direction.
+        $this->router->get('/verb/upper/{id}', fn($req, $params) => (new Response())->status(200));
+        $this->assertSame(
+            200,
+            $this->router->dispatch($this->makeRequest('get', '/verb/upper/7'))->statusCode,
+            'an upper-case-registered route must answer a lower-case lookup',
+        );
+
+        // And the request carries the canonical verb afterwards, because dispatch()
+        // writes it back: handlers and the head-only flag read $request->method, so a
+        // normalisation that lived only in the lookup key would route a lower-case
+        // `head` to the HEAD map and then ship its body.
+        $request = $this->makeRequest('get', '/verb/upper/7');
+        $this->router->dispatch($request);
+        $this->assertSame('GET', $request->method, 'the dispatched request must carry the canonical verb');
+
+        // hasRouteFor() is the same lookup seam from the outside (HttpHandler uses it
+        // to tell a handler miss from a table miss) and must agree with dispatch().
+        $this->assertTrue($this->router->hasRouteFor('get', '/verb/upper/7'));
+        $this->assertTrue($this->router->hasRouteFor('GET', '/verb/upper/7'));
+        $this->assertTrue($this->router->hasRouteFor('post', '/verb/static'));
+    }
+
+    /**
+     * The consequence of normalising the lookup for HEAD framing: a lower-case
+     * `head` verb is a HEAD, so it must get the bodyless reply like every other
+     * HEAD arm. This is the pin for the write-back in `dispatch()` — the flag is set
+     * by `markHeadOnly()` from `$request->method`, not from the lookup key.
+     */
+    public function testALowerCaseHeadVerbIsFlaggedHeadOnlyLikeItsCanonicalTwin(): void
+    {
+        $this->router->get('/head/{id}', fn($req, $params) => (new Response())
+            ->status(200)
+            ->header('Content-Length', '5')
+            ->body('HELLO'));
+
+        $response = $this->router->dispatch($this->makeRequest('head', '/head/1'));
+
+        $this->assertSame(200, $response->statusCode);
+        $this->assertTrue($response->headOnly, 'a lower-case head must reach the same head-only arm');
+
+        $wire = (string) $response->toWorkermanResponse();
+        $this->assertSame(1, substr_count($wire, 'Content-Length:'), 'exactly ONE Content-Length');
+        $this->assertSame('', explode("\r\n\r\n", $wire, 2)[1] ?? 'TERMINATOR MISSING', 'a HEAD carries no body');
+    }
 }

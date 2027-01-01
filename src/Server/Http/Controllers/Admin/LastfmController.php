@@ -341,10 +341,14 @@ final class LastfmController
 
         $session = $this->sessions->findByUserId($userId);
         // S-lastfm-023 (owner ruling item 171): `username` is a STORED TRUTH —
-        // report the configured Last.fm username (set by the authorization
-        // handshake) or null. The retired `?: $userId` fallback substituted
-        // the internal user id, putting a non-Last.fm string into a
-        // Last.fm-username slot.
+        // report the configured Last.fm username or null. Its only source is
+        // the operator-set LASTFM_USERNAME (config/lastfm.php -> LastfmConfig
+        // ->$username); the authorization handshake never writes it — that
+        // handshake persists only user_id/session_key/connected_at
+        // (LastfmSessionRepository::save()) — and the settings overlay map
+        // (self::SETTING_KEY_MAP) carries no username row either. The retired
+        // `?: $userId` fallback substituted the internal user id, putting a
+        // non-Last.fm string into a Last.fm-username slot.
         $username = $session !== null ? ($this->config->username ?: null) : null;
 
         // Use override-aware config so DB-stored credentials are respected

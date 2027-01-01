@@ -108,7 +108,8 @@ return [
         // the SPA OAuth flow derives its own callback (LastfmController::apiCallbackUrl()).
         'username' => [
             'label'       => 'Last.fm username',
-            'description' => 'Display-only: the Last.fm account scrobbles are sent to (set during authorization).',
+            'description' => 'Display-only: the Last.fm account scrobbles are sent to (from the '
+                . "server's LASTFM_USERNAME setting — authorizing with Last.fm does not set it).",
             'link'        => 'https://www.last.fm/',
             'link_text'   => 'Last.fm',
         ],

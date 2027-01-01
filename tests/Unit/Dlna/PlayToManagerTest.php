@@ -72,6 +72,7 @@ class PlayToManagerTest extends TestCase
         $manager = new RecordingPlayToManager(
             $this->rendererDiscoveryMock,
             $this->playbackControllerMock,
+            null,
             $this->logger
         );
         $manager->controlLogger = $this->logger;

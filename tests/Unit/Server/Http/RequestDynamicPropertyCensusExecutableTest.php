@@ -1832,8 +1832,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // pins for finding phlix-server-library-015 (a throwing progress write
     // must warn once, not abort the scan). Reads/writes no Request property.
     // Rotated from the measured red (2339 pinned against 2340 counted) in
+    // the same commit. +1 phlix-server__metadata::S-metadata-035: tests/Unit/
+    // Server/Integrations/Trakt/TraktApiTest.php — the OAuth authorize-URL
+    // shape pin for finding phlix-server-metadata-043 (getAuthUrl params
+    // order, client_id carriage, S256 challenge derivation). Reads/writes no
+    // Request property.
+    // Rotated from the measured red (2340 pinned against 2341 counted) in
     // the same commit.
-    private const EXPECTED_PHP_FILES = 2340;
+    private const EXPECTED_PHP_FILES = 2341;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

@@ -1837,8 +1837,9 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // shape pin for finding phlix-server-metadata-043 (getAuthUrl params
     // order, client_id carriage, S256 challenge derivation). Reads/writes no
     // Request property.
-    // Rotated from the measured red (2340 pinned against 2341 counted) in
-    // the same commit.
+    // The rotation belongs to 07eccb02 by law but was MISSED there; this
+    // forward-fix carries it, rotated from the measured red (2340 pinned
+    // against 2341 counted), disclosed in the landing.
     private const EXPECTED_PHP_FILES = 2341;
 
     /**

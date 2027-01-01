@@ -59,6 +59,12 @@ var/themes/
 # File-backed job queues (R14-14: repo var/jobs/ replaced /tmp/phlix_*_jobs)
 var/jobs/
 
+# WS liveness stamp (WebSocketServer::livenessFilePath()/writeLivenessStamp()
+# write var/ws-liveness + a <name>.<pid>.tmp sibling when the suite boots the
+# WS stack; battery residue, never source)
+var/ws-liveness
+var/ws-liveness.*.tmp
+
 # Smarty compile cache (created when templates render)
 templates_c/
 

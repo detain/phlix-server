@@ -551,6 +551,14 @@ class HubClient
             return;
         }
 
+        // phlix-server-devices-053: this knob and PHLIX_HUB_JWKS_REQUIRE_TLS
+        // gate the two legs of ONE pairing, and each gate only ever named its
+        // own. On a cleartext-exposed leg, read the pair together (the latch
+        // makes it once per process) before answering for this leg, so a split
+        // opt-out says so out loud. No verdict changes here — the throw and
+        // proceed arms below are untouched, and so is their own warning.
+        HubTlsPosture::warnIfSplit($this->logger);
+
         if (EnvConfig::boolOptOut('PHLIX_HUB_PAIRING_REQUIRE_TLS')) {
             throw new HubClientException(
                 'Refusing ' . $action . ' over cleartext http:// to a non-loopback host'

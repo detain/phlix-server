@@ -380,6 +380,13 @@ final class HubJwtValidator implements HubJwtValidatorInterface
                 return;
             }
             if (HubUrlPolicy::isCleartextNonLoopback($this->hubJwksUrl)) {
+                // phlix-server-devices-053: whichever way THIS leg answers,
+                // the pairing knob may have been opted out underneath it (or
+                // this one underneath the pairing) — a split pairing. One
+                // cross-knob line per process, before this leg's own verdict;
+                // the refuse/proceed arms and their warnings are untouched.
+                HubTlsPosture::warnIfSplit($this->logger);
+
                 // The JWKS response is this server's trust anchor: whoever can
                 // edit it in transit can mint any hub-user identity this server
                 // accepts. Default-deny cleartext to a non-loopback host; the

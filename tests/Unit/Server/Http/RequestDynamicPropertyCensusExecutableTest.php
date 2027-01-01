@@ -1850,7 +1850,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Dlna/DeviceRegistryIconBoundTest.php — the icon-count/url-length bound
     // pin for finding devices-031 (parse stops at MAX_ICONS, addIcon caps the
     // url). Reads/writes no Request property.
-    private const EXPECTED_PHP_FILES = 2343;
+    // Rotated from the measured red (2343 pinned against 2345 counted) in the
+    // same commit. +2 phlix-server__devices::S-devices-033: src/Hub/
+    // HubTlsPosture.php — the cross-knob reader that names a split hub TLS
+    // opt-out in one warning line — and tests/Unit/Config/
+    // HubTlsOptOutSplitWarningTest.php, the guard test pinning it for both
+    // asymmetric combinations and its absence when the posture is symmetric
+    // (finding devices-053). Reads/writes no Request property.
+    private const EXPECTED_PHP_FILES = 2345;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

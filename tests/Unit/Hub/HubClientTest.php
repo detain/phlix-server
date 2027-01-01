@@ -309,9 +309,16 @@ class HubClientTest extends TestCase
         $httpClient->method('get')
             ->willReturn(new HttpResponse(200, [], ['status' => 'pending']));
         $logger = $this->createMock(StructuredLogger::class);
-        $logger->expects($this->once())
-            ->method('warning')
-            ->with($this->stringContains('cleartext'));
+        // phlix-server-devices-053: this posture (pairing opted out, JWKS still
+        // defaulted) is a SPLIT, so the gate may log the cross-knob line beside
+        // its own. The pin here is the per-leg record, so count that word and
+        // not every warning() call — the opt-out must still earn exactly one.
+        $records = [];
+        $logger->method('warning')->willReturnCallback(
+            static function (string|\Stringable $message) use (&$records): void {
+                $records[] = (string) $message;
+            }
+        );
 
         putenv('PHLIX_HUB_PAIRING_REQUIRE_TLS=0');
         try {
@@ -322,6 +329,10 @@ class HubClientTest extends TestCase
         }
 
         $this->assertEquals(ClaimStatusResult::STATUS_PENDING, $result->status);
+        $this->assertCount(1, array_filter(
+            $records,
+            static fn (string $message): bool => str_contains($message, 'cleartext'),
+        ));
     }
 
     public function test_pollClaimStatus_rejects_malformed_server_id(): void

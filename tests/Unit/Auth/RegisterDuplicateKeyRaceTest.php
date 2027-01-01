@@ -34,6 +34,16 @@ class RegisterDuplicateKeyRaceTest extends TestCase
     /** @var list<string> log files minted by silentLogger(), removed in tearDown(). */
     private array $mintedLogPaths = [];
 
+    /** @var string|false PHLIX_ENV exactly as the harness left it, captured in setUp(). */
+    private string|false $originalPhlixEnv = false;
+
+    #[\Override]
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->originalPhlixEnv = getenv('PHLIX_ENV');
+    }
+
     #[\Override]
     protected function tearDown(): void
     {
@@ -44,7 +54,15 @@ class RegisterDuplicateKeyRaceTest extends TestCase
             }
         }
         $this->mintedLogPaths = [];
-        putenv('PHLIX_ENV');
+        // Save-and-restore, never a bare clear (phlix-server-auth-047): this class
+        // does not set PHLIX_ENV, so the old unconditional putenv('PHLIX_ENV')
+        // deleted a value an outer harness exported for the whole run and left
+        // every later test in the process reading a different environment.
+        if ($this->originalPhlixEnv === false) {
+            putenv('PHLIX_ENV');
+        } else {
+            putenv('PHLIX_ENV=' . $this->originalPhlixEnv);
+        }
     }
 
     private function silentLogger(): StructuredLogger

@@ -27,6 +27,14 @@ final class DiscoveryDocument
     private const CACHE_TTL = 86400;
     private const DISCOVERY_PATH = '/.well-known/openid-configuration';
 
+    /**
+     * The plain-HTTP dev allowance (S-auth-007, finding phlix-server-auth-049):
+     * EXACT host equality against the loopback trio — never a string prefix.
+     * IPv6 is stored unbracketed; {@see self::normalisedHost()} folds the
+     * bracketed form parse_url() yields for `http://[::1]…` URLs.
+     */
+    private const array HTTP_LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
     /** @var array<string, mixed>|null Cached discovery data */
     private static ?array $memoryCache = null;
 
@@ -198,16 +206,20 @@ final class DiscoveryDocument
      * an http:// IdP silently downgrades token confidentiality and a
      * credentials-bearing or malformed URL turns the admin setting into a
      * server-side fetch target. This is the single strict rule shared by the
-     * plugin save gate ({@see Plugin::saveSettings()}) and the lazy fetch
-     * guard below. It deliberately is stricter than the controller's
-     * dev-exception prefix check (OidcAdminController `str_starts_with(
-     * 'http://localhost')` also over-accepts 'http://localhostevil.test'):
-     * the plain-HTTP allowance is the EXACT host 'localhost' (any port).
+     * plugin save gate ({@see Plugin::saveSettings()}), the admin
+     * controller's 400 arm ({@see \Phlix\Plugins\Oidc\Controller\OidcAdminController::saveSettings()},
+     * which delegates here since S-auth-007) and the lazy fetch guard
+     * below. The plain-HTTP allowance is the EXACT parse_url host ∈
+     * {@see self::HTTP_LOOPBACK_HOSTS} (any port) — never a string prefix:
+     * the pre-fix controller check `str_starts_with($url,
+     * 'http://localhost')` over-accepted 'http://localhostevil.test'
+     * (finding phlix-server-auth-049).
      *
      * @return string|null Human-readable refusal reason, or null when the
      *                      URL is transport-acceptable. Callers decide how a
-     *                      refusal surfaces (InvalidArgumentException at
-     *                      save time, RuntimeException at fetch time).
+     *                      refusal surfaces (400 at the admin controller,
+     *                      InvalidArgumentException at save time,
+     *                      RuntimeException at fetch time).
      */
     public static function providerUrlRefusal(string $providerUrl): ?string
     {
@@ -230,7 +242,10 @@ final class DiscoveryDocument
             return null;
         }
 
-        if ($scheme === 'http' && $host === 'localhost') {
+        if (
+            $scheme === 'http'
+            && in_array(strtolower(trim($host, '[]')), self::HTTP_LOOPBACK_HOSTS, true)
+        ) {
             return null;
         }
 

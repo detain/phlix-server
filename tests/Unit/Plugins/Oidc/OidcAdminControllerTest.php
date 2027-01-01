@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phlix\Tests\Unit\Plugins\Oidc;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Phlix\Plugins\Oidc\Controller\OidcAdminController;
 use Phlix\Plugins\Oidc\Plugin;
@@ -135,6 +136,103 @@ final class OidcAdminControllerTest extends TestCase
         $body = json_decode($response->body, true);
         $this->assertSame('Settings updated', $body['message']);
         $this->assertTrue($body['configured']);
+    }
+
+    // -----------------------------------------------------------------------
+    // S-auth-007 (finding phlix-server-auth-049) — the dev allowance is
+    // parse_url HOST EQUALITY, not a string prefix. The pre-fix check
+    // `str_starts_with($url, 'http://localhost')` admitted any host that
+    // merely BEGINS with "localhost" (http://localhostevil.example.com).
+    // -----------------------------------------------------------------------
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function loopbackLookalikes(): array
+    {
+        return [
+            'localhostevil FQDN (the finding)' => ['http://localhostevil.example.com'],
+            'localhostevil.test (backstop twin)' => ['http://localhostevil.test'],
+            'localhost as suffix label' => ['http://evil.localhost'],
+            'localhost as userinfo host' => ['http://evil@localhost.example.com'],
+            '127.0.0.1 prefix lookalike' => ['http://127.0.0.1.evil.example.com'],
+            'bare https-less host' => ['localhost:8080'],
+        ];
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function loopbackDevUrls(): array
+    {
+        return [
+            'localhost bare' => ['http://localhost'],
+            'localhost with port (acceptance)' => ['http://localhost:8080'],
+            'localhost with path (acceptance)' => ['http://localhost:8080/realms/phlix'],
+            '127.0.0.1 with port' => ['http://127.0.0.1:8080'],
+            'IPv6 loopback, bracketed' => ['http://[::1]:8080/realms/phlix'],
+            'uppercase host folds case' => ['http://LOCALHOST:8080'],
+        ];
+    }
+
+    #[DataProvider('loopbackLookalikes')]
+    public function test_save_settings_refuses_loopback_lookalike_hosts(string $providerUrl): void
+    {
+        $request = new Request();
+        $request->body = [
+            'provider_url' => $providerUrl,
+            'client_id' => 'test-client',
+        ];
+
+        $response = $this->controller->saveSettings($request, []);
+
+        $this->assertSame(400, $response->statusCode);
+        /** @var array<string, mixed> $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame('invalid_provider_url', $body['error']);
+        // A rejected save mutates nothing.
+        $this->assertSame([], $this->plugin->getSettings());
+    }
+
+    #[DataProvider('loopbackDevUrls')]
+    public function test_save_settings_accepts_exact_loopback_hosts(string $providerUrl): void
+    {
+        $request = new Request();
+        $request->body = [
+            'provider_url' => $providerUrl,
+            'client_id' => 'test-client',
+        ];
+
+        $response = $this->controller->saveSettings($request, []);
+
+        $this->assertSame(200, $response->statusCode);
+        /** @var array<string, mixed> $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame('Settings updated', $body['message']);
+    }
+
+    /**
+     * The controller's 400 arm and the plugin save backstop are now ONE rule
+     * ({@see \Phlix\Plugins\Oidc\DiscoveryDocument::providerUrlRefusal()}): a
+     * shape the backstop refuses — credentials in the URL — answers the
+     * documented 400 here instead of falling through to a 500 at save time.
+     */
+    public function test_save_settings_refuses_credentials_url_with_400_not_500(): void
+    {
+        $request = new Request();
+        $request->body = [
+            'provider_url' => 'https://user:pass@idp.example.com',
+            'client_id' => 'test-client',
+        ];
+
+        $response = $this->controller->saveSettings($request, []);
+
+        $this->assertSame(400, $response->statusCode);
+        /** @var array<string, mixed> $body */
+        $body = json_decode($response->body, true);
+        $this->assertSame('invalid_provider_url', $body['error']);
+        $this->assertSame('Provider URL must not include credentials', $body['message']);
+        $this->assertSame([], $this->plugin->getSettings());
     }
 
     public function test_save_settings_saves_configuration(): void

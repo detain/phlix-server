@@ -112,9 +112,12 @@ final class Plugin implements LifecycleInterface
      * exact-host localhost dev allowance, credentials-bearing, hostless or
      * unparseable) are now refused via
      * {@see DiscoveryDocument::providerUrlRefusal()} BEFORE anything is
-     * persisted. The admin controller keeps its own 400 arms for the
-     * ordinary POST — envelope unchanged there; this strict backstop catches
-     * the legs its prefix check over-accepts and the no-DB file-store path.
+     * persisted. The admin controller answers its own 400 arm for the ordinary
+     * POST by delegating to the SAME
+     * {@see DiscoveryDocument::providerUrlRefusal()} since S-auth-007 (before
+     * that it kept a looser `str_starts_with('http://localhost')` prefix check
+     * that over-accepted lookalike hosts); this backstop still catches every
+     * writer that bypasses the controller and the no-DB file-store path.
      * A refusal throws: on the controller's bare save call it surfaces as
      * the generic machine-envelope 500 with nothing persisted (zero new wire
      * codes, detail stays server-side).

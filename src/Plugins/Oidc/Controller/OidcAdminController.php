@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace Phlix\Plugins\Oidc\Controller;
 
 use Phlix\Plugins\OAuth2\CallbackUrl;
+use Phlix\Plugins\Oidc\DiscoveryDocument;
 use Phlix\Plugins\Oidc\Plugin;
 use Phlix\Server\Http\Request;
 use Phlix\Server\Http\Response;
@@ -212,8 +213,11 @@ final class OidcAdminController
     /**
      * Save OIDC settings.
      *
-     * Body: `provider_url` (required, https — or `http://localhost` for
-     * development), `client_id` (required), `client_secret` (optional — blank keeps
+     * Body: `provider_url` (required, https — or plain http on an EXACT
+     * loopback host — `localhost`, `127.0.0.1` or `::1`, any port — for
+     * development; see
+     * {@see \Phlix\Plugins\Oidc\DiscoveryDocument::providerUrlRefusal()}),
+     * `client_id` (required), `client_secret` (optional — blank keeps
      * the stored one), `scopes` (optional), `redirect_uri` (optional, must be an
      * absolute http(s) URL). Any optional key omitted from the body keeps its
      * stored value — see the class docblock's absent-key contract. `400` on
@@ -245,10 +249,21 @@ final class OidcAdminController
             ]);
         }
 
-        if (!str_starts_with($providerUrl, 'https://') && !str_starts_with($providerUrl, 'http://localhost')) {
+        // S-auth-007 (finding phlix-server-auth-049) — the dev allowance is
+        // PARSED-HOST EQUALITY, not a string prefix: the old
+        // `str_starts_with($providerUrl, 'http://localhost')` admitted
+        // http://localhostevil.example.com. Admission now delegates to the
+        // single authority the plugin save gate and the lazy fetch guard
+        // already share, DiscoveryDocument::providerUrlRefusal(), so the
+        // controller's 400 arm and the strict backstop can never diverge
+        // again — and a credentials-bearing or hostless https:// URL that
+        // previously slipped past this arm only to 500 at Plugin::saveSettings()
+        // now answers the documented 400 invalid_provider_url.
+        $providerUrlRefusal = DiscoveryDocument::providerUrlRefusal($providerUrl);
+        if ($providerUrlRefusal !== null) {
             return (new Response())->status(400)->json([
                 'error' => 'invalid_provider_url',
-                'message' => 'Provider URL must use HTTPS (or localhost for development)',
+                'message' => $providerUrlRefusal,
             ]);
         }
 

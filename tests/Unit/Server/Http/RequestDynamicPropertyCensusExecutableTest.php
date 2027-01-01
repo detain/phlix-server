@@ -1840,7 +1840,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // The rotation belongs to 07eccb02 by law but was MISSED there; this
     // forward-fix carries it, rotated from the measured red (2340 pinned
     // against 2341 counted), disclosed in the landing.
-    private const EXPECTED_PHP_FILES = 2341;
+    // Rotated from the measured red (2341 pinned against 2342 counted) in
+    // the same commit. +1 phlix-server__auth::S-auth-039: tests/Unit/Auth/
+    // WebAuthn/WebAuthnRpIdFallbackWarnTest.php — the once-per-process latch
+    // pin for the auth-069 rpId localhost-fallback prod-loud warning
+    // (CookiePolicy SH-033 idiom). Reads/writes no Request property.
+    private const EXPECTED_PHP_FILES = 2342;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

@@ -42,6 +42,10 @@ use Phlix\Server\Http\Response;
  *    UA) still passes unregistered; a bound TOKEN with no device name is
  *    counted under {@see self::UNIDENTIFIED_DEVICE_ID} instead (twin law,
  *    PreRouterFastPaths::registerDirectPlaySlot).
+ *  - A request with NO profile claim resolves the account's active profile
+ *    through a short-TTL per-`(userId, deviceId)` memo instead of a SELECT on
+ *    every request (phlix-server-http-026; see
+ *    {@see self::memoisedActiveProfile()} for the staleness bound).
  *
  * Heartbeat: A background timer is registered that calls heartbeat() every
  * 30 seconds for the duration of the streaming request. This is handled via
@@ -52,15 +56,67 @@ use Phlix\Server\Http\Response;
 final class StreamLimitMiddleware
 {
     /**
+     * Lifetime, in nanoseconds, of a memoised claimless active-profile resolution
+     * (phlix-server-http-026, finding phlix-server-http-026).
+     *
+     * A stream request with an authenticated userId but NO profile claim falls to
+     * {@see UserProfileManager::getActiveProfile()} — a `user_profiles` LEFT JOIN
+     * `profile_settings` SELECT — on every request. A playlist fan-out or a seek
+     * issues hundreds of those for ONE stream, all asking for the same row. The
+     * signed-URL arm never pays it (its profile comes HMAC-bound from the token's
+     * `pid`), so this memo closes the claimless half.
+     *
+     * 10 s, not RatingGate's 30 s: this sits on the streaming hot path beside the
+     * direct-play twin's own 10 s {@see
+     * \Phlix\Server\Http\FastPath\PreRouterFastPaths} ALLOW memo, and the tighter
+     * bound keeps the active-profile-switch staleness window small. Accepted lag:
+     * a profile switched on the account takes up to 10 s to reach a claimless
+     * stream on this worker (per-process memo, no same-process clear).
+     */
+    private const PROFILE_MEMO_TTL_NS = 10_000_000_000;
+
+    /** Upper bound on {@see self::$profileMemo}; aged-out entries are pruned past it. */
+    private const PROFILE_MEMO_MAX_ENTRIES = 512;
+
+    /**
+     * Per-process memo of claimless active-profile resolutions: key
+     * `userId\0deviceId` => the resolved profile id and the `hrtime(true)` it was
+     * resolved at. Only a SUCCESSFUL resolution is stored — a null (no active
+     * profile, or a row with no usable id) is a 403 denial and is never memoised,
+     * the same law the direct-play twin follows, so a profile created between two
+     * requests is honoured by the very next one.
+     *
+     * Placement mirrors {@see \Phlix\Media\Library\RatingGate::$filterMemo}
+     * (short TTL, "\0"-joined key, prune-aged-past-cap).
+     *
+     * @var array<string, array{at: int, profileId: string}>
+     */
+    private array $profileMemo = [];
+
+    /**
+     * The injected monotonic clock for {@see self::$profileMemo}, normalised to a
+     * Closure by the constructor (null in production, where {@see self::nowNs()}
+     * uses `hrtime(true)`). Tests inject a fake clock to exercise TTL expiry the
+     * way PreRouterFastPathsStreamMemoTest drives its own memo.
+     */
+    private readonly ?\Closure $clock;
+
+    /**
      * Create a new StreamLimitMiddleware instance.
      *
      * @param StreamSessionService $streamSessionService Service for managing stream sessions.
      * @param UserProfileManager   $profileManager       Service for getting active profile.
+     * @param callable|null        $clock                Monotonic nanosecond clock for the
+     *                                                   claimless-profile memo. Null (production)
+     *                                                   uses hrtime(true); tests inject a fake
+     *                                                   clock to exercise expiry.
      */
     public function __construct(
         private readonly StreamSessionService $streamSessionService,
         private readonly UserProfileManager $profileManager,
+        ?callable $clock = null,
     ) {
+        $this->clock = $clock === null ? null : \Closure::fromCallable($clock);
     }
 
     /**
@@ -86,6 +142,15 @@ final class StreamLimitMiddleware
             return $this->registerVerifiedTokenSlot($request);
         }
 
+        // Extract the device id up front. It is a pure header read (no side
+        // effects, no DB), and phlix-server-http-026's claimless-profile memo keys
+        // on (userId, deviceId), so it must be in hand before the profile below
+        // is resolved. Its documented null-device pass-through stays where it was
+        // — AFTER the profile resolution — so an unresolvable profile still
+        // answers 403 before a nameless request can pass unregistered
+        // (StreamLimitProfileNotFoundEnvelopeTest pins that ordering).
+        $deviceId = $this->getDeviceId($request);
+
         // S80: prefer the profile THIS SESSION is running as. Concurrent-stream
         // budgets are per profile, so reading the account-wide `is_active` flag
         // would charge every device on the account to whichever profile was
@@ -95,18 +160,14 @@ final class StreamLimitMiddleware
         $profileId = RequestContext::getProfileId();
 
         if ($profileId === null || $profileId === '') {
-            // Get the active profile for this user.
+            // Claimless session (a token minted before the S80 `pid` claim): fall
+            // to the account's active profile, resolved through the short-TTL memo
+            // so a stream fan-out pays the SELECT once per (user, device) window
+            // instead of once per request (phlix-server-http-026).
             // P5: Profile IDs are CHAR(36) UUID strings. If we cannot resolve
             // a profile ID, fail closed (deny access) rather than silently allowing
             // unauthenticated or unprofiled users through the stream limit check.
-            $profile = $this->profileManager->getActiveProfile($userId);
-            if ($profile === null) {
-                return (new Response())->error(403, 'profile.not_found', 'Profile not found', [
-                    'denial_type' => 'profile_not_found',
-                    'message' => 'No member profile is active on this device. Choose or create one, then try again.',
-                ]);
-            }
-            $profileId = $this->resolveProfileId($profile);
+            $profileId = $this->memoisedActiveProfile($userId, $deviceId);
             if ($profileId === null) {
                 return (new Response())->error(403, 'profile.not_found', 'Profile not found', [
                     'denial_type' => 'profile_not_found',
@@ -114,9 +175,6 @@ final class StreamLimitMiddleware
                 ]);
             }
         }
-
-        // Extract device and session from the request.
-        $deviceId = $this->getDeviceId($request);
 
         // With no device name at all (no X-Device-ID header AND no User-Agent)
         // there is nothing stable to key even a synthetic bucket on; this stays
@@ -330,6 +388,88 @@ final class StreamLimitMiddleware
         }
 
         return null;
+    }
+
+    /**
+     * Resolve the account's active profile for a CLAIMLESS request, memoised per
+     * (userId, deviceId) for {@see self::PROFILE_MEMO_TTL_NS} (phlix-server-http-026,
+     * finding phlix-server-http-026).
+     *
+     * Returns the resolved profile id, or null when none resolves — and a null is
+     * NEVER stored: {@see self::rememberProfile()} is only reached on success, so a
+     * profile created or switched between two requests is honoured by the very next
+     * one rather than hidden behind a cached refusal. This mirrors the direct-play
+     * twin's "denials are never memoised" law
+     * ({@see \Phlix\Server\Http\FastPath\PreRouterFastPaths::serveMediaStream()}).
+     *
+     * The key carries the device so two devices of one account never share an entry
+     * (the seat's law); a request with no device name keys on the empty leg and is
+     * still a valid per-(user, none) memo line — it is only ever read by another
+     * nameless request from the same user.
+     *
+     * @param string      $userId   The authenticated account id (non-empty).
+     * @param string|null $deviceId The resolved device id, or null for none.
+     *
+     * @return string|null The active profile id, or null when none resolves (denial).
+     */
+    private function memoisedActiveProfile(string $userId, ?string $deviceId): ?string
+    {
+        $key = $userId . "\0" . ($deviceId ?? '');
+        $now = $this->nowNs();
+
+        $hit = $this->profileMemo[$key] ?? null;
+        if ($hit !== null && $now - $hit['at'] < self::PROFILE_MEMO_TTL_NS) {
+            return $hit['profileId'];
+        }
+
+        // Expired or absent: drop any stale entry so a re-resolution that fails does
+        // not leave the old id live past its window.
+        unset($this->profileMemo[$key]);
+
+        $profile = $this->profileManager->getActiveProfile($userId);
+        $profileId = $profile === null ? null : $this->resolveProfileId($profile);
+
+        if ($profileId === null) {
+            return null;
+        }
+
+        $this->rememberProfile($key, $now, $profileId);
+
+        return $profileId;
+    }
+
+    /**
+     * Store one successful profile resolution, pruning aged-out entries once the
+     * memo passes its cap. Past the cap with every entry still live, the memo is
+     * reset: at worst one extra lookup per (user, device). Same discipline as
+     * {@see \Phlix\Media\Library\RatingGate::rememberFilter()}.
+     */
+    private function rememberProfile(string $key, int $now, string $profileId): void
+    {
+        $this->profileMemo[$key] = ['at' => $now, 'profileId' => $profileId];
+
+        if (count($this->profileMemo) <= self::PROFILE_MEMO_MAX_ENTRIES) {
+            return;
+        }
+
+        foreach ($this->profileMemo as $memoKey => $entry) {
+            if ($now - $entry['at'] >= self::PROFILE_MEMO_TTL_NS) {
+                unset($this->profileMemo[$memoKey]);
+            }
+        }
+        if (count($this->profileMemo) > self::PROFILE_MEMO_MAX_ENTRIES) {
+            $this->profileMemo = [];
+        }
+    }
+
+    /**
+     * The monotonic clock the memo reads: the injected seam when one was given,
+     * otherwise `hrtime(true)` — never `time()`/`microtime(true)`, per the estate
+     * monotonic-time law.
+     */
+    private function nowNs(): int
+    {
+        return $this->clock !== null ? (int) ($this->clock)() : (int) hrtime(true);
     }
 
     /**

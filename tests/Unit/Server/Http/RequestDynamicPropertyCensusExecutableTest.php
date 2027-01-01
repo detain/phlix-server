@@ -1857,7 +1857,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // HubTlsOptOutSplitWarningTest.php, the guard test pinning it for both
     // asymmetric combinations and its absence when the posture is symmetric
     // (finding devices-053). Reads/writes no Request property.
-    private const EXPECTED_PHP_FILES = 2345;
+    // +1 phlix-server__http::S-http-022: tests/Unit/Server/Http/Middleware/
+    // StreamLimitProfileMemoTest.php — the claimless active-profile memo pin for
+    // finding phlix-server-http-026. Reads/writes no Request property (its three
+    // fixture seeds are counted under census number 3). Rotated from the measured
+    // red (2346) in the same commit.
+    private const EXPECTED_PHP_FILES = 2346;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2634,7 +2639,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // the rotation belongs to d050099c by law but was MISSED there; this
     // forward-fix carries it, rotated from the measured red (1475), not
     // predicted, and is disclosed in the landing.
-    private const EXPECTED_DECLARED_WRITES = 1475;
+    // +3 are phlix-server__http::S-http-022: the `$request->method`/`->path`/
+    // `->headers` fixture seeds of the new request() helper in tests/Unit/
+    // Server/Http/Middleware/StreamLimitProfileMemoTest.php — declared-token
+    // seeds, the idiom this staircase has carried since its first re-pin.
+    // Rotated from the measured red (1478), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1478;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

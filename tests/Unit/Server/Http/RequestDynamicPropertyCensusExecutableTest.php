@@ -2608,7 +2608,16 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // Controllers/Admin/LastfmControllerTest.php — declared-token seeds, the
     // idiom this staircase has carried since its first re-pin. Rotated from
     // the phpunit red (1472), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1472;
+    // +3 are phlix-server__auth::S-auth-007: the three `$request->body = [...]`
+    // fixture seeds of the new lookalike-host, exact-loopback and
+    // credentials-400 tests in tests/Unit/Plugins/Oidc/
+    // OidcAdminControllerTest.php — declared-token seeds, the idiom this
+    // staircase has carried since its first re-pin. The census file is not
+    // named by the seat's Files list (the standing seat-path drift class);
+    // the rotation belongs to d050099c by law but was MISSED there; this
+    // forward-fix carries it, rotated from the measured red (1475), not
+    // predicted, and is disclosed in the landing.
+    private const EXPECTED_DECLARED_WRITES = 1475;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

@@ -2603,7 +2603,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // of its 304 arms — declared-token seeds, the idiom this staircase has
     // carried since its first re-pin. Rotated from the phpunit red (1469),
     // not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1469;
+    // +3 are phlix-plugin-lastfm::S-lastfm-023: the three `$request->userId`
+    // fixture seeds of the new status() tests in tests/Unit/Server/Http/
+    // Controllers/Admin/LastfmControllerTest.php — declared-token seeds, the
+    // idiom this staircase has carried since its first re-pin. Rotated from
+    // the phpunit red (1472), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1472;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

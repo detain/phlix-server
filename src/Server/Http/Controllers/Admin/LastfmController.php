@@ -340,7 +340,12 @@ final class LastfmController
         }
 
         $session = $this->sessions->findByUserId($userId);
-        $username = $session !== null ? ($this->config->username ?: $userId) : null;
+        // S-lastfm-023 (owner ruling item 171): `username` is a STORED TRUTH —
+        // report the configured Last.fm username (set by the authorization
+        // handshake) or null. The retired `?: $userId` fallback substituted
+        // the internal user id, putting a non-Last.fm string into a
+        // Last.fm-username slot.
+        $username = $session !== null ? ($this->config->username ?: null) : null;
 
         // Use override-aware config so DB-stored credentials are respected
         $overrideAwareConfig = $this->buildOverrideAwareConfig();

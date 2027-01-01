@@ -104,14 +104,8 @@ return [
             'link'        => 'https://www.last.fm/api/accounts',
             'link_text'   => 'Your Last.fm API accounts',
         ],
-        'callback_url' => [
-            'label'       => 'OAuth callback URL',
-            'description' => 'The Callback URL you registered for your Last.fm API application, used for the '
-                . 'authorization handshake. Optional — a server-relative path such as '
-                . '/auth/lastfm/callback is expected, not a full URL.',
-            'link'        => 'https://www.last.fm/api/webauth',
-            'link_text'   => 'Last.fm web-auth handshake',
-        ],
+        // 'callback_url' help row retired (S-lastfm-023): the field is legacy-era —
+        // the SPA OAuth flow derives its own callback (LastfmController::apiCallbackUrl()).
         'username' => [
             'label'       => 'Last.fm username',
             'description' => 'Display-only: the Last.fm account scrobbles are sent to (set during authorization).',

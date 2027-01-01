@@ -554,6 +554,100 @@ final class LastfmControllerTest extends TestCase
 
         self::assertInstanceOf(LastfmController::class, $controller);
     }
+
+    /**
+     * S-lastfm-023 (owner ruling item 171): `status.username` is a STORED TRUTH.
+     * When the authorization handshake recorded a Last.fm username, it is
+     * reported verbatim.
+     */
+    public function testStatusReportsConfiguredUsernameWhenConnected(): void
+    {
+        $config = LastfmConfig::fromArray([
+            'api_key'       => 'k',
+            'shared_secret' => 's',
+            'enabled'       => true,
+            'username'      => 'real-lastfm-user',
+        ]);
+        $sessions = $this->createMock(LastfmSessionRepository::class);
+        $sessions->method('findByUserId')
+            ->willReturn(['session_key' => 'sess-key-123']);
+        $controller = new LastfmController(
+            $config,
+            $sessions,
+            $this->createMock(LastfmApi::class),
+            new InMemoryLastfmOAuthStateStore(),
+        );
+
+        $request = new Request();
+        $request->userId = 'user-1';
+
+        $decoded = json_decode((string) $controller->status($request, [])->body, true);
+        self::assertIsArray($decoded);
+        self::assertTrue($decoded['connected']);
+        self::assertSame('real-lastfm-user', $decoded['username']);
+    }
+
+    /**
+     * S-lastfm-023 regression pin: with a connected session but NO configured
+     * username, the retired fallback substituted the internal `$userId` — a
+     * non-Last.fm string in a Last.fm-username slot. The field must answer
+     * null instead. Pre-cure this assertion receives 'user-1' and fails.
+     */
+    public function testStatusUsernameIsNeverTheInternalUserId(): void
+    {
+        $config = LastfmConfig::fromArray([
+            'api_key'       => 'k',
+            'shared_secret' => 's',
+            'enabled'       => true,
+        ]);
+        $sessions = $this->createMock(LastfmSessionRepository::class);
+        $sessions->method('findByUserId')
+            ->willReturn(['session_key' => 'sess-key-123']);
+        $controller = new LastfmController(
+            $config,
+            $sessions,
+            $this->createMock(LastfmApi::class),
+            new InMemoryLastfmOAuthStateStore(),
+        );
+
+        $request = new Request();
+        $request->userId = 'user-1';
+
+        $decoded = json_decode((string) $controller->status($request, [])->body, true);
+        self::assertIsArray($decoded);
+        self::assertTrue($decoded['connected']);
+        self::assertNull($decoded['username']);
+    }
+
+    /**
+     * S-lastfm-023: not connected → username null regardless of config.
+     */
+    public function testStatusUsernameNullWhenNotConnected(): void
+    {
+        $config = LastfmConfig::fromArray([
+            'api_key'       => 'k',
+            'shared_secret' => 's',
+            'enabled'       => true,
+            'username'      => 'real-lastfm-user',
+        ]);
+        $sessions = $this->createMock(LastfmSessionRepository::class);
+        $sessions->method('findByUserId')
+            ->willReturn(null);
+        $controller = new LastfmController(
+            $config,
+            $sessions,
+            $this->createMock(LastfmApi::class),
+            new InMemoryLastfmOAuthStateStore(),
+        );
+
+        $request = new Request();
+        $request->userId = 'user-1';
+
+        $decoded = json_decode((string) $controller->status($request, [])->body, true);
+        self::assertIsArray($decoded);
+        self::assertFalse($decoded['connected']);
+        self::assertNull($decoded['username']);
+    }
 }
 
 /**

@@ -1845,7 +1845,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // WebAuthn/WebAuthnRpIdFallbackWarnTest.php — the once-per-process latch
     // pin for the auth-069 rpId localhost-fallback prod-loud warning
     // (CookiePolicy SH-033 idiom). Reads/writes no Request property.
-    private const EXPECTED_PHP_FILES = 2342;
+    // Rotated from the measured red (2342 pinned against 2343 counted) in
+    // the same commit. +1 phlix-server__devices::S-devices-027: tests/Unit/
+    // Dlna/DeviceRegistryIconBoundTest.php — the icon-count/url-length bound
+    // pin for finding devices-031 (parse stops at MAX_ICONS, addIcon caps the
+    // url). Reads/writes no Request property.
+    private const EXPECTED_PHP_FILES = 2343;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

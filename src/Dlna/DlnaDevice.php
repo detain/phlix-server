@@ -38,6 +38,25 @@ class DlnaDevice
     /** Service name for AVTransport service */
     public const SERVICE_AV_TRANSPORT = 'AVTransport';
 
+    /**
+     * Upper bound on icons a device model will hold (devices-031): a LAN-served
+     * description is attacker-chosen XML and used to have every one of its
+     * <icon> entries appended, so a hostile advertisement inflated the registry
+     * model once per discovery cycle. 4 is what a real renderer advertises and
+     * exactly what DlnaServer registers for itself, so no honest device is
+     * ever trimmed.
+     */
+    public const MAX_ICONS = 4;
+
+    /**
+     * Character bound on one stored icon url (devices-031). The url is free
+     * text with no natural length; this is a CHARACTER budget, cut with
+     * mb_substr like every other truncation in this repo, so a hostile
+     * description cannot park a multi-hundred-KB string in the model and a
+     * cut can never land mid-sequence.
+     */
+    public const MAX_ICON_URL_LENGTH = 2048;
+
     /** @var string Unique Device Name (UDN) - the device's unique identifier */
     private string $udn;
 
@@ -351,18 +370,32 @@ class DlnaDevice
      */
     public function addIcon(array $icon): void
     {
+        // devices-031: the model is the last line of defense — no caller that
+        // feeds it a hostile description's icon list can grow it past
+        // MAX_ICONS entries.
+        if (count($this->icons) >= self::MAX_ICONS) {
+            return;
+        }
+
         $mimetype = $icon['mimetype'] ?? 'image/png';
         $width = $icon['width'] ?? 48;
         $height = $icon['height'] ?? 48;
         $depth = $icon['depth'] ?? 32;
         $url = $icon['url'] ?? '/icons/small.png';
 
+        $url = is_string($url) ? $url : '/icons/small.png';
+        // Character-wise cut (the repo-wide mb_* law): MAX_ICON_URL_LENGTH is
+        // a CHARACTER budget, so a cap can never end mid-sequence.
+        if (mb_strlen($url, 'UTF-8') > self::MAX_ICON_URL_LENGTH) {
+            $url = mb_substr($url, 0, self::MAX_ICON_URL_LENGTH, 'UTF-8');
+        }
+
         $this->icons[] = [
             'mimetype' => is_string($mimetype) ? $mimetype : 'image/png',
             'width' => is_numeric($width) ? (int) $width : 48,
             'height' => is_numeric($height) ? (int) $height : 48,
             'depth' => is_numeric($depth) ? (int) $depth : 32,
-            'url' => is_string($url) ? $url : '/icons/small.png',
+            'url' => $url,
         ];
     }
 

@@ -686,10 +686,18 @@ class DeviceRegistry
             }
         }
 
-        // Add icons if present
+        // Add icons if present — bounded at the parse site (devices-031):
+        // stop after the first MAX_ICONS <icon> elements so a hostile
+        // description's icon list never reaches the model at scale. The
+        // remaining entries are not even read out of the document.
         $iconList = $deviceXml->iconList ?? null;
         if ($iconList instanceof \SimpleXMLElement) {
+            $iconCount = 0;
             foreach ($iconList->icon ?? [] as $icon) {
+                if ($iconCount >= DlnaDevice::MAX_ICONS) {
+                    break;
+                }
+
                 $device->addIcon([
                     'mimetype' => (string)($icon->mimetype ?? 'image/png'),
                     'width' => (int)($icon->width ?? 48),
@@ -697,6 +705,7 @@ class DeviceRegistry
                     'depth' => (int)($icon->depth ?? 32),
                     'url' => (string)($icon->url ?? '/icon.png'),
                 ]);
+                $iconCount++;
             }
         }
 

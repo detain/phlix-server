@@ -55,6 +55,33 @@ trait TranscodeFileServer
     private const PLAYLIST_DIGEST_MAX_BYTES = 1048576;
 
     /**
+     * Staleness bound, in nanoseconds, for a memoised serve-time over-cap verdict
+     * (S-http-004). Deliberately equal to {@see RatingGate::FILTER_MEMO_TTL_NS}
+     * (30 s): the profile cap itself is already cached for that window, so caching
+     * the verdict derived from it cannot widen the parental staleness bound past
+     * what the gate already documents. A tightened cap therefore takes up to 30 s
+     * to bite on this worker — the same bound as the cap resolution above it.
+     */
+    private const RATING_MEMO_TTL_NS = 30_000_000_000;
+
+    /** Upper bound on the over-cap verdict memo; aged-out entries are pruned past it. */
+    private const RATING_MEMO_MAX_ENTRIES = 512;
+
+    /**
+     * Serve-time over-cap verdicts keyed by "mediaId\0userId\0capFingerprint",
+     * stamped with the hrtime they were decided at (S-http-004). A per-WORKER
+     * static rather than an instance field: the decision is a function of
+     * (media, user, cap), not of one controller object, and every request the
+     * worker serves shares it. Each class using this trait keeps its own copy
+     * (a Workerman HTTP worker runs one instance of each), so the HLS and DASH
+     * rails memoise independently — a stream session lives on one rail, so that
+     * costs nothing and avoids any cross-rail sharing question.
+     *
+     * @var array<string, array{at: int, overCap: bool}>
+     */
+    private static array $overCapVerdictMemo = [];
+
+    /**
      * Serves a single file from a transcode job directory.
      *
      * The file is streamed via {@see Response::withFile()} (event-loop file sender)
@@ -430,6 +457,11 @@ trait TranscodeFileServer
      * failing closed on it would 404 every transcoded stream. Hence
      * `resolveFilterForSignedRequest()` and NOT `resolveFilterForUser()`.
      *
+     * S-http-004 (phlix-server-http-004): the decision is memoised per worker
+     * for {@see self::RATING_MEMO_TTL_NS} so a capped profile streaming N
+     * segments of one job pays ONE effective-rating DB walk per window instead
+     * of one per segment; see {@see self::$overCapVerdictMemo}.
+     *
      * @param Request               $request          The incoming request (for userId).
      * @param string                $jobId            Transcode job id.
      * @param TranscodeManager|null $transcodeManager Job → media-item resolver.
@@ -461,7 +493,57 @@ trait TranscodeFileServer
             return false;
         }
 
-        return !$ratingGate->isAllowed($mediaId, $filter);
+        // S-http-004 (phlix-server-http-004): the job→media lookup is memoised
+        // (S-server-http-18), but the EFFECTIVE-RATING decision was not — with a
+        // string id, {@see RatingGate::isAllowed()} runs
+        // ItemRepository::effectiveContentRatingsForIds() on the request path, so
+        // a capped profile streaming N segments of one job paid one DB walk per
+        // segment (5-10/s on the serving worker) on top of the cached job row.
+        // The verdict is memoised per worker with the same TTL discipline as
+        // RatingGate::$filterMemo, so the first decision for a
+        // (media, user, cap) pays the walk and every later one inside the window
+        // is a cache hit. The cap is in the key because the verdict is a function
+        // of it: a switched session that resolves a DIFFERENT cap misses and
+        // recomputes rather than inheriting the other profile's verdict.
+        $memoKey = $mediaId . "\0" . ($request->userId ?? '') . "\0" . md5(serialize($filter));
+        $now = hrtime(true);
+        $hit = self::$overCapVerdictMemo[$memoKey] ?? null;
+        if ($hit !== null && $now - $hit['at'] < self::RATING_MEMO_TTL_NS) {
+            return $hit['overCap'];
+        }
+
+        $overCap = !$ratingGate->isAllowed($mediaId, $filter);
+        self::rememberOverCapVerdict($memoKey, $now, $overCap);
+
+        return $overCap;
+    }
+
+    /**
+     * Store one serve-time over-cap verdict, pruning aged-out entries once the
+     * memo passes its cap. Past the cap with every entry still live, the memo is
+     * reset: at worst one extra rating walk per (media, user, cap). Mirrors
+     * {@see RatingGate::rememberFilter()}.
+     *
+     * @param string $key     The "mediaId\0userId\0capFingerprint" memo key.
+     * @param int    $now     The hrtime(true) stamp the decision was taken at.
+     * @param bool   $overCap The verdict: true denies, false serves.
+     */
+    private static function rememberOverCapVerdict(string $key, int $now, bool $overCap): void
+    {
+        self::$overCapVerdictMemo[$key] = ['at' => $now, 'overCap' => $overCap];
+
+        if (count(self::$overCapVerdictMemo) <= self::RATING_MEMO_MAX_ENTRIES) {
+            return;
+        }
+
+        foreach (self::$overCapVerdictMemo as $memoKey => $entry) {
+            if ($now - $entry['at'] >= self::RATING_MEMO_TTL_NS) {
+                unset(self::$overCapVerdictMemo[$memoKey]);
+            }
+        }
+        if (count(self::$overCapVerdictMemo) > self::RATING_MEMO_MAX_ENTRIES) {
+            self::$overCapVerdictMemo = [];
+        }
     }
 
     /**

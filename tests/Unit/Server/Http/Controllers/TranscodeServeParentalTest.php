@@ -15,6 +15,7 @@ use Phlix\Server\Http\Controllers\DashController;
 use Phlix\Server\Http\Controllers\HlsController;
 use Phlix\Server\Http\Request;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 
 /**
  * Serve-time parental re-check for the HLS/DASH file servers (Finding 1b,
@@ -32,12 +33,65 @@ class TranscodeServeParentalTest extends TestCase
     {
         $this->segmentDir = sys_get_temp_dir() . '/phlix_serveparental_' . uniqid();
         mkdir($this->segmentDir, 0755, true);
+        // S-http-004: the over-cap verdict memo is a per-WORKER trait static, so it
+        // outlives one test in a shared PHPUnit process. Clear both rails' copies
+        // before every case so no test inherits another's verdict.
+        $this->resetOverCapMemos();
     }
 
     #[\Override]
     protected function tearDown(): void
     {
+        $this->resetOverCapMemos();
         $this->rrmdir($this->segmentDir);
+    }
+
+    /**
+     * Empty the serve-time over-cap memo on both controllers that use the trait.
+     * A trait static is copied into EACH using class, so both copies are reset.
+     */
+    private function resetOverCapMemos(): void
+    {
+        foreach ([HlsController::class, DashController::class] as $class) {
+            $prop = new ReflectionProperty($class, 'overCapVerdictMemo');
+            $prop->setValue(null, []);
+        }
+    }
+
+    /**
+     * A gate whose ItemRepository COUNTS every effectiveContentRatingsForIds()
+     * call — the DB walk this step memoises. With a string media id, isAllowed()
+     * runs that method on the request path; the counter is the conviction.
+     *
+     * @param array{allowedRatings: list<string>, allowUnrated: bool}|null $filter
+     * @param array<string, string|null> $effective id => effective rating
+     * @param int                        $ratingWalks out: number of DB walks issued
+     * @param-out int $ratingWalks
+     */
+    private function countingGate(
+        ?array $filter,
+        array $effective,
+        bool $isAdmin,
+        ?int &$ratingWalks
+    ): RatingGate {
+        $ratingWalks = 0;
+        $items = $this->createMock(ItemRepository::class);
+        $items->method('effectiveContentRatingsForIds')->willReturnCallback(
+            static function (array $ids) use ($effective, &$ratingWalks): array {
+                $ratingWalks++;
+                $out = [];
+                foreach ($ids as $id) {
+                    $out[$id] = $effective[$id] ?? null;
+                }
+                return $out;
+            }
+        );
+        $pm = $this->createMock(UserProfileManager::class);
+        $pm->method('getActiveRatingFilter')->willReturn($filter);
+        $users = $this->createMock(UserRepository::class);
+        $users->method('findById')->willReturn(['id' => 'u1', 'is_admin' => $isAdmin ? 1 : 0]);
+
+        return new RatingGate($items, $pm, $users);
     }
 
     private function rrmdir(string $dir): void
@@ -321,5 +375,120 @@ class TranscodeServeParentalTest extends TestCase
 
         $resp = $controller->serveFile($this->cappedRequest(), ['job_id' => 'ff7fd4a5-c000-4841-9701-9b0d6f211b82', 'file' => 'manifest.mpd']);
         $this->assertSame(200, $resp->statusCode);
+    }
+
+    /**
+     * S-http-004 conviction (phlix-server-http-004): a capped profile streaming N
+     * segments of ONE over-cap job must pay the effective-rating DB walk ONCE per
+     * memo window, not once per segment. Before this step transcodeJobOverCap()
+     * handed isAllowed() the media id as a STRING, which always runs
+     * ItemRepository::effectiveContentRatingsForIds() — the filter memo and the
+     * S-server-http-18 job-row memo did not cover it. The counting fake below is
+     * the proof: 3 segments, 1 walk.
+     */
+    public function testRepeatOverCapSegmentsWalkTheEffectiveRatingOncePerWindow(): void
+    {
+        $manager = $this->createMock(TranscodeManager::class);
+        $manager->method('getJobMediaItemId')->willReturn('m-mature');
+        $manager->expects($this->never())->method('ensureSegment');
+
+        $gate = $this->countingGate($this->pg13Filter(), ['m-mature' => 'R'], false, $walks);
+        $streamer = new HlsStreamer($this->segmentDir, 'http://localhost:8096', new QualitySelector());
+        $controller = new HlsController($streamer, $manager, $gate);
+
+        for ($i = 0; $i < 3; $i++) {
+            $resp = $controller->serveFile($this->cappedRequest(), [
+                'job_id' => 'ac162bda-8cd3-4125-b506-2c3508f44a6b',
+                'file' => "seg-v1080p-0000{$i}.ts",
+            ]);
+            $this->assertSame(404, $resp->statusCode, "segment {$i} of an over-cap job must be denied");
+        }
+
+        $this->assertSame(
+            1,
+            $walks,
+            'the effective-rating walk must run at most once per memo window, not once per segment '
+            . '(pre-memo this counted 3: this assertion is the red-at-parent conviction)'
+        );
+    }
+
+    /**
+     * The positive control: the same memoisation on a WITHIN-cap job. Three served
+     * segments pay one walk, and every one still returns 200 — the memo must not
+     * turn a fast path into a wrong answer.
+     */
+    public function testRepeatWithinCapSegmentsWalkTheEffectiveRatingOncePerWindow(): void
+    {
+        $jobId = 'ff7fd4a5-c000-4841-9701-9b0d6f211b82';
+        foreach (['master.m3u8', 'media_0.m3u8', 'playlist2.m3u8'] as $file) {
+            $this->writeSeg($jobId, $file);
+        }
+
+        $manager = $this->createMock(TranscodeManager::class);
+        $manager->method('getJobMediaItemId')->willReturn('m-family');
+
+        $gate = $this->countingGate($this->pg13Filter(), ['m-family' => 'PG'], false, $walks);
+        $streamer = new HlsStreamer($this->segmentDir, 'http://localhost:8096', new QualitySelector());
+        $controller = new HlsController($streamer, $manager, $gate);
+
+        foreach (['master.m3u8', 'media_0.m3u8', 'playlist2.m3u8'] as $file) {
+            $resp = $controller->serveFile($this->cappedRequest(), ['job_id' => $jobId, 'file' => $file]);
+            $this->assertSame(200, $resp->statusCode, "{$file} of a within-cap job must be served");
+        }
+
+        $this->assertSame(1, $walks, 'a within-cap verdict is memoised exactly like a denial');
+    }
+
+    /**
+     * The memo key carries the resolved cap, so two DIFFERENT caps for the SAME
+     * media never share a verdict: a switched session that resolves a tighter cap
+     * recomputes rather than inheriting the looser profile's allow. Each distinct
+     * (media, user, cap) pays exactly one walk.
+     */
+    public function testADifferentCapForTheSameMediaNeverReusesTheMemoVerdict(): void
+    {
+        $manager = $this->createMock(TranscodeManager::class);
+        $manager->method('getJobMediaItemId')->willReturn('m-mature');
+        $manager->expects($this->never())->method('ensureSegment');
+
+        // R is over-cap under both, but they are different caps → different keys.
+        $pg13 = ['allowedRatings' => ['G', 'PG', 'PG-13'], 'allowUnrated' => true];
+        $gOnly = ['allowedRatings' => ['G'], 'allowUnrated' => false];
+
+        // Two users, two caps: the memo is keyed per (media, user, cap), so each
+        // combination walks once. The same user under the same cap would hit.
+        $gateP = $this->countingGate($pg13, ['m-mature' => 'R'], false, $walksP);
+        $streamer = new HlsStreamer($this->segmentDir, 'http://localhost:8096', new QualitySelector());
+        $controller = new HlsController($streamer, $manager, $gateP);
+
+        $resp = $controller->serveFile($this->cappedRequest(), [
+            'job_id' => 'ac162bda-8cd3-4125-b506-2c3508f44a6b',
+            'file' => 'seg-v1080p-00000.ts',
+        ]);
+        $this->assertSame(404, $resp->statusCode);
+        $this->assertSame(1, $walksP, 'the first decision for a (media,user,cap) pays exactly one walk');
+
+        // A second decision for the SAME user + cap is a memo hit (no new walk).
+        $resp = $controller->serveFile($this->cappedRequest(), [
+            'job_id' => 'ac162bda-8cd3-4125-b506-2c3508f44a6b',
+            'file' => 'seg-v1080p-00001.ts',
+        ]);
+        $this->assertSame(404, $resp->statusCode);
+        $this->assertSame(1, $walksP, 'the same (media,user,cap) inside the window is a memo hit');
+
+        // A DIFFERENT cap for the same user+media must MISS, not inherit the
+        // memoised verdict. The memo is the trait static shared by every
+        // HlsController, so with the window still live (no reset here), a tighter
+        // cap resolving a different fingerprint recomputes — proving the cap is
+        // part of the key. A key that ignored the cap would return the first
+        // verdict and count zero walks on this second gate.
+        $gateG = $this->countingGate($gOnly, ['m-mature' => 'R'], false, $walksG);
+        $controllerG = new HlsController($streamer, $manager, $gateG);
+        $resp = $controllerG->serveFile($this->cappedRequest(), [
+            'job_id' => 'ac162bda-8cd3-4125-b506-2c3508f44a6b',
+            'file' => 'seg-v1080p-00000.ts',
+        ]);
+        $this->assertSame(404, $resp->statusCode);
+        $this->assertSame(1, $walksG, 'a different cap must not reuse the memo verdict for the same media+user');
     }
 }

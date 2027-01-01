@@ -34,7 +34,7 @@ class RokuManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn($devices);
 
-        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController());
+        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController(), null);
 
         $result = $manager->discoverDevices();
 
@@ -51,7 +51,7 @@ class RokuManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([$device]);
 
-        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController());
+        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController(), null);
 
         // Note: Without actual ECP server, this would fail
         // Just verify the manager accepts the call
@@ -61,7 +61,7 @@ class RokuManagerTest extends TestCase
     public function testStopSessionRemovesSession(): void
     {
         $mockDiscovery = $this->createMock(RokuDiscovery::class);
-        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController());
+        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController(), null);
 
         $this->expectNotToPerformAssertions();
 
@@ -72,7 +72,7 @@ class RokuManagerTest extends TestCase
     public function testGetSessionReturnsNullForUnknownDevice(): void
     {
         $mockDiscovery = $this->createMock(RokuDiscovery::class);
-        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController());
+        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController(), null);
 
         $session = $manager->getSession('unknown-device');
 
@@ -82,7 +82,7 @@ class RokuManagerTest extends TestCase
     public function testGetActiveSessionsReturnsEmptyArrayInitially(): void
     {
         $mockDiscovery = $this->createMock(RokuDiscovery::class);
-        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController());
+        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController(), null);
 
         $sessions = $manager->getActiveSessions();
 
@@ -95,7 +95,7 @@ class RokuManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([]);
 
-        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController());
+        $manager = new RokuManager($mockDiscovery, $this->createMockPlaybackController(), null);
 
         $devices = $manager->discoverDevices();
 

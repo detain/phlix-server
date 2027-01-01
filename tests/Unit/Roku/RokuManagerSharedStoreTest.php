@@ -81,8 +81,8 @@ final class RokuManagerSharedStoreTest extends TestCase
         return new RokuManager(
             $discovery,
             new PlaybackController($db, $this->createMock(\Phlix\Session\SessionManager::class)),
-            $this->createMock(StructuredLogger::class),
             $this->store,
+            $this->createMock(StructuredLogger::class),
         );
     }
 

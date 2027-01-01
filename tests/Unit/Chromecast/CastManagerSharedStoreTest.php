@@ -78,8 +78,8 @@ final class CastManagerSharedStoreTest extends TestCase
         return new CastManager(
             $discovery,
             new PlaybackController($db, $this->createMock(\Phlix\Session\SessionManager::class)),
-            $this->createMock(StructuredLogger::class),
             $this->store,
+            $this->createMock(StructuredLogger::class),
         );
     }
 

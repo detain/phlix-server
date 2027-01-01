@@ -83,8 +83,8 @@ final class AirPlayManagerSharedStoreTest extends TestCase
 
         return new AirPlayManager(
             $discovery,
-            $this->createMock(StructuredLogger::class),
             $this->store,
+            $this->createMock(StructuredLogger::class),
         );
     }
 
@@ -224,7 +224,7 @@ final class AirPlayManagerSharedStoreTest extends TestCase
         $discovery = $this->createMock(AirPlayDiscovery::class);
         $discovery->method('discoverDevices')->willReturn([$device]);
 
-        $manager = new AirPlayManager($discovery, $this->createMock(StructuredLogger::class));
+        $manager = new AirPlayManager($discovery, null, $this->createMock(StructuredLogger::class));
 
         // No store, no identity: anonymous casting still works, exactly as before.
         self::assertNotNull($manager->startSession(self::DEVICE_ID, 'http://media/x.mp4', 'audio/mp4', 0));

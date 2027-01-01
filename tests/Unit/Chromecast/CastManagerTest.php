@@ -29,6 +29,7 @@ class CastManagerTest extends TestCase
         $this->manager = new CastManager(
             $this->discoveryMock,
             $this->playbackControllerMock,
+            null,
             $this->loggerMock
         );
     }

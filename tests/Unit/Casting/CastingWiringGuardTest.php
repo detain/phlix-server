@@ -27,15 +27,21 @@ use function DI\factory;
  *
  * All four device managers ({@see PlayToManager}, {@see RokuManager},
  * {@see CastManager}, {@see AirPlayManager}) take the shared
- * `CastingSessionStoreInterface` as a TRAILING-OPTIONAL constructor parameter,
- * and PHP-DI's `autowire()` SKIPS optional constructor parameters. Unless
- * `CastingServicesProvider` names `store` explicitly — which it does, via
- * `->constructorParameter('store', get(CastingSessionStore::class))` — the
- * container hands back managers whose `$store` is null: every cast silently
- * reverts to the pre-Device-M1 worker-local map, cross-worker pause/stop
- * 404s again across the `count = 14` HTTP pool, and the entire suite stays
- * GREEN because all ~22 hand-built test constructions pass the parameter
- * positionally.
+ * `CastingSessionStoreInterface` as a constructor parameter, and PHP-DI's
+ * `autowire()` SKIPS optional constructor parameters. While that parameter was
+ * TRAILING-OPTIONAL with a null default, a provider that forgot
+ * `->constructorParameter('store', get(CastingSessionStore::class))` handed
+ * back managers whose `$store` was null: every cast silently reverted to the
+ * pre-Device-M1 worker-local map, cross-worker pause/stop 404s again across
+ * the `count = 14` HTTP pool, and the entire suite stayed GREEN because every
+ * hand-built test construction passed the parameter positionally.
+ *
+ * S-devices-036 (finding phlix-server-devices-047) removed the null default:
+ * `store` is now a REQUIRED (explicitly-passed) parameter, so a forgotten
+ * provider arg fails loudly at container resolution instead of degrading to
+ * per-process amnesia. {@see testTheStoreParameterIsRequiredOnAllFourManagers}
+ * pins the shape; the container-build cases below still prove the live wiring
+ * — all four managers resolve with the shared store.
  *
  * Same class of defect as `AuthManagerSessionTeardownWiringGuardTest` (M-1)
  * and `AuthManagerProfileClaimWiringGuardTest` (S80) — this file mirrors that
@@ -91,6 +97,47 @@ final class CastingWiringGuardTest extends TestCase
             $store,
             "{$managerClass}::\$store must be the concrete DB-backed CastingSessionStore the "
             . 'provider binds, not a stand-in.',
+        );
+    }
+
+    /**
+     * The null default is gone (S-devices-036): on every manager the `store`
+     * parameter must be REQUIRED — no default value — so PHP-DI cannot fall
+     * back to a silent null when the provider stops naming it. This is the
+     * shape half of the fix; the container cases above are the wiring half.
+     *
+     * @param class-string $managerClass
+     */
+    #[DataProvider('managerProvider')]
+    public function testTheStoreParameterIsRequiredOnAllFourManagers(string $managerClass): void
+    {
+        $parameters = (new ReflectionClass($managerClass))
+            ->getConstructor()
+            ?->getParameters() ?? [];
+
+        $store = null;
+        foreach ($parameters as $parameter) {
+            if ($parameter->getName() === 'store') {
+                $store = $parameter;
+            }
+        }
+
+        $this->assertNotNull($store, "{$managerClass}::__construct() lost its \$store parameter.");
+        $this->assertTrue(
+            $store->allowsNull(),
+            "the store stays nullable — the container-less test venue passes an explicit null "
+            . "and keeps its worker-local semantics; only the DEFAULT is removed."
+        );
+        $this->assertFalse(
+            $store->isDefaultValueAvailable(),
+            "{$managerClass}'s \$store has a default value again. A default re-opens finding "
+            . 'phlix-server-devices-047: PHP-DI skips optional constructor parameters, so a '
+            . 'provider that forgets ->constructorParameter(\'store\', ...) silently ships '
+            . 'worker-local managers — cross-cast amnesia with zero startup error.'
+        );
+        $this->assertFalse(
+            $store->isOptional(),
+            "{$managerClass}'s \$store is optional, so callers can omit it entirely."
         );
     }
 

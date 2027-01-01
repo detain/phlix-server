@@ -67,8 +67,8 @@ final class PlayToManagerSharedStoreTest extends TestCase
         return new PlayToManager(
             $discovery ?? $this->discovery(),
             $playbackController,
-            $this->createMock(StructuredLogger::class),
             $this->store,
+            $this->createMock(StructuredLogger::class),
         );
     }
 
@@ -99,8 +99,8 @@ final class PlayToManagerSharedStoreTest extends TestCase
                 $this->createMock(Connection::class),
                 $this->createMock(\Phlix\Session\SessionManager::class)
             ),
-            $this->createMock(StructuredLogger::class),
             $this->store,
+            $this->createMock(StructuredLogger::class),
         );
 
         self::assertNull($manager->startSession(self::RENDERER_ID, 'item-1', 'http://media/x.m3u8', '', null));

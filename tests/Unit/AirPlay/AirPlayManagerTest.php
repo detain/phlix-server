@@ -36,7 +36,7 @@ class AirPlayManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn($devices);
 
-        $manager = new AirPlayManager($mockDiscovery);
+        $manager = new AirPlayManager($mockDiscovery, null);
 
         $result = $manager->discoverDevices();
 
@@ -59,7 +59,7 @@ class AirPlayManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([$device]);
 
-        $manager = new AirPlayManager($mockDiscovery);
+        $manager = new AirPlayManager($mockDiscovery, null);
 
         $session = $manager->startSession(
             'device-123',
@@ -81,7 +81,7 @@ class AirPlayManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([]);
 
-        $manager = new AirPlayManager($mockDiscovery);
+        $manager = new AirPlayManager($mockDiscovery, null);
 
         $session = $manager->startSession(
             'unknown-device',
@@ -107,7 +107,7 @@ class AirPlayManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([$device]);
 
-        $manager = new AirPlayManager($mockDiscovery);
+        $manager = new AirPlayManager($mockDiscovery, null);
 
         // Start a session
         $session = $manager->startSession(
@@ -140,7 +140,7 @@ class AirPlayManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([$device]);
 
-        $manager = new AirPlayManager($mockDiscovery);
+        $manager = new AirPlayManager($mockDiscovery, null);
 
         // No session initially
         $this->assertNull($manager->getSession('device-123'));
@@ -172,7 +172,7 @@ class AirPlayManagerTest extends TestCase
         $mockDiscovery->method('discoverDevices')
             ->willReturn([$device]);
 
-        $manager = new AirPlayManager($mockDiscovery);
+        $manager = new AirPlayManager($mockDiscovery, null);
 
         // Start a session
         $manager->startSession(

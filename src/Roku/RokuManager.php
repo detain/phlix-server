@@ -63,23 +63,30 @@ class RokuManager
     /**
      * @param RokuDiscovery $discovery Device discovery service
      * @param PlaybackController $playbackController Phlix playback controller
+     * @param CastingSessionStoreInterface|null $store Shared casting-session
+     *        register (Device-M1). REQUIRED argument (S-devices-036): PHP-DI
+     *        skips only OPTIONAL constructor parameters, so while this defaulted
+     *        to null a provider that forgot `constructorParameter('store', ...)`
+     *        silently produced worker-local managers — cross-worker cast
+     *        amnesia with zero startup error. A forgotten arg now fails loudly
+     *        at container resolution. The container-less test venue passes an
+     *        explicit null and keeps its exact pre-Device-M1 semantics.
+     *        Declared ahead of $logger because a required parameter must not
+     *        follow an optional one (PHP implicit-required deprecation).
      * @param StructuredLogger|null $logger Optional logger instance
-     * @param CastingSessionStoreInterface|null $store Optional shared casting-session
-     *        register (Device-M1); trailing-optional so existing constructions stay
-     *        legal and a store-less manager keeps its exact worker-local semantics
      *
      * @since 0.12.0
      */
     public function __construct(
         RokuDiscovery $discovery,
         PlaybackController $playbackController,
-        ?StructuredLogger $logger = null,
-        ?CastingSessionStoreInterface $store = null
+        ?CastingSessionStoreInterface $store,
+        ?StructuredLogger $logger = null
     ) {
         $this->discovery = $discovery;
         $this->playbackController = $playbackController;
-        $this->logger = $logger ?? $this->createDefaultLogger();
         $this->store = $store;
+        $this->logger = $logger ?? $this->createDefaultLogger();
     }
 
     /**

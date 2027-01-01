@@ -35,7 +35,8 @@ use Throwable;
  * The HTTP pool runs multiple resident workers and this map is process-local,
  * so a start landing on worker A used to be invisible to worker B, which
  * answered a spurious 404 while worker A's poll timer kept firing for a
- * session nobody could reach. With an optional {@see CastingSessionStoreInterface}
+ * session nobody could reach. With the {@see CastingSessionStoreInterface} the
+ * constructor REQUIRES
  * (migration 111) every start registers a shared row, every control op verifies
  * the requesting user owns it, and a local miss RE-ATTACHES by rebuilding the
  * stateless SOAP client from the row's stored AVTransport URL — DLNA was
@@ -43,7 +44,9 @@ use Throwable;
  * and nothing else. The map stays the hot cache of live objects (timers cannot
  * cross a process boundary); the row is the truth. Without a store the manager
  * behaves byte-identically to its pre-Device-M1 self — the container-less test
- * venue never sets one.
+ * venue passes an explicit null (the argument itself is required since
+ * S-devices-036, so a forgotten provider wiring can no longer reach this mode
+ * by accident).
  *
  * @since 0.12.0
  */
@@ -70,23 +73,30 @@ class PlayToManager
     /**
      * @param RendererDiscovery $rendererDiscovery SSDP renderer discovery service
      * @param PlaybackController $playbackController Phlix playback controller
+     * @param CastingSessionStoreInterface|null $store Shared casting-session
+     *        register (Device-M1). REQUIRED argument (S-devices-036): PHP-DI
+     *        skips only OPTIONAL constructor parameters, so while this defaulted
+     *        to null a provider that forgot `constructorParameter('store', ...)`
+     *        silently produced worker-local managers — cross-worker cast
+     *        amnesia with zero startup error. A forgotten arg now fails loudly
+     *        at container resolution. The container-less test venue passes an
+     *        explicit null and keeps its exact pre-Device-M1 semantics.
+     *        Declared ahead of $logger because a required parameter must not
+     *        follow an optional one (PHP implicit-required deprecation).
      * @param StructuredLogger|null $logger Optional logger instance
-     * @param CastingSessionStoreInterface|null $store Optional shared casting-session
-     *        register (Device-M1); trailing-optional so existing constructions stay
-     *        legal and a store-less manager keeps its exact worker-local semantics
      *
      * @since 0.12.0
      */
     public function __construct(
         RendererDiscovery $rendererDiscovery,
         PlaybackController $playbackController,
-        ?StructuredLogger $logger = null,
-        ?CastingSessionStoreInterface $store = null
+        ?CastingSessionStoreInterface $store,
+        ?StructuredLogger $logger = null
     ) {
         $this->rendererDiscovery = $rendererDiscovery;
         $this->playbackController = $playbackController;
-        $this->logger = $logger ?? $this->createDefaultLogger();
         $this->store = $store;
+        $this->logger = $logger ?? $this->createDefaultLogger();
     }
 
     /**

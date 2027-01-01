@@ -29,16 +29,21 @@ use function DI\get;
  *
  * ## Why explicit bindings
  *
- * Every manager takes the store as a TRAILING-OPTIONAL constructor parameter
- * so the ~22 existing `new XManager(...)` test call sites stay legal and a
- * container-less manager behaves exactly like it did before (worker-local map
- * only). PHP-DI skips optional ctor params during autowiring — the documented
- * silent-null hazard this repo hits repeatedly (see the Auth provider's limiter
- * note) — so a store-less autowire would ship the very bug this lane exists to
- * fix. Each manager is therefore bound explicitly with
- * `->constructorParameter('store', ...)`, and the store itself is built from
- * the SHARED pooled `Connection::class` that `CoreServicesProvider` binds —
- * the same connection the auth stores and DB rate limiters ride.
+ * Every manager now takes the store as a REQUIRED (explicitly-passed)
+ * constructor parameter (S-devices-036, closing finding phlix-server-devices-047).
+ * It used to be TRAILING-OPTIONAL with a null default, and PHP-DI's autowire()
+ * skips optional ctor params — the documented silent-null hazard this repo hits
+ * repeatedly (see the Auth provider's limiter note) — so a store-less autowire
+ * shipped the very bug this lane exists to fix: per-worker session amnesia with
+ * zero startup error. The null default is gone, so a provider that forgets the
+ * arg now fails loudly at container resolution instead of degrading.
+ *
+ * The explicit `->constructorParameter('store', ...)` bindings stay anyway:
+ * the parameter is typed against CastingSessionStoreInterface, which autowire
+ * cannot resolve to a concrete class, and the binding is what pins all four
+ * managers to the ONE store instance the provider builds from the SHARED pooled
+ * `Connection::class` that `CoreServicesProvider` binds — the same connection
+ * the auth stores and DB rate limiters ride.
  *
  * `Application::load{DlnaRenderer,Roku,Chromecast,AirPlay}Routes()` resolve the
  * managers via `$this->container->get(...)`, so these definitions are what the

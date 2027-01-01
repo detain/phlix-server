@@ -36,6 +36,23 @@ class ContentDirectory
     /** Upper bound on pages (of LibraryBridge::MAX_PAGE_ROWS) a Search will scan. */
     private const SEARCH_MAX_PAGES = 50;
 
+    /**
+     * The page a `RequestedCount` of 0 is answered with (devices-013).
+     *
+     * UPnP reads 0 as "as many as you can", which is NOT "every row you own".
+     * The SQL path already answered it with one {@see LibraryBridge::MAX_PAGE_ROWS}
+     * page and the docblocks here said so, but the in-PHP windowing sites
+     * translated 0 into `array_slice()`'s NULL length — no limit at all — so a
+     * single Browse over a container larger than a page, or a Search whose
+     * matches fill the 50-page scan bound, forced the worker to build the whole
+     * set as one DIDL-LITE string in memory. One amplification vector, and it
+     * was renderer-controlled.
+     *
+     * A client that wants the rest walks `StartingIndex`; `TotalMatches` keeps
+     * reporting the container's real size so it can tell the difference.
+     */
+    private const BROWSE_PAGE_CAP = LibraryBridge::MAX_PAGE_ROWS;
+
     /** Root object ID for the content directory hierarchy */
     public const OBJECT_ID_ROOT = '0';
 
@@ -168,7 +185,9 @@ class ContentDirectory
      * @param string $browseFlag BrowseMetadata or BrowseDirectChildren
      * @param string $filter Comma-separated list of properties to return
      * @param int $startingIndex Starting index for results
-     * @param int $requestedCount Number of results to return (0 = all)
+     * @param int $requestedCount Number of results to return; 0 ("as many as
+     *        you can") is answered with one page of {@see self::BROWSE_PAGE_CAP},
+     *        never the whole container (devices-013).
      * @param string $sortCriteria Sort order
      * @return array<string, mixed> Result containing Result, NumberReturned, TotalMatches, UpdateID
      */
@@ -268,8 +287,9 @@ class ContentDirectory
 
         $this->totalMatches = count($items);
 
-        // Apply pagination
-        $resultItems = array_slice($items, $startingIndex, $requestedCount > 0 ? $requestedCount : null);
+        // Apply pagination — a 0 request is one capped page, not the whole
+        // matched set (devices-013): the haystack can be 50 pages deep.
+        $resultItems = array_slice($items, $startingIndex, $this->pageLength($requestedCount));
 
         // Generate DIDL
         $didl = $this->generateDidl($resultItems);
@@ -300,7 +320,7 @@ class ContentDirectory
             $libraries = $this->libraryBridge->getRootContainers();
 
             $this->totalMatches = count($libraries);
-            $resultItems = array_slice($libraries, $startingIndex, $requestedCount > 0 ? $requestedCount : null);
+            $resultItems = array_slice($libraries, $startingIndex, $this->pageLength($requestedCount));
 
             return [
                 'Result' => $this->generateDidl($resultItems),
@@ -350,7 +370,7 @@ class ContentDirectory
         $this->totalMatches = count($libraries);
 
         // Apply pagination
-        $resultItems = array_slice($libraries, $startingIndex, $requestedCount > 0 ? $requestedCount : null);
+        $resultItems = array_slice($libraries, $startingIndex, $this->pageLength($requestedCount));
 
         $didl = $this->generateDidl($resultItems);
 
@@ -455,7 +475,7 @@ class ContentDirectory
             $sorted = $this->sortItems($whole['items'], $sortCriteria);
 
             return $this->childrenResult(
-                array_slice($sorted, $startingIndex, $requestedCount > 0 ? $requestedCount : null),
+                array_slice($sorted, $startingIndex, $this->pageLength($requestedCount)),
                 $whole['total']
             );
         }
@@ -571,7 +591,26 @@ class ContentDirectory
         // what browseChildren() used to do for it.
         $children = $this->bridgelessChildren($objectId);
 
-        return array_slice($children, max(0, $startingIndex), $requestedCount > 0 ? $requestedCount : null);
+        return array_slice($children, max(0, $startingIndex), $this->pageLength($requestedCount));
+    }
+
+    /**
+     * The slice length a `RequestedCount` answers with on an in-PHP window.
+     *
+     * 0 ("as many as you can") is one {@see self::BROWSE_PAGE_CAP} page — the
+     * same answer the SQL path already gives (LibraryBridge clamps its own
+     * limit to `[1, MAX_PAGE_ROWS]`), so Browse and Search now share one
+     * bounded posture and no caller reaches the unbounded `array_slice()`
+     * NULL length (devices-013). A positive request is capped identically:
+     * a renderer asking for a million rows gets one page and walks
+     * `StartingIndex` for the rest, exactly as the bridge path has always
+     * answered it.
+     */
+    private function pageLength(int $requestedCount): int
+    {
+        return $requestedCount > 0
+            ? min($requestedCount, self::BROWSE_PAGE_CAP)
+            : self::BROWSE_PAGE_CAP;
     }
 
     /**

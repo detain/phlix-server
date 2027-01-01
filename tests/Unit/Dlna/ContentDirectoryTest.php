@@ -436,6 +436,139 @@ class ContentDirectoryTest extends TestCase
     }
 
     /**
+     * phlix-server-devices-013: `RequestedCount = 0` is UPnP's "as many as you
+     * can", NOT "every row you own". The in-PHP window used to translate 0 into
+     * `array_slice()`'s NULL length, so one Browse over a container bigger than
+     * a page serialised the WHOLE set into a single DIDL-Lite string — an
+     * unbounded, renderer-controlled amplification vector. It is now one page of
+     * the documented cap, matching the SQL path and Search's bounded posture.
+     */
+    public function testBrowseWithRequestedCountZeroSerializesAtMostThePageCap(): void
+    {
+        $cap = LibraryBridge::MAX_PAGE_ROWS;
+        $fixtureSize = $cap + 500;
+
+        $children = [];
+        for ($i = 0; $i < $fixtureSize; $i++) {
+            $children[] = ['id' => "m-$i", 'parent_id' => 'library-video', 'name' => "M $i", 'type' => 'movie'];
+        }
+
+        $this->itemRepositoryMock->method('findByParent')->willReturn($children);
+        $this->itemRepositoryMock->method('countByParent')->willReturn($fixtureSize);
+
+        $result = $this->contentDirectory->browse('library-video', 'BrowseDirectChildren', '*', 0, 0, '');
+
+        $this->assertSame(
+            $cap,
+            $result['NumberReturned'],
+            'RequestedCount=0 must answer with one page cap, never the whole container'
+        );
+        /** @var array{Result: string, NumberReturned: int, TotalMatches: int} $result */
+        $this->assertSame($cap, substr_count($result['Result'], '<item '), 'the DIDL carries exactly the cap');
+        $this->assertSame(
+            $fixtureSize,
+            $result['TotalMatches'],
+            'TotalMatches still reports the container size so the client can page'
+        );
+    }
+
+    /** The cap is a PAGE, not a truncation: `StartingIndex` reaches the rest. */
+    public function testRequestedCountZeroRemainsPaginableViaStartingIndex(): void
+    {
+        $cap = LibraryBridge::MAX_PAGE_ROWS;
+        $fixtureSize = $cap + 500;
+
+        $children = [];
+        for ($i = 0; $i < $fixtureSize; $i++) {
+            $children[] = ['id' => "m-$i", 'parent_id' => 'library-video', 'name' => "M $i", 'type' => 'movie'];
+        }
+
+        $this->itemRepositoryMock->method('findByParent')->willReturn($children);
+        $this->itemRepositoryMock->method('countByParent')->willReturn($fixtureSize);
+
+        $second = $this->contentDirectory->browse('library-video', 'BrowseDirectChildren', '*', $cap, 0, '');
+
+        $this->assertSame(500, $second['NumberReturned'], 'the tail of the container is still reachable');
+        /** @var array{Result: string} $second */
+        $this->assertStringContainsString('id="m-' . $cap . '"', $second['Result']);
+    }
+
+    /**
+     * Search shares the same posture: its haystack can be the whole 50-page
+     * scan bound, so a `RequestedCount` of 0 (or one larger than a page) is
+     * answered with the cap, while `TotalMatches` keeps the honest count.
+     */
+    public function testSearchWithRequestedCountZeroIsCappedToThePage(): void
+    {
+        $cap = LibraryBridge::MAX_PAGE_ROWS;
+        $total = $cap * 2 + 1000; // every row matches the needle
+        $bridge = $this->createMock(LibraryBridge::class);
+        $bridge->method('browsePage')->willReturnCallback(
+            static function (string $id, ?string $type, int $offset, int $limit) use ($total): array {
+                $items = [];
+                for ($i = $offset; $i < min($total, $offset + $limit); $i++) {
+                    $items[] = [
+                        'id' => "n-$i",
+                        'parent_id' => 'library-video',
+                        'name' => "Needle $i",
+                        'type' => 'movie',
+                    ];
+                }
+
+                return ['items' => $items, 'total' => $total];
+            }
+        );
+        $this->contentDirectory->setLibraryBridge($bridge);
+
+        $r = $this->contentDirectory->search('library-video', 'dc:title contains "Needle"', '*', 0, 0);
+        $this->assertSame($cap, $r['NumberReturned'], 'Search must not serialize its whole haystack');
+        $this->assertSame($total, $r['TotalMatches']);
+
+        // An oversized explicit request is capped identically.
+        $r = $this->contentDirectory->search('library-video', 'dc:title contains "Needle"', '*', 0, $cap * 3);
+        $this->assertSame($cap, $r['NumberReturned']);
+    }
+
+    /**
+     * The bridge (SQL) path already mapped 0 onto one MAX_PAGE_ROWS page; this
+     * pins that the documented cap is the SAME number on both rails, so Browse
+     * cannot answer differently depending on whether a bridge is wired.
+     */
+    public function testBridgeBrowseAnswersRequestedCountZeroWithTheSameCap(): void
+    {
+        $cap = LibraryBridge::MAX_PAGE_ROWS;
+        $total = $cap + 750;
+
+        $seenLimit = null;
+        $bridge = $this->createMock(LibraryBridge::class);
+        $bridge->method('getMediaObject')->willReturn([
+            'id' => 'library-video',
+            'parent_id' => '0',
+            'name' => 'Video',
+            'type' => 'container',
+            'class' => 'object.container',
+        ]);
+        $bridge->method('browsePage')->willReturnCallback(
+            static function (string $id, ?string $type, int $offset, int $limit) use ($total, &$seenLimit): array {
+                $seenLimit = $limit;
+                $items = [];
+                for ($i = $offset; $i < min($total, $offset + $limit); $i++) {
+                    $items[] = ['id' => "b-$i", 'parent_id' => 'library-video', 'name' => "B $i", 'type' => 'movie'];
+                }
+
+                return ['items' => $items, 'total' => $total];
+            }
+        );
+        $this->contentDirectory->setLibraryBridge($bridge);
+
+        $r = $this->contentDirectory->browse('library-video', 'BrowseDirectChildren', '*', 0, 0, '');
+
+        $this->assertSame($cap, $seenLimit, 'the SQL window must be one page cap');
+        $this->assertSame($cap, $r['NumberReturned']);
+        $this->assertSame($total, $r['TotalMatches']);
+    }
+
+    /**
      * devices-024: `<res>` must carry `size=` and `duration=` whenever the
      * row actually has them. The stream route advertises byte-range seeking
      * (DLNA.ORG_OP=01) and renderers compute seek offsets from the resource

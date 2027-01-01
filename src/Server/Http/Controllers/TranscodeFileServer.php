@@ -479,7 +479,13 @@ trait TranscodeFileServer
             return false;
         }
 
-        $filter = $ratingGate->resolveFilterForSignedRequest($request->userId ?? '');
+        // Read the request's user id ONCE: it feeds both the cap resolution and
+        // the memo key below. Reading it twice would be a redundant Request-member
+        // read on the per-segment hot path (and trips the S431 census guard, which
+        // counts exactly these).
+        $userId = $request->userId ?? '';
+
+        $filter = $ratingGate->resolveFilterForSignedRequest($userId);
         if ($filter === null) {
             return false;
         }
@@ -505,7 +511,7 @@ trait TranscodeFileServer
         // is a cache hit. The cap is in the key because the verdict is a function
         // of it: a switched session that resolves a DIFFERENT cap misses and
         // recomputes rather than inheriting the other profile's verdict.
-        $memoKey = $mediaId . "\0" . ($request->userId ?? '') . "\0" . md5(serialize($filter));
+        $memoKey = $mediaId . "\0" . $userId . "\0" . md5(serialize($filter));
         $now = hrtime(true);
         $hit = self::$overCapVerdictMemo[$memoKey] ?? null;
         if ($hit !== null && $now - $hit['at'] < self::RATING_MEMO_TTL_NS) {

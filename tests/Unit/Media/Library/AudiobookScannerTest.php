@@ -343,4 +343,175 @@ class AudiobookScannerTest extends TestCase
             unlink($tempFile);
         }
     }
+
+    // -- S-library-019: honest getID3 guard + memoized reader -------------------
+
+    /**
+     * Builds a structurally valid MP3 carrying ID3v2.3 text frames.
+     *
+     * Same synthetic-builder technique the music lane pins in
+     * `MusicScanTagReadCostTest::mp3()`: real frame headers so getID3's own
+     * parser reads the tags — no network, no vendor call, no checked-in
+     * binary needed (the frames below are the ones harvestMp3Metadata maps).
+     *
+     * @param array<string, string> $frames ID3v2 frame id => text
+     */
+    private function createMp3WithTagFrames(array $frames): string
+    {
+        $payload = '';
+        foreach ($frames as $id => $text) {
+            $body = "\x00" . $text; // ISO-8859-1 encoding byte + text
+            $payload .= $id . pack('N', strlen($body)) . "\x00\x00" . $body;
+        }
+
+        $size = strlen($payload);
+        $tag = 'ID3' . "\x03\x00" . "\x00"
+            . chr(($size >> 21) & 0x7F) . chr(($size >> 14) & 0x7F)
+            . chr(($size >> 7) & 0x7F) . chr($size & 0x7F)
+            . $payload;
+
+        // MPEG-1 Layer III, 128 kbps, 44.1 kHz: 417-byte silent frames.
+        $audio = str_repeat("\xFF\xFB\x90\x00" . str_repeat("\x00", 413), 200);
+
+        $tempFile = sys_get_temp_dir() . '/phlix_test_tagged_' . uniqid() . '.mp3';
+        file_put_contents($tempFile, $tag . $audio);
+
+        return $tempFile;
+    }
+
+    /**
+     * phlix-server-library-014: a fresh worker must get TAGS, not [].
+     *
+     * The old `class_exists('getID3', false)` guard resolved to FALSE unless
+     * some earlier code in the same process had already autoloaded the class
+     * (getID3 is a hard composer dep — composer.json — but `false` forbids
+     * the autoload the probe would have needed). In a fresh worker every MP3
+     * therefore silently yielded [] metadata with no error and no log, and
+     * the catch arm was unreachable because the guard never let execution in.
+     * This test runs in a process that has NOT loaded \getID3 by any other
+     * route (the Unit suite is where it lands; the music lane's reader tests
+     * are the only other autoloaders and they live in another suite order
+     * slot) — the honest proof is that the harvest now returns populated
+     * tags through the autoload-capable path at all.
+     */
+    public function testHarvestMp3MetadataReturnsTagsNotSilentEmptyArray(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $itemRepo = $this->createMock(ItemRepository::class);
+
+        $scanner = new AudiobookScanner($db, $itemRepo);
+
+        $tempFile = $this->createMp3WithTagFrames([
+            'TIT2' => 'Chapter Title',
+            'TPE1' => 'Chapter Artist',
+            'TCOM' => 'Chapter Composer',
+            'TPE2' => 'Chapter Band',
+            'TLAN' => 'eng',
+        ]);
+
+        try {
+            $result = $scanner->harvestAudiobookMetadata($tempFile);
+        } finally {
+            unlink($tempFile);
+        }
+
+        $this->assertNotSame([], $result, 'a fresh-worker MP3 scan must not take the silent [] arm');
+        $this->assertSame('Chapter Title', $result['title'] ?? null);
+        $this->assertSame('Chapter Artist', $result['author'] ?? null);
+        $this->assertSame('Chapter Composer', $result['narrator'] ?? null);
+        $this->assertSame('Chapter Band', $result['series'] ?? null);
+        $this->assertSame('eng', $result['language'] ?? null);
+        $this->assertGreaterThan(0, $result['duration_ms'] ?? 0, 'playtime must survive the read');
+    }
+
+    /**
+     * The phantom prose is gone, mechanically.
+     *
+     * Pins the deletion so a future "defensive" edit cannot re-add the
+     * autoload=false probe or the optional-dep/function-fallback story:
+     * `harvestMp3Metadata()` must contain neither a `class_exists` call nor
+     * the word "optional" in its body.
+     */
+    public function testHarvestMp3MetadataNeverGatesOnClassExistsAgain(): void
+    {
+        $method = new \ReflectionMethod(AudiobookScanner::class, 'harvestMp3Metadata');
+        $file = (string) $method->getFileName();
+        $lines = (array) file($file);
+        $start = (int) $method->getStartLine() - 1;
+        $length = (int) $method->getEndLine() - $start;
+        $body = implode('', array_slice($lines, $start, $length));
+
+        $this->assertStringNotContainsString(
+            'class_exists',
+            $body,
+            'the autoload=false guard was the silent-[] defect (phlix-server-library-014); '
+            . 'getID3 is a hard composer dependency and needs no probe'
+        );
+        $this->assertStringNotContainsString(
+            'optional',
+            $body,
+            'the optional-dependency / top-level-function docblock prose described a '
+            . 'distribution that does not exist and must not come back'
+        );
+    }
+
+    /**
+     * phlix-server-library-031: one reader instance per scanner, not per MP3.
+     *
+     * Constructor-count proof without reflection: `harvestAudiobookMetadata()`
+     * runs the REAL (parent) `getId3Reader()` internally, and the double's
+     * public `reader()` forwarder runs the same seam, so both share the one
+     * memo slot. If the reader were still constructed per file (the old inline
+     * `new \getID3()` in `harvestMp3Metadata()`), the object observed after
+     * each chapter would differ; with the memoized property it is identical
+     * across the whole set. Mirrors the proven sibling
+     * `MusicScanTagReadCostTest::testTheReaderIsMemoisedAcrossFiles()`.
+     */
+    public function testTheId3ReaderIsBuiltOnceAndReusedAcrossAChapterSet(): void
+    {
+        $db = $this->createMock(Connection::class);
+        $itemRepo = $this->createMock(ItemRepository::class);
+
+        $scanner = new ReaderExposingScanner($db, $itemRepo);
+
+        $paths = [];
+        for ($i = 0; $i < 3; $i++) {
+            $paths[] = $this->createMp3WithTagFrames(['TIT2' => 'Chapter ' . $i]);
+        }
+
+        try {
+            $seen = [];
+            foreach ($paths as $path) {
+                $scanner->harvestAudiobookMetadata($path);
+                $seen[] = $scanner->reader();
+            }
+
+            $ids = array_map(static fn (\getID3 $r): int => spl_object_id($r), $seen);
+
+            $this->assertCount(
+                1,
+                array_unique($ids),
+                'exactly one \getID3 instance served a 3-chapter set — the reader is memoized '
+                . 'like MusicLibraryScanner::getId3Reader() (phlix-server-library-031)'
+            );
+        } finally {
+            foreach ($paths as $path) {
+                unlink($path);
+            }
+        }
+    }
+}
+
+/**
+ * Test double: exposes the protected `getId3Reader()` seam so the memoized
+ * reader instance can be observed across a chapter set.
+ *
+ * @internal
+ */
+final class ReaderExposingScanner extends AudiobookScanner
+{
+    public function reader(): \getID3
+    {
+        return $this->getId3Reader();
+    }
 }

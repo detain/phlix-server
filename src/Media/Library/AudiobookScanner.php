@@ -40,6 +40,16 @@ class AudiobookScanner extends BookScanner
     private ?StructuredLogger $logger = null;
 
     /**
+     * @var \getID3|null Lazily-constructed, reused native ID3 reader.
+     *
+     * S-library-031: an audiobook set is hundreds of chapter files, and
+     * `harvestMp3Metadata()` used to build a fresh `\getID3` per MP3. One
+     * instance is now created on first use and reused for the whole scan,
+     * mirroring the proven sibling `MusicLibraryScanner::getId3Reader()`.
+     */
+    private ?\getID3 $id3Reader = null;
+
+    /**
      * Constructor for AudiobookScanner.
      *
      * @param \Workerman\MySQL\Connection $db Database connection
@@ -872,32 +882,21 @@ class AudiobookScanner extends BookScanner
     {
         $metadata = [];
 
-        // getID3 is an optional dependency (james-heinrich/getid3). When
-        // it is not installed we silently return no MP3-specific
-        // metadata; callers should not depend on the result being
-        // populated. The optional james-heinrich/getid3 package provides a
-        // `getID3` class with an `analyze()` method; older / different
-        // distributions expose a top-level `getID3` function. We probe
-        // for the class first, fall back to the function.
-        $tag = null;
-        if (class_exists('getID3', false)) {
-            try {
-                $instance = new \getID3();
-                // getid3 is a hard composer dependency (james-heinrich/getid3),
-                // so getID3::analyze() always exists — call it directly. (A
-                // method_exists() probe here is dead code and trips phpstan L9
-                // `function.alreadyNarrowedType`.)
-                $tag = $instance->analyze($path);
-            } catch (\Throwable $e) {
-                $this->logger?->warning('Failed to parse MP3 metadata via getID3 class', [
-                    'path' => $path,
-                    'error' => $e->getMessage(),
-                ]);
-                return [];
-            }
-        }
-
-        if ($tag === null) {
+        // getID3 (james-heinrich/getid3) is a HARD composer dependency
+        // (composer.json), so there is nothing to probe for: the old
+        // autoload-suppressed existence gate was true only when some
+        // earlier code in the process happened to have loaded the class,
+        // and in a fresh worker it made every MP3 silently yield [] metadata
+        // with no error and no log. The stale "not installed" / "top-level
+        // function" prose described a distribution that does not exist and is
+        // deleted with the gate. (phlix-server-library-014)
+        try {
+            $tag = $this->getId3Reader()->analyze($path);
+        } catch (\Throwable $e) {
+            $this->logger?->warning('Failed to parse MP3 metadata via getID3 class', [
+                'path' => $path,
+                'error' => $e->getMessage(),
+            ]);
             return [];
         }
 
@@ -930,6 +929,25 @@ class AudiobookScanner extends BookScanner
         }
 
         return $metadata;
+    }
+
+    /**
+     * The lazily-memoized native ID3 reader, reused across the whole scan.
+     *
+     * An audiobook is hundreds of chapter files, and `harvestMp3Metadata()`
+     * used to construct a fresh `\getID3` per MP3. This mirrors the proven
+     * sibling `MusicLibraryScanner::getId3Reader()`: one instance is built on
+     * first use and returned for every file after it. (phlix-server-library-031)
+     *
+     * `protected` so tests can inject a fake reader.
+     */
+    protected function getId3Reader(): \getID3
+    {
+        if ($this->id3Reader === null) {
+            $this->id3Reader = new \getID3();
+        }
+
+        return $this->id3Reader;
     }
 
     /**

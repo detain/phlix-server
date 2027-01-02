@@ -159,7 +159,19 @@ trait TranscodeFileServer
         // PHP's stat cache holds one entry, and a rewritten playlist must not be
         // validated against its previous size or mtime (#13c ETag): drop it first.
         clearstatcache(true, $path);
-        $fileSize = (int) filesize($path);
+        // phlix-server-http-035 (S-http-027): the cast above this line turned a
+        // failed stat into `(int) false` = 0, so a segment the size could not be
+        // measured was advertised as a 200 with a zero-length body. The read is
+        // already past the stat cache (the #13c ETag law), so false is reachable
+        // here without changing the measurement — what was missing was the arm.
+        // An unmeasurable file answers the same missing-file 404 as is_file()
+        // above: no new oracle, no new envelope. The @ silences the warning for
+        // a file removed between the gate and this stat (FileBodySender::send()).
+        $size = @filesize($path);
+        if ($size === false) {
+            return (new Response())->status(404)->json(['error' => 'Segment not found']);
+        }
+        $fileSize = $size;
         // #13c: a FINISHED VOD playlist is immutable, so it gets a short private
         // max-age and an ETag. A live or in-progress playlist stays `no-cache`.
         $completeVod = self::isCompletedVodPlaylist($path, $file, $fileSize);

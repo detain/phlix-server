@@ -1862,7 +1862,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // finding phlix-server-http-026. Reads/writes no Request property (its three
     // fixture seeds are counted under census number 3). Rotated from the measured
     // red (2346) in the same commit.
-    private const EXPECTED_PHP_FILES = 2346;
+    // +1 phlix-server__http::S-http-027: tests/Unit/Server/Http/
+    // FilesizeUnmeasurableArmTest.php — the four-seat filesize() === false arm pin
+    // for finding phlix-server-http-035 (the vanished-file window at
+    // HttpHandler::serveStatic(), TranscodeFileServer::serveJobFile(),
+    // PreRouterFastPaths::serveMediaStream() and Response::finalizeFileHeaders()).
+    // Its request seeds ARE counted (see EXPECTED_DECLARED_WRITES). Rotated from
+    // the measured red (2346 pinned against 2347 counted) in the same commit.
+    private const EXPECTED_PHP_FILES = 2347;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on
@@ -2662,7 +2669,12 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // write and not merely a local because markHeadOnly(), the 405 envelope and
     // the HEAD/PUT handler arms all read $request->method downstream. Rotated
     // from the measured red (1479), not predicted.
-    private const EXPECTED_DECLARED_WRITES = 1479;
+    // +4 are phlix-server__http::S-http-027: the `$request->userId` fixture seed
+    // of the transcode leg and the `$request->method`/`->path`/`->userId` seeds of
+    // the stream leg in tests/Unit/Server/Http/FilesizeUnmeasurableArmTest.php —
+    // declared-token seeds, the idiom this staircase has carried since its first
+    // re-pin. Rotated from the measured red (1483), not predicted.
+    private const EXPECTED_DECLARED_WRITES = 1483;
 
     /** Census numbers 3 and 4 — the posture claims; never re-pin, fix source. */
     private const EXPECTED_DYNAMIC_READS = 0;

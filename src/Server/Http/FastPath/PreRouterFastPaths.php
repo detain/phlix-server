@@ -763,7 +763,23 @@ final class PreRouterFastPaths
                 ->text('Media not found');
         }
 
-        $fileSize = (int) filesize($path);
+        // phlix-server-http-035 (S-http-027): the (int) cast turned a failed stat
+        // into 0, and the size feeds the Range window and the 416's
+        // `bytes */{$fileSize}` — a vanished file was windowed against a length
+        // that does not exist. The is_file()/is_readable() gate above can answer
+        // from PHP's per-process stat cache while the inode is already gone (this
+        // worker lives across requests), so measure past the cache — the
+        // FileBodySender::send() discipline, @ silencing the warning for exactly
+        // that file — and answer the same 404 the gate answers. No new oracle.
+        clearstatcache(true, $path);
+        $size = @filesize($path);
+        if ($size === false) {
+            return (new Response())
+                ->status(404)
+                ->header('Content-Type', 'text/plain; charset=utf-8')
+                ->text('Media not found');
+        }
+        $fileSize = $size;
         $mime = self::streamMimeFor($path);
 
         // HEAD requests: return headers only (no Range support, no body).

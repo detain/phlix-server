@@ -927,7 +927,22 @@ final class HttpHandler
         // returned the compressed length, so each reader gets the length the
         // matching GET would ship) — while opening nothing.
         if ($wr->method() === 'HEAD') {
-            $headers['Content-Length'] = (string) filesize($real);
+            // phlix-server-http-035 (S-http-027): filesize() returns FALSE, not 0,
+            // when the stat fails, and `(string) false` is the empty string — the
+            // HEAD went out with a blank Content-Length. The is_file() gate above
+            // cannot be the last word because this worker lives across requests and
+            // PHP's per-process stat cache can answer it for an inode another process
+            // has since removed, so the size is measured past that cache (the
+            // FileBodySender::send() discipline, with the @ silencing the warning for
+            // exactly that vanished file) and the fast path DECLINES when it cannot be
+            // measured — the same answer a missing file gets, so the dispatcher
+            // replies and no invented length ever reaches the wire.
+            clearstatcache(true, $real);
+            $size = @filesize($real);
+            if ($size === false) {
+                return null;
+            }
+            $headers['Content-Length'] = (string) $size;
             $headers['Accept-Ranges'] = 'bytes';
             $mtime = filemtime($real);
             if ($mtime !== false) {

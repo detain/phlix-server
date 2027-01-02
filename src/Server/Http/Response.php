@@ -742,7 +742,21 @@ class Response
             return;
         }
 
-        $fileSize = (int) filesize($path);
+        // phlix-server-http-035 (S-http-027): the (int) cast turned a failed stat
+        // into 0, and `Content-Length: 0` (plus a Content-Range built from that 0)
+        // over bytes that cannot be counted is a fabrication. is_file() above can
+        // answer from PHP's per-process stat cache while the inode is already
+        // gone, so measure past the cache — the FileBodySender::send() discipline,
+        // with @ silencing the warning for exactly that vanished file — and set no
+        // header block at all when the size cannot be measured. send() then falls
+        // back to its no-length path instead of lying; the 500 this arm could
+        // shout is finding phlix-server-http-034, owned by S-http-026.
+        clearstatcache(true, $path);
+        $fileSize = @filesize($path);
+        if ($fileSize === false) {
+            return;
+        }
+
         $bodyLen = $this->fileLength > 0 ? $this->fileLength : $fileSize - $this->fileOffset;
 
         $this->headers['Content-Length'] = (string) $bodyLen;
@@ -787,11 +801,16 @@ class Response
 
         $body = '';
         if (!$this->headOnly && is_file($path)) {
-            $fileSize = (int) filesize($path);
-            $bodyLen = $this->fileLength > 0 ? $this->fileLength : $fileSize - $this->fileOffset;
-            if ($bodyLen > 0) {
-                $read = file_get_contents($path, false, null, $this->fileOffset, $bodyLen);
-                $body = $read === false ? '' : $read;
+            // phlix-server-http-035 (S-http-027): same arm as finalizeFileHeaders()
+            // just above — an unmeasurable size reads no window, so no body bytes
+            // are fabricated for a file whose length cannot be counted.
+            $fileSize = @filesize($path);
+            if ($fileSize !== false) {
+                $bodyLen = $this->fileLength > 0 ? $this->fileLength : $fileSize - $this->fileOffset;
+                if ($bodyLen > 0) {
+                    $read = file_get_contents($path, false, null, $this->fileOffset, $bodyLen);
+                    $body = $read === false ? '' : $read;
+                }
             }
         }
 

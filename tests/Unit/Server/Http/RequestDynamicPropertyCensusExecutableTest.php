@@ -1869,7 +1869,14 @@ final class RequestDynamicPropertyCensusExecutableTest extends TestCase
     // PreRouterFastPaths::serveMediaStream() and Response::finalizeFileHeaders()).
     // Its request seeds ARE counted (see EXPECTED_DECLARED_WRITES). Rotated from
     // the measured red (2346 pinned against 2347 counted) in the same commit.
-    private const EXPECTED_PHP_FILES = 2347;
+    // -1 phlix-server__http::S-http-036: tests/Unit/Server/Http/
+    // RouterMediaRoutesTest.php is DELETED — it existed only to pin the URL
+    // shapes of the thirteen dead ungated Router registrars (finding
+    // phlix-server-http-052), which this step removes; the replacement pin is a
+    // reflection census inside the existing RouterTest.php (no new file).
+    // Reads/writes no Request property. Rotated from the measured red (2347
+    // pinned against 2346 counted) in the same commit.
+    private const EXPECTED_PHP_FILES = 2346;
 
     /**
      * Census number 2 — dynamic-free property READS on Request roots, all on

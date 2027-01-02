@@ -23,9 +23,10 @@ use Workerman\MySQL\Connection;
 /**
  * CRUD/preview handlers for smart playlists — currently UNROUTED.
  *
- * No HTTP surface serves this class: {@see \Phlix\Server\Http\Router::smartPlaylists()}
- * is the registration helper for it and no shipped boot path ever calls it
- * (pinned by SmartPlaylistRegistrationGuardTest). Treat the method bodies
+ * No HTTP surface serves this class: its only registration helper,
+ * `Router::smartPlaylists()`, was deleted by S-http-036 as a dead ungated
+ * registrar (no shipped boot path ever called it — a history pinned by
+ * SmartPlaylistRegistrationGuardTest). Treat the method bodies
  * below as an unrouted shape, not as live endpoints.
  *
  * The shipped smart story lives under collections: a collection carrying a

@@ -1003,8 +1003,9 @@ final class MediaServicesProvider implements ServiceProviderInterface
                 ->constructorParameter('handler', get(SmartPlaylistRefreshHandler::class)),
 
             // UNROUTED controller (see its class docblock): the container
-            // binding keeps the DI graph complete, but no boot path calls
-            // Router::smartPlaylists(), so nothing serves these handlers.
+            // binding keeps the DI graph complete, but its only registration
+            // helper (Router::smartPlaylists()) was deleted by S-http-036 as a
+            // dead ungated registrar, so nothing serves these handlers.
             SmartPlaylistController::class => factory(static function ($container): SmartPlaylistController {
                 return new SmartPlaylistController(
                     $container->get(Connection::class),

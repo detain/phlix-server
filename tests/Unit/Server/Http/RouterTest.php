@@ -1039,4 +1039,74 @@ class RouterTest extends TestCase
         $this->assertSame(1, substr_count($wire, 'Content-Length:'), 'exactly ONE Content-Length');
         $this->assertSame('', explode("\r\n\r\n", $wire, 2)[1] ?? 'TERMINATOR MISSING', 'a HEAD carries no body');
     }
+
+    /**
+     * PUBLIC-SURFACE census (S-http-036, finding phlix-server-http-052).
+     *
+     * Router carried thirteen registrar helpers — hubToken(), traktAuth(),
+     * markers(), music(), photo(), books(), audiobooks(), opds(),
+     * smartPlaylists(), collections(), extras(), mediaItems(), themeMedia() —
+     * with ZERO callers anywhere in src/, bin/, scripts/, public/ or
+     * start.php. Each pre-wired a route family with NO middleware argument, so
+     * a future caller would have gotten a silently public rail; the only
+     * in-repo consumer of the family was a test pinning URL shapes against
+     * code production never executes. Every path they registered is served
+     * from a live gated registration instead (Application::loadApiRoutes(),
+     * loadMusicRoutes(), WebPortalRouter, AuthProviderRouteRegistrar).
+     * They are deleted; this census is what keeps them deleted: reflection
+     * enumerates the public surface and the set must match EXACTLY, so
+     * re-adding any zero-caller registrar — or any ungated one — reddens here
+     * until its caller, its middleware gate and this pin all move together.
+     *
+     * The surviving oidcAuth()/githubAuth() pair stays: both have a real
+     * caller (AuthProviderRouteRegistrar) and their route shape is pinned by
+     * AuthProviderRouteRegistrarTest.
+     */
+    public function testThePublicSurfaceCarriesNoDeadRegistrars(): void
+    {
+        $methods = [];
+        foreach ((new \ReflectionClass(Router::class))->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            $methods[] = $method->getName();
+        }
+        sort($methods);
+
+        $expected = [
+            '__construct',
+            'any',
+            'delete',
+            'dispatch',
+            'get',
+            'getRoutes',
+            'githubAuth',
+            'group',
+            'hasRouteFor',
+            'match',
+            'middleware',
+            'oidcAuth',
+            'options',
+            'patch',
+            'post',
+            'put',
+        ];
+
+        $this->assertSame(
+            $expected,
+            $methods,
+            'Router\'s public surface drifted: a registrar helper was added or removed without '
+            . 'updating this census. Dead zero-caller registrars must be DELETED, not re-added '
+            . '(finding phlix-server-http-052).'
+        );
+
+        /** @var list<string> the thirteen registrars S-http-036 removed */
+        $dead = [
+            'hubToken', 'traktAuth', 'markers', 'music', 'photo', 'books', 'audiobooks',
+            'opds', 'smartPlaylists', 'collections', 'extras', 'mediaItems', 'themeMedia',
+        ];
+        foreach ($dead as $name) {
+            $this->assertFalse(
+                method_exists(Router::class, $name),
+                "Router::{$name}() was deleted by S-http-036 as a dead ungated registrar; it must not return."
+            );
+        }
+    }
 }

@@ -40,12 +40,14 @@ use Workerman\MySQL\Connection;
  * have 404'd in production with no test noticing, putting `getAllTracks()` straight
  * back into the unreachable state S94 shipped into.
  *
- * ⚠ **`tests/Unit/Server/Http/RouterMediaRoutesTest.php` does not close this gap and
- * must not be mistaken for it.** It asserts the same paths, but on
- * {@see Router::music()} — a registrar with **zero** callers in `src/`, `public/`,
- * `bin/`, `scripts/` or `start.php` (verified by grep; the test file is its only
- * caller anywhere in the repo including `vendor/`). It therefore pins a code path
- * production never executes. This class asserts the registrar production actually
+ * ⚠ **The former `tests/Unit/Server/Http/RouterMediaRoutesTest.php` did not close
+ * this gap and must not be mistaken for it.** It asserted the same paths, but on
+ * `Router::music()` — a registrar with **zero** callers in `src/`, `public/`,
+ * `bin/`, `scripts/` or `start.php` (verified by grep; the test file was its only
+ * caller anywhere in the repo including `vendor/`). It therefore pinned a code
+ * path production never executes; S-http-036 deleted both the registrar family
+ * and that test (finding phlix-server-http-052). This class asserts the registrar
+ * production actually
  * runs, and asserts the HANDLER as well as the path, so repointing the route at a
  * different controller or method is caught too.
  */

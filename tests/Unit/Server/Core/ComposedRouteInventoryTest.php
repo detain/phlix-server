@@ -31,7 +31,8 @@ use function DI\factory;
  * route must be mirrored in the artifact in the same commit or this gate reddens; an
  * illegitimate (era-2 / accidental) change reddens too. It is a whole-table tripwire, not
  * per-route spot coverage (cf. `MusicTracksRouteReachabilityTest`) and not a single-registrar
- * pin (cf. `RouterMediaRoutesTest`).
+ * pin (the former `RouterMediaRoutesTest` was that; S-http-036 deleted it with the dead
+ * registrars it exercised).
  *
  * SCOPE: `WebPortalRouter` is a SEPARATE, container-built 404-fallback surface (`HttpHandler`
  * falls through to it for unmatched paths) whose routes are NOT produced by `loadRoutes()` and

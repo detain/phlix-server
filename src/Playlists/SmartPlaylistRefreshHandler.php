@@ -30,8 +30,8 @@ use Phlix\Common\Events\ListenerRegistry;
  * {@see \Phlix\Collections\CollectionManager::refreshSmartCollection()});
  * there is NO HTTP preview surface —
  * {@see \Phlix\Playlists\SmartPlaylistController::preview()} is an unrouted
- * handler whose {@see \Phlix\Server\Http\Router::smartPlaylists()} registration
- * helper is never called. A smart COLLECTION is different: its membership IS
+ * handler whose `Router::smartPlaylists()` registration helper was deleted by
+ * S-http-036 as a dead ungated registrar. A smart COLLECTION is different: its membership IS
  * persisted, in `collection_items`, so it goes stale after a scan until
  * something re-evaluates it. That is the whole job of this class.
  *

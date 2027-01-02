@@ -39,7 +39,8 @@ use function DI\factory;
  * That has already happened twice in this repository: S94's corrected music
  * query sat behind a `WebPortalRouter` method that `Application` shadowed, and
  * `tests/Unit/Server/Http/RouterMediaRoutesTest.php` asserted music routes
- * against {@see Router::music()} — a registrar with **zero** production callers.
+ * against `Router::music()` — a registrar with **zero** production callers
+ * (both since deleted by S-http-036, finding phlix-server-http-052).
  * Both suites were green the whole time. So this file asserts the registrar
  * production actually runs, asserts the HANDLER as well as the path, and drives
  * real requests through `dispatch()`.

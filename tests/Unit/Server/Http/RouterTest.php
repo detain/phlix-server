@@ -185,25 +185,175 @@ class RouterTest extends TestCase
     }
 
     /**
-     * SV-4.8 fallback branch: with NO container, a string handler is
-     * instantiated directly via `new $class()`. Because no container exists,
-     * the marked Response can only come from that direct instantiation.
+     * S-http-037 (finding phlix-server-http-049): with NO container, a
+     * string-class handler throws instead of being instantiated bare.
+     *
+     * ## What the removed arm did
+     *
+     * `callHandler()` used to read
+     * `$this->container !== null ? $this->container->get($class) : new $class()`.
+     * The `new $class()` half meant a route registered as
+     * `[SomeController::class, 'method']` on a container-less router was served by
+     * an object built with no collaborators at all: every constructor-injected
+     * dependency missing, no error, no log line, and a request answered — the
+     * failure surfaced frames later as a null dereference blamed on the wrong
+     * class, or as a plausible-looking empty payload. It was not even a reliable
+     * fallback: a controller whose constructor requires arguments died on
+     * `ArgumentCountError`, naming the constructor rather than the missing
+     * container.
+     *
+     * ## What this test pins, and how it could lie
+     *
+     * Two things, both asserted: the dispatch raises `LogicException` naming the
+     * class, and the probe's constructor NEVER RAN — the counter is the direct
+     * proof of "no silent bare construction", which the exception type alone
+     * would not supply (any other throw leaves it at 0 too). The route is
+     * deliberately a real registered one dispatched through `dispatch()`, so a
+     * guard moved somewhere that a matched route never reaches would fail here.
+     *
+     * DISCRIMINATING: restore the `new $class()` fallback and the exception is
+     * never thrown (`$thrown` stays null, and the probe answers a 200), so both
+     * the throw assertion and the message assertions go red. Delete the route
+     * registration instead and the guard is untested — which is what the
+     * container-supplied control below exists to catch.
      */
-    public function testStringHandlerFallsBackToDirectInstantiation(): void
+    public function testAStringHandlerOnAContainerlessRouterThrowsInsteadOfBeingBuiltBare(): void
     {
-        // Default setUp() router has no container.
-        $this->router->get('/plain', [RouterFixtureController::class, 'handle']);
+        BareConstructionProbe::$constructions = 0;
 
-        $response = $this->router->dispatch($this->makeRequest('GET', '/plain'));
+        // The default setUp() router has no container — the exact shape the
+        // finding is about.
+        $this->router->get('/plain', [BareConstructionProbe::class, 'handle']);
+
+        $thrown = null;
+        try {
+            $this->router->dispatch($this->makeRequest('GET', '/plain'));
+        } catch (\LogicException $e) {
+            $thrown = $e;
+        }
+
+        self::assertNotNull(
+            $thrown,
+            'a string-class handler dispatched without a container must throw, not be'
+            . ' constructed bare (finding phlix-server-http-049)',
+        );
+        self::assertStringContainsString(
+            BareConstructionProbe::class,
+            $thrown->getMessage(),
+            'the message must name the handler that cannot be resolved, or it cannot be acted on',
+        );
+        self::assertStringContainsString('without', $thrown->getMessage());
+        self::assertStringContainsString('container', $thrown->getMessage());
+        self::assertSame(
+            0,
+            BareConstructionProbe::$constructions,
+            'the guard must fire BEFORE any construction: a bare instance serving the'
+            . ' request is the defect, whatever else happens afterwards',
+        );
+    }
+
+    /**
+     * The positive control for the test above, and the reason it is not a
+     * blanket ban on container-less routers: the SAME route shape dispatched on a
+     * container-built router still resolves through `$container->get()` and
+     * answers normally. Without this half, "the string arm throws" would be
+     * satisfied by a guard that also broke the DI path — the shipping shape of
+     * every production route (`Application` builds `new Router($container)`).
+     */
+    public function testTheSameStringRouteStillResolvesThroughAContainer(): void
+    {
+        $probe = new BareConstructionProbe();
+        BareConstructionProbe::$constructions = 0;
+
+        $container = $this->createMock(ContainerInterface::class);
+        $container->expects($this->once())
+            ->method('get')
+            ->with(BareConstructionProbe::class)
+            ->willReturn($probe);
+
+        $router = new Router($container);
+        $router->get('/plain', [BareConstructionProbe::class, 'handle']);
+
+        $response = $router->dispatch($this->makeRequest('GET', '/plain'));
 
         $this->assertSame(200, $response->statusCode);
-        /** @var array{from?: string} $body */
-        $body = json_decode($response->body, true);
+        $this->assertTrue($probe->handled, 'the container-returned instance must be the one invoked');
         $this->assertSame(
-            'RouterFixtureController',
-            $body['from'] ?? null,
-            'without a container the handler must be instantiated via new $class()',
+            0,
+            BareConstructionProbe::$constructions,
+            'with a container present the router must resolve, never construct',
         );
+    }
+
+    /**
+     * The other half of the boundary: the guard is scoped to the STRING arm.
+     * An `[instance, method]` pair and a closure consult no container, so both
+     * keep working on a container-less router — which is what every
+     * container-less registration in the repo actually uses
+     * (`WebPortalRouter` registers `[$this, …]` pairs), and what the exception
+     * message tells a mis-wired caller to switch to.
+     */
+    public function testAnObjectHandlerAndAClosureStillDispatchOnAContainerlessRouter(): void
+    {
+        $probe = new BareConstructionProbe();
+        BareConstructionProbe::$constructions = 0;
+
+        $this->router->get('/obj', [$probe, 'handle']);
+        $this->router->get('/closure', fn ($req, $params) => (new Response())->status(200)->json(['ok' => true]));
+
+        $objectReply = $this->router->dispatch($this->makeRequest('GET', '/obj'));
+        $this->assertSame(200, $objectReply->statusCode, 'an [instance, method] pair needs no container');
+        $this->assertTrue($probe->handled);
+
+        $closureReply = $this->router->dispatch($this->makeRequest('GET', '/closure'));
+        $this->assertSame(200, $closureReply->statusCode, 'a closure needs no container either');
+
+        $this->assertSame(
+            0,
+            BareConstructionProbe::$constructions,
+            'the router must construct nothing on either non-string arm',
+        );
+    }
+
+    /**
+     * Source-level pin: the bare-construction arm must not come back.
+     *
+     * The behavioural tests above reach the guard through `dispatch()`, so they
+     * prove what happens TODAY; this proves the deleted fallback stays deleted
+     * even if a later edit re-adds it on a path the tests above do not walk.
+     * Read over TOKENISED source with comments removed, not raw bytes — the
+     * docblock above quotes `new $class()` to explain the defect, and raw bytes
+     * would count that prose as a live call site (the trap recorded in the
+     * admin-gate tests: a docblock literal inflating a count masks the deletion).
+     */
+    public function testCallHandlerCarriesNoBareConstructionFallback(): void
+    {
+        $src = file_get_contents(dirname(__DIR__, 4) . '/src/Server/Http/Router.php');
+        self::assertIsString($src, 'the guard must measure the real file, not a missing one');
+
+        $code = '';
+        foreach (token_get_all($src) as $token) {
+            if (is_string($token)) {
+                $code .= $token;
+                continue;
+            }
+            if ($token[0] === T_COMMENT || $token[0] === T_DOC_COMMENT) {
+                continue;
+            }
+            $code .= $token[1];
+        }
+        $code = (string) preg_replace('/\s+/', '', $code);
+
+        self::assertStringNotContainsString(
+            'new$class',
+            $code,
+            'Router must never instantiate a string handler by hand: a bare instance'
+            . ' serves requests with no injected collaborators (finding phlix-server-http-049).',
+        );
+        // Positive control so the pin above cannot pass vacuously by the whole
+        // string arm being deleted: the container-less guard is still there.
+        self::assertStringContainsString('if($this->container===null)', $code);
+        self::assertStringContainsString('thrownew\\LogicException', $code);
     }
 
     /**
@@ -1108,5 +1258,42 @@ class RouterTest extends TestCase
                 "Router::{$name}() was deleted by S-http-036 as a dead ungated registrar; it must not return."
             );
         }
+    }
+}
+
+/**
+ * A controller double for the S-http-037 tests above.
+ *
+ * Its whole job is to COUNT ITS OWN CONSTRUCTIONS: the finding is that a
+ * string-class handler on a container-less router used to be built with
+ * `new $class()` and then served the request, so "no instance was ever created"
+ * is the property under test and cannot be observed from a double that does not
+ * record it. `handled` is the companion flag — it says the instance the router
+ * chose was the one whose method ran.
+ *
+ * Declared beside its only consumers, the pattern phpcs-tests.xml keeps for test
+ * doubles (the same file that carries `VanishingStatWrapper`).
+ */
+final class BareConstructionProbe
+{
+    /** @var int How many times THIS process has constructed the class. */
+    public static int $constructions = 0;
+
+    /** @var bool Flipped once handle() runs, proving the method was invoked. */
+    public bool $handled = false;
+
+    public function __construct()
+    {
+        self::$constructions++;
+    }
+
+    /**
+     * @param array<string, string> $params
+     */
+    public function handle(Request $request, array $params): Response
+    {
+        $this->handled = true;
+
+        return (new Response())->status(200)->json(['from' => 'BareConstructionProbe']);
     }
 }

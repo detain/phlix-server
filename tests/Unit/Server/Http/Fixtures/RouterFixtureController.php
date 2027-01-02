@@ -9,10 +9,16 @@ use Phlix\Server\Http\Response;
 
 /**
  * A tiny, real controller used to exercise the Router's string-handler
- * resolution paths (SV-4.8): both the DI-container branch (resolved via
- * `$container->get(self::class)`) and the container-less fallback branch
- * (`new self()`). Having a concrete, autoloadable class name is required
- * because the fallback path calls `new $class()` with the FQCN string.
+ * resolution path (SV-4.8): the DI-container branch, resolved via
+ * `$container->get(self::class)`. Having a concrete, autoloadable class name is
+ * required because that branch passes the FQCN string to the container.
+ *
+ * It used to serve the container-less fallback branch (`new self()`) too. That
+ * branch is deleted by S-http-037 (finding phlix-server-http-049) — a string
+ * handler on a container-less router now throws rather than being built bare —
+ * and the throw is pinned by `RouterTest`'s `BareConstructionProbe`, which
+ * counts its own constructions because "no instance was created" is the
+ * property there.
  */
 final class RouterFixtureController
 {

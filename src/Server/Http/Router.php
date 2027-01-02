@@ -27,7 +27,10 @@ use Psr\Container\ContainerInterface;
  *
  * @example
  * ```php
- * $router = new Router();
+ * // Container-built: a `[Controller::class, 'method']` handler is resolved
+ * // through it, and one dispatched on a Router built WITHOUT a container
+ * // throws instead of being constructed bare (S-http-037).
+ * $router = new Router($container);
  * $router->get('/users/{id}', [UserController::class, 'show']);
  * $router->post('/users', [UserController::class, 'create']);
  * $response = $router->dispatch($request);
@@ -60,14 +63,23 @@ class Router
     /** @var string|null Current route group prefix */
     private ?string $groupPrefix = null;
 
-    /** @var ContainerInterface|null Optional DI container for resolving string handlers */
+    /**
+     * @var ContainerInterface|null The container string handlers are resolved
+     *        through. Null does NOT mean "resolve them some other way": it means
+     *        no `[Controller::class, 'method']` handler may be dispatched on this
+     *        router at all ({@see self::callHandler()}, S-http-037).
+     */
     private ?ContainerInterface $container = null;
 
     /**
      * @param ContainerInterface|null $container Optional DI container for resolving
      *        controller string handlers (e.g. `[Controller::class, 'method']`).
-     *        When provided, string class names are resolved via `$container->get()`
-     *        instead of direct instantiation, enabling constructor injection.
+     *        When provided, string class names are resolved via `$container->get()`,
+     *        enabling constructor injection. When it is absent, dispatching a string
+     *        handler is a wiring error and throws — the `new $class()` fallback that
+     *        used to cover that case is deleted (S-http-037, finding
+     *        phlix-server-http-049). Closures and `[instance, method]` pairs consult
+     *        no container and behave identically either way.
      */
     public function __construct(?ContainerInterface $container = null)
     {
@@ -614,23 +626,62 @@ class Router
     /**
      * Calls the appropriate handler for a matched route.
      *
+     * ## A string handler needs a container, and says so when it has none
+     *
+     * S-http-037 (finding phlix-server-http-049). This arm used to read
+     * `$this->container !== null ? $this->container->get($class) : new $class()`.
+     * The `new $class()` half was the dangerous one: a controller named by FQCN
+     * on a router built without a container got an instance with every
+     * constructor-injected collaborator missing, and that hollow object went on
+     * answering real requests. Nothing threw and nothing logged — the mis-wiring
+     * surfaced as a null dereference several frames deeper, blamed on the wrong
+     * class, or as a plausible-looking empty payload. The fallback was not even
+     * consistently reachable: a controller whose constructor takes required
+     * arguments died on `ArgumentCountError` instead, naming the constructor
+     * rather than the missing container.
+     *
+     * Bare construction is gone. A string handler on a container-less router now
+     * raises `LogicException` here, at the one seam that resolves handlers, so
+     * the mis-wiring names itself. That is also the wire behaviour the finding
+     * asks for without a second error path: `Workerman\HttpHandler::__invoke()`
+     * catches `Throwable`, logs it on the HTTP channel and answers 500.
+     *
+     * Nothing shipped depended on the removed arm. Every production router that
+     * carries string handlers is the `Application` one, built as
+     * `new Router($container)`; the only container-less production router is
+     * `WebPortalRouter`, which registers `[$this, …]` pairs and closures — an
+     * object handler never consults the container (the `else` branch below), so
+     * it is unaffected.
+     *
      * @param RouteHandler $handler The handler callback or [Controller, method]
      * @param Request $request The current request
      * @param array<string, string> $params Extracted path parameters
      * @return Response The handler's response
      *
      * @throws \BadMethodCallException If handler format is invalid
+     * @throws \LogicException If a string-class handler meets a null container
      */
     private function callHandler(callable|array $handler, Request $request, array $params): Response
     {
         if (is_array($handler)) {
             [$class, $method] = $handler;
-            // SV-4.8: resolve string class names via DI container when available,
-            // enabling constructor injection (db, logger, config, etc.).
+            // SV-4.8: resolve string class names via the DI container, enabling
+            // constructor injection (db, logger, config, etc.).
             if (is_string($class)) {
-                $instance = $this->container !== null
-                    ? $this->container->get($class)
-                    : new $class();
+                if ($this->container === null) {
+                    throw new \LogicException(sprintf(
+                        'Route handler [%s, %s] cannot be dispatched: this Router was built without'
+                        . ' a DI container, and `new %s()` would serve the request from an instance'
+                        . ' whose injected collaborators are all missing. Register the route on a'
+                        . ' container-built Router, or pass an [instance, method] pair.'
+                        . ' (S-http-037, finding phlix-server-http-049.)',
+                        $class,
+                        is_string($method) ? $method : get_debug_type($method),
+                        $class,
+                    ));
+                }
+
+                $instance = $this->container->get($class);
             } else {
                 $instance = $class;
             }

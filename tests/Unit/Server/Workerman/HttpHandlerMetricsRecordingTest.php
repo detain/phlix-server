@@ -129,6 +129,27 @@ final class HttpHandlerMetricsRecordingTest extends TestCase
             'systeminfo2 kept'     => ['/systeminfo2', '/systeminfo2'],
             'long word + digit kept' => ['/admin/dashboard2', '/admin/dashboard2'],
             'word + multichar digit kept' => ['/user/settings99', '/user/settings99'],
+            // --- THE COLLAPSING DIRECTION, now pinned (S-http-045 r1 major) ---
+            // The rows above pin only the side that stays literal, and the one
+            // hex row (`a1b2c3d4e5f6`) has its digits INTERLEAVED with letters —
+            // the single shape a trailing-digit carve-out can never touch. That
+            // is how an unbounded `[0-9]*` run shipped while silently stopping
+            // real ids from collapsing. Each row below is letters-then-digits
+            // and clears 8 chars, so widening the version window again leaves
+            // it verbatim and reddens these rows.
+            'hex id with digit tail collapses' => [
+                '/library/item/deadbeef00112233',
+                '/library/item/{id}',
+            ],
+            'long decimal id collapses' => ['/media1234567', '/{id}'],
+            'scan-shaped id collapses'  => ['/zzzzzzz99999', '/{id}'],
+            // The carve-out is case-insensitive: the capitalised spelling of a
+            // kept word must land on the SAME label as its lowercase form, not
+            // a second rollup row.
+            'capitalised word + digit kept' => ['/admin/SystemInfo2', '/admin/SystemInfo2'],
+            // The version window is 1-2 digits. A 3-digit tail is an id even on
+            // a word-shaped stem, so this row bounds the other direction.
+            'stem + 3 digits collapses' => ['/Mixed123', '/{id}'],
         ];
     }
 
@@ -136,6 +157,63 @@ final class HttpHandlerMetricsRecordingTest extends TestCase
     public function testRouteTemplateNormalisation(string $path, string $expected): void
     {
         self::assertSame($expected, $this->invokeRouteTemplate($path));
+    }
+
+    // --- the recorded label, measured AT THE SINK --------------------------
+
+    /**
+     * What {@see HttpHandler::__invoke()} actually hands the metrics backend.
+     *
+     * A correct `routeTemplate()` return value proves nothing on its own: the
+     * only production caller is the `finally` leg of `__invoke()`, and the
+     * S-http-045 r1 regression (an id-shaped hex segment recorded RAW, so every
+     * object id minted its own cardinality row) was visible ONLY there. These
+     * rows therefore drive the real request seam with a live collector and
+     * assert the RECORDED label, rather than reconstructing it by reflection the
+     * way `invokeRecord()` above does.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function recordedRouteLabelProvider(): array
+    {
+        return [
+            'uuid collapses at the sink' => [
+                '/api/v1/media/550e8400-e29b-41d4-a716-446655440000/stream',
+                '/api/v1/media/{id}/stream',
+            ],
+            'hex id with digit tail collapses at the sink' => [
+                '/library/item/deadbeef00112233',
+                '/library/item/{id}',
+            ],
+            'long decimal id collapses at the sink' => ['/media1234567', '/{id}'],
+            'version word stays literal at the sink' => ['/systeminfo2', '/systeminfo2'],
+        ];
+    }
+
+    #[DataProvider('recordedRouteLabelProvider')]
+    public function testRecordedRouteLabelIsTheTemplate(string $path, string $expectedLabel): void
+    {
+        ['registry' => $registry, 'collector' => $collector] = $this->makeMetrics();
+        $handler = $this->makeHandler($collector);
+        $logFile = $this->captureHttpLog();
+
+        try {
+            $handler->__invoke($this->makeConnection(), $this->makeRequest('GET', $path));
+        } finally {
+            LoggerFactory::reset();
+            @unlink($logFile);
+            @unlink(dirname($logFile) . '/logger.php');
+            @rmdir(dirname($logFile));
+        }
+
+        $routes = $registry->drainRollups(1_725_000_000)['routes'];
+
+        self::assertNotEmpty($routes, "GET {$path} must reach the sink even when no route owns it.");
+        self::assertSame(
+            $expectedLabel,
+            $routes[0]['route'],
+            "the label RECORDED for GET {$path} must be the collapsed template"
+        );
     }
 
     // --- recordRequestMetrics() end-to-end ---------------------------------

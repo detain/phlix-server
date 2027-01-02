@@ -787,12 +787,16 @@ final class HttpHandler
      *
      * Collapses a purely numeric id, a canonical UUID, or any 8+ character token
      * carrying BOTH a letter and a digit (hex object ids, Vite asset fingerprints,
-     * urlencoded names). A plain lowercase route word — an alphabetic stem with an
-     * optional trailing version digit such as "systeminfo2" or "dashboard2" — is a
-     * stable endpoint, not a variable, so it stays verbatim even past the 8-char
-     * line (phlix-server-http-090: the bare letter+digit-over-8 test templated such
-     * words to "{id}", minting a fresh cardinality label per real route). Short
-     * stable words ("api", "v1", "media", "s01e02") never reach the over-8 test.
+     * urlencoded names) — EXCEPT a plain word whose alphabetic stem carries a
+     * trailing run of only 1-2 digits. Such a word ("systeminfo2", "dashboard2",
+     * "settings99", in any case) is a stable endpoint, not a variable, so it stays
+     * verbatim even past the 8-char line (phlix-server-http-090: the bare
+     * letter+digit-over-8 test templated such words to "{id}", minting a fresh
+     * cardinality label per real route). A tail of 3+ digits is an id, not a
+     * version: "media1234567" and "deadbeef00112233" collapse. Short stable words
+     * never collapse either, but by two different routes: one with a 1-2 digit
+     * tail ("v1") returns at the carve-out, while "api", "media" and "s01e02"
+     * fall through and are saved by the over-8 length test.
      */
     private static function isVariableSegment(string $segment): bool
     {
@@ -802,9 +806,26 @@ final class HttpHandler
         if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $segment) === 1) {
             return true;
         }
-        // A plain lowercase word with an optional trailing digit run is a route
-        // name, not an id: "systeminfo2" must survive templating verbatim.
-        if (preg_match('/^[a-z]+[0-9]*$/', $segment) === 1) {
+        // A plain word with a trailing VERSION digit run — 1 or 2 digits — is a
+        // route name, not an id: "systeminfo2" must survive templating verbatim.
+        // The run is BOUNDED on purpose. An unbounded `[0-9]*` also swallows
+        // genuinely id-shaped tokens, so "deadbeef00112233" and "media1234567"
+        // stopped collapsing and minted raw cardinality labels — the opposite of
+        // what this rule exists to prevent.
+        //
+        // The case is folded in (`i`) because the two case spellings of one route
+        // word must land on ONE rollup row, not two.
+        //
+        // WHY NOT THE FINDING'S LITERAL CURE: phlix-server-http-090 asks to
+        // "require the segment to look like an id (uuid/hex/numeric) before
+        // templating". That shape is not implementable against this corpus — it
+        // reddens the pre-existing Vite fingerprint row, since
+        // "index-DaB12cd3.js" is neither uuid-, hex- nor numeric-shaped. The
+        // letter+digit catch-all therefore has to stay and the carve-out is
+        // tightened instead (S-http-045 r1: the allowlist mutant fails, the
+        // bounded-window mutant passes). A future reader tempted to invert the
+        // rule back to the seat's wording will break that pin.
+        if (preg_match('/^[a-z]+[0-9]{1,2}$/i', $segment) === 1) {
             return false;
         }
         return strlen($segment) >= 8

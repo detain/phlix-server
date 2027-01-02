@@ -542,6 +542,10 @@ class WebPortalRouter
      *
      * @api_endpoint GET /api/v1/libraries/{id}/items
      *
+     * `path` is the FILENAME only (R12-04): every row goes through
+     * {@see MediaItemShaper::shape()}, which reduces the column to its
+     * basename, so the server's directory layout never reaches a member.
+     *
      * @example Response structure:
      * ```json
      * {
@@ -550,7 +554,7 @@ class WebPortalRouter
      *       "id": "item_xyz789",
      *       "name": "Movie Title",
      *       "type": "movie",
-     *       "path": "/mnt/media/movies/movie.mkv"
+     *       "path": "movie.mkv"
      *     }
      *   ],
      *   "total": 128,
@@ -631,6 +635,13 @@ class WebPortalRouter
      *
      * @api_endpoint GET /api/v1/media/{id}
      *
+     * The row is built by {@see MediaItemShaper::shapeDetail()}, which shapes
+     * through {@see MediaItemShaper::shape()} first — so `path` is the
+     * FILENAME only (R12-04). The full filesystem path comes back on this
+     * endpoint for an ADMIN caller and for nobody else: the admin arm in
+     * `shapeDetail()` is the sole restore, and the example below is the
+     * member-visible shape.
+     *
      * @example Response structure:
      * ```json
      * {
@@ -638,7 +649,7 @@ class WebPortalRouter
      *     "id": "item_xyz789",
      *     "name": "Movie Title",
      *     "type": "movie",
-     *     "path": "/mnt/media/movies/movie.mkv",
+     *     "path": "movie.mkv",
      *     "streams": [
      *       {
      *         "stream_index": 0,

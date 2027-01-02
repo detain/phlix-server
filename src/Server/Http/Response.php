@@ -860,7 +860,9 @@ class Response
 
     /**
      * Convert to a Workerman HTTP response — used when this server runs
-     * as a long-running Workerman worker (see {@see \Phlix\Server\Core\Application::boot()}).
+     * as a long-running Workerman worker: `start.php` sets the HTTP worker's
+     * `onMessage` to {@see \Phlix\Server\Workerman\HttpHandler}, whose
+     * `__invoke()` emits this method's result on every served reply.
      *
      * A `HEAD` reply — and ONLY a `HEAD` reply, i.e. {@see $headOnly} — is rendered
      * by {@see BodylessResponse}, which is Workerman's `Response` in every respect
@@ -878,9 +880,12 @@ class Response
      * an empty body would have that stale length treated as authoritative, and on a
      * keep-alive connection that is a framing desync: the client blocks waiting for
      * N bytes that never arrive. It is a reachable shape —
-     * {@see \Phlix\Server\Http\Controllers\ThemeMusicStreamController} sets
-     * `Content-Length` from a `filesize()` taken before its `file_get_contents()`,
-     * so a file truncated inside that window yields exactly it — and for a GET the
+     * {@see \Phlix\Server\Http\Controllers\ThemeMusicStreamController}'s
+     * `streamFile()` sets `Content-Length` from a `filesize()` taken up front and
+     * defers the body to {@see withFile()}, so a file truncated between that stat
+     * and the event-loop read yields exactly it (the shape is pinned by
+     * `RouterTest::testAGetIsNeverFlaggedHeadOnlyEvenWhenItsBodyCameOutEmpty`) —
+     * and for a GET the
      * parent encoder's invalid-but-immediately-rejected message is the better
      * failure mode. Only a `HEAD` is legitimately bodyless-with-a-length, so only a
      * `HEAD` gets the narrowed encoder; every other response, empty-bodied or not,

@@ -36,9 +36,10 @@ use Phlix\Admin\SettingsRepository;
  * per key per {@see self::MEMO_TTL_SECONDS} per worker process, not per
  * response (playback-lag cure C3, INV-A P6): an in-process memo mirrors the
  * phlix-hub `MaintenanceGate` idiom (strict-`<` expiry, injectable clock for
- * tests). The TTL was 1 s; it is 60 s (#7) because the memo sat on every
- * response — segments and direct play included — and re-read the two keys
- * about once a second per worker.
+ * tests). The window is {@see self::MEMO_TTL_SECONDS} = 60 s. Before #7 it was
+ * 1 s, and because the memo sits on EVERY response — segments and direct play
+ * included — a 1 s window re-read the two keys on essentially every request a
+ * worker served. #7 lengthened the window; the read path is unchanged.
  *
  * ⚠ Propagation delay: an admin edit to HSTS or frame options reaches a worker's
  * responses within {@see self::MEMO_TTL_SECONDS} seconds (up to 60 s, per worker
@@ -202,7 +203,7 @@ final class SecurityHeadersPolicy
      * Live store read for the HSTS max-age — memoized by the ONLY caller
      * {@see self::hstsMaxAgeSeconds()}. Failure shape untouched by the memo:
      * null store / thrown read / garbage row all resolve to the shipped
-     * constant BEFORE the value is stored, so a poisoned one-second cache is
+     * constant BEFORE the value is stored, so a poisoned memo is
      * structurally impossible.
      */
     private function readHstsMaxAge(): int

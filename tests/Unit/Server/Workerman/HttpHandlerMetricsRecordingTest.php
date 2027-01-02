@@ -122,6 +122,13 @@ final class HttpHandlerMetricsRecordingTest extends TestCase
             'version segment kept' => ['/api/v1/health', '/api/v1/health'],
             'stable asset kept'    => ['/favicon.ico', '/favicon.ico'],
             'quality token kept'   => ['/stream/1080p/master', '/stream/1080p/master'],
+            // phlix-server-http-090: a plain route word carrying a trailing
+            // version digit must survive templating even once it clears the
+            // 8-char letter+digit line — the bare over-8 test used to fold
+            // these into {id} and skew the cardinality labels.
+            'systeminfo2 kept'     => ['/systeminfo2', '/systeminfo2'],
+            'long word + digit kept' => ['/admin/dashboard2', '/admin/dashboard2'],
+            'word + multichar digit kept' => ['/user/settings99', '/user/settings99'],
         ];
     }
 

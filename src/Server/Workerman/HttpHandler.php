@@ -785,10 +785,14 @@ final class HttpHandler
      * Whether a single path segment looks like a variable (id / hash / token)
      * rather than a stable route word — used by {@see routeTemplate()}.
      *
-     * Matches a purely numeric id, a canonical UUID, or any 8+ character token
+     * Collapses a purely numeric id, a canonical UUID, or any 8+ character token
      * carrying BOTH a letter and a digit (hex object ids, Vite asset fingerprints,
-     * urlencoded names). Short stable words ("api", "v1", "media", "s01e02") lack
-     * that letter-and-digit-over-8 combination and are preserved verbatim.
+     * urlencoded names). A plain lowercase route word — an alphabetic stem with an
+     * optional trailing version digit such as "systeminfo2" or "dashboard2" — is a
+     * stable endpoint, not a variable, so it stays verbatim even past the 8-char
+     * line (phlix-server-http-090: the bare letter+digit-over-8 test templated such
+     * words to "{id}", minting a fresh cardinality label per real route). Short
+     * stable words ("api", "v1", "media", "s01e02") never reach the over-8 test.
      */
     private static function isVariableSegment(string $segment): bool
     {
@@ -797,6 +801,11 @@ final class HttpHandler
         }
         if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $segment) === 1) {
             return true;
+        }
+        // A plain lowercase word with an optional trailing digit run is a route
+        // name, not an id: "systeminfo2" must survive templating verbatim.
+        if (preg_match('/^[a-z]+[0-9]*$/', $segment) === 1) {
+            return false;
         }
         return strlen($segment) >= 8
             && preg_match('/[A-Za-z]/', $segment) === 1

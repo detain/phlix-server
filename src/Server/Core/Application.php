@@ -284,13 +284,24 @@ class Application
         // dependency; once-040: a persistent WS-listener failure (start.php
         // "The WS worker is best-effort" catch) is invisible to shipped probes.
         //
-        // Each dependency is reported with its OWN key so an operator sees
-        // DB-down and WS-listener-down distinctly, and the HTTP code carries an
-        // aggregate the orchestrator can gate on: 200 only when every checked
-        // dependency is up, 503 otherwise. The DB verdict is memoized a few
-        // seconds (self::READINESS_MEMO_SECONDS) so a probe loop cannot stampede
-        // the pool; the WebSocket verdict is a cheap cross-process heartbeat
-        // read (WebSocketServer::isLivenessFresh), never a live socket touch.
+        // Both probes still run on every request; what changed under S-http-040
+        // (finding http-056, AUTHZ-005) is that their individual verdicts no
+        // longer ride the wire. The body used to carry `checks.database.ok`
+        // and `checks.websocket.ok`/`listening`, so an unauthenticated scanner
+        // could read WHICH dependency was down and from that infer the shape of
+        // the deployment — an infrastructure oracle, which is exactly what a
+        // public rail must not be. The aggregate is what every real consumer
+        // already gates on: the HTTP code (200 only when EVERY checked
+        // dependency is up, 503 otherwise) plus the single `status` token
+        // beside it, ok/degraded — the key deploy.yaml greps and the shape the
+        // k8s readinessProbe reads. Which probe failed is operator knowledge
+        // and stays server-side: the DB verdict is still memoized a few seconds
+        // (self::READINESS_MEMO_SECONDS) so a probe loop cannot stampede the
+        // pool, the WebSocket verdict is still the cheap cross-process heartbeat
+        // read (WebSocketServer::isLivenessFresh) and never a live socket
+        // touch, and neither verdict is echoed to a caller who has not
+        // authenticated. Monitoring that needs the per-dependency story belongs
+        // behind auth, not on this open rail.
         $this->router->get('/readiness', function (Request $request): Response {
             $database = $this->probeDatabase();
             $websocket = WebSocketServer::isLivenessFresh();
@@ -300,15 +311,6 @@ class Application
                 'status' => $ready ? 'ok' : 'degraded',
                 'timestamp' => time(),
                 'version' => Version::STRING,
-                'checks' => [
-                    'database' => [
-                        'ok' => $database,
-                    ],
-                    'websocket' => [
-                        'ok' => $websocket,
-                        'listening' => $websocket,
-                    ],
-                ],
             ]);
         });
 
@@ -2276,9 +2278,10 @@ class Application
      * 1-round-trip statement per memo window, and the memo bound is what caps
      * re-probe pressure when the DB is unreachable. Any throwable — connect
      * failure, gone-away after replay, auth failure — is a DOWN verdict; the
-     * exception text NEVER reaches the wire (the response body carries booleans
-     * only), keeping the anonymous endpoint inside the info-disclosure law that
-     * S437 established for the /api/v1/health/* rails.
+     * exception text NEVER reaches the wire (S-http-040 collapsed the body to
+     * the aggregate ok/degraded token, so no per-dependency verdict reaches it
+     * at all), keeping the anonymous endpoint inside the info-disclosure law
+     * that S437 established for the /api/v1/health/* rails.
      */
     private function probeDatabase(): bool
     {

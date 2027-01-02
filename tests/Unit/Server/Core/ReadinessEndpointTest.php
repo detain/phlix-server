@@ -23,10 +23,10 @@ use function DI\factory;
 
 /**
  * S-server-once-27 — the dependency-aware readiness endpoint (findings once-039
- * + once-040): `GET /readiness` reports DATABASE-down and WEBSOCKET-LISTENER-down
- * with DISTINCT keys and never lets either failure class mask the other, while
- * the cheap liveness `GET /health` stays exactly the no-probe answer systemd,
- * Docker HEALTHCHECK and the k8s liveness probes already depend on.
+ * + once-040): `GET /readiness` still probes DATABASE and the WEBSOCKET
+ * LISTENER on every request and still flips the HTTP code when either is down,
+ * while the cheap liveness `GET /health` stays exactly the no-probe answer
+ * systemd, Docker HEALTHCHECK and the k8s liveness probes already depend on.
  *
  * ## The defect pair this pins shut
  *
@@ -38,18 +38,24 @@ use function DI\factory;
  *
  * ## Shape of the contract pinned here
  *
- * - 200 + `status: ok` only when BOTH checks pass; 503 + `status: degraded`
- *   otherwise, with `checks.database.ok` and `checks.websocket.ok/listening`
- *   readable independently (an orchestrator gates on the code, an operator
- *   reads the keys — that is the "distinctly" of the acceptance criteria).
+ * - 200 + `status: ok` only when BOTH probes pass; 503 + `status: degraded`
+ *   otherwise. WHICH probe failed is not on the wire: S-http-040 (finding
+ *   http-056, AUTHZ-005) collapsed the anonymous body to that single
+ *   aggregate token, because `checks.database.ok` plus
+ *   `checks.websocket.ok`/`listening` let any unauthenticated scanner read
+ *   which dependency was down and infer the deployment behind it — an
+ *   infrastructure oracle. The keys are asserted ABSENT here (the "booleans
+ *   gone" pin), and a DB-down response is proven indistinguishable in shape
+ *   from a WS-down one.
  * - The DB verdict rides the pooled `SELECT 1` path and is memoized a few
  *   seconds (probe-stampede law) — proven by a twice-dispatch mock-count pin.
  * - Exception detail NEVER reaches the wire (info-disclosure law): the refused
  *   upstream here carries a planted host/port string that must not appear.
  * - The WS verdict is the cross-process heartbeat stamp
  *   (WebSocketServer::isLivenessFresh), NOT a live socket touch: absent or
- *   stale stamp reads listening:false while the HTTP process stays alive —
- *   which is the observable that flips readiness when the listener dies.
+ *   stale stamp flips the aggregate to degraded while the HTTP process stays
+ *   alive — which is the observable that takes a unit out of rotation when the
+ *   listener dies.
  * - `/health` is unaffected by dependency failures (liveness separation is
  *   the point): control dispatch stays 200 with a connection whose probe query
  *   throws and the stamp missing, and it must not touch the pool at all
@@ -58,10 +64,12 @@ use function DI\factory;
  * ## Planted-drift proof
  *
  * Delete the `/readiness` registration → route tests red on 404. Force
- * `$database = true` in the handler → dbDown case red on code and key. Force
- * `$websocket = true` → wsDown/stale cases red. Drop the memo guard in
- * probeDatabase() → the twice-dispatch mock-count reds with "expected 1
- * invocation, 2 received". Echo the exception message into the payload → the
+ * `$database = true` in the handler → dbDown case red on the 503 code. Force
+ * `$websocket = true` → wsDown/stale cases red. Re-add a per-dependency key to
+ * the payload → the aggregate-shape pin reds on the key list and the
+ * indistinguishability test reds on the differing key sets. Drop the memo
+ * guard in probeDatabase() → the twice-dispatch mock-count reds with "expected
+ * 1 invocation, 2 received". Echo the exception message into the payload → the
  * absence pin reds on the planted substrings. All green on the shipped code.
  */
 final class ReadinessEndpointTest extends TestCase
@@ -266,34 +274,51 @@ final class ReadinessEndpointTest extends TestCase
         return $decoded;
     }
 
+    /**
+     * The anonymous readiness body is the aggregate and nothing else (S-http-040,
+     * finding http-056): exactly the three top-level keys, `status` carrying the
+     * ok/degraded token, and NO boolean anywhere — neither the old
+     * `checks.database.ok` / `checks.websocket.ok` / `listening` trio nor any
+     * replacement that names which dependency failed.
+     */
+    private function assertAggregateBodyOnly(Response $served, string $expectedStatus): void
+    {
+        $body = $this->body($served);
+
+        $this->assertSame(
+            ['status', 'timestamp', 'version'],
+            array_keys($body),
+            'the anonymous body must carry the aggregate token only — a per-dependency key is an oracle',
+        );
+        $this->assertSame($expectedStatus, $body['status']);
+        $this->assertStringNotContainsString('checks', (string) $served->body);
+        $this->assertDoesNotMatchRegularExpression(
+            '/\b(?:true|false)\b/',
+            (string) $served->body,
+            'no dependency verdict may be serialised to an anonymous caller',
+        );
+    }
+
     // -----------------------------------------------------------------
-    // 1. Both dependencies up → 200 with distinct readable keys
+    // 1. Both dependencies up → 200 + the ok token, aggregate shape only
     // -----------------------------------------------------------------
 
-    public function testBothUpReports200WithDistinctKeys(): void
+    public function testBothUpAnswers200WithTheAggregateTokenOnly(): void
     {
         $this->writeStamp(time());
 
         $served = $this->application()->dispatch($this->request(self::READINESS_PATH));
 
         $this->assertSame(200, $served->statusCode);
-
-        $body = $this->body($served);
-        $this->assertSame(['status', 'timestamp', 'version', 'checks'], array_keys($body));
-        $this->assertSame('ok', $body['status']);
-
-        $this->assertSame(['database', 'websocket'], array_keys($body['checks']));
-        $this->assertTrue($body['checks']['database']['ok']);
-        $this->assertTrue($body['checks']['websocket']['ok']);
-        $this->assertTrue($body['checks']['websocket']['listening']);
+        $this->assertAggregateBodyOnly($served, 'ok');
     }
 
     // -----------------------------------------------------------------
-    // 2. DB down → 503, database key false, websocket key UNDISTURBED,
-    //    exception text never on the wire
+    // 2. DB down → 503 + degraded, exception text never on the wire, and
+    //    the body tells the caller nothing about WHICH probe failed
     // -----------------------------------------------------------------
 
-    public function testDatabaseDownIsReportedDistinctly(): void
+    public function testDatabaseDownFlipsTheAggregateToDegraded(): void
     {
         $this->writeStamp(time());
 
@@ -301,14 +326,7 @@ final class ReadinessEndpointTest extends TestCase
             ->dispatch($this->request(self::READINESS_PATH));
 
         $this->assertSame(503, $served->statusCode);
-
-        $body = $this->body($served);
-        $this->assertSame('degraded', $body['status']);
-        $this->assertFalse($body['checks']['database']['ok']);
-        // The websocket verdict must be computed independently — a DB failure
-        // may not mask (or fake) the listener story.
-        $this->assertTrue($body['checks']['websocket']['ok']);
-        $this->assertTrue($body['checks']['websocket']['listening']);
+        $this->assertAggregateBodyOnly($served, 'degraded');
 
         $this->assertStringNotContainsString('db-primary.internal.example.com', (string) $served->body);
         $this->assertStringNotContainsString('3307', (string) $served->body);
@@ -343,29 +361,24 @@ final class ReadinessEndpointTest extends TestCase
         $served = $application->dispatch($this->request(self::READINESS_PATH));
 
         $this->assertSame(503, $served->statusCode);
-        $body = $this->body($served);
-        $this->assertFalse($body['checks']['database']['ok']);
-        $this->assertTrue($body['checks']['websocket']['ok']);
+        $this->assertAggregateBodyOnly($served, 'degraded');
         $this->assertStringNotContainsString('db-primary.internal.example.com', (string) $served->body);
     }
 
     // -----------------------------------------------------------------
-    // 3. WS listener down → 503 with database UNDISTURBED (once-040)
+    // 3. WS listener down → 503 + degraded (once-040 observable preserved;
+    //    only its REPORTING collapsed) — and the two failure classes are
+    //    byte-shape indistinguishable to an anonymous caller
     // -----------------------------------------------------------------
 
-    public function testWebSocketDownIsReportedDistinctly(): void
+    public function testWebSocketDownFlipsTheAggregateToDegraded(): void
     {
         // Stamp never written = worker never armed its heartbeat (setup-catch
         // path) or died long enough to exceed the stale window.
         $served = $this->application()->dispatch($this->request(self::READINESS_PATH));
 
         $this->assertSame(503, $served->statusCode);
-
-        $body = $this->body($served);
-        $this->assertSame('degraded', $body['status']);
-        $this->assertTrue($body['checks']['database']['ok']);
-        $this->assertFalse($body['checks']['websocket']['ok']);
-        $this->assertFalse($body['checks']['websocket']['listening']);
+        $this->assertAggregateBodyOnly($served, 'degraded');
     }
 
     public function testStaleHeartbeatCountsAsWebSocketDown(): void
@@ -377,9 +390,39 @@ final class ReadinessEndpointTest extends TestCase
         $served = $this->application()->dispatch($this->request(self::READINESS_PATH));
 
         $this->assertSame(503, $served->statusCode);
-        $body = $this->body($served);
-        $this->assertTrue($body['checks']['database']['ok']);
-        $this->assertFalse($body['checks']['websocket']['ok']);
+        $this->assertAggregateBodyOnly($served, 'degraded');
+    }
+
+    public function testNeitherFailureClassIsDistinguishableOnTheWire(): void
+    {
+        // The oracle this step closes: before S-http-040 the two bodies below
+        // differed by key (`checks.database.ok` true vs false, and the
+        // `listening` flip), so an unauthenticated poller could tell a dead
+        // database from a dead WS listener and map the deployment. Same code,
+        // same token, same key set — the difference is now server-side only.
+        $this->writeStamp(time());
+        $databaseDown = $this->application($this->deadConnection())
+            ->dispatch($this->request(self::READINESS_PATH));
+
+        // Remove the heartbeat the DB-down case needed: with the stamp gone the
+        // WS probe reads DOWN while this fresh Application's DB probe succeeds.
+        @unlink($this->stampPath);
+        $websocketDown = $this->application()
+            ->dispatch($this->request(self::READINESS_PATH));
+
+        $this->assertSame(503, $databaseDown->statusCode);
+        $this->assertSame(503, $websocketDown->statusCode);
+
+        $this->assertSame(
+            array_keys($this->body($databaseDown)),
+            array_keys($this->body($websocketDown)),
+            'a DB-down and a WS-down answer must present the same keys to an anonymous caller',
+        );
+        $this->assertSame(
+            $this->body($databaseDown)['status'],
+            $this->body($websocketDown)['status'],
+            'and the same aggregate token',
+        );
     }
 
     // -----------------------------------------------------------------

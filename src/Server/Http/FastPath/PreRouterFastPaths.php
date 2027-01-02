@@ -112,6 +112,15 @@ use function substr;
  * grants access that the router would have refused: these paths were never in the
  * route table, so no middleware was ever applied to them on either transport.
  *
+ * The signature check is DUAL-MODE on `pid` (phlix-server-http-050, S-http-035):
+ * {@see ArtworkByteResponder::rejectUnlessSigned()} reads
+ * `SignedUrl::PROFILE_PARAM` from the query and folds it into the HMAC verify,
+ * so a token minted bound to a profile only verifies with the same `pid`, and a
+ * pid-less token (the deliberate artwork/avatar mint posture — see
+ * `docs/dev/ARTWORK_AVATAR_MINT_BINDING_POSTURE.md`) only verifies without one.
+ * That is why the rails already accept both legacy and bound sigs: a future
+ * bound mint on these asset families rolls out zero-breakage within the TTL.
+ *
  * @package Phlix\Server\Http\FastPath
  * @since 0.10.0
  */

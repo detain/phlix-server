@@ -39,6 +39,22 @@ use Workerman\Http\Client;
  * - All variants are re-encoded as JPEG at 85% quality (stripping EXIF).
  * - Storage directory is validated to prevent path traversal.
  *
+ * Signed-URL binding posture (phlix-server-http-050, S-http-035): the mints
+ * here — {@see self::url()} and the srcset family — DELIBERATELY produce
+ * UNBOUND (pid-less) signed URLs: no profile id is passed to
+ * {@see \Phlix\Auth\SignedUrl::mint()}. This is not an oversight of the
+ * bound stream-mint pattern (TranscodeController::start() binds its URLs to
+ * the gated profile, because the signed URL is the only authorisation for a
+ * per-profile-gated content stream). Poster URLs are minted at SCAN/enrich
+ * time by {@see \Phlix\Media\Metadata\LibraryMetadataMatcher} and stored
+ * verbatim in `media_items.metadata_json` — no requesting profile exists at
+ * that moment to bind — and the response-time freshness re-mint
+ * {@see \Phlix\Auth\SignedUrl::refreshArtworkUrl()} is a static exit point
+ * shared by every member. The serving rails already accept both legacy and
+ * bound sigs, so a future bound posture can roll out without breaking
+ * outstanding URLs. Full record:
+ * `docs/dev/ARTWORK_AVATAR_MINT_BINDING_POSTURE.md`.
+ *
  * @package Phlix\Media\Storage
  */
 class ArtworkStorage

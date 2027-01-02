@@ -41,6 +41,19 @@ use Phlix\Common\Fs\Mime;
  * - Dimension cap of 4096×4096 prevents memory exhaustion from giant uploads.
  * - Output is always JPEG (never the original format), and EXIF is stripped.
  *
+ * Signed-URL binding posture (phlix-server-http-050, S-http-035):
+ * {@see self::url()} DELIBERATELY mints UNBOUND (pid-less) signed URLs — no
+ * profile id reaches {@see \Phlix\Auth\SignedUrl::mint()}. Unlike the bound
+ * stream mints (TranscodeController::start() binds each URL to the gated
+ * profile, because playback is per-profile-scheduled), an avatar is an
+ * ACCOUNT-level resource: files are keyed `<userId>.jpg` and the same image
+ * serves every profile of the account, so there is no profile to bind to.
+ * Session requests are still held to their profile's schedule window on the
+ * serving rail; only the session-less signed-`<img>` leg is unbound. The
+ * rails accept both legacy and bound sigs, keeping a future bound rollout
+ * zero-breakage. Full record:
+ * `docs/dev/ARTWORK_AVATAR_MINT_BINDING_POSTURE.md`.
+ *
  * @package Phlix\Media\Storage
  */
 class AvatarStorage

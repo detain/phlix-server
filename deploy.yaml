@@ -159,9 +159,12 @@ verification:
 
   # Dependency-aware readiness (S-server-once-27): 200 only while BOTH the
   # pooled DB `SELECT 1` and the WebSocket-worker heartbeat stamp are healthy;
-  # either failure answers 503 and -f fails, with checks.database.ok /
-  # checks.websocket.ok naming which dependency went down. /health above stays
-  # the pure-liveness check — keep both.
+  # either failure answers 503 and -f fails. The body is the AGGREGATE only —
+  # `status` ok/degraded (S-http-040, finding http-056): the old
+  # checks.database.ok / checks.websocket.ok keys are gone, so an anonymous
+  # poller cannot learn WHICH dependency went down. Gate on the code and the
+  # token; the per-dependency story is operator knowledge behind auth. /health
+  # above stays the pure-liveness check — keep both.
   http_readiness: |
     : "${DEPLOY_HOST:?set DEPLOY_HOST to the reachable deploy host}"
     body=$(curl -sS -f --max-time 10 "http://$DEPLOY_HOST:8096/readiness") || exit 1
